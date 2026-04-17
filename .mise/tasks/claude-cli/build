@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+#MISE description="Build the claude-cli adjutant image (adjutant-claude-cli:local)"
+set -euo pipefail
+
+# Run from repo root regardless of cwd.
+cd "$(dirname "$0")/../../.."
+
+SHARKFIN_BIN="../../sharkfin/lead/build/sharkfin"
+HIVE_BIN="../../hive/lead/build/hive"
+
+for bin_path in "$SHARKFIN_BIN" "$HIVE_BIN"; do
+  if [ ! -x "$bin_path" ]; then
+    echo "missing $bin_path — run \`mise run build:release\` in the sibling repo first" >&2
+    exit 1
+  fi
+done
+
+# Stage the bridge binaries into the build context so the Dockerfile's
+# `COPY bin/<name>` resolves. They're gitignored.
+mkdir -p claude-cli/bin
+install -m 755 "$SHARKFIN_BIN" claude-cli/bin/sharkfin
+install -m 755 "$HIVE_BIN"     claude-cli/bin/hive
+
+docker build -t adjutant-claude-cli:local claude-cli/
+echo "Built adjutant-claude-cli:local"
