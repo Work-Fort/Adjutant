@@ -128,13 +128,16 @@ jobs:
             set -euo pipefail
             test -s /etc/ssl/certs/ca-certificates.crt
             /usr/bin/chromium --version
-            /usr/bin/chromium --headless --no-sandbox --dump-dom about:blank | grep -q "<html>"
-            ffmpeg -hide_banner -filters 2>/dev/null | grep -qE "\bloudnorm\b"
-            ffmpeg -hide_banner -filters 2>/dev/null | grep -qE "\bass\b"
-            ffmpeg -hide_banner -encoders 2>/dev/null | grep -qE "\bffv1\b"
-            ffmpeg -hide_banner -encoders 2>/dev/null | grep -qE "\bflac\b"
-            ffmpeg -hide_banner -encoders 2>/dev/null | grep -qE "\blibopenh264\b"
-            ffmpeg -hide_banner -encoders 2>/dev/null | grep -qE "\blibvpx-vp9\b"
+            dom=$(/usr/bin/chromium --headless --no-sandbox --dump-dom about:blank)
+            grep -q "<html>" <<<"${dom}"
+            filters=$(ffmpeg -hide_banner -filters 2>/dev/null)
+            grep -qE "\bloudnorm\b" <<<"${filters}"
+            grep -qE "\bass\b" <<<"${filters}"
+            encoders=$(ffmpeg -hide_banner -encoders 2>/dev/null)
+            grep -qE "\bffv1\b" <<<"${encoders}"
+            grep -qE "\bflac\b" <<<"${encoders}"
+            grep -qE "\blibopenh264\b" <<<"${encoders}"
+            grep -qE "\blibvpx-vp9\b" <<<"${encoders}"
             resvg --version
             uv --version
             python3 -c "import cairo; print(cairo.cairo_version_string())"
