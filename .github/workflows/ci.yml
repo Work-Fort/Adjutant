@@ -20,7 +20,10 @@ jobs:
         run: sh -n claude-cli/entrypoint.sh claude-cli/agent-loop.sh
 
       - name: Run shellcheck
-        run: shellcheck claude-cli/entrypoint.sh claude-cli/agent-loop.sh .mise/tasks/claude-cli/* .mise/tasks/openai/* .mise/tasks/acp/*
+        run: shellcheck claude-cli/entrypoint.sh claude-cli/agent-loop.sh claude-cli/test_entrypoint.sh .mise/tasks/claude-cli/* .mise/tasks/openai/* .mise/tasks/acp/*
+
+      - name: Test claude-cli entrypoint
+        run: ./claude-cli/test_entrypoint.sh
 
   go-test:
     name: Go Test (${{ matrix.variant }})
