@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+set -euo pipefail
+
+# Installs or updates Claude Code into <TOOLS_DIR>/claude and exposes an
+# atomic symlink at <TOOLS_DIR>/bin/claude.
+umask 0022
+
+TOOLS_DIR="${1:-${ADJUTANT_TOOLS_DIR:-/opt/workfort/tools}}"
+INSTALL_ROOT="${TOOLS_DIR}/claude"
+BIN_DIR="${TOOLS_DIR}/bin"
+INSTALL_CMD="${CLAUDE_INSTALL_CMD:-curl -fsSL https://claude.ai/install.sh | bash}"
+
+mkdir -p "${TOOLS_DIR}" "${INSTALL_ROOT}" "${INSTALL_ROOT}/.local/bin" "${BIN_DIR}"
+chmod 0755 "${TOOLS_DIR}" "${INSTALL_ROOT}" "${INSTALL_ROOT}/.local" "${INSTALL_ROOT}/.local/bin" "${BIN_DIR}"
+
+find_claude_bin() {
+  local candidate
+  for candidate in "${INSTALL_ROOT}/.local/bin/claude" "${INSTALL_ROOT}/bin/claude"; do
+    if [ -e "${candidate}" ] && [ ! -d "${candidate}" ]; then
+      printf '%s\n' "${candidate}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+existing_bin=""
+if existing_bin=$(find_claude_bin); then
+  echo "tools-updater[claude]: running self-update via ${existing_bin}" >&2
+  HOME="${INSTALL_ROOT}" "${existing_bin}" update
+else
+  echo "tools-updater[claude]: bootstrapping Claude Code into ${INSTALL_ROOT}" >&2
+  HOME="${INSTALL_ROOT}" bash -c "${INSTALL_CMD}"
+fi
+
+installed_bin=""
+if ! installed_bin=$(find_claude_bin); then
+  echo "tools-updater[claude]: claude binary not found under ${INSTALL_ROOT}" >&2
+  exit 1
+fi
+
+resolved_bin=$(readlink -f "${installed_bin}")
+if [ ! -f "${resolved_bin}" ]; then
+  echo "tools-updater[claude]: resolved claude target ${resolved_bin} is missing" >&2
+  exit 1
+fi
+
+# Ensure all directories/files stay world-readable and executable under NFS root_squash.
+chmod -R a+rX "${INSTALL_ROOT}"
+chmod 0755 "${installed_bin}" "${resolved_bin}"
+
+# If the installer wrote an absolute symlink inside .local/bin/claude pointing
+# inside INSTALL_ROOT, leave the resolved target clean; either way point
+# <TOOLS_DIR>/bin/claude via a path relative to <TOOLS_DIR>/bin.
+rel_target=""
+case "${resolved_bin}" in
+  "${INSTALL_ROOT}/"*)
+    rel_target="../claude/${resolved_bin#"${INSTALL_ROOT}/"}"
+    ;;
+  *)
+    rel_target="${resolved_bin}"
+    ;;
+esac
+
+tmp_link=$(mktemp "${BIN_DIR}/.claude.XXXXXX")
+ln -sfn "${rel_target}" "${tmp_link}"
+mv -Tf "${tmp_link}" "${BIN_DIR}/claude"
+
+ver=$("${BIN_DIR}/claude" --version 2>/dev/null | head -n1 || true)
+echo "tools-updater[claude]: ready at ${BIN_DIR}/claude -> ${rel_target} (${ver:-version unknown})" >&2

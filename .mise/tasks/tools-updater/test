@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Run tools-updater offline tests and shellcheck"
+set -euo pipefail
+
+cd "$(dirname "$0")/../../.."
+
+if command -v shellcheck >/dev/null 2>&1; then
+  shellcheck tools-updater/entrypoint.sh tools-updater/tools/*.sh tools-updater/test_tools_updater.sh
+fi
+./tools-updater/test_tools_updater.sh

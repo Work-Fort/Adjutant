@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Build the tools-updater image (adjutant-tools-updater:local)"
+set -euo pipefail
+
+cd "$(dirname "$0")/../../.."
+
+docker build -t adjutant-tools-updater:local tools-updater/
+echo "Built adjutant-tools-updater:local"
