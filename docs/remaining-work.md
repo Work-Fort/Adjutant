@@ -6,7 +6,8 @@ Tracks active priorities, known bugs, and follow-ups across adjutant runtime var
 
 ## Active Priorities
 
-1. **Cluster live validation for `claude-agent-acp` (`acp/`)** — Exercise `ADJUTANT_ACP_MODE=claude-agent-acp` on the cluster using `claude-agent-acp` staged by `tools-updater` and isolated `/state/claude` (or `ANTHROPIC_API_KEY_FILE`).
+1. **Cluster live validation for `claude-agent-acp` (`acp/`)** — Exercise `ADJUTANT_ACP_MODE=claude-agent-acp` on the cluster using `claude-agent-acp` staged by `tools-updater` and a Claude Console API key (`ANTHROPIC_API_KEY_FILE`) per [docs/tos-compliance.md](tos-compliance.md).
+2. **Ongoing provider TOS compliance checks** — Re-verify [docs/tos-compliance.md](tos-compliance.md) (last checked `2026-12-12`) monthly and before any new auth mode, OAuth storage pattern, or runtime preset ships.
 
 ---
 
