@@ -20,14 +20,18 @@ jobs:
         run: sh -n claude-cli/entrypoint.sh claude-cli/agent-loop.sh
 
       - name: Run shellcheck
-        run: shellcheck claude-cli/entrypoint.sh claude-cli/agent-loop.sh .mise/tasks/claude-cli/* .mise/tasks/openai/*
+        run: shellcheck claude-cli/entrypoint.sh claude-cli/agent-loop.sh .mise/tasks/claude-cli/* .mise/tasks/openai/* .mise/tasks/acp/*
 
   go-test:
-    name: Go Test (openai)
+    name: Go Test (${{ matrix.variant }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [openai, acp]
     defaults:
       run:
-        working-directory: openai
+        working-directory: ${{ matrix.variant }}
     steps:
       - uses: actions/checkout@v6
 
@@ -56,6 +60,12 @@ jobs:
             platform: linux/amd64
             runner: ubuntu-latest
           - variant: openai
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+          - variant: acp
+            platform: linux/amd64
+            runner: ubuntu-latest
+          - variant: acp
             platform: linux/arm64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
