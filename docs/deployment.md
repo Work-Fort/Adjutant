@@ -14,12 +14,12 @@ This guide defines the runtime authentication, secret-handling, and container mo
 
 ### 1. `openai/` (`ghcr.io/work-fort/adjutant-openai`)
 - **Inbound ports:** None.
-- **Required env:** `ADJUTANT_OPENAI_BASE_URL`, `ADJUTANT_OPENAI_MODEL` (unless provided by `HIVE_URL`); optionally set `ADJUTANT_AGENT_NAME` when running standalone without Hive.
+- **Required env:** `ADJUTANT_OPENAI_BASE_URL`, `ADJUTANT_OPENAI_MODEL` (unless provided by `HIVE_URL`); optionally set `ADJUTANT_AGENT_NAME` when running standalone without Hive and `ADJUTANT_HIVE_MEMORY_MAX_BYTES` (default `16384`) to bound inline Hive memory hydration. When `HIVE_URL` is set, `adjutant-openai` fetches `/v1/agents/me/provisioning` (falling back to `/v1/agents/me` on HTTP `403`/`404`) and refreshes after context compaction without disturbing the compaction prefix cache.
 - **Mounts:** Writable `/state` (Sharkfin watch cursor and file-backed `git-askpass.sh`) and `/workspace`; read-only `0600` key/cert files.
 - **Git:** `GIT_TERMINAL_PROMPT=0` and `GIT_CONFIG_NOSYSTEM=1` are baked in; set `ADJUTANT_GIT_REPO` plus mounted `ADJUTANT_GIT_SSH_KEY_FILE` or `ADJUTANT_GIT_TOKEN_FILE`.
 
 ### 2. `acp/` (`ghcr.io/work-fort/adjutant-acp`)
-- **Binary mount & presets:** Proprietary CLIs are not baked in; mount shared tools read-only at `/opt/workfort/tools:ro` (`$ADJUTANT_TOOLS_DIR/bin/agy` or `$ADJUTANT_TOOLS_DIR/bin/claude-agent-acp` checked automatically based on `ADJUTANT_ACP_MODE`) or set `ADJUTANT_ACP_BIN`. Set `ADJUTANT_AGENT_NAME` when running without Hive.
+- **Binary mount & presets:** Proprietary CLIs are not baked in; mount shared tools read-only at `/opt/workfort/tools:ro` (`$ADJUTANT_TOOLS_DIR/bin/agy` or `$ADJUTANT_TOOLS_DIR/bin/claude-agent-acp` checked automatically based on `ADJUTANT_ACP_MODE`) or set `ADJUTANT_ACP_BIN`. Set `ADJUTANT_AGENT_NAME` when running without Hive. When `HIVE_URL` is set, `adjutant-acp` fetches `/v1/agents/me/provisioning` (falling back to `/v1/agents/me` on HTTP `403`/`404`, bounded by `ADJUTANT_HIVE_MEMORY_MAX_BYTES`) and refreshes on fresh ACP session restarts.
 - **State mount:** One private, writable `/state` drive per instance (`--gemini-dir /state/gemini` for `agy`; `CLAUDE_CONFIG_DIR=/state/claude` for `claude-agent-acp` unless `ANTHROPIC_API_KEY_FILE` is set). Never share an OAuth state directory across concurrent processes.
 - **Headless keyring bypass:** `DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent` is set unconditionally so `agy` writes file-backed tokens (`0600`). To authenticate interactively via container/VM PTY:
   ```sh

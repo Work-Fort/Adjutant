@@ -8,11 +8,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/Work-Fort/Adjutant/acp/internal/config"
 )
+
+const maxResponseBytes = 4 << 20
 
 // ErrRuntimeMismatch indicates Hive assigned a different runtime than expected.
 var ErrRuntimeMismatch = errors.New("hive runtime mismatch")
@@ -24,53 +28,164 @@ type AgentInfo struct {
 	Model   string `json:"Model"`
 }
 
+// AgentIdentity is the caller identity block inside ProvisioningResponse.
+type AgentIdentity struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	TeamID  string `json:"team_id"`
+	Model   string `json:"model,omitempty"`
+	Runtime string `json:"runtime,omitempty"`
+}
+
+// CurrentAssignment is the active workflow lease returned in ProvisioningResponse.
+type CurrentAssignment struct {
+	Role           string    `json:"role"`
+	Project        string    `json:"project"`
+	WorkflowID     string    `json:"workflow_id"`
+	LeaseExpiresAt time.Time `json:"lease_expires_at"`
+}
+
+// Document holds markdown content attached to a role or an agent.
+// Hive serializes Document fields in PascalCase.
+type Document struct {
+	ID        string    `json:"ID"`
+	Kind      string    `json:"Kind"`
+	Title     string    `json:"Title"`
+	Content   string    `json:"Content"`
+	RoleID    string    `json:"RoleID"`
+	AgentID   string    `json:"AgentID"`
+	CreatedAt time.Time `json:"CreatedAt"`
+	UpdatedAt time.Time `json:"UpdatedAt"`
+}
+
+// ProvisioningChainEntry is one link in a role inheritance chain (leaf to root).
+type ProvisioningChainEntry struct {
+	Role      string     `json:"role"`
+	Documents []Document `json:"documents"`
+}
+
+// ProvisioningRoleGroup holds a single role assignment's inheritance chain.
+type ProvisioningRoleGroup struct {
+	Priority int                      `json:"priority"`
+	Chain    []ProvisioningChainEntry `json:"chain"`
+}
+
+// ProvisioningResponse is returned by GET /v1/agents/me/provisioning.
+type ProvisioningResponse struct {
+	Agent             AgentIdentity           `json:"agent"`
+	CurrentAssignment *CurrentAssignment      `json:"current_assignment,omitempty"`
+	Roles             []ProvisioningRoleGroup `json:"roles"`
+	Memory            []Document              `json:"memory"`
+}
+
 // FetchMe queries Hive /v1/agents/me with bounded retry for cold-start DNS/daemon
 // races and verifies that the assigned runtime matches expectedRuntime (when set).
 func FetchMe(ctx context.Context, baseURL, token string, tlsCfg config.TLSConfig, attempts int, interval time.Duration, expectedRuntime string) (AgentInfo, error) {
-	if attempts < 1 {
-		attempts = 1
+	httpClient, err := newHTTPClient(tlsCfg)
+	if err != nil {
+		return AgentInfo{}, err
 	}
 
+	endpoint := strings.TrimRight(baseURL, "/") + "/v1/agents/me"
+	_, body, err := fetchWithRetry(ctx, httpClient, endpoint, token, attempts, interval)
+	if err != nil {
+		return AgentInfo{}, err
+	}
+
+	var info AgentInfo
+	if err := json.Unmarshal(body, &info); err != nil {
+		return AgentInfo{}, fmt.Errorf("decode response: %w", err)
+	}
+	if expectedRuntime != "" && info.Runtime != expectedRuntime {
+		return info, fmt.Errorf("%w: got %q, want %q", ErrRuntimeMismatch, info.Runtime, expectedRuntime)
+	}
+	return info, nil
+}
+
+// FetchProvisioning queries Hive /v1/agents/me/provisioning with bounded retry,
+// falling back to /v1/agents/me on HTTP 403/404 when scoped tokens lack
+// role:read/memory:read or the server predates provisioning.
+func FetchProvisioning(ctx context.Context, baseURL, token string, tlsCfg config.TLSConfig, attempts int, interval time.Duration, expectedRuntime string) (ProvisioningResponse, error) {
+	httpClient, err := newHTTPClient(tlsCfg)
+	if err != nil {
+		return ProvisioningResponse{}, err
+	}
+
+	endpoint := strings.TrimRight(baseURL, "/") + "/v1/agents/me/provisioning"
+	statusCode, body, err := fetchWithRetry(ctx, httpClient, endpoint, token, attempts, interval)
+	if err != nil {
+		if statusCode == http.StatusForbidden || statusCode == http.StatusNotFound {
+			log.Printf("hive: %s returned HTTP %d; falling back to /v1/agents/me", endpoint, statusCode)
+			info, meErr := FetchMe(ctx, baseURL, token, tlsCfg, attempts, interval, expectedRuntime)
+			if meErr != nil {
+				return ProvisioningResponse{}, meErr
+			}
+			return ProvisioningResponse{
+				Agent: AgentIdentity{
+					Name:    info.Name,
+					Runtime: info.Runtime,
+					Model:   info.Model,
+				},
+			}, nil
+		}
+		return ProvisioningResponse{}, err
+	}
+
+	var prov ProvisioningResponse
+	if err := json.Unmarshal(body, &prov); err != nil {
+		return ProvisioningResponse{}, fmt.Errorf("decode provisioning response: %w", err)
+	}
+	if expectedRuntime != "" && prov.Agent.Runtime != expectedRuntime {
+		return prov, fmt.Errorf("%w: got %q, want %q", ErrRuntimeMismatch, prov.Agent.Runtime, expectedRuntime)
+	}
+	return prov, nil
+}
+
+func newHTTPClient(tlsCfg config.TLSConfig) (*http.Client, error) {
 	transport := &http.Transport{}
 	if tlsCfg.Enabled() {
 		tc, err := config.BuildTLSConfig(tlsCfg)
 		if err != nil {
-			return AgentInfo{}, err
+			return nil, err
 		}
 		transport.TLSClientConfig = tc
 	}
-	httpClient := &http.Client{
+	return &http.Client{
 		Transport: transport,
 		Timeout:   10 * time.Second,
+	}, nil
+}
+
+func fetchWithRetry(ctx context.Context, client *http.Client, endpoint, token string, attempts int, interval time.Duration) (int, []byte, error) {
+	if attempts < 1 {
+		attempts = 1
 	}
 
-	endpoint := baseURL + "/v1/agents/me"
+	var lastStatus int
 	var lastErr error
 	for attempt := 1; attempt <= attempts; attempt++ {
-		info, retryable, err := fetchOnce(ctx, httpClient, endpoint, token)
+		statusCode, body, retryable, err := fetchOnce(ctx, client, endpoint, token)
 		if err == nil {
-			if expectedRuntime != "" && info.Runtime != expectedRuntime {
-				return info, fmt.Errorf("%w: got %q, want %q", ErrRuntimeMismatch, info.Runtime, expectedRuntime)
-			}
-			return info, nil
+			return statusCode, body, nil
 		}
+		lastStatus = statusCode
 		lastErr = err
 		if !retryable || attempt == attempts {
 			break
 		}
 		select {
 		case <-ctx.Done():
-			return AgentInfo{}, ctx.Err()
+			return lastStatus, nil, ctx.Err()
 		case <-time.After(interval):
 		}
 	}
-	return AgentInfo{}, fmt.Errorf("fetch %s after %d attempt(s): %w", endpoint, attempts, lastErr)
+	return lastStatus, nil, fmt.Errorf("fetch %s after %d attempt(s): %w", endpoint, attempts, lastErr)
 }
 
-func fetchOnce(ctx context.Context, client *http.Client, endpoint, token string) (AgentInfo, bool, error) {
+func fetchOnce(ctx context.Context, client *http.Client, endpoint, token string) (int, []byte, bool, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return AgentInfo{}, false, err
+		return 0, nil, false, err
 	}
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -78,25 +193,20 @@ func fetchOnce(ctx context.Context, client *http.Client, endpoint, token string)
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return AgentInfo{}, true, err
+		return 0, nil, true, err
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	if err != nil {
-		return AgentInfo{}, true, err
+		return resp.StatusCode, nil, true, err
 	}
 
 	if resp.StatusCode >= 500 {
-		return AgentInfo{}, true, fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(body))
+		return resp.StatusCode, body, true, fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(body))
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return AgentInfo{}, false, fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(body))
+		return resp.StatusCode, body, false, fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(body))
 	}
-
-	var info AgentInfo
-	if err := json.Unmarshal(body, &info); err != nil {
-		return AgentInfo{}, false, fmt.Errorf("decode response: %w", err)
-	}
-	return info, false, nil
+	return resp.StatusCode, body, false, nil
 }

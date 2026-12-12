@@ -13,8 +13,9 @@ Minimal, container-native Go runtime (`CGO_ENABLED=0`) that connects OpenAI-comp
 | `ADJUTANT_OPENAI_API_KEY_FILE` | no | — | Mode `0600` file containing bearer API key (preferred over env) |
 | `ADJUTANT_OPENAI_API_KEY` | no | — | Direct bearer API key (optional for keyless proxies/local endpoints) |
 | `ADJUTANT_TLS_CERT` / `_KEY` / `_CA` | no | — | Fallback mTLS client cert/key/CA PEM paths (`ADJUTANT_OPENAI_TLS_*` overrides) |
-| `HIVE_URL` | no | — | Optional Hive base URL for `/v1/agents/me` (10×2s boot retry) |
+| `HIVE_URL` | no | — | Optional Hive base URL for `/v1/agents/me/provisioning` (10×2s boot retry, falling back to `/v1/agents/me` on HTTP `403`/`404`) |
 | `HIVE_TOKEN_FILE` / `HIVE_TOKEN` | no | — | Optional Hive Bearer token (`HIVE_CLIENT_CERT/KEY`, `HIVE_CA_CERT` for mTLS) |
+| `ADJUTANT_HIVE_MEMORY_MAX_BYTES` | no | `16384` | Max bytes of Hive memory documents hydrated inline in the system prompt (`<= 0` for unlimited) |
 | `SHARKFIN_DAEMON` | no | — | Passed through to `sharkfin` CLI (`https://...` with `SHARKFIN_CLIENT_*` or `SHARKFIN_CREDENTIALS_FILE` / `.sharkfin/`) |
 | `ADJUTANT_AGENT_NAME` | no | `adjutant-openai` | Identity name used in bootstrap prompt when `HIVE_URL` is unset (overridden by Hive `.Name` when set) |
 | `ADJUTANT_GIT_REPO` | no | — | Git repository URL cloned into `ADJUTANT_WORKSPACE` at startup |

@@ -42,8 +42,9 @@ func run() int {
 	defer stop()
 
 	agentName := cfg.AgentName
+	var prov hive.ProvisioningResponse
 	if cfg.HiveURL != "" {
-		info, err := hive.FetchMe(ctx, cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, cfg.HiveRetryAttempts, cfg.HiveRetryInterval, cfg.ExpectedRuntime)
+		prov, err = hive.FetchProvisioning(ctx, cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, cfg.HiveRetryAttempts, cfg.HiveRetryInterval, cfg.ExpectedRuntime)
 		if err != nil {
 			log.Printf("adjutant-acp: hive bootstrap failed: %v", err)
 			if errors.Is(err, hive.ErrRuntimeMismatch) {
@@ -51,8 +52,8 @@ func run() int {
 			}
 			return 1
 		}
-		if info.Name != "" {
-			agentName = info.Name
+		if prov.Agent.Name != "" {
+			agentName = prov.Agent.Name
 		}
 	}
 
@@ -98,12 +99,13 @@ func run() int {
 		}
 	}
 
-	bootstrap := loadBootstrapPrompt(cfg.BootstrapFile, agentName)
+	bootstrap := composeBootstrapPrompt(cfg.BootstrapFile, agentName, prov, cfg.HiveMemoryMaxBytes)
 	log.Printf("adjutant-acp: bootstrapped as %s (bin=%s, mode=%s, workspace=%s)", agentName, cfg.ACPBin, cfg.ACPMode, cfg.Workspace)
 
 	var client *acpclient.Client
 	var sessionID string
 	sentBootstrap := false
+	sessionStarts := 0
 
 	closeSession := func() {
 		if client != nil {
@@ -118,6 +120,18 @@ func run() int {
 	ensureSession := func() error {
 		if client != nil && sessionID != "" {
 			return nil
+		}
+		if sessionStarts > 0 && cfg.HiveURL != "" {
+			refreshed, refErr := hive.FetchProvisioning(ctx, cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, 2, cfg.HiveRetryInterval, cfg.ExpectedRuntime)
+			if refErr != nil {
+				log.Printf("adjutant-acp: provisioning refresh failed on session restart: %v", refErr)
+			} else {
+				refName := cfg.AgentName
+				if refreshed.Agent.Name != "" {
+					refName = refreshed.Agent.Name
+				}
+				bootstrap = composeBootstrapPrompt(cfg.BootstrapFile, refName, refreshed, cfg.HiveMemoryMaxBytes)
+			}
 		}
 		c, err := acpclient.Start(cfg.ACPBin, cfg.ACPArgs, cfg.Workspace, procEnv)
 		if err != nil {
@@ -137,6 +151,7 @@ func run() int {
 		client = c
 		sessionID = sid
 		sentBootstrap = false
+		sessionStarts++
 		return nil
 	}
 
@@ -192,6 +207,15 @@ func run() int {
 		}
 		sentBootstrap = true
 	}
+}
+
+func composeBootstrapPrompt(path, agentName string, prov hive.ProvisioningResponse, maxMemoryBytes int) string {
+	base := loadBootstrapPrompt(path, agentName)
+	formatted := hive.FormatProvisioning(prov, maxMemoryBytes)
+	if formatted == "" {
+		return base
+	}
+	return base + "\n\n---\n\n" + formatted
 }
 
 func loadBootstrapPrompt(path, agentName string) string {

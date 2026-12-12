@@ -43,8 +43,9 @@ func run() int {
 
 	model := cfg.OpenAIModel
 	agentName := cfg.AgentName
+	var prov hive.ProvisioningResponse
 	if cfg.HiveURL != "" {
-		info, err := hive.FetchMe(ctx, cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, cfg.HiveRetryAttempts, cfg.HiveRetryInterval, cfg.ExpectedRuntime)
+		prov, err = hive.FetchProvisioning(ctx, cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, cfg.HiveRetryAttempts, cfg.HiveRetryInterval, cfg.ExpectedRuntime)
 		if err != nil {
 			log.Printf("adjutant-openai: hive bootstrap failed: %v", err)
 			if errors.Is(err, hive.ErrRuntimeMismatch) {
@@ -52,11 +53,11 @@ func run() int {
 			}
 			return 1
 		}
-		if info.Name != "" {
-			agentName = info.Name
+		if prov.Agent.Name != "" {
+			agentName = prov.Agent.Name
 		}
 		if model == "" {
-			model = info.Model
+			model = prov.Agent.Model
 		}
 	}
 	if model == "" {
@@ -75,7 +76,7 @@ func run() int {
 		return 1
 	}
 
-	systemPrompt := loadBootstrapPrompt(cfg.BootstrapFile, agentName)
+	systemPrompt := composeSystemPrompt(cfg.BootstrapFile, agentName, prov, cfg.HiveMemoryMaxBytes)
 
 	llmClient, err := llm.NewClient(cfg.OpenAIBaseURL, cfg.OpenAIAPIKey, cfg.OpenAITLS)
 	if err != nil {
@@ -84,6 +85,19 @@ func run() int {
 	}
 
 	runner := loop.NewRunner(llmClient, model, systemPrompt, cfg, bashEnv, nil)
+	if cfg.HiveURL != "" {
+		runner.SetSystemPromptRefresher(func(refreshCtx context.Context) (string, error) {
+			refreshed, refErr := hive.FetchProvisioning(refreshCtx, cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, 2, cfg.HiveRetryInterval, cfg.ExpectedRuntime)
+			if refErr != nil {
+				return "", refErr
+			}
+			refName := cfg.AgentName
+			if refreshed.Agent.Name != "" {
+				refName = refreshed.Agent.Name
+			}
+			return composeSystemPrompt(cfg.BootstrapFile, refName, refreshed, cfg.HiveMemoryMaxBytes), nil
+		})
+	}
 	log.Printf("adjutant-openai: bootstrapped as %s (model=%s, workspace=%s)", agentName, model, cfg.Workspace)
 
 	for {
@@ -118,6 +132,15 @@ func run() int {
 			log.Printf("adjutant-openai: turn error: %v", err)
 		}
 	}
+}
+
+func composeSystemPrompt(path, agentName string, prov hive.ProvisioningResponse, maxMemoryBytes int) string {
+	base := loadBootstrapPrompt(path, agentName)
+	formatted := hive.FormatProvisioning(prov, maxMemoryBytes)
+	if formatted == "" {
+		return base
+	}
+	return base + "\n\n---\n\n" + formatted
 }
 
 func loadBootstrapPrompt(path, agentName string) string {

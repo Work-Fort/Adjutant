@@ -127,6 +127,23 @@ func TestLoadFromEnvAgentNameAndClaudePreset(t *testing.T) {
 	if cfg.AgentName != "adjutant-acp" {
 		t.Fatalf("expected default AgentName adjutant-acp, got %q", cfg.AgentName)
 	}
+	if cfg.HiveMemoryMaxBytes != 16384 {
+		t.Fatalf("expected default HiveMemoryMaxBytes 16384, got %d", cfg.HiveMemoryMaxBytes)
+	}
+
+	// Custom ADJUTANT_HIVE_MEMORY_MAX_BYTES override.
+	memCfg, err := LoadFromEnv(func(k string) string {
+		if k == "ADJUTANT_HIVE_MEMORY_MAX_BYTES" {
+			return "4096"
+		}
+		return ""
+	})
+	if err != nil {
+		t.Fatalf("LoadFromEnv(memory max): %v", err)
+	}
+	if memCfg.HiveMemoryMaxBytes != 4096 {
+		t.Fatalf("expected HiveMemoryMaxBytes 4096, got %d", memCfg.HiveMemoryMaxBytes)
+	}
 
 	// claude-agent-acp preset with OAuth credential sentinel.
 	for _, mode := range []string{"claude-agent-acp", "claude"} {

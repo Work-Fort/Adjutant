@@ -65,12 +65,13 @@ type Config struct {
 	OpenAIAPIKey  string
 	OpenAITLS     TLSConfig
 
-	HiveURL           string
-	HiveToken         string
-	HiveTLS           TLSConfig
-	HiveRetryAttempts int
-	HiveRetryInterval time.Duration
-	ExpectedRuntime   string
+	HiveURL            string
+	HiveToken          string
+	HiveTLS            TLSConfig
+	HiveRetryAttempts  int
+	HiveRetryInterval  time.Duration
+	HiveMemoryMaxBytes int
+	ExpectedRuntime    string
 
 	SharkfinBin string
 	WatchBurst  time.Duration
@@ -135,9 +136,10 @@ func LoadFromEnv(getenv func(string) string) (Config, error) {
 			KeyFile:  strings.TrimSpace(getenv("HIVE_CLIENT_KEY")),
 			CAFile:   strings.TrimSpace(getenv("HIVE_CA_CERT")),
 		}, fallbackTLS),
-		HiveRetryAttempts: envInt(getenv, "ADJUTANT_HIVE_RETRY_ATTEMPTS", 10),
-		HiveRetryInterval: envDuration(getenv, "ADJUTANT_HIVE_RETRY_INTERVAL", 2*time.Second),
-		ExpectedRuntime:   envString(getenv, "ADJUTANT_EXPECTED_RUNTIME", "openai"),
+		HiveRetryAttempts:  envInt(getenv, "ADJUTANT_HIVE_RETRY_ATTEMPTS", 10),
+		HiveRetryInterval:  envDuration(getenv, "ADJUTANT_HIVE_RETRY_INTERVAL", 2*time.Second),
+		HiveMemoryMaxBytes: envInt(getenv, "ADJUTANT_HIVE_MEMORY_MAX_BYTES", 16384),
+		ExpectedRuntime:    envString(getenv, "ADJUTANT_EXPECTED_RUNTIME", "openai"),
 
 		SharkfinBin: envString(getenv, "ADJUTANT_SHARKFIN_BIN", "sharkfin"),
 		WatchBurst:  envDuration(getenv, "ADJUTANT_WATCH_BURST", 3*time.Second),

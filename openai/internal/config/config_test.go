@@ -44,14 +44,21 @@ func TestLoadFromEnvDefaultsAndSecretFiles(t *testing.T) {
 	if cfg.AgentName != "adjutant-openai" {
 		t.Fatalf("expected default AgentName adjutant-openai, got %q", cfg.AgentName)
 	}
+	if cfg.HiveMemoryMaxBytes != 16384 {
+		t.Fatalf("expected default HiveMemoryMaxBytes 16384, got %d", cfg.HiveMemoryMaxBytes)
+	}
 
 	env["ADJUTANT_AGENT_NAME"] = "agent-sandbox-openai"
+	env["ADJUTANT_HIVE_MEMORY_MAX_BYTES"] = "8192"
 	cfg, err = LoadFromEnv(func(k string) string { return env[k] })
 	if err != nil {
 		t.Fatalf("LoadFromEnv with ADJUTANT_AGENT_NAME: %v", err)
 	}
 	if cfg.AgentName != "agent-sandbox-openai" {
 		t.Fatalf("expected custom AgentName agent-sandbox-openai, got %q", cfg.AgentName)
+	}
+	if cfg.HiveMemoryMaxBytes != 8192 {
+		t.Fatalf("expected custom HiveMemoryMaxBytes 8192, got %d", cfg.HiveMemoryMaxBytes)
 	}
 }
 

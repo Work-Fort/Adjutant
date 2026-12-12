@@ -7,12 +7,14 @@ Tracks active priorities, known bugs, and follow-ups across adjutant runtime var
 ## Active Priorities
 
 1. **Cluster live validation for `claude-agent-acp` (`acp/`)** — Exercise `ADJUTANT_ACP_MODE=claude-agent-acp` on the cluster using `claude` + `claude-agent-acp` staged by `tools-updater`, validating both per-user interactive `/login` into `CLAUDE_CONFIG_DIR=/state/claude` via Nexus PTY (confirming end-to-end compatibility through `claude-agent-acp`) and optional Console API keys (`ANTHROPIC_API_KEY_FILE`) per [docs/tos-compliance.md](tos-compliance.md).
-2. **Ongoing provider TOS compliance checks** — Re-verify [docs/tos-compliance.md](tos-compliance.md) (last checked `2026-12-12`) monthly and before any new auth mode, OAuth storage pattern, or runtime preset ships.
+2. **Stage 3 cluster validation for Hive provisioning (`openai/`, `acp/`)** — Exercise live `GET /v1/agents/me/provisioning` role inheritance, assignment, and memory hydration against `hive:v0.11.2` on the cluster (both full `role:read` + `memory:read` scopes and `403` fallback).
+3. **Ongoing provider TOS compliance checks** — Re-verify [docs/tos-compliance.md](tos-compliance.md) (last checked `2026-12-12`) monthly and before any new auth mode, OAuth storage pattern, or runtime preset ships.
 
 ---
 
 ## Shipped Recently
 
+- **Hive provisioning & role/memory hydration (`openai/`, `acp/`, `v0.6.0`)** ([docs/2026-12-12-hive-provisioning-hydration.md](2026-12-12-hive-provisioning-hydration.md)) — Upgraded both `openai/` and `acp/` to `GET /v1/agents/me/provisioning` (with `403`/`404` fallback to `/v1/agents/me`), root-to-leaf role chain composition, active assignment headers, `ADJUTANT_HIVE_MEMORY_MAX_BYTES`-bounded memory hydration, post-compaction / session-restart refresh hooks, and bundled `hive:v0.11.2` + `sharkfin:v0.42.2`.
 - **Unified Claude onto `acp/` + `claude-cli/` retirement (`v0.5.2`)** — Added `claude-agent-acp` handler (`tools-updater/tools/claude-agent-acp.sh`), bundled `node:22-bookworm-slim` runtime in `acp/` and `tools-updater/`, enforced Vulture's `sk-ant-oat` OAuth refusal on `ANTHROPIC_API_KEY`, retired `claude-cli/` in favor of `adjutant-acp` (`ADJUTANT_ACP_MODE=claude-agent-acp`), and removed `adjutant-claude-cli` from GHCR.
 
 - **Stage 1 & Stage 2 live cluster validation + `v0.5.1` (`openai/`, `acp/`)** — Verified `adjutant-openai:v0.5.0` (Kata microVM + local `qwen3.8-27b`) and `adjutant-acp:v0.5.0` (Kata microVM + `/opt/workfort/tools` NFS `agy` + live Google ACP) end-to-end on the cluster, including bounded bot-to-bot Sharkfin exchange; added `ADJUTANT_AGENT_NAME` fallback when `HIVE_URL` is unset and `claude-agent-acp` preset defaults (`ADJUTANT_ACP_MODE=claude-agent-acp`, `ADJUTANT_CLAUDE_CONFIG_DIR`, `ANTHROPIC_API_KEY_FILE`, `CLAUDE_CODE_EXECUTABLE`).

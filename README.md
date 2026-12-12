@@ -22,7 +22,8 @@ All variants prefer **TLS 1.3 mTLS** (`ADJUTANT_TLS_CERT`, `ADJUTANT_TLS_KEY`, `
 |---|---|---|
 | `ADJUTANT_TLS_CERT` / `_KEY` / `_CA` | shared | Fallback TLS 1.3 mTLS client cert, key, and CA PEM paths |
 | `SHARKFIN_DAEMON`, `SHARKFIN_CLIENT_*`, `SHARKFIN_CREDENTIALS_FILE` | shared | Sharkfin daemon endpoint and mTLS or `0600` key auth |
-| `HIVE_URL`, `HIVE_CLIENT_*`, `HIVE_TOKEN_FILE` | shared | Optional Hive auth (`/v1/agents/me` with 10×2s boot retry) |
+| `HIVE_URL`, `HIVE_CLIENT_*`, `HIVE_TOKEN_FILE` | shared | Optional Hive provisioning (`/v1/agents/me/provisioning` with `/v1/agents/me` `403`/`404` fallback, 10×2s boot retry) |
+| `ADJUTANT_HIVE_MEMORY_MAX_BYTES` | `openai` / `acp` | Max inline bytes of Hive agent memory hydrated before overflowing to a `hive memory get <id>` index (default `16384`) |
 | `ADJUTANT_GIT_REPO`, `ADJUTANT_GIT_SSH_KEY_FILE`, `ADJUTANT_GIT_TOKEN_FILE` | `openai` / `acp` | Non-interactive Git sync (`GIT_TERMINAL_PROMPT=0`) |
 | `ADJUTANT_TOOLS_DIR` | shared | Shared external tools mount (`/opt/workfort/tools`; `/opt/workfort/tools/bin` on `PATH`) |
 
@@ -42,8 +43,8 @@ mise run tools-updater:build   # build adjutant-tools-updater:local
 Runtime variants pull the Sharkfin and Hive binaries directly from their GHCR release images during `docker build`. Override either source image if needed:
 
 ```sh
-SHARKFIN_IMAGE=ghcr.io/work-fort/sharkfin:v0.33.0 \
-HIVE_IMAGE=ghcr.io/work-fort/hive:v0.10.1 \
+SHARKFIN_IMAGE=ghcr.io/work-fort/sharkfin:v0.42.2 \
+HIVE_IMAGE=ghcr.io/work-fort/hive:v0.11.2 \
 mise run acp:build
 ```
 

@@ -1,0 +1,155 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package hive
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+)
+
+// FormatProvisioning formats active assignment, root-to-leaf role instructions,
+// and bounded memory documents from a Hive provisioning payload. It returns an
+// empty string when the payload has no assignment, role documents, or memory.
+func FormatProvisioning(resp ProvisioningResponse, maxMemoryBytes int) string {
+	var sections []string
+
+	if section := formatAssignment(resp.CurrentAssignment); section != "" {
+		sections = append(sections, section)
+	}
+	if section := formatRoles(resp.Roles); section != "" {
+		sections = append(sections, section)
+	}
+	if section := formatMemory(resp.Memory, maxMemoryBytes); section != "" {
+		sections = append(sections, section)
+	}
+
+	return strings.Join(sections, "\n\n")
+}
+
+func formatAssignment(a *CurrentAssignment) string {
+	if a == nil {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("## Current Assignment\n")
+	if a.Role != "" {
+		fmt.Fprintf(&b, "- **Role:** %s\n", a.Role)
+	}
+	if a.Project != "" {
+		fmt.Fprintf(&b, "- **Project:** %s\n", a.Project)
+	}
+	if a.WorkflowID != "" {
+		fmt.Fprintf(&b, "- **Workflow ID:** %s\n", a.WorkflowID)
+	}
+	if !a.LeaseExpiresAt.IsZero() {
+		fmt.Fprintf(&b, "- **Lease Expires:** %s\n", a.LeaseExpiresAt.UTC().Format(time.RFC3339))
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+func formatRoles(groups []ProvisioningRoleGroup) string {
+	if len(groups) == 0 {
+		return ""
+	}
+
+	sorted := make([]ProvisioningRoleGroup, len(groups))
+	copy(sorted, groups)
+	sort.SliceStable(sorted, func(i, j int) bool {
+		return sorted[i].Priority < sorted[j].Priority
+	})
+
+	var blocks []string
+	for _, group := range sorted {
+		// Hive stores inheritance chains leaf (index 0) to root (last); walk
+		// in reverse so foundational parent docs precede leaf overrides.
+		for i := len(group.Chain) - 1; i >= 0; i-- {
+			entry := group.Chain[i]
+			docs := nonEmptyDocs(entry.Documents)
+			if len(docs) == 0 {
+				continue
+			}
+			var rb strings.Builder
+			fmt.Fprintf(&rb, "### Role: %s", entry.Role)
+			for _, doc := range docs {
+				title := docTitle(doc)
+				fmt.Fprintf(&rb, "\n\n#### %s\n\n%s", title, strings.TrimSpace(doc.Content))
+			}
+			blocks = append(blocks, rb.String())
+		}
+	}
+
+	if len(blocks) == 0 {
+		return ""
+	}
+	return "## Role Instructions\n\n" + strings.Join(blocks, "\n\n")
+}
+
+func formatMemory(docs []Document, maxMemoryBytes int) string {
+	if len(docs) == 0 {
+		return ""
+	}
+
+	var included []string
+	var overflow []Document
+	usedBytes := 0
+
+	for _, doc := range docs {
+		content := strings.TrimSpace(doc.Content)
+		if content == "" && strings.TrimSpace(doc.Title) == "" {
+			continue
+		}
+		entry := formatMemoryEntry(doc, content)
+		if maxMemoryBytes > 0 && usedBytes+len(entry) > maxMemoryBytes {
+			overflow = append(overflow, doc)
+			continue
+		}
+		included = append(included, entry)
+		usedBytes += len(entry)
+	}
+
+	if len(included) == 0 && len(overflow) == 0 {
+		return ""
+	}
+
+	var parts []string
+	parts = append(parts, "## Agent Memory")
+	parts = append(parts, included...)
+
+	if len(overflow) > 0 {
+		var ob strings.Builder
+		ob.WriteString("### Additional Memory")
+		for _, doc := range overflow {
+			fmt.Fprintf(&ob, "\n- %s (id: %s) — run `hive memory get %s`", docTitle(doc), doc.ID, doc.ID)
+		}
+		parts = append(parts, ob.String())
+	}
+
+	return strings.Join(parts, "\n\n")
+}
+
+func formatMemoryEntry(doc Document, trimmedContent string) string {
+	title := docTitle(doc)
+	if doc.ID != "" {
+		return fmt.Sprintf("### %s (%s)\n\n%s", title, doc.ID, trimmedContent)
+	}
+	return fmt.Sprintf("### %s\n\n%s", title, trimmedContent)
+}
+
+func nonEmptyDocs(docs []Document) []Document {
+	var out []Document
+	for _, d := range docs {
+		if strings.TrimSpace(d.Content) != "" {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+func docTitle(doc Document) string {
+	if t := strings.TrimSpace(doc.Title); t != "" {
+		return t
+	}
+	return "Untitled"
+}

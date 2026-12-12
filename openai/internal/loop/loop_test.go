@@ -169,3 +169,54 @@ func TestDefaultBashExecutorTruncationAndTimeout(t *testing.T) {
 		t.Fatalf("expected truncated exit_code 0 output, got %q", out)
 	}
 }
+
+func TestCompactRefreshesSystemPromptAfterCompletion(t *testing.T) {
+	var seenCompactSys string
+	client := fakeCompleter{
+		fn: func(_ context.Context, req llm.ChatRequest) (llm.ChatResponse, error) {
+			seenCompactSys = req.Messages[0].Content
+			return llm.ChatResponse{
+				Message: llm.Message{
+					Role: "assistant",
+					ToolCalls: []llm.ToolCall{{
+						ID:       "sum_1",
+						Type:     "function",
+						Function: llm.FunctionCall{Name: "record_summary", Arguments: `{"summary":"compact ok"}`},
+					}},
+				},
+			}, nil
+		},
+	}
+
+	runner := NewRunner(client, "qwen-test", "sys-v1", testConfig(), nil, nil)
+	runner.history = append(runner.history,
+		llm.Message{Role: "user", Content: "msg-1"},
+		llm.Message{Role: "assistant", Content: "msg-2"},
+	)
+
+	nextPrompt := "sys-v2"
+	var refreshErr error
+	runner.SetSystemPromptRefresher(func(context.Context) (string, error) {
+		return nextPrompt, refreshErr
+	})
+
+	if err := runner.Compact(context.Background()); err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+	if seenCompactSys != "sys-v1" {
+		t.Fatalf("expected compaction request to preserve original prefix %q, got %q", "sys-v1", seenCompactSys)
+	}
+	if got := runner.History()[0].Content; got != "sys-v2" {
+		t.Fatalf("expected refreshed system prompt %q after compaction, got %q", "sys-v2", got)
+	}
+
+	// Refresher failure keeps existing system prompt.
+	refreshErr = errors.New("hive unavailable")
+	nextPrompt = "sys-v3"
+	if err := runner.Compact(context.Background()); err != nil {
+		t.Fatalf("Compact on refresher error: %v", err)
+	}
+	if got := runner.History()[0].Content; got != "sys-v2" {
+		t.Fatalf("expected prior system prompt %q on refresher failure, got %q", "sys-v2", got)
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"strings"
@@ -33,13 +34,20 @@ type BashExecutor func(ctx context.Context, command string) string
 
 // Runner maintains conversation history and executes the Bash-first agent loop.
 type Runner struct {
-	client           Completer
-	model            string
-	cfg              config.Config
-	execBash         BashExecutor
-	tools            []llm.Tool
-	history          []llm.Message
-	lastPromptTokens int
+	client                Completer
+	model                 string
+	cfg                   config.Config
+	execBash              BashExecutor
+	tools                 []llm.Tool
+	history               []llm.Message
+	lastPromptTokens      int
+	SystemPromptRefresher func(ctx context.Context) (string, error)
+}
+
+// SetSystemPromptRefresher registers a callback run after compaction to update
+// the system prompt for subsequent turns without disturbing the compaction prefix.
+func (r *Runner) SetSystemPromptRefresher(fn func(ctx context.Context) (string, error)) {
+	r.SystemPromptRefresher = fn
 }
 
 // NewRunner constructs a Runner with the given system prompt and optional extra env for bash.
@@ -225,6 +233,14 @@ func (r *Runner) Compact(ctx context.Context) error {
 	}
 	if trailingUser != nil {
 		newHistory = append(newHistory, *trailingUser)
+	}
+	if r.SystemPromptRefresher != nil {
+		refreshed, refreshErr := r.SystemPromptRefresher(ctx)
+		if refreshErr != nil {
+			log.Printf("adjutant-openai: system prompt refresh failed during compaction: %v", refreshErr)
+		} else if strings.TrimSpace(refreshed) != "" {
+			newHistory[0] = llm.Message{Role: "system", Content: refreshed}
+		}
 	}
 	r.history = newHistory
 	r.lastPromptTokens = 0
