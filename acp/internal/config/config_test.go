@@ -103,3 +103,85 @@ func TestLoadFromEnvToolsDirResolution(t *testing.T) {
 		t.Fatalf("expected /custom/agy, got %q", cfg.ACPBin)
 	}
 }
+
+func TestLoadFromEnvAgentNameAndClaudePreset(t *testing.T) {
+	toolsDir := t.TempDir()
+	binDir := filepath.Join(toolsDir, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	claudeACP := filepath.Join(binDir, "claude-agent-acp")
+	claudeCLI := filepath.Join(binDir, "claude")
+	for _, p := range []string{claudeACP, claudeCLI} {
+		if err := os.WriteFile(p, []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatalf("WriteFile(%s): %v", p, err)
+		}
+	}
+
+	// Default AgentName in standard mode.
+	cfg, err := LoadFromEnv(func(string) string { return "" })
+	if err != nil {
+		t.Fatalf("LoadFromEnv: %v", err)
+	}
+	if cfg.AgentName != "adjutant-acp" {
+		t.Fatalf("expected default AgentName adjutant-acp, got %q", cfg.AgentName)
+	}
+
+	// claude-agent-acp preset with OAuth credential sentinel.
+	for _, mode := range []string{"claude-agent-acp", "claude"} {
+		env := map[string]string{
+			"ADJUTANT_AGENT_NAME": "agent-sandbox-claude-acp",
+			"ADJUTANT_STATE_DIR":  "/var/state",
+			"ADJUTANT_TOOLS_DIR":  toolsDir,
+			"ADJUTANT_ACP_MODE":   mode,
+		}
+		cfg, err = LoadFromEnv(func(k string) string { return env[k] })
+		if err != nil {
+			t.Fatalf("LoadFromEnv(%s): %v", mode, err)
+		}
+		if cfg.AgentName != "agent-sandbox-claude-acp" {
+			t.Fatalf("expected custom AgentName, got %q", cfg.AgentName)
+		}
+		if cfg.ACPBin != claudeACP {
+			t.Fatalf("expected %q, got %q", claudeACP, cfg.ACPBin)
+		}
+		if cfg.ClaudeCodeExecutable != claudeCLI {
+			t.Fatalf("expected %q, got %q", claudeCLI, cfg.ClaudeCodeExecutable)
+		}
+		if cfg.ClaudeConfigDir != "/var/state/claude" {
+			t.Fatalf("expected /var/state/claude, got %q", cfg.ClaudeConfigDir)
+		}
+		wantSentinel := filepath.Join("/var/state/claude", ".credentials.json")
+		if cfg.AuthSentinel != wantSentinel {
+			t.Fatalf("expected %q, got %q", wantSentinel, cfg.AuthSentinel)
+		}
+		if len(cfg.ACPArgs) != 0 {
+			t.Fatalf("expected empty ACPArgs for %s, got %v", mode, cfg.ACPArgs)
+		}
+	}
+
+	// ANTHROPIC_API_KEY_FILE skips OAuth sentinel gate cleanly.
+	keyFile := filepath.Join(t.TempDir(), "anthropic.key")
+	if err := os.WriteFile(keyFile, []byte("sk-ant-test\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile(key): %v", err)
+	}
+	cfg, err = LoadFromEnv(func(k string) string {
+		switch k {
+		case "ADJUTANT_ACP_MODE":
+			return "claude-agent-acp"
+		case "ANTHROPIC_API_KEY_FILE":
+			return keyFile
+		default:
+			return ""
+		}
+	})
+	if err != nil {
+		t.Fatalf("LoadFromEnv(api-key): %v", err)
+	}
+	if cfg.AnthropicAPIKey != "sk-ant-test" {
+		t.Fatalf("expected AnthropicAPIKey sk-ant-test, got %q", cfg.AnthropicAPIKey)
+	}
+	if cfg.AuthSentinel != "" {
+		t.Fatalf("expected empty AuthSentinel with API key, got %q", cfg.AuthSentinel)
+	}
+}

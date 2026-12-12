@@ -41,7 +41,7 @@ func run() int {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 
-	agentName := "adjutant-acp"
+	agentName := cfg.AgentName
 	if cfg.HiveURL != "" {
 		info, err := hive.FetchMe(ctx, cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, cfg.HiveRetryAttempts, cfg.HiveRetryInterval, cfg.ExpectedRuntime)
 		if err != nil {
@@ -62,7 +62,11 @@ func run() int {
 	}
 
 	if err := auth.WaitForReady(ctx, cfg.AuthSentinel, cfg.AuthPollInterval, func() {
-		log.Printf("adjutant-acp: pending-auth — waiting for %s (run: DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent %s acp --login --gemini-dir %s)", cfg.AuthSentinel, cfg.ACPBin, cfg.GeminiDir)
+		if cfg.ACPMode == "claude" || cfg.ACPMode == "claude-agent-acp" {
+			log.Printf("adjutant-acp: pending-auth — waiting for %s (run: CLAUDE_CONFIG_DIR=%s claude /login, or set ANTHROPIC_API_KEY_FILE)", cfg.AuthSentinel, cfg.ClaudeConfigDir)
+		} else {
+			log.Printf("adjutant-acp: pending-auth — waiting for %s (run: DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent %s acp --login --gemini-dir %s)", cfg.AuthSentinel, cfg.ACPBin, cfg.GeminiDir)
+		}
 	}); err != nil {
 		log.Printf("adjutant-acp: auth gate interrupted: %v", err)
 		return 0
@@ -77,6 +81,21 @@ func run() int {
 	if err != nil {
 		log.Printf("adjutant-acp: git env setup failed: %v", err)
 		return 1
+	}
+
+	procEnv := append([]string{}, gitEnv...)
+	if cfg.ACPMode == "claude" || cfg.ACPMode == "claude-agent-acp" {
+		if err := os.MkdirAll(cfg.ClaudeConfigDir, 0o700); err != nil {
+			log.Printf("adjutant-acp: claude config dir error: %v", err)
+			return 1
+		}
+		procEnv = append(procEnv, "CLAUDE_CONFIG_DIR="+cfg.ClaudeConfigDir)
+		if cfg.ClaudeCodeExecutable != "" {
+			procEnv = append(procEnv, "CLAUDE_CODE_EXECUTABLE="+cfg.ClaudeCodeExecutable)
+		}
+		if cfg.AnthropicAPIKey != "" {
+			procEnv = append(procEnv, "ANTHROPIC_API_KEY="+cfg.AnthropicAPIKey)
+		}
 	}
 
 	bootstrap := loadBootstrapPrompt(cfg.BootstrapFile, agentName)
@@ -100,7 +119,7 @@ func run() int {
 		if client != nil && sessionID != "" {
 			return nil
 		}
-		c, err := acpclient.Start(cfg.ACPBin, cfg.ACPArgs, cfg.Workspace, gitEnv)
+		c, err := acpclient.Start(cfg.ACPBin, cfg.ACPArgs, cfg.Workspace, procEnv)
 		if err != nil {
 			return err
 		}

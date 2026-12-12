@@ -61,15 +61,19 @@ func BuildTLSConfig(t TLSConfig) (*tls.Config, error) {
 
 // Config holds runtime configuration for adjutant-acp.
 type Config struct {
-	ACPBin   string
-	ACPArgs  []string
-	ACPMode  string
-	ToolsDir string
+	ACPBin    string
+	ACPArgs   []string
+	ACPMode   string
+	ToolsDir  string
+	AgentName string
 
-	StateDir         string
-	GeminiDir        string
-	AuthSentinel     string
-	AuthPollInterval time.Duration
+	StateDir             string
+	GeminiDir            string
+	ClaudeConfigDir      string
+	ClaudeCodeExecutable string
+	AnthropicAPIKey      string
+	AuthSentinel         string
+	AuthPollInterval     time.Duration
 
 	Workspace     string
 	BootstrapFile string
@@ -109,18 +113,29 @@ func LoadFromEnv(getenv func(string) string) (Config, error) {
 		return Config{}, fmt.Errorf("hive token: %w", err)
 	}
 
+	anthropicAPIKey, err := resolveSecret(getenv("ANTHROPIC_API_KEY_FILE"), getenv("ANTHROPIC_API_KEY"))
+	if err != nil {
+		return Config{}, fmt.Errorf("anthropic api key: %w", err)
+	}
+
 	stateDir := envString(getenv, "ADJUTANT_STATE_DIR", "/state")
 	toolsDir := envString(getenv, "ADJUTANT_TOOLS_DIR", "/opt/workfort/tools")
 	acpMode := envString(getenv, "ADJUTANT_ACP_MODE", "agy")
+	agentName := envString(getenv, "ADJUTANT_AGENT_NAME", "adjutant-acp")
 	geminiDir := envString(getenv, "ADJUTANT_GEMINI_DIR", filepath.Join(stateDir, "gemini"))
+	claudeConfigDir := envString(getenv, "ADJUTANT_CLAUDE_CONFIG_DIR", filepath.Join(stateDir, "claude"))
+
+	claudeExec := strings.TrimSpace(getenv("CLAUDE_CODE_EXECUTABLE"))
+	if claudeExec == "" && isClaudeACPMode(acpMode) {
+		claudeExec = resolveToolsBinary(toolsDir, "claude", "")
+	}
 
 	acpBin := strings.TrimSpace(getenv("ADJUTANT_ACP_BIN"))
 	if acpBin == "" {
-		toolsAgy := filepath.Join(toolsDir, "bin", "agy")
-		if info, statErr := os.Stat(toolsAgy); statErr == nil && !info.IsDir() {
-			acpBin = toolsAgy
+		if isClaudeACPMode(acpMode) {
+			acpBin = resolveToolsBinary(toolsDir, "claude-agent-acp", "/usr/local/bin/claude-agent-acp")
 		} else {
-			acpBin = "/usr/local/bin/agy"
+			acpBin = resolveToolsBinary(toolsDir, "agy", "/usr/local/bin/agy")
 		}
 	}
 
@@ -136,20 +151,29 @@ func LoadFromEnv(getenv func(string) string) (Config, error) {
 	}
 
 	authSentinel := strings.TrimSpace(getenv("ADJUTANT_AUTH_SENTINEL"))
-	if authSentinel == "" && acpMode == "agy" {
-		authSentinel = filepath.Join(geminiDir, "antigravity-cli", "antigravity-oauth-token")
+	if authSentinel == "" {
+		switch {
+		case acpMode == "agy":
+			authSentinel = filepath.Join(geminiDir, "antigravity-cli", "antigravity-oauth-token")
+		case isClaudeACPMode(acpMode) && anthropicAPIKey == "":
+			authSentinel = filepath.Join(claudeConfigDir, ".credentials.json")
+		}
 	}
 
 	cfg := Config{
-		ACPBin:   acpBin,
-		ACPArgs:  rawArgs,
-		ACPMode:  acpMode,
-		ToolsDir: toolsDir,
+		ACPBin:    acpBin,
+		ACPArgs:   rawArgs,
+		ACPMode:   acpMode,
+		ToolsDir:  toolsDir,
+		AgentName: agentName,
 
-		StateDir:         stateDir,
-		GeminiDir:        geminiDir,
-		AuthSentinel:     authSentinel,
-		AuthPollInterval: envDuration(getenv, "ADJUTANT_AUTH_POLL_INTERVAL", 5*time.Second),
+		StateDir:             stateDir,
+		GeminiDir:            geminiDir,
+		ClaudeConfigDir:      claudeConfigDir,
+		ClaudeCodeExecutable: claudeExec,
+		AnthropicAPIKey:      anthropicAPIKey,
+		AuthSentinel:         authSentinel,
+		AuthPollInterval:     envDuration(getenv, "ADJUTANT_AUTH_POLL_INTERVAL", 5*time.Second),
 
 		Workspace:     envString(getenv, "ADJUTANT_WORKSPACE", "/workspace"),
 		BootstrapFile: envString(getenv, "ADJUTANT_BOOTSTRAP_FILE", "/etc/adjutant/bootstrap.md"),
@@ -210,6 +234,18 @@ func mergeTLS(primary, fallback TLSConfig) TLSConfig {
 		primary.CAFile = fallback.CAFile
 	}
 	return primary
+}
+
+func resolveToolsBinary(toolsDir, binName, fallback string) string {
+	candidate := filepath.Join(toolsDir, "bin", binName)
+	if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+		return candidate
+	}
+	return fallback
+}
+
+func isClaudeACPMode(mode string) bool {
+	return mode == "claude" || mode == "claude-agent-acp"
 }
 
 func envString(getenv func(string) string, key, def string) string {
