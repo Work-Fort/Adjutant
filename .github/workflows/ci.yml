@@ -23,19 +23,25 @@ jobs:
         run: shellcheck claude-cli/entrypoint.sh claude-cli/agent-loop.sh .mise/tasks/claude-cli/*
 
   docker:
-    name: Docker Build (linux/amd64, linux/arm64)
-    runs-on: ubuntu-latest
+    name: Docker Build (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-latest
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v6
-
-      - uses: docker/setup-qemu-action@v3
 
       - uses: docker/setup-buildx-action@v4
 
       - uses: docker/build-push-action@v7
         with:
           context: ./claude-cli
-          platforms: linux/amd64,linux/arm64
+          platforms: ${{ matrix.platform }}
           push: false
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=claude-cli-${{ matrix.platform }}
+          cache-to: type=gha,scope=claude-cli-${{ matrix.platform }},mode=max
