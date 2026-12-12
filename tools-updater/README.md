@@ -2,7 +2,7 @@
 
 # adjutant-tools-updater
 
-`ghcr.io/work-fort/adjutant-tools-updater` installs and updates external agent CLIs (`claude`, `agy`, and `claude-agent-acp`) into a shared volume (`ADJUTANT_TOOLS_DIR`, default `/opt/workfort/tools`) so the public Adjutant runtime images (`adjutant-acp`, `adjutant-openai`) stay 100% free of proprietary binaries.
+`ghcr.io/work-fort/adjutant-tools-updater` (built on `registry.fedoraproject.org/fedora-minimal:45` + Node.js 22) installs and updates external agent CLIs (`claude`, `agy`, and `claude-agent-acp`) into a shared volume (`ADJUTANT_TOOLS_DIR`, default `/opt/workfort/tools`) so the public Adjutant runtime images (`adjutant-acp`, `adjutant-openai`) stay 100% free of proprietary binaries.
 
 ## Layout & Atomic Updates
 

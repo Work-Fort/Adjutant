@@ -5,7 +5,7 @@ This guide defines the runtime authentication, secret-handling, and container mo
 ## Secret Hygiene Rules
 
 1. **Never pass secrets in `argv`.** Command-line flags are visible via `/proc/<pid>/cmdline`, `ps`, and container inspect logs. Pass credentials via mounted `0600` files (preferred), environment variables, or MCP `env` blocks — never inside `args` arrays or URLs.
-2. **Prefer TLS 1.3 mTLS (`step-ca` or internal CA).** Configure shared client certificate paths (`ADJUTANT_TLS_CERT`, `ADJUTANT_TLS_KEY`, `ADJUTANT_TLS_CA`) or per-service overrides (`SHARKFIN_CLIENT_*`, `HIVE_CLIENT_*`, `ADJUTANT_OPENAI_TLS_*`).
+2. **Prefer TLS 1.3 mTLS (`step-ca` or internal CA).** Configure shared client certificate paths (`ADJUTANT_TLS_CERT`, `ADJUTANT_TLS_KEY`, `ADJUTANT_TLS_CA`) or per-service overrides (`SHARKFIN_CLIENT_*`, `HIVE_CLIENT_*`, `ADJUTANT_OPENAI_TLS_*`). All runtime images are based on `registry.fedoraproject.org/fedora-minimal:45` and ensure `/etc/ssl/certs/ca-certificates.crt` exists (symlinked to Fedora's CA bundle) for seamless `SSL_CERT_FILE`, `HIVE_CA_CERT`, and container CA bind-mounts.
 3. **Use scoped key/file fallback when mTLS is unavailable.** Mount read-only `0600` secret files (`ADJUTANT_OPENAI_API_KEY_FILE`, `SHARKFIN_CREDENTIALS_FILE` / `SHARKFIN_TOKEN_FILE` / `.sharkfin/`, `HIVE_TOKEN_FILE`, `ADJUTANT_GIT_TOKEN_FILE`).
 4. **Never bake credentials or proprietary binaries into public images.**
 5. **Isolate untrusted model sandboxes.** Keep upstream LLM provider keys (and, where possible, comms credentials) outside untrusted/research sandboxes behind an authenticated proxy bound to a per-sandbox identity/token.

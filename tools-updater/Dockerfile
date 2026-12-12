@@ -2,24 +2,30 @@
 
 # Adjutant shared tools updater image.
 #
-# Proprietary-free Node 22 Debian slim image containing modular updater scripts
-# that install and update external agent CLIs (Claude Code, agy, and
+# Proprietary-free Fedora 45 minimal + Node 22 image containing modular updater
+# scripts that install and update external agent CLIs (Claude Code, agy, and
 # claude-agent-acp) into a shared runtime volume ($ADJUTANT_TOOLS_DIR, default
 # /opt/workfort/tools) with world-readable/executable permissions (umask 0022,
 # 0755/0644) for NFSv4.2 root_squash exports and zero baked proprietary binaries.
 
-FROM node:22-bookworm-slim
+FROM registry.fedoraproject.org/fedora-minimal:45
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN microdnf install -y --nodocs --setopt=install_weak_deps=0 \
       bash \
       ca-certificates \
-      curl \
-      tar \
-      gzip \
-      xz-utils \
-      jq \
       coreutils \
-    && rm -rf /var/lib/apt/lists/*
+      curl \
+      findutils \
+      gzip \
+      jq \
+      nodejs \
+      nodejs-npm \
+      tar \
+      xz \
+    && microdnf clean all \
+    && rm -rf /var/cache/dnf /var/cache/yum \
+    && mkdir -p /etc/ssl/certs \
+    && { [ -e /etc/ssl/certs/ca-certificates.crt ] || ln -s /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/certs/ca-certificates.crt; }
 
 ENV ADJUTANT_TOOLS_DIR=/opt/workfort/tools
 ENV TOOLS_ENABLED=claude,agy,claude-agent-acp

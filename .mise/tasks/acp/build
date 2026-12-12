@@ -12,6 +12,9 @@ fi
 if [ -n "${HIVE_IMAGE:-}" ]; then
   build_args+=(--build-arg "HIVE_IMAGE=${HIVE_IMAGE}")
 fi
+if [ -n "${COMBINE_IMAGE:-}" ]; then
+  build_args+=(--build-arg "COMBINE_IMAGE=${COMBINE_IMAGE}")
+fi
 
 docker build "${build_args[@]}" -t adjutant-acp:local acp/
 echo "Built adjutant-acp:local"

@@ -4,8 +4,9 @@
 # Proprietary ACP binaries (such as agy) are mounted read-only at runtime or
 # layered into a private derived image rather than baked into the public image.
 
-ARG SHARKFIN_IMAGE=ghcr.io/work-fort/sharkfin:v0.42.2
-ARG HIVE_IMAGE=ghcr.io/work-fort/hive:v0.11.2
+ARG SHARKFIN_IMAGE=ghcr.io/work-fort/sharkfin:v0.43.1
+ARG HIVE_IMAGE=ghcr.io/work-fort/hive:v0.11.3
+ARG COMBINE_IMAGE=ghcr.io/work-fort/combine:v0.1.1
 
 FROM --platform=$BUILDPLATFORM golang:1.26-bookworm AS build
 WORKDIR /src
@@ -18,17 +19,43 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
 
 FROM ${SHARKFIN_IMAGE} AS sharkfin
 FROM ${HIVE_IMAGE} AS hive
+FROM ${COMBINE_IMAGE} AS combine
 
-FROM node:22-bookworm-slim
+FROM registry.fedoraproject.org/fedora-minimal:45
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN microdnf install -y --nodocs --setopt=install_weak_deps=0 \
       bash \
       ca-certificates \
+      coreutils \
       curl \
+      diffutils \
+      fd-find \
+      findutils \
+      gawk \
       git \
+      git-lfs \
+      grep \
+      gzip \
+      iproute \
       jq \
-      openssh-client \
-    && rm -rf /var/lib/apt/lists/*
+      lsof \
+      nodejs \
+      nodejs-npm \
+      openssh-clients \
+      patch \
+      procps-ng \
+      ripgrep \
+      sed \
+      tar \
+      unzip \
+      which \
+      xz \
+      yq \
+      zstd \
+    && microdnf clean all \
+    && rm -rf /var/cache/dnf /var/cache/yum \
+    && mkdir -p /etc/ssl/certs \
+    && { [ -e /etc/ssl/certs/ca-certificates.crt ] || ln -s /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/certs/ca-certificates.crt; }
 
 ENV SHELL=/bin/bash
 ENV GIT_TERMINAL_PROMPT=0
@@ -43,7 +70,8 @@ ENV PATH=/opt/workfort/tools/bin:/root/.local/share/mise/shims:/usr/local/bin:/u
 COPY --from=build    /out/adjutant-acp        /usr/local/bin/adjutant-acp
 COPY --from=sharkfin /usr/local/bin/sharkfin   /usr/local/bin/sharkfin
 COPY --from=hive     /usr/local/bin/hive       /usr/local/bin/hive
-RUN chmod 755 /usr/local/bin/adjutant-acp /usr/local/bin/sharkfin /usr/local/bin/hive
+COPY --from=combine  /usr/local/bin/combine    /usr/local/bin/combine
+RUN chmod 755 /usr/local/bin/adjutant-acp /usr/local/bin/sharkfin /usr/local/bin/hive /usr/local/bin/combine
 
 RUN mkdir -p /etc/adjutant /state /workspace /opt/workfort/tools/bin
 COPY bootstrap.md /etc/adjutant/bootstrap.md
