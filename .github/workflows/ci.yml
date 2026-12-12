@@ -20,10 +20,24 @@ jobs:
         run: sh -n claude-cli/entrypoint.sh claude-cli/agent-loop.sh
 
       - name: Run shellcheck
-        run: shellcheck claude-cli/entrypoint.sh claude-cli/agent-loop.sh claude-cli/test_entrypoint.sh .mise/tasks/claude-cli/* .mise/tasks/openai/* .mise/tasks/acp/*
+        run: |
+          shellcheck \
+            claude-cli/entrypoint.sh \
+            claude-cli/agent-loop.sh \
+            claude-cli/test_entrypoint.sh \
+            tools-updater/entrypoint.sh \
+            tools-updater/tools/*.sh \
+            tools-updater/test_tools_updater.sh \
+            .mise/tasks/claude-cli/* \
+            .mise/tasks/openai/* \
+            .mise/tasks/acp/* \
+            .mise/tasks/tools-updater/*
 
       - name: Test claude-cli entrypoint
         run: ./claude-cli/test_entrypoint.sh
+
+      - name: Test tools-updater
+        run: ./tools-updater/test_tools_updater.sh
 
   go-test:
     name: Go Test (${{ matrix.variant }})
@@ -69,6 +83,12 @@ jobs:
             platform: linux/amd64
             runner: ubuntu-latest
           - variant: acp
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+          - variant: tools-updater
+            platform: linux/amd64
+            runner: ubuntu-latest
+          - variant: tools-updater
             platform: linux/arm64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
