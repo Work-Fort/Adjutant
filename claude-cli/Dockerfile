@@ -29,6 +29,8 @@ RUN apk add --no-cache gcompat nodejs npm ca-certificates bash curl git jq \
  && rm -rf /root/.npm
 
 ENV SHELL=/bin/bash
+ENV GIT_TERMINAL_PROMPT=0
+ENV GIT_CONFIG_NOSYSTEM=1
 
 # mise — project-level toolchain + task runner. WorkFort convention is to
 # drive builds/tests/deploys via `mise run <task>`, so an agent assigned to
