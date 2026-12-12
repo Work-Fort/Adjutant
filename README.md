@@ -16,18 +16,14 @@ Each variant has its own `README.md` with image-specific details. The core runti
 
 ## Runtime contract
 
-Every adjutant variant accepts the same environment:
+All variants prefer **TLS 1.3 mTLS** (`ADJUTANT_TLS_CERT`, `ADJUTANT_TLS_KEY`, `ADJUTANT_TLS_CA` or per-service `SHARKFIN_*` / `HIVE_*` / `ADJUTANT_OPENAI_TLS_*`) with **mode-`0600` scoped key/file fallback** and **zero secrets in `argv`**. See [docs/deployment.md](docs/deployment.md) and each variant's `README.md` for full configuration details.
 
-| Variable | Required | Default | Purpose |
-|---|---|---|---|
-| `ADJUTANT_TOKEN` | yes | — | Passport API key. The agent's identity is resolved from this by Hive (`get_provisioning`) on every iteration. Used for both Sharkfin and Hive bridge auth. |
-| `ADJUTANT_SHARKFIN_DAEMON` | no | `sharkfin.nexus:16000` | Sharkfin daemon host:port. |
-| `ADJUTANT_HIVE_HOST` | no | `hive.nexus` | Hive host. |
-| `ADJUTANT_HIVE_PORT` | no | `17000` | Hive port. |
-
-The token is passed to bridges via env vars (`SHARKFIN_API_KEY`, `HIVE_PASSPORT_TOKEN`), never via argv.
-
-Claude Code credentials (for variants that use the Claude CLI) must be mounted at `/root/.claude/.credentials.json`.
+| Variable | Scope | Purpose |
+|---|---|---|
+| `ADJUTANT_TLS_CERT` / `_KEY` / `_CA` | shared | Fallback TLS 1.3 mTLS client cert, key, and CA PEM paths |
+| `SHARKFIN_DAEMON`, `SHARKFIN_CLIENT_*`, `SHARKFIN_CREDENTIALS_FILE` | shared | Sharkfin daemon endpoint and mTLS or `0600` key auth |
+| `HIVE_URL`, `HIVE_CLIENT_*`, `HIVE_TOKEN_FILE` | shared | Optional (`openai`/`acp`) or required (`claude-cli`) Hive auth |
+| `ADJUTANT_GIT_REPO`, `ADJUTANT_GIT_SSH_KEY_FILE`, `ADJUTANT_GIT_TOKEN_FILE` | `openai` / `acp` | Non-interactive Git sync (`GIT_TERMINAL_PROMPT=0`) |
 
 ## Building
 
