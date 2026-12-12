@@ -14,13 +14,13 @@ This guide defines the runtime authentication, secret-handling, and container mo
 
 ### 1. `openai/` (`ghcr.io/work-fort/adjutant-openai`)
 - **Inbound ports:** None.
-- **Required env:** `ADJUTANT_OPENAI_BASE_URL`, `ADJUTANT_OPENAI_MODEL` (unless provided by `HIVE_URL`).
+- **Required env:** `ADJUTANT_OPENAI_BASE_URL`, `ADJUTANT_OPENAI_MODEL` (unless provided by `HIVE_URL`); optionally set `ADJUTANT_AGENT_NAME` when running standalone without Hive.
 - **Mounts:** Writable `/state` (Sharkfin watch cursor and file-backed `git-askpass.sh`) and `/workspace`; read-only `0600` key/cert files.
 - **Git:** `GIT_TERMINAL_PROMPT=0` and `GIT_CONFIG_NOSYSTEM=1` are baked in; set `ADJUTANT_GIT_REPO` plus mounted `ADJUTANT_GIT_SSH_KEY_FILE` or `ADJUTANT_GIT_TOKEN_FILE`.
 
 ### 2. `acp/` (`ghcr.io/work-fort/adjutant-acp`)
-- **Binary mount:** Proprietary `agy` is not baked in; mount shared tools read-only at `/opt/workfort/tools:ro` (`$ADJUTANT_TOOLS_DIR/bin/agy` checked automatically, populated by `adjutant-tools-updater`) or mount `/usr/local/bin/agy:ro,nosuid,nodev` / set `ADJUTANT_ACP_BIN`.
-- **State mount:** One private, writable `/state` drive per instance (`--gemini-dir /state/gemini`). Never share an OAuth state directory across concurrent `agy` processes.
+- **Binary mount & presets:** Proprietary CLIs are not baked in; mount shared tools read-only at `/opt/workfort/tools:ro` (`$ADJUTANT_TOOLS_DIR/bin/agy` or `$ADJUTANT_TOOLS_DIR/bin/claude-agent-acp` checked automatically based on `ADJUTANT_ACP_MODE`) or set `ADJUTANT_ACP_BIN`. Set `ADJUTANT_AGENT_NAME` when running without Hive.
+- **State mount:** One private, writable `/state` drive per instance (`--gemini-dir /state/gemini` for `agy`; `CLAUDE_CONFIG_DIR=/state/claude` for `claude-agent-acp` unless `ANTHROPIC_API_KEY_FILE` is set). Never share an OAuth state directory across concurrent processes.
 - **Headless keyring bypass:** `DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent` is set unconditionally so `agy` writes file-backed tokens (`0600`). To authenticate interactively via container/VM PTY:
   ```sh
   DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent /opt/workfort/tools/bin/agy acp --login --gemini-dir /state/gemini

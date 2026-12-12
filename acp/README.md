@@ -10,13 +10,17 @@ Because `agy` (`antigravity-cli`) carries a proprietary license, the public imag
 
 | Variable | Required | Default | Purpose |
 |---|---|---|---|
-| `ADJUTANT_ACP_BIN` | no | `$ADJUTANT_TOOLS_DIR/bin/agy` if present, else `/usr/local/bin/agy` | Path to mounted ACP CLI binary |
-| `ADJUTANT_TOOLS_DIR` | no | `/opt/workfort/tools` | Shared tools directory checked for `bin/agy` (`bin/` also on `PATH`) |
-| `ADJUTANT_ACP_MODE` | no | `agy` | `agy` (default `acp --stdio --gemini-dir ...` + token sentinel gate) or `generic` |
+| `ADJUTANT_ACP_BIN` | no | `<ToolsDir>/bin/agy` (`agy`) or `<ToolsDir>/bin/claude-agent-acp` (`claude-agent-acp`), else `/usr/local/bin/...` | Path to mounted ACP CLI binary |
+| `ADJUTANT_TOOLS_DIR` | no | `/opt/workfort/tools` | Shared tools directory checked for `bin/<cli>` (`bin/` also on `PATH`) |
+| `ADJUTANT_ACP_MODE` | no | `agy` | `agy`, `claude-agent-acp` (or `claude`), or `generic` |
 | `ADJUTANT_ACP_ARGS` | no | mode default | Explicit space-separated args passed to `ADJUTANT_ACP_BIN` |
-| `ADJUTANT_STATE_DIR` | no | `/state` | Private writable directory for `/state/gemini` and `/state/sharkfin-watch.state` |
+| `ADJUTANT_AGENT_NAME` | no | `adjutant-acp` | Identity name used in bootstrap prompt when `HIVE_URL` is unset (overridden by Hive `.Name` when set) |
+| `ADJUTANT_STATE_DIR` | no | `/state` | Private writable directory for `/state/gemini`, `/state/claude`, and `/state/sharkfin-watch.state` |
 | `ADJUTANT_GEMINI_DIR` | no | `/state/gemini` | Writable persistent `--gemini-dir` passed to `agy acp` |
-| `ADJUTANT_AUTH_SENTINEL` | no | `<gemini-dir>/antigravity-cli/antigravity-oauth-token` | File polled before starting ACP session (`pending-auth` gate) |
+| `ADJUTANT_CLAUDE_CONFIG_DIR` | no | `/state/claude` | `CLAUDE_CONFIG_DIR` passed to `claude-agent-acp` |
+| `ANTHROPIC_API_KEY_FILE` / `ANTHROPIC_API_KEY` | no | — | Mode `0600` key file (preferred) or env var for `claude-agent-acp` (skips OAuth `.credentials.json` sentinel when set) |
+| `CLAUDE_CODE_EXECUTABLE` | no | `<ToolsDir>/bin/claude` if present | Explicit `claude` binary path passed to `claude-agent-acp` |
+| `ADJUTANT_AUTH_SENTINEL` | no | `<gemini-dir>/antigravity-cli/antigravity-oauth-token` (`agy`) or `<claude-config-dir>/.credentials.json` (`claude-agent-acp` without API key) | File polled before starting ACP session (`pending-auth` gate) |
 | `ADJUTANT_WORKSPACE` | no | `/workspace` | Working directory for ACP session and Git repo |
 | `ADJUTANT_GIT_REPO` | no | — | Git repository URL cloned into `ADJUTANT_WORKSPACE` |
 | `ADJUTANT_GIT_SSH_KEY_FILE` | no | — | Mounted single-repo SSH deploy key (`BatchMode=yes`) |
