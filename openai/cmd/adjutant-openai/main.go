@@ -5,7 +5,9 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/signal"
@@ -21,16 +23,45 @@ import (
 	"github.com/Work-Fort/Adjutant/openai/internal/workspace"
 )
 
+const maxPromptFileBytes = 4 << 20
+
 const defaultBootstrapPrompt = `You are a WorkFort agent running inside a container environment.
 Use your bash tool and installed CLI utilities (such as sharkfin, git, mise, jq, and curl) to inspect context and carry out tasks.
 Always reply to Sharkfin messages before starting work, and never print or commit secret keys or credentials.`
 
+const defaultHeadlessBootstrapPrompt = `You are a WorkFort agent running in one-shot headless mode inside a container environment.
+Use your bash tool and installed CLI utilities directly in your workspace to carry out and verify the requested task, then return a concise final answer.
+Never print or commit secret keys or credentials.`
+
 func main() {
-	os.Exit(run())
+	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout))
 }
 
-func run() int {
+func run(args []string, stdin io.Reader, stdout io.Writer) int {
 	log.SetFlags(log.LstdFlags | log.LUTC)
+
+	fs := flag.NewFlagSet("adjutant-openai", flag.ContinueOnError)
+	promptFile := fs.String("prompt-file", "", "Run one prompt turn from file path ('-' for stdin) and exit")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if fs.NArg() > 0 {
+		log.Printf("adjutant-openai: unexpected positional arguments: %v", fs.Args())
+		return 2
+	}
+
+	var oneShotPrompt string
+	if *promptFile != "" {
+		var err error
+		oneShotPrompt, err = readPromptInput(*promptFile, stdin)
+		if err != nil {
+			log.Printf("adjutant-openai: read prompt-file failed: %v", err)
+			return 1
+		}
+	}
 
 	cfg, err := config.Load()
 	if err != nil {
@@ -76,7 +107,8 @@ func run() int {
 		return 1
 	}
 
-	systemPrompt := composeSystemPrompt(cfg.BootstrapFile, agentName, prov, cfg.HiveMemoryMaxBytes)
+	headlessDefault := *promptFile != "" && !cfg.BootstrapFileSet
+	systemPrompt := composeSystemPrompt(cfg.BootstrapFile, headlessDefault, agentName, prov, cfg.HiveMemoryMaxBytes)
 
 	llmClient, err := llm.NewClient(cfg.OpenAIBaseURL, cfg.OpenAIAPIKey, cfg.OpenAITLS)
 	if err != nil {
@@ -95,9 +127,23 @@ func run() int {
 			if refreshed.Agent.Name != "" {
 				refName = refreshed.Agent.Name
 			}
-			return composeSystemPrompt(cfg.BootstrapFile, refName, refreshed, cfg.HiveMemoryMaxBytes), nil
+			return composeSystemPrompt(cfg.BootstrapFile, headlessDefault, refName, refreshed, cfg.HiveMemoryMaxBytes), nil
 		})
 	}
+
+	if *promptFile != "" {
+		log.Printf("adjutant-openai: running one-shot prompt as %s (model=%s, workspace=%s, bytes=%d)", agentName, model, cfg.Workspace, len(oneShotPrompt))
+		reply, err := runner.HandleBurst(ctx, oneShotPrompt)
+		if err != nil {
+			log.Printf("adjutant-openai: one-shot turn failed: %v", err)
+			return 1
+		}
+		if trimmed := strings.TrimSpace(reply); trimmed != "" {
+			_, _ = fmt.Fprintln(stdout, trimmed)
+		}
+		return 0
+	}
+
 	log.Printf("adjutant-openai: bootstrapped as %s (model=%s, workspace=%s)", agentName, model, cfg.Workspace)
 
 	for {
@@ -134,8 +180,34 @@ func run() int {
 	}
 }
 
-func composeSystemPrompt(path, agentName string, prov hive.ProvisioningResponse, maxMemoryBytes int) string {
-	base := loadBootstrapPrompt(path, agentName)
+func readPromptInput(path string, stdin io.Reader) (string, error) {
+	var data []byte
+	var err error
+	if path == "-" {
+		data, err = io.ReadAll(io.LimitReader(stdin, maxPromptFileBytes+1))
+	} else {
+		f, openErr := os.Open(path)
+		if openErr != nil {
+			return "", openErr
+		}
+		defer f.Close()
+		data, err = io.ReadAll(io.LimitReader(f, maxPromptFileBytes+1))
+	}
+	if err != nil {
+		return "", err
+	}
+	if len(data) > maxPromptFileBytes {
+		return "", fmt.Errorf("prompt exceeds %d byte limit", maxPromptFileBytes)
+	}
+	prompt := strings.TrimSpace(string(data))
+	if prompt == "" {
+		return "", errors.New("prompt is empty")
+	}
+	return prompt, nil
+}
+
+func composeSystemPrompt(path string, headlessDefault bool, agentName string, prov hive.ProvisioningResponse, maxMemoryBytes int) string {
+	base := loadBootstrapPrompt(path, headlessDefault, agentName)
 	formatted := hive.FormatProvisioning(prov, maxMemoryBytes)
 	if formatted == "" {
 		return base
@@ -143,7 +215,10 @@ func composeSystemPrompt(path, agentName string, prov hive.ProvisioningResponse,
 	return base + "\n\n---\n\n" + formatted
 }
 
-func loadBootstrapPrompt(path, agentName string) string {
+func loadBootstrapPrompt(path string, headlessDefault bool, agentName string) string {
+	if headlessDefault {
+		return fmt.Sprintf("Agent identity: %s\n\n%s", agentName, defaultHeadlessBootstrapPrompt)
+	}
 	data, err := os.ReadFile(path)
 	if err != nil || strings.TrimSpace(string(data)) == "" {
 		return fmt.Sprintf("Agent identity: %s\n\n%s", agentName, defaultBootstrapPrompt)

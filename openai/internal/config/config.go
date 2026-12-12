@@ -77,9 +77,10 @@ type Config struct {
 	WatchBurst  time.Duration
 	AgentName   string
 
-	StateDir      string
-	Workspace     string
-	BootstrapFile string
+	StateDir         string
+	Workspace        string
+	BootstrapFile    string
+	BootstrapFileSet bool
 
 	GitRepo       string
 	GitBranch     string
@@ -145,9 +146,10 @@ func LoadFromEnv(getenv func(string) string) (Config, error) {
 		WatchBurst:  envDuration(getenv, "ADJUTANT_WATCH_BURST", 3*time.Second),
 		AgentName:   envString(getenv, "ADJUTANT_AGENT_NAME", "adjutant-openai"),
 
-		StateDir:      envString(getenv, "ADJUTANT_STATE_DIR", "/state"),
-		Workspace:     envString(getenv, "ADJUTANT_WORKSPACE", "/workspace"),
-		BootstrapFile: envString(getenv, "ADJUTANT_BOOTSTRAP_FILE", "/etc/adjutant/bootstrap.md"),
+		StateDir:         envString(getenv, "ADJUTANT_STATE_DIR", "/state"),
+		Workspace:        envString(getenv, "ADJUTANT_WORKSPACE", "/workspace"),
+		BootstrapFile:    envString(getenv, "ADJUTANT_BOOTSTRAP_FILE", "/etc/adjutant/bootstrap.md"),
+		BootstrapFileSet: strings.TrimSpace(getenv("ADJUTANT_BOOTSTRAP_FILE")) != "",
 
 		GitRepo:       strings.TrimSpace(getenv("ADJUTANT_GIT_REPO")),
 		GitBranch:     strings.TrimSpace(getenv("ADJUTANT_GIT_BRANCH")),

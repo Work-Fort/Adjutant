@@ -30,6 +30,21 @@ Minimal, container-native Go runtime (`CGO_ENABLED=0`) built on `registry.fedora
 | `ADJUTANT_COMPACT_REASONING_BUDGET_TOKENS` | no | `512` | Compaction-turn thinking budget (keeps KV prefix cache active) |
 | `ADJUTANT_COMPACT_MAX_BYTES` | no | `8192` | Max summary size before issuing a shorter-summary retry |
 
+## Headless One-Shot Mode
+
+Pass `--prompt-file <path>` (or `--prompt-file -` for stdin) to run a single `HandleBurst` task in `ADJUTANT_WORKSPACE`, print the final assistant response to `stdout`, and exit without requiring Sharkfin:
+
+```sh
+docker run --rm -i \
+  -v "$(pwd)/work:/workspace" \
+  -e ADJUTANT_OPENAI_BASE_URL=http://host:8080/v1 \
+  -e ADJUTANT_OPENAI_MODEL=your-model \
+  ghcr.io/work-fort/adjutant-openai:v0.7.1 \
+  --prompt-file - < task-prompt.txt
+```
+
+When `ADJUTANT_BOOTSTRAP_FILE` is unset in `--prompt-file` mode, `adjutant-openai` automatically uses a Sharkfin-free headless bootstrap prompt (set `ADJUTANT_BOOTSTRAP_FILE` explicitly to override).
+
 ## Building & Testing
 
 ```sh
