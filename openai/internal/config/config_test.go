@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestLoadFromEnvDefaultsAndSecretFiles(t *testing.T) {
+	dir := t.TempDir()
+	keyPath := filepath.Join(dir, "openai.key")
+	if err := os.WriteFile(keyPath, []byte("test-key-from-file\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	env := map[string]string{
+		"ADJUTANT_OPENAI_BASE_URL":     "http://localhost:8080/v1/",
+		"ADJUTANT_OPENAI_MODEL":        "local-model",
+		"ADJUTANT_OPENAI_API_KEY_FILE": keyPath,
+		"ADJUTANT_TLS_CERT":            "/etc/certs/client.pem",
+		"ADJUTANT_TLS_KEY":             "/etc/certs/client.key",
+		"ADJUTANT_TLS_CA":              "/etc/certs/ca.pem",
+	}
+
+	cfg, err := LoadFromEnv(func(k string) string { return env[k] })
+	if err != nil {
+		t.Fatalf("LoadFromEnv: %v", err)
+	}
+	if cfg.OpenAIBaseURL != "http://localhost:8080/v1" {
+		t.Fatalf("unexpected base URL: %q", cfg.OpenAIBaseURL)
+	}
+	if cfg.OpenAIAPIKey != "test-key-from-file" {
+		t.Fatalf("unexpected api key: %q", cfg.OpenAIAPIKey)
+	}
+	if cfg.HiveTLS.CertFile != "/etc/certs/client.pem" || cfg.OpenAITLS.CAFile != "/etc/certs/ca.pem" {
+		t.Fatalf("expected fallback TLS paths to propagate: hive=%+v openai=%+v", cfg.HiveTLS, cfg.OpenAITLS)
+	}
+	if cfg.ReasoningBudgetTokens != 4096 || cfg.CompactReasoningBudgetTokens != 512 || cfg.CompactMaxBytes != 8192 {
+		t.Fatalf("unexpected defaults: %+v", cfg)
+	}
+}
+
+func TestBuildTLSConfigRequiresPair(t *testing.T) {
+	if _, err := BuildTLSConfig(TLSConfig{CertFile: "/tmp/only-cert.pem"}); err == nil {
+		t.Fatal("expected error when only CertFile is set")
+	}
+}

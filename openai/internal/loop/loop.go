@@ -1,0 +1,359 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package loop
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"strings"
+	"time"
+
+	"github.com/Work-Fort/Adjutant/openai/internal/config"
+	"github.com/Work-Fort/Adjutant/openai/internal/llm"
+)
+
+const (
+	compactedToolPlaceholder = "result shown after the summary"
+	compactPrompt            = "Context is nearing capacity. Summarize the conversation so far by calling `record_summary` with a concise handoff covering: active task, key decisions, modified files, command results, and exact next steps."
+	compactRetryShorter      = "COMPACT_RETRY_SHORTER: Your previous summary exceeded the maximum byte limit. Return a strictly shorter `record_summary` under %d bytes preserving only essential facts and next steps."
+)
+
+// Completer executes a Chat Completions request.
+type Completer interface {
+	Complete(ctx context.Context, req llm.ChatRequest) (llm.ChatResponse, error)
+}
+
+// BashExecutor runs a shell command inside the workspace and returns formatted output.
+type BashExecutor func(ctx context.Context, command string) string
+
+// Runner maintains conversation history and executes the Bash-first agent loop.
+type Runner struct {
+	client           Completer
+	model            string
+	cfg              config.Config
+	execBash         BashExecutor
+	tools            []llm.Tool
+	history          []llm.Message
+	lastPromptTokens int
+}
+
+// NewRunner constructs a Runner with the given system prompt and optional extra env for bash.
+func NewRunner(client Completer, model, systemPrompt string, cfg config.Config, bashEnv []string, customBash BashExecutor) *Runner {
+	if customBash == nil {
+		customBash = defaultBashExecutor(cfg.Workspace, cfg.BashTimeout, cfg.BashMaxOutputBytes, bashEnv)
+	}
+	return &Runner{
+		client:   client,
+		model:    model,
+		cfg:      cfg,
+		execBash: customBash,
+		tools:    defaultTools(),
+		history: []llm.Message{
+			{Role: "system", Content: systemPrompt},
+		},
+	}
+}
+
+// History returns a shallow copy of the current conversation history.
+func (r *Runner) History() []llm.Message {
+	out := make([]llm.Message, len(r.history))
+	copy(out, r.history)
+	return out
+}
+
+// HandleBurst appends an incoming message burst and runs tool turns until completion.
+func (r *Runner) HandleBurst(ctx context.Context, burstText string) (string, error) {
+	if strings.TrimSpace(burstText) == "" {
+		return "", nil
+	}
+	r.history = append(r.history, llm.Message{
+		Role:    "user",
+		Content: burstText,
+	})
+
+	for turn := 0; turn < r.cfg.MaxTurns; turn++ {
+		if r.shouldCompact() {
+			if err := r.Compact(ctx); err != nil {
+				return "", fmt.Errorf("proactive compaction: %w", err)
+			}
+		}
+
+		resp, err := r.completeTurn(ctx)
+		if errors.Is(err, llm.ErrContextOverflow) && len(r.history) > 2 {
+			if compErr := r.Compact(ctx); compErr != nil {
+				return "", fmt.Errorf("overflow compaction: %w (original: %v)", compErr, err)
+			}
+			resp, err = r.completeTurn(ctx)
+		}
+		if err != nil {
+			return "", err
+		}
+
+		if resp.Usage.PromptTokens > 0 {
+			r.lastPromptTokens = resp.Usage.PromptTokens
+		}
+
+		assistantMsg := resp.Message
+		if assistantMsg.Role == "" {
+			assistantMsg.Role = "assistant"
+		}
+		r.history = append(r.history, assistantMsg)
+
+		if len(assistantMsg.ToolCalls) == 0 {
+			return assistantMsg.Content, nil
+		}
+
+		for _, tc := range assistantMsg.ToolCalls {
+			result := r.runToolCall(ctx, tc)
+			r.history = append(r.history, llm.Message{
+				Role:       "tool",
+				ToolCallID: tc.ID,
+				Content:    result,
+			})
+		}
+	}
+
+	return "", fmt.Errorf("exceeded max turns (%d) handling burst", r.cfg.MaxTurns)
+}
+
+func (r *Runner) completeTurn(ctx context.Context) (llm.ChatResponse, error) {
+	return r.client.Complete(ctx, llm.ChatRequest{
+		Model:                 r.model,
+		Messages:              r.history,
+		Tools:                 r.tools,
+		ToolChoice:            "auto",
+		ReasoningBudgetTokens: r.cfg.ReasoningBudgetTokens,
+	})
+}
+
+func (r *Runner) runToolCall(ctx context.Context, tc llm.ToolCall) string {
+	switch tc.Function.Name {
+	case "bash":
+		var args struct {
+			Command string `json:"command"`
+		}
+		if err := json.Unmarshal([]byte(tc.Function.Arguments), &args); err != nil {
+			return fmt.Sprintf("error: invalid bash arguments: %v", err)
+		}
+		if strings.TrimSpace(args.Command) == "" {
+			return "error: command must not be empty"
+		}
+		return r.execBash(ctx, args.Command)
+	case "record_summary":
+		return "summary recorded"
+	default:
+		return fmt.Sprintf("error: unknown tool %q", tc.Function.Name)
+	}
+}
+
+// Compact performs KV-cache-preserving client-side self-compaction using the same
+// model, system prompt, and tools prefix with CompactReasoningBudgetTokens.
+func (r *Runner) Compact(ctx context.Context) error {
+	if len(r.history) <= 1 {
+		return nil
+	}
+
+	var trailingUser *llm.Message
+	last := r.history[len(r.history)-1]
+	if last.Role == "user" && len(r.history) > 2 {
+		copyLast := last
+		trailingUser = &copyLast
+	}
+
+	compactMsgs := make([]llm.Message, 0, len(r.history)+1)
+	for _, msg := range r.history {
+		copied := msg
+		if copied.Role == "tool" {
+			copied.Content = compactedToolPlaceholder
+		}
+		compactMsgs = append(compactMsgs, copied)
+	}
+	compactMsgs = append(compactMsgs, llm.Message{
+		Role:    "user",
+		Content: compactPrompt,
+	})
+
+	resp, err := r.client.Complete(ctx, llm.ChatRequest{
+		Model:                 r.model,
+		Messages:              compactMsgs,
+		Tools:                 r.tools,
+		ToolChoice:            "auto",
+		ReasoningBudgetTokens: r.cfg.CompactReasoningBudgetTokens,
+	})
+	if err != nil {
+		return fmt.Errorf("compaction request: %w", err)
+	}
+
+	summary := extractSummary(resp.Message)
+	if r.cfg.CompactMaxBytes > 0 && len(summary) > r.cfg.CompactMaxBytes {
+		retryMsgs := append(compactMsgs, resp.Message, llm.Message{
+			Role:    "user",
+			Content: fmt.Sprintf(compactRetryShorter, r.cfg.CompactMaxBytes),
+		})
+		retryResp, retryErr := r.client.Complete(ctx, llm.ChatRequest{
+			Model:                 r.model,
+			Messages:              retryMsgs,
+			Tools:                 r.tools,
+			ToolChoice:            "auto",
+			ReasoningBudgetTokens: r.cfg.CompactReasoningBudgetTokens,
+		})
+		if retryErr == nil {
+			if shorter := extractSummary(retryResp.Message); shorter != "" {
+				summary = shorter
+			}
+		}
+		if len(summary) > r.cfg.CompactMaxBytes {
+			summary = summary[:r.cfg.CompactMaxBytes]
+		}
+	}
+
+	if strings.TrimSpace(summary) == "" {
+		summary = "(compacted prior context; no summary text returned)"
+	}
+
+	newHistory := []llm.Message{
+		r.history[0],
+		{
+			Role:    "user",
+			Content: "Conversation summary from earlier turns:\n\n" + summary,
+		},
+	}
+	if trailingUser != nil {
+		newHistory = append(newHistory, *trailingUser)
+	}
+	r.history = newHistory
+	r.lastPromptTokens = 0
+	return nil
+}
+
+func extractSummary(msg llm.Message) string {
+	for _, tc := range msg.ToolCalls {
+		if tc.Function.Name == "record_summary" {
+			var args struct {
+				Summary string `json:"summary"`
+			}
+			if err := json.Unmarshal([]byte(tc.Function.Arguments), &args); err == nil && strings.TrimSpace(args.Summary) != "" {
+				return strings.TrimSpace(args.Summary)
+			}
+		}
+	}
+	return strings.TrimSpace(msg.Content)
+}
+
+func (r *Runner) shouldCompact() bool {
+	if len(r.history) <= 2 {
+		return false
+	}
+	limit := int(float64(r.cfg.ContextWindow) * r.cfg.CompactThreshold)
+	if r.lastPromptTokens >= limit {
+		return true
+	}
+	return r.estimateTokens() >= limit
+}
+
+func (r *Runner) estimateTokens() int {
+	totalChars := 0
+	for _, m := range r.history {
+		totalChars += len(m.Content) + len(m.ReasoningContent)
+		for _, tc := range m.ToolCalls {
+			totalChars += len(tc.Function.Name) + len(tc.Function.Arguments)
+		}
+	}
+	return totalChars / 4
+}
+
+func defaultTools() []llm.Tool {
+	return []llm.Tool{
+		{
+			Type: "function",
+			Function: llm.ToolFunction{
+				Name:        "bash",
+				Description: "Execute a bash command inside the workspace. Use installed CLI tools such as sharkfin, git, mise, jq, and curl.",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"command": map[string]any{
+							"type":        "string",
+							"description": "Shell command to execute via bash -lc",
+						},
+					},
+					"required": []string{"command"},
+				},
+			},
+		},
+		{
+			Type: "function",
+			Function: llm.ToolFunction{
+				Name:        "record_summary",
+				Description: "Record a concise handoff summary when asked to compact conversation history.",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"summary": map[string]any{
+							"type":        "string",
+							"description": "Concise handoff summary preserving active task, decisions, edited files, and next steps",
+						},
+					},
+					"required": []string{"summary"},
+				},
+			},
+		},
+	}
+}
+
+func defaultBashExecutor(workspace string, timeout time.Duration, maxBytes int, extraEnv []string) BashExecutor {
+	if timeout <= 0 {
+		timeout = 120 * time.Second
+	}
+	if maxBytes <= 0 {
+		maxBytes = 32768
+	}
+	return func(ctx context.Context, command string) string {
+		runCtx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+
+		cmd := exec.CommandContext(runCtx, "bash", "-lc", command)
+		if workspace != "" {
+			cmd.Dir = workspace
+		}
+		cmd.Env = append(os.Environ(), extraEnv...)
+
+		var out bytes.Buffer
+		cmd.Stdout = &out
+		cmd.Stderr = &out
+
+		err := cmd.Run()
+		output := truncateOutput(out.String(), maxBytes)
+
+		if err == nil {
+			if output == "" {
+				return "exit_code: 0\n(no output)"
+			}
+			return "exit_code: 0\n" + output
+		}
+
+		if runCtx.Err() == context.DeadlineExceeded {
+			return fmt.Sprintf("exit_code: 124 (timed out after %s)\n%s", timeout, output)
+		}
+
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			return fmt.Sprintf("exit_code: %d\n%s", exitErr.ExitCode(), output)
+		}
+		return fmt.Sprintf("error: %v\n%s", err, output)
+	}
+}
+
+func truncateOutput(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	half := maxBytes / 2
+	omitted := len(s) - (half * 2)
+	return s[:half] + fmt.Sprintf("\n... [truncated %d bytes] ...\n", omitted) + s[len(s)-half:]
+}

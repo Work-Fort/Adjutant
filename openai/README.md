@@ -1,0 +1,36 @@
+# Adjutant — OpenAI-Compatible Bash Runner
+
+Image: `ghcr.io/work-fort/adjutant-openai`
+
+Minimal, container-native Go runtime (`CGO_ENABLED=0`) that connects OpenAI-compatible inference endpoints to Sharkfin and Git repositories using `bash` as the primary tool interface, with KV-cache-preserving client-side self-compaction and zero inner `bwrap`.
+
+## Environment Variables
+
+| Variable | Required | Default | Purpose |
+|---|---|---|---|
+| `ADJUTANT_OPENAI_BASE_URL` | yes | — | Base URL for OpenAI Chat Completions (e.g., `http://host:8080/v1`) |
+| `ADJUTANT_OPENAI_MODEL` | unless `HIVE_URL` sets it | — | Model identifier sent on normal and compaction requests |
+| `ADJUTANT_OPENAI_API_KEY_FILE` | no | — | Mode `0600` file containing bearer API key (preferred over env) |
+| `ADJUTANT_OPENAI_API_KEY` | no | — | Direct bearer API key (optional for keyless proxies/local endpoints) |
+| `ADJUTANT_TLS_CERT` / `_KEY` / `_CA` | no | — | Fallback mTLS client cert/key/CA PEM paths (`ADJUTANT_OPENAI_TLS_*` overrides) |
+| `HIVE_URL` | no | — | Optional Hive base URL for `/v1/agents/me` (10×2s boot retry) |
+| `HIVE_TOKEN_FILE` / `HIVE_TOKEN` | no | — | Optional Hive Bearer token (`HIVE_CLIENT_CERT/KEY`, `HIVE_CA_CERT` for mTLS) |
+| `SHARKFIN_DAEMON` | no | — | Passed through to `sharkfin` CLI (`https://...` with `SHARKFIN_CLIENT_*` or `SHARKFIN_CREDENTIALS_FILE` / `.sharkfin/`) |
+| `ADJUTANT_GIT_REPO` | no | — | Git repository URL cloned into `ADJUTANT_WORKSPACE` at startup |
+| `ADJUTANT_GIT_BRANCH` | no | — | Optional branch to clone |
+| `ADJUTANT_GIT_SSH_KEY_FILE` | no | — | Mounted single-repo SSH deploy key (`BatchMode=yes`) |
+| `ADJUTANT_GIT_TOKEN_FILE` | no | — | Mode `0600` token file wired via `GIT_ASKPASS` (never in URL/`argv`) |
+| `ADJUTANT_STATE_DIR` | no | `/state` | Persistent directory for watch cursor and git askpass helper |
+| `ADJUTANT_WORKSPACE` | no | `/workspace` | Working directory for `bash` tool and Git repo |
+| `ADJUTANT_CONTEXT_WINDOW` | no | `102400` | Context window size in tokens |
+| `ADJUTANT_COMPACT_THRESHOLD` | no | `0.75` | Fraction of `ADJUTANT_CONTEXT_WINDOW` triggering proactive compaction |
+| `ADJUTANT_REASONING_BUDGET_TOKENS` | no | `4096` | Normal-turn thinking budget (`0` omits field) |
+| `ADJUTANT_COMPACT_REASONING_BUDGET_TOKENS` | no | `512` | Compaction-turn thinking budget (keeps KV prefix cache active) |
+| `ADJUTANT_COMPACT_MAX_BYTES` | no | `8192` | Max summary size before issuing a shorter-summary retry |
+
+## Building & Testing
+
+```sh
+mise run openai:test
+mise run openai:build
+```

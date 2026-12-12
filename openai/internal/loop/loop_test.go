@@ -1,0 +1,171 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package loop
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Work-Fort/Adjutant/openai/internal/config"
+	"github.com/Work-Fort/Adjutant/openai/internal/llm"
+)
+
+type fakeCompleter struct {
+	fn func(ctx context.Context, req llm.ChatRequest) (llm.ChatResponse, error)
+}
+
+func (f fakeCompleter) Complete(ctx context.Context, req llm.ChatRequest) (llm.ChatResponse, error) {
+	return f.fn(ctx, req)
+}
+
+func testConfig() config.Config {
+	return config.Config{
+		Workspace:                    ".",
+		ContextWindow:                1000,
+		CompactThreshold:             0.75,
+		ReasoningBudgetTokens:        4096,
+		CompactReasoningBudgetTokens: 512,
+		CompactMaxBytes:              128,
+		MaxTurns:                     10,
+		BashTimeout:                  5 * time.Second,
+		BashMaxOutputBytes:           1024,
+	}
+}
+
+func TestHandleBurstBashExecutionAndProactiveKVCompaction(t *testing.T) {
+	var requests []llm.ChatRequest
+	callNum := 0
+
+	client := fakeCompleter{
+		fn: func(_ context.Context, req llm.ChatRequest) (llm.ChatResponse, error) {
+			requests = append(requests, req)
+			callNum++
+			switch callNum {
+			case 1:
+				return llm.ChatResponse{
+					Message: llm.Message{
+						Role: "assistant",
+						ToolCalls: []llm.ToolCall{{
+							ID:       "tc_1",
+							Type:     "function",
+							Function: llm.FunctionCall{Name: "bash", Arguments: `{"command":"echo ok"}`},
+						}},
+					},
+					Usage: llm.Usage{PromptTokens: 800},
+				}, nil
+			case 2:
+				// Compaction triggered proactively because 800 >= 750.
+				// Return >128 bytes first to verify COMPACT_RETRY_SHORTER.
+				return llm.ChatResponse{
+					Message: llm.Message{
+						Role:    "assistant",
+						Content: strings.Repeat("too-long-", 30),
+					},
+				}, nil
+			case 3:
+				// Shorter retry prose fallback (no tool call).
+				return llm.ChatResponse{
+					Message: llm.Message{
+						Role:    "assistant",
+						Content: "Ran echo ok successfully; awaiting next request.",
+					},
+				}, nil
+			default:
+				return llm.ChatResponse{
+					Message: llm.Message{
+						Role:    "assistant",
+						Content: "all done",
+					},
+					Usage: llm.Usage{PromptTokens: 200},
+				}, nil
+			}
+		},
+	}
+
+	runner := NewRunner(client, "qwen-test", "system prompt", testConfig(), nil, func(_ context.Context, cmd string) string {
+		if cmd != "echo ok" {
+			t.Fatalf("unexpected cmd: %q", cmd)
+		}
+		return "exit_code: 0\nok"
+	})
+
+	reply, err := runner.HandleBurst(context.Background(), "#adjutant kazw: run echo")
+	if err != nil {
+		t.Fatalf("HandleBurst: %v", err)
+	}
+	if reply != "all done" {
+		t.Fatalf("unexpected reply: %q", reply)
+	}
+	if len(requests) != 4 {
+		t.Fatalf("expected 4 LLM calls, got %d", len(requests))
+	}
+
+	// Verify KV-preserving compaction invariants on call 2.
+	compactReq := requests[1]
+	if compactReq.ReasoningBudgetTokens != 512 {
+		t.Fatalf("expected compact reasoning budget 512, got %d", compactReq.ReasoningBudgetTokens)
+	}
+	if len(compactReq.Tools) != len(requests[0].Tools) || compactReq.Messages[0].Content != "system prompt" {
+		t.Fatal("compaction must preserve exact system prompt and tools prefix")
+	}
+	foundPlaceholder := false
+	for _, m := range compactReq.Messages {
+		if m.Role == "tool" && m.Content == compactedToolPlaceholder {
+			foundPlaceholder = true
+		}
+	}
+	if !foundPlaceholder {
+		t.Fatalf("expected tool placeholder %q in compaction prompt", compactedToolPlaceholder)
+	}
+	if !strings.Contains(requests[2].Messages[len(requests[2].Messages)-1].Content, "COMPACT_RETRY_SHORTER") {
+		t.Fatal("expected COMPACT_RETRY_SHORTER on oversized summary")
+	}
+}
+
+func TestHandleBurstOverflowCompactsOnceAndFailsFast(t *testing.T) {
+	calls := 0
+	client := fakeCompleter{
+		fn: func(_ context.Context, req llm.ChatRequest) (llm.ChatResponse, error) {
+			calls++
+			if req.ReasoningBudgetTokens == 512 {
+				return llm.ChatResponse{
+					Message: llm.Message{
+						Role: "assistant",
+						ToolCalls: []llm.ToolCall{{
+							ID:       "sum_1",
+							Type:     "function",
+							Function: llm.FunctionCall{Name: "record_summary", Arguments: `{"summary":"short summary"}`},
+						}},
+					},
+				}, nil
+			}
+			return llm.ChatResponse{}, llm.ErrContextOverflow
+		},
+	}
+
+	runner := NewRunner(client, "qwen-test", "sys", testConfig(), nil, nil)
+	// Seed prior history so overflow triggers one compaction + retry, then fails fast.
+	runner.history = append(runner.history,
+		llm.Message{Role: "user", Content: "first"},
+		llm.Message{Role: "assistant", Content: "second"},
+	)
+
+	_, err := runner.HandleBurst(context.Background(), "third")
+	if !errors.Is(err, llm.ErrContextOverflow) {
+		t.Fatalf("expected ErrContextOverflow fail-fast, got %v", err)
+	}
+	if calls != 3 {
+		t.Fatalf("expected 3 calls (fail -> compact -> fail fast), got %d", calls)
+	}
+}
+
+func TestDefaultBashExecutorTruncationAndTimeout(t *testing.T) {
+	execFn := defaultBashExecutor(t.TempDir(), 5*time.Second, 32, []string{"TEST_VAR=hello"})
+	out := execFn(context.Background(), `printf '%s-' "$TEST_VAR"; printf 'a%.0s' {1..100}`)
+	if !strings.Contains(out, "exit_code: 0") || !strings.Contains(out, "truncated") {
+		t.Fatalf("expected truncated exit_code 0 output, got %q", out)
+	}
+}
