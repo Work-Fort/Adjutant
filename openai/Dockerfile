@@ -2,7 +2,7 @@
 
 # Adjutant OpenAI-compatible Bash-first runtime image.
 
-ARG SHARKFIN_IMAGE=ghcr.io/work-fort/sharkfin:v0.25.0
+ARG SHARKFIN_IMAGE=ghcr.io/work-fort/sharkfin:v0.28.0
 ARG HIVE_IMAGE=ghcr.io/work-fort/hive:v0.7.0
 
 FROM --platform=$BUILDPLATFORM golang:1.26-bookworm AS build

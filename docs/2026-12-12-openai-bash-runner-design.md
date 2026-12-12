@@ -31,5 +31,5 @@ Local OpenAI-compatible servers lack server-side compaction, so the Go loop impl
 
 ## Packaging & Runtime Profile
 
-- **Image (`openai/Dockerfile`):** `debian:bookworm-slim` (`linux/amd64`, `linux/arm64`) with static Go binary `/usr/local/bin/adjutant-openai` (`CGO_ENABLED=0`), `sharkfin` (`v0.25.0`), `hive` (`v0.7.0`), `bash`, `git`, `curl`, `jq`, `openssh-client`, `ca-certificates`, and `mise`.
+- **Image (`openai/Dockerfile`):** `debian:bookworm-slim` (`linux/amd64`, `linux/arm64`) with static Go binary `/usr/local/bin/adjutant-openai` (`CGO_ENABLED=0`), `sharkfin` (`v0.28.0`), `hive` (`v0.7.0`), `bash`, `git`, `curl`, `jq`, `openssh-client`, `ca-certificates`, and `mise`.
 - **Network & storage:** Zero inbound listening ports; outbound HTTPS/WSS/SSH only to configured Sharkfin, optional Hive, OpenAI-compatible inference endpoint, and Git remote. Optional writable `/state` volume for watch cursor state.

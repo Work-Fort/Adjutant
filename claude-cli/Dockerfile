@@ -7,7 +7,7 @@
 # and behavior come at runtime via env + Hive provisioning — the image itself
 # is role-agnostic.
 
-ARG SHARKFIN_IMAGE=ghcr.io/work-fort/sharkfin:v0.25.0
+ARG SHARKFIN_IMAGE=ghcr.io/work-fort/sharkfin:v0.28.0
 ARG HIVE_IMAGE=ghcr.io/work-fort/hive:v0.7.0
 
 FROM ${SHARKFIN_IMAGE} AS sharkfin

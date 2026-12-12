@@ -25,14 +25,14 @@ func (t TLSConfig) Enabled() bool {
 	return t.CertFile != "" || t.KeyFile != "" || t.CAFile != ""
 }
 
-// BuildTLSConfig builds a *tls.Config enforcing TLS 1.2+ from PEM paths.
+// BuildTLSConfig builds a *tls.Config enforcing TLS 1.3 from PEM paths.
 func BuildTLSConfig(t TLSConfig) (*tls.Config, error) {
 	if (t.CertFile == "") != (t.KeyFile == "") {
 		return nil, errors.New("both TLS cert and key files must be set together")
 	}
 
 	tlsCfg := &tls.Config{
-		MinVersion: tls.VersionTLS12,
+		MinVersion: tls.VersionTLS13,
 	}
 
 	if t.CertFile != "" {

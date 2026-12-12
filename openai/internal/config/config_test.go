@@ -3,6 +3,7 @@
 package config
 
 import (
+	"crypto/tls"
 	"os"
 	"path/filepath"
 	"testing"
@@ -45,5 +46,13 @@ func TestLoadFromEnvDefaultsAndSecretFiles(t *testing.T) {
 func TestBuildTLSConfigRequiresPair(t *testing.T) {
 	if _, err := BuildTLSConfig(TLSConfig{CertFile: "/tmp/only-cert.pem"}); err == nil {
 		t.Fatal("expected error when only CertFile is set")
+	}
+
+	tc, err := BuildTLSConfig(TLSConfig{})
+	if err != nil {
+		t.Fatalf("BuildTLSConfig(empty): %v", err)
+	}
+	if tc.MinVersion != tls.VersionTLS13 {
+		t.Fatalf("expected TLS 1.3 MinVersion, got %x", tc.MinVersion)
 	}
 }
