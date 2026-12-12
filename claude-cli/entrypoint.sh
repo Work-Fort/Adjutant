@@ -14,7 +14,7 @@
 
 set -eu
 
-: "${ADJUTANT_TOKEN:?ADJUTANT_TOKEN is required (Passport API key — the agent's identity is resolved from it)}"
+: "${ADJUTANT_TOKEN:?ADJUTANT_TOKEN is required (Passport API key — agent identity is resolved from it)}"
 
 SHARKFIN_DAEMON="${ADJUTANT_SHARKFIN_DAEMON:-sharkfin.nexus:16000}"
 HIVE_HOST="${ADJUTANT_HIVE_HOST:-hive.nexus}"
