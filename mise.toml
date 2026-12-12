@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: Apache-2.0
 #
 # Adjutant has no language toolchain of its own (yet). Each runtime variant
 # ships as a container image built via `mise run <variant>:<action>`, where

@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: Apache-2.0
 #
 # Long-running responder loop. Each iteration is a fresh `claude -p`
 # invocation; it executes the bootstrap prompt and exits. The loop relaunches

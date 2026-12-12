@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: Apache-2.0
 
 # Adjutant minimal Bash-first ACP runner image.
 # Proprietary ACP binaries (such as agy) are mounted read-only at runtime or

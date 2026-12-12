@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: Apache-2.0
 #MISE description="Import adjutant-claude-cli:local into Nexus's containerd namespace"
 set -euo pipefail
 
