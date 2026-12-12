@@ -1,6 +1,6 @@
 # Deployment & Secret Hygiene Guide
 
-This guide defines the runtime authentication, secret-handling, and container mount patterns across all Adjutant variants (`openai/`, `acp/`, `claude-cli/`, and `tools-updater/`).
+This guide defines the runtime authentication, secret-handling, and container mount patterns across all active Adjutant variants (`openai/`, `acp/`, and `tools-updater/`).
 
 ## Secret Hygiene Rules
 
@@ -26,11 +26,5 @@ This guide defines the runtime authentication, secret-handling, and container mo
   DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent /opt/workfort/tools/bin/agy acp --login --gemini-dir /state/gemini
   ```
 
-### 3. `claude-cli/` (`ghcr.io/work-fort/adjutant-claude-cli`)
-- **Binary mount:** Proprietary `claude` is not baked in; mount `/opt/workfort/tools:ro` (populated by `adjutant-tools-updater`) or set `ADJUTANT_RUNTIME_INSTALL_CLAUDE=1` for standalone per-instance runtime install under `${ADJUTANT_STATE_DIR:-/state}/claude`.
-- **Auth:** `entrypoint.sh` generates `/root/.claude.json` (`0600`) putting `SHARKFIN_*` and `HIVE_*` settings in each MCP server's `env` block (`args: ["mcp-bridge", "--log-level", "disabled"]`), never in `args`.
-- **Boot DNS resilience:** Hive `/v1/agents/me` fetches retry up to `ADJUTANT_HIVE_RETRY_ATTEMPTS` (`10`) every `ADJUTANT_HIVE_RETRY_INTERVAL` (`2s`) using `curl -K -` stdin headers (never `-H` in `argv`) and `--tlsv1.3` for HTTPS.
-- **Claude OAuth:** Mount per-agent credentials at `/root/.claude/.credentials.json`.
-
-### 4. `tools-updater/` (`ghcr.io/work-fort/adjutant-tools-updater`)
-- **Role:** Runs as a one-shot (`UPDATE_INTERVAL=0`) or periodic container writing external CLIs (`claude`, `agy`) into a shared tools volume (`ADJUTANT_TOOLS_DIR=/opt/workfort/tools`) with `umask 0022` and `0755`/`0644` permissions suitable for NFSv4.2 `root_squash` read-only cluster mounts (`:ro`).
+### 3. `tools-updater/` (`ghcr.io/work-fort/adjutant-tools-updater`)
+- **Role:** Runs as a one-shot (`UPDATE_INTERVAL=0`) or periodic container writing external CLIs (`claude`, `agy`, `claude-agent-acp`) into a shared tools volume (`ADJUTANT_TOOLS_DIR=/opt/workfort/tools`) with `umask 0022` and `0755`/`0644` permissions suitable for NFSv4.2 `root_squash` read-only cluster mounts (`:ro`).

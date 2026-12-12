@@ -6,11 +6,13 @@ Tracks active priorities, known bugs, and follow-ups across adjutant runtime var
 
 ## Active Priorities
 
-1. **Cluster live validation for `claude-agent-acp` (`acp/`)** — Exercise `ADJUTANT_ACP_MODE=claude-agent-acp` on the cluster once `claude-agent-acp` tools handler/runtime credentials are staged.
+1. **Cluster live validation for `claude-agent-acp` (`acp/`)** — Exercise `ADJUTANT_ACP_MODE=claude-agent-acp` on the cluster using `claude-agent-acp` staged by `tools-updater` and isolated `/state/claude` (or `ANTHROPIC_API_KEY_FILE`).
 
 ---
 
 ## Shipped Recently
+
+- **Unified Claude onto `acp/` + `claude-cli/` retirement (`v0.5.2`)** — Added `claude-agent-acp` handler (`tools-updater/tools/claude-agent-acp.sh`), bundled `node:22-bookworm-slim` runtime in `acp/` and `tools-updater/`, enforced Vulture's `sk-ant-oat` OAuth refusal on `ANTHROPIC_API_KEY`, retired `claude-cli/` in favor of `adjutant-acp` (`ADJUTANT_ACP_MODE=claude-agent-acp`), and removed `adjutant-claude-cli` from GHCR.
 
 - **Stage 1 & Stage 2 live cluster validation + `v0.5.1` (`openai/`, `acp/`)** — Verified `adjutant-openai:v0.5.0` (Kata microVM + local `qwen3.8-27b`) and `adjutant-acp:v0.5.0` (Kata microVM + `/opt/workfort/tools` NFS `agy` + live Google ACP) end-to-end on the cluster, including bounded bot-to-bot Sharkfin exchange; added `ADJUTANT_AGENT_NAME` fallback when `HIVE_URL` is unset and `claude-agent-acp` preset defaults (`ADJUTANT_ACP_MODE=claude-agent-acp`, `ADJUTANT_CLAUDE_CONFIG_DIR`, `ANTHROPIC_API_KEY_FILE`, `CLAUDE_CODE_EXECUTABLE`).
 - **Proprietary-free images + `tools-updater/` (`v0.5.0`)** (`tools-updater/README.md`) — Standardized `claude-cli/`, `acp/`, and `openai/` on `debian:bookworm-slim`, `sharkfin:v0.33.0`, `hive:v0.10.1`, and `$ADJUTANT_TOOLS_DIR/bin` on `PATH` (`ADJUTANT_RUNTIME_INSTALL_CLAUDE=1` fallback in `claude-cli`), stripped `@anthropic-ai/claude-code` out of baked images, and shipped modular `ghcr.io/work-fort/adjutant-tools-updater` (`claude.sh`, `agy.sh`, `umask 0022` for NFS `root_squash`).

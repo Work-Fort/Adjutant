@@ -4,7 +4,7 @@ Image: `ghcr.io/work-fort/adjutant-acp`
 
 Thin Go supervisor (`CGO_ENABLED=0`) that runs stdio Agent Client Protocol (ACP) coding agents (`agy acp` first, `claude-agent-acp` or generic stdio ACP binaries next) inside containers/VMs with zero inner `bwrap`, `sharkfin watch --once --burst 3s` wake-ups, and persistent `/state` credential storage.
 
-Because `agy` (`antigravity-cli`) carries a proprietary license, the public image does not bake `agy`; mount `/opt/workfort/tools` read-only (populated by `adjutant-tools-updater`, checked first at `$ADJUTANT_TOOLS_DIR/bin/agy`), mount `/usr/local/bin/agy` read-only, or point `ADJUTANT_ACP_BIN` to a custom binary path.
+Because `agy` (`antigravity-cli`) and `claude-agent-acp` (via `@anthropic-ai/claude-agent-sdk`) depend on proprietary binaries/SDKs, the public `adjutant-acp` image ships only the open-source `node:22-bookworm-slim` runtime + `adjutant-acp` supervisor; mount `/opt/workfort/tools` read-only (populated by `adjutant-tools-updater`, checked first at `$ADJUTANT_TOOLS_DIR/bin/agy` or `$ADJUTANT_TOOLS_DIR/bin/claude-agent-acp`), mount binaries read-only, or point `ADJUTANT_ACP_BIN` to a custom binary path.
 
 ## Environment Variables
 
