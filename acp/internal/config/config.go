@@ -1,0 +1,231 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package config
+
+import (
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// TLSConfig holds optional PEM paths for TLS server verification and mTLS client auth.
+type TLSConfig struct {
+	CertFile string
+	KeyFile  string
+	CAFile   string
+}
+
+// Enabled reports whether any TLS override or client certificate is configured.
+func (t TLSConfig) Enabled() bool {
+	return t.CertFile != "" || t.KeyFile != "" || t.CAFile != ""
+}
+
+// BuildTLSConfig builds a *tls.Config enforcing TLS 1.3 from PEM paths.
+func BuildTLSConfig(t TLSConfig) (*tls.Config, error) {
+	if (t.CertFile == "") != (t.KeyFile == "") {
+		return nil, errors.New("both TLS cert and key files must be set together")
+	}
+
+	tlsCfg := &tls.Config{
+		MinVersion: tls.VersionTLS13,
+	}
+
+	if t.CertFile != "" {
+		cert, err := tls.LoadX509KeyPair(t.CertFile, t.KeyFile)
+		if err != nil {
+			return nil, fmt.Errorf("load client TLS keypair: %w", err)
+		}
+		tlsCfg.Certificates = []tls.Certificate{cert}
+	}
+
+	if t.CAFile != "" {
+		caPEM, err := os.ReadFile(t.CAFile)
+		if err != nil {
+			return nil, fmt.Errorf("read CA bundle: %w", err)
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(caPEM) {
+			return nil, fmt.Errorf("parse CA bundle %s: no certificates found", t.CAFile)
+		}
+		tlsCfg.RootCAs = pool
+	}
+
+	return tlsCfg, nil
+}
+
+// Config holds runtime configuration for adjutant-acp.
+type Config struct {
+	ACPBin  string
+	ACPArgs []string
+	ACPMode string
+
+	StateDir         string
+	GeminiDir        string
+	AuthSentinel     string
+	AuthPollInterval time.Duration
+
+	Workspace     string
+	BootstrapFile string
+
+	SharkfinBin   string
+	WatchBurst    time.Duration
+	PromptTimeout time.Duration
+
+	GitRepo       string
+	GitBranch     string
+	GitSSHKeyFile string
+	GitTokenFile  string
+
+	HiveURL           string
+	HiveToken         string
+	HiveTLS           TLSConfig
+	HiveRetryAttempts int
+	HiveRetryInterval time.Duration
+	ExpectedRuntime   string
+}
+
+// Load reads Config from the process environment.
+func Load() (Config, error) {
+	return LoadFromEnv(os.Getenv)
+}
+
+// LoadFromEnv reads Config using the supplied environment lookup function.
+func LoadFromEnv(getenv func(string) string) (Config, error) {
+	fallbackTLS := TLSConfig{
+		CertFile: strings.TrimSpace(getenv("ADJUTANT_TLS_CERT")),
+		KeyFile:  strings.TrimSpace(getenv("ADJUTANT_TLS_KEY")),
+		CAFile:   strings.TrimSpace(getenv("ADJUTANT_TLS_CA")),
+	}
+
+	hiveToken, err := resolveSecret(getenv("HIVE_TOKEN_FILE"), getenv("HIVE_TOKEN"))
+	if err != nil {
+		return Config{}, fmt.Errorf("hive token: %w", err)
+	}
+
+	stateDir := envString(getenv, "ADJUTANT_STATE_DIR", "/state")
+	acpMode := envString(getenv, "ADJUTANT_ACP_MODE", "agy")
+	geminiDir := envString(getenv, "ADJUTANT_GEMINI_DIR", filepath.Join(stateDir, "gemini"))
+
+	rawArgs := strings.Fields(strings.TrimSpace(getenv("ADJUTANT_ACP_ARGS")))
+	if len(rawArgs) == 0 && acpMode == "agy" {
+		rawArgs = []string{
+			"acp",
+			"--stdio",
+			"--gemini-dir", geminiDir,
+			"--dangerously-skip-permissions",
+			"--disable-telemetry",
+		}
+	}
+
+	authSentinel := strings.TrimSpace(getenv("ADJUTANT_AUTH_SENTINEL"))
+	if authSentinel == "" && acpMode == "agy" {
+		authSentinel = filepath.Join(geminiDir, "antigravity-cli", "antigravity-oauth-token")
+	}
+
+	cfg := Config{
+		ACPBin:  envString(getenv, "ADJUTANT_ACP_BIN", "/usr/local/bin/agy"),
+		ACPArgs: rawArgs,
+		ACPMode: acpMode,
+
+		StateDir:         stateDir,
+		GeminiDir:        geminiDir,
+		AuthSentinel:     authSentinel,
+		AuthPollInterval: envDuration(getenv, "ADJUTANT_AUTH_POLL_INTERVAL", 5*time.Second),
+
+		Workspace:     envString(getenv, "ADJUTANT_WORKSPACE", "/workspace"),
+		BootstrapFile: envString(getenv, "ADJUTANT_BOOTSTRAP_FILE", "/etc/adjutant/bootstrap.md"),
+
+		SharkfinBin:   envString(getenv, "ADJUTANT_SHARKFIN_BIN", "sharkfin"),
+		WatchBurst:    envDuration(getenv, "ADJUTANT_WATCH_BURST", 3*time.Second),
+		PromptTimeout: envDuration(getenv, "ADJUTANT_PROMPT_TIMEOUT", 15*time.Minute),
+
+		GitRepo:       strings.TrimSpace(getenv("ADJUTANT_GIT_REPO")),
+		GitBranch:     strings.TrimSpace(getenv("ADJUTANT_GIT_BRANCH")),
+		GitSSHKeyFile: strings.TrimSpace(getenv("ADJUTANT_GIT_SSH_KEY_FILE")),
+		GitTokenFile:  strings.TrimSpace(getenv("ADJUTANT_GIT_TOKEN_FILE")),
+
+		HiveURL:   strings.TrimRight(strings.TrimSpace(getenv("HIVE_URL")), "/"),
+		HiveToken: hiveToken,
+		HiveTLS: mergeTLS(TLSConfig{
+			CertFile: strings.TrimSpace(getenv("HIVE_CLIENT_CERT")),
+			KeyFile:  strings.TrimSpace(getenv("HIVE_CLIENT_KEY")),
+			CAFile:   strings.TrimSpace(getenv("HIVE_CA_CERT")),
+		}, fallbackTLS),
+		HiveRetryAttempts: envInt(getenv, "ADJUTANT_HIVE_RETRY_ATTEMPTS", 10),
+		HiveRetryInterval: envDuration(getenv, "ADJUTANT_HIVE_RETRY_INTERVAL", 2*time.Second),
+		ExpectedRuntime:   envString(getenv, "ADJUTANT_EXPECTED_RUNTIME", "acp"),
+	}
+
+	return cfg, nil
+}
+
+// ReadSecretFile reads a secret from disk and trims surrounding whitespace.
+func ReadSecretFile(path string) (string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("read %s: %w", path, err)
+	}
+	val := strings.TrimSpace(string(data))
+	if val == "" {
+		return "", fmt.Errorf("secret file %s is empty", path)
+	}
+	return val, nil
+}
+
+func resolveSecret(filePath, direct string) (string, error) {
+	filePath = strings.TrimSpace(filePath)
+	if filePath != "" {
+		return ReadSecretFile(filePath)
+	}
+	return strings.TrimSpace(direct), nil
+}
+
+func mergeTLS(primary, fallback TLSConfig) TLSConfig {
+	if primary.CertFile == "" {
+		primary.CertFile = fallback.CertFile
+	}
+	if primary.KeyFile == "" {
+		primary.KeyFile = fallback.KeyFile
+	}
+	if primary.CAFile == "" {
+		primary.CAFile = fallback.CAFile
+	}
+	return primary
+}
+
+func envString(getenv func(string) string, key, def string) string {
+	if v := strings.TrimSpace(getenv(key)); v != "" {
+		return v
+	}
+	return def
+}
+
+func envInt(getenv func(string) string, key string, def int) int {
+	v := strings.TrimSpace(getenv(key))
+	if v == "" {
+		return def
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil {
+		return def
+	}
+	return n
+}
+
+func envDuration(getenv func(string) string, key string, def time.Duration) time.Duration {
+	v := strings.TrimSpace(getenv(key))
+	if v == "" {
+		return def
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil {
+		return def
+	}
+	return d
+}

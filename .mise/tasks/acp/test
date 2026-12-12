@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+#MISE description="Run Go vet and unit tests for the acp runtime"
+set -euo pipefail
+
+cd "$(dirname "$0")/../../../acp"
+go vet ./...
+go test -race -v ./...
