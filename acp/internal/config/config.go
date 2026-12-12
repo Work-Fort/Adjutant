@@ -61,9 +61,10 @@ func BuildTLSConfig(t TLSConfig) (*tls.Config, error) {
 
 // Config holds runtime configuration for adjutant-acp.
 type Config struct {
-	ACPBin  string
-	ACPArgs []string
-	ACPMode string
+	ACPBin   string
+	ACPArgs  []string
+	ACPMode  string
+	ToolsDir string
 
 	StateDir         string
 	GeminiDir        string
@@ -109,8 +110,19 @@ func LoadFromEnv(getenv func(string) string) (Config, error) {
 	}
 
 	stateDir := envString(getenv, "ADJUTANT_STATE_DIR", "/state")
+	toolsDir := envString(getenv, "ADJUTANT_TOOLS_DIR", "/opt/workfort/tools")
 	acpMode := envString(getenv, "ADJUTANT_ACP_MODE", "agy")
 	geminiDir := envString(getenv, "ADJUTANT_GEMINI_DIR", filepath.Join(stateDir, "gemini"))
+
+	acpBin := strings.TrimSpace(getenv("ADJUTANT_ACP_BIN"))
+	if acpBin == "" {
+		toolsAgy := filepath.Join(toolsDir, "bin", "agy")
+		if info, statErr := os.Stat(toolsAgy); statErr == nil && !info.IsDir() {
+			acpBin = toolsAgy
+		} else {
+			acpBin = "/usr/local/bin/agy"
+		}
+	}
 
 	rawArgs := strings.Fields(strings.TrimSpace(getenv("ADJUTANT_ACP_ARGS")))
 	if len(rawArgs) == 0 && acpMode == "agy" {
@@ -129,9 +141,10 @@ func LoadFromEnv(getenv func(string) string) (Config, error) {
 	}
 
 	cfg := Config{
-		ACPBin:  envString(getenv, "ADJUTANT_ACP_BIN", "/usr/local/bin/agy"),
-		ACPArgs: rawArgs,
-		ACPMode: acpMode,
+		ACPBin:   acpBin,
+		ACPArgs:  rawArgs,
+		ACPMode:  acpMode,
+		ToolsDir: toolsDir,
 
 		StateDir:         stateDir,
 		GeminiDir:        geminiDir,
