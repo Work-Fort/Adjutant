@@ -32,7 +32,7 @@ jobs:
           default_bump: false
           release_branches: ^master$
           tag_prefix: v
-          path_filter: claude-cli
+          path_filter: claude-cli,openai
 
       - name: Check if new tag was created
         id: check_tag
@@ -46,16 +46,28 @@ jobs:
           TAG: ${{ steps.tag_version.outputs.new_tag }}
 
   docker:
-    name: Docker (${{ matrix.platform }})
+    name: Docker (${{ matrix.variant }} / ${{ matrix.platform }})
     needs: tag
     if: needs.tag.outputs.should_release == 'true'
     strategy:
       fail-fast: false
       matrix:
         include:
-          - platform: linux/amd64
+          - variant: claude-cli
+            image: ghcr.io/work-fort/adjutant-claude-cli
+            platform: linux/amd64
             runner: ubuntu-latest
-          - platform: linux/arm64
+          - variant: claude-cli
+            image: ghcr.io/work-fort/adjutant-claude-cli
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+          - variant: openai
+            image: ghcr.io/work-fort/adjutant-openai
+            platform: linux/amd64
+            runner: ubuntu-latest
+          - variant: openai
+            image: ghcr.io/work-fort/adjutant-openai
+            platform: linux/arm64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     steps:
@@ -75,34 +87,42 @@ jobs:
         id: build
         uses: docker/build-push-action@v7
         with:
-          context: ./claude-cli
+          context: ./${{ matrix.variant }}
           platforms: ${{ matrix.platform }}
-          outputs: type=image,name=ghcr.io/work-fort/adjutant-claude-cli,push-by-digest=true,name-canonical=true,push=true
-          cache-from: type=gha,scope=claude-cli-${{ matrix.platform }}
-          cache-to: type=gha,scope=claude-cli-${{ matrix.platform }},mode=max
+          outputs: type=image,name=${{ matrix.image }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=${{ matrix.variant }}-${{ matrix.platform }}
+          cache-to: type=gha,scope=${{ matrix.variant }}-${{ matrix.platform }},mode=max
 
       - name: Export digest
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
         run: |
-          mkdir -p "${{ runner.temp }}/digests"
-          touch "${{ runner.temp }}/digests/${DIGEST#sha256:}"
+          mkdir -p "${{ runner.temp }}/digests/${{ matrix.variant }}"
+          touch "${{ runner.temp }}/digests/${{ matrix.variant }}/${DIGEST#sha256:}"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: digests-${{ strategy.job-index }}
-          path: ${{ runner.temp }}/digests/*
+          name: digests-${{ matrix.variant }}-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/digests/${{ matrix.variant }}/*
           retention-days: 1
 
   docker-merge:
-    name: Docker Manifest Merge
+    name: Docker Manifest Merge (${{ matrix.variant }})
     runs-on: ubuntu-latest
     needs: [tag, docker]
     if: needs.tag.outputs.should_release == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: claude-cli
+            image: ghcr.io/work-fort/adjutant-claude-cli
+          - variant: openai
+            image: ghcr.io/work-fort/adjutant-openai
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: digests-*
+          pattern: digests-${{ matrix.variant }}-*
           path: digests
           merge-multiple: true
 
@@ -117,12 +137,17 @@ jobs:
       - name: Create multi-arch manifest list
         env:
           TAG: ${{ needs.tag.outputs.new_tag }}
+          IMAGE: ${{ matrix.image }}
         run: |
           cd digests
+          refs=()
+          for f in *; do
+            refs+=("${IMAGE}@sha256:${f}")
+          done
           docker buildx imagetools create \
-            -t "ghcr.io/work-fort/adjutant-claude-cli:${TAG}" \
-            -t "ghcr.io/work-fort/adjutant-claude-cli:latest" \
-            $(printf 'ghcr.io/work-fort/adjutant-claude-cli@sha256:%s ' *)
+            -t "${IMAGE}:${TAG}" \
+            -t "${IMAGE}:latest" \
+            "${refs[@]}"
 
   release:
     name: Create GitHub Release
@@ -135,7 +160,7 @@ jobs:
           TAG: ${{ needs.tag.outputs.new_tag }}
           CHANGELOG: ${{ needs.tag.outputs.changelog }}
         run: |
-          VERSION=$(echo "$TAG" | sed 's/^v//')
+          VERSION="${TAG#v}"
           cat > release-notes.md << EOF
           # Adjutant v${VERSION}
 
@@ -143,9 +168,10 @@ jobs:
 
           ${CHANGELOG}
 
-          ## Container Image
+          ## Container Images
 
           \`\`\`bash
+          docker pull ghcr.io/work-fort/adjutant-openai:${TAG}
           docker pull ghcr.io/work-fort/adjutant-claude-cli:${TAG}
           \`\`\`
           EOF

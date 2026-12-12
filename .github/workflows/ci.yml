@@ -20,17 +20,43 @@ jobs:
         run: sh -n claude-cli/entrypoint.sh claude-cli/agent-loop.sh
 
       - name: Run shellcheck
-        run: shellcheck claude-cli/entrypoint.sh claude-cli/agent-loop.sh .mise/tasks/claude-cli/*
+        run: shellcheck claude-cli/entrypoint.sh claude-cli/agent-loop.sh .mise/tasks/claude-cli/* .mise/tasks/openai/*
+
+  go-test:
+    name: Go Test (openai)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: openai
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+
+      - name: Vet and test
+        run: |
+          go vet ./...
+          go test -race ./...
 
   docker:
-    name: Docker Build (${{ matrix.platform }})
+    name: Docker Build (${{ matrix.variant }} / ${{ matrix.platform }})
     strategy:
       fail-fast: false
       matrix:
         include:
-          - platform: linux/amd64
+          - variant: claude-cli
+            platform: linux/amd64
             runner: ubuntu-latest
-          - platform: linux/arm64
+          - variant: claude-cli
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+          - variant: openai
+            platform: linux/amd64
+            runner: ubuntu-latest
+          - variant: openai
+            platform: linux/arm64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     steps:
@@ -40,8 +66,8 @@ jobs:
 
       - uses: docker/build-push-action@v7
         with:
-          context: ./claude-cli
+          context: ./${{ matrix.variant }}
           platforms: ${{ matrix.platform }}
           push: false
-          cache-from: type=gha,scope=claude-cli-${{ matrix.platform }}
-          cache-to: type=gha,scope=claude-cli-${{ matrix.platform }},mode=max
+          cache-from: type=gha,scope=${{ matrix.variant }}-${{ matrix.platform }}
+          cache-to: type=gha,scope=${{ matrix.variant }}-${{ matrix.platform }},mode=max
