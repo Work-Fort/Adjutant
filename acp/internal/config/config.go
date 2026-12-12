@@ -117,6 +117,9 @@ func LoadFromEnv(getenv func(string) string) (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("anthropic api key: %w", err)
 	}
+	if strings.HasPrefix(anthropicAPIKey, "sk-ant-oat") {
+		return Config{}, errors.New("ANTHROPIC_API_KEY holds a Claude subscription OAuth token (sk-ant-oat...); provide a Console API key or use CLAUDE_CONFIG_DIR /login instead")
+	}
 
 	stateDir := envString(getenv, "ADJUTANT_STATE_DIR", "/state")
 	toolsDir := envString(getenv, "ADJUTANT_TOOLS_DIR", "/opt/workfort/tools")

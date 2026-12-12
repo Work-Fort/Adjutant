@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -183,5 +184,16 @@ func TestLoadFromEnvAgentNameAndClaudePreset(t *testing.T) {
 	}
 	if cfg.AuthSentinel != "" {
 		t.Fatalf("expected empty AuthSentinel with API key, got %q", cfg.AuthSentinel)
+	}
+
+	// Refuses Claude subscription OAuth token in ANTHROPIC_API_KEY.
+	_, err = LoadFromEnv(func(k string) string {
+		if k == "ANTHROPIC_API_KEY" {
+			return "sk-ant-oat01-example"
+		}
+		return ""
+	})
+	if err == nil || !strings.Contains(err.Error(), "sk-ant-oat") {
+		t.Fatalf("expected sk-ant-oat refusal error, got %v", err)
 	}
 }
