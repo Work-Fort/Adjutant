@@ -1,16 +1,21 @@
 # Remaining Work — Adjutant
 
-Tracks known bugs and follow-ups across adjutant runtime variants. Items are roughly priority-ordered within each section.
+Tracks active priorities, known bugs, and follow-ups across adjutant runtime variants. Items are priority-ordered within each section.
 
 ---
 
-## Open
+## Active Priorities
+
+1. **Stage 1 — `openai/` Minimal Bash-First OpenAI-Compatible Runner (`docs/2026-12-12-openai-bash-runner-design.md`)** — Static Go loop (`debian:bookworm-slim`) targeting local/proxied OpenAI-compatible endpoints with `bash` as the primary tool, `sharkfin watch --once --burst 3s`, bounded boot DNS retry, env/file-only auth (zero `argv` secrets), Git workspace sync, and KV-preserving client-side self-compaction.
+2. **Stage 2 — `acp/` `agy` Cluster Runner (`docs/2026-12-12-agy-acp-runner-design.md`)** — Thin Go ACP supervisor leading with `agy acp` (`antigravity-cli`, `GLIBC_2.26`, per-instance private `/state/gemini` drive, `DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent`, `agy acp --login` PTY readiness), followed by `claude-agent-acp`.
+3. **`claude-cli` auth migration, DNS retry & deployment docs** — Migrate `claude-cli/entrypoint.sh` off Passport (`ADJUTANT_TOKEN`) onto generic mTLS (`SHARKFIN_CLIENT_*` / `HIVE_CLIENT_*`) + scoped key/file fallback (`SHARKFIN_CREDENTIALS_FILE` / `SHARKFIN_API_KEY`, `HIVE_TOKEN_FILE` / `HIVE_TOKEN`), add bounded 10×2s retry for the Hive `/v1/agents/me` boot DNS race, and add a `docs/` deployment guide using `env` blocks (superseding the archived codex `vm-claude-code-setup.md` guide).
+
+---
+
+## Open Bugs & Deferred Design
 
 ### Bugs
-- [ ] **Boot-time DNS race in entrypoint.sh** — `claude-cli/entrypoint.sh` does a single `curl` to `http://${HIVE_HOST}:${HIVE_PORT}/v1/agents/me` on startup. On a cold start after Nexus daemon restart, CoreDNS may not be answering yet; the curl fails, the entrypoint exits 1, and Nexus's restart-policy backoff takes over. Its view of the VM can then drift from containerd's actual task state. Fix: wrap the fetch in a bounded retry (10 attempts, 2s apart) so a ~20s DNS-warmup is tolerated.
+- [ ] **Boot-time DNS race in `claude-cli/entrypoint.sh`** — Single unretried `curl` to Hive `/v1/agents/me` exits 1 on cold-start CoreDNS warmup. Fix: wrap in bounded retry (10 attempts, 2s apart).
 
-### Design work
-- [ ] **Per-agent Claude credentials + durable drive + Virgil-managed auth** — sharing one OAuth `.credentials.json` across agents is fundamentally broken (Anthropic rotates the refresh token; only one instance survives). Each agent needs its own OAuth session, provisioned via human/Virgil `/login` through Scope's VM terminal, persisted on a per-agent Nexus drive so it survives image upgrades. Requires Hive to gain an `auth_state` field (`pending-auth|expired|ready`) and a narrow `POST /v1/agents/me/auth-state` endpoint for the entrypoint to self-report. Full design in `docs/2026-04-17-per-agent-claude-credentials.md`.
-
-### Docs
-- [ ] **Supersede the old codex `vm-claude-code-setup.md` guide** — That guide (in the now-archived Codex) teaches readers to put the sharkfin/hive bridge token in the MCP server `args` array, which leaks secrets via `/proc/<pid>/cmdline`, `ps -ef`, and shell history. Adjutant is the active owner of agent deployment guidance going forward. Write an equivalent guide under `docs/` here that uses the `env` block pattern (`SHARKFIN_API_KEY`, `HIVE_PASSPORT_TOKEN`) — which is what `claude-cli/entrypoint.sh` already generates — and link to it from the root `README.md`.
+### Deferred Design
+- [ ] **Per-agent Claude credentials + durable drive + `auth_state`** (`docs/2026-04-17-per-agent-claude-credentials.md`) — Deferred behind Stage 1 (`openai/`) and Stage 2 (`acp/`).

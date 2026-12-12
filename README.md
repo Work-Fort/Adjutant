@@ -8,8 +8,9 @@ An *adjutant* is whatever is running inside an agent VM: the thing that holds th
 
 | Folder | Image | Status | Notes |
 |---|---|---|---|
-| [`claude-cli/`](claude-cli/) | `adjutant-claude-cli:local` | current | Alpine + Claude Code CLI + Sharkfin/Hive MCP bridges + a small shell loop around `wait_for_messages`. Used today for all three worker agents. |
-| `go-adk/` (future) | `adjutant-go-adk:local` | planned | Custom Go agent (likely Google ADK) that talks to Anthropic's API directly and keeps session state between iterations. Same Hive-driven role/memory contract; different local runtime. |
+| [`openai/`](openai/) | `ghcr.io/work-fort/adjutant-openai` | active | Static Go loop for OpenAI-compatible endpoints + Bash tools + KV-preserving self-compaction + `sharkfin watch`. |
+| [`claude-cli/`](claude-cli/) | `ghcr.io/work-fort/adjutant-claude-cli` | current | Alpine + Claude Code CLI + Sharkfin/Hive MCP bridges + a small shell loop around `wait_for_messages`. |
+| `acp/` (Stage 2) | `ghcr.io/work-fort/adjutant-acp` | planned | Minimal Go ACP supervisor for `agy acp` / `claude-agent-acp` over stdio JSON-RPC + Bash tools. |
 
 Each variant has its own `README.md` with image-specific details. The core runtime contract is shared — see below.
 
