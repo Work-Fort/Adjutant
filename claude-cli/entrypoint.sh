@@ -227,7 +227,38 @@ if [ ! -f "${CLAUDE_CREDS}" ]; then
   echo "warning: ${CLAUDE_CREDS} not found — claude will fail to authenticate" >&2
 fi
 
-# --- 5. Hand off to the loop, threading the model through ---
+# --- 5. Ensure claude binary is available (tools mount or opt-in bootstrap) ---
+
+TOOLS_DIR="${ADJUTANT_TOOLS_DIR:-/opt/workfort/tools}"
+case ":${PATH}:" in
+  *":${TOOLS_DIR}/bin:"*) ;;
+  *) PATH="${TOOLS_DIR}/bin:${PATH}" ;;
+esac
+export PATH
+
+if ! command -v claude >/dev/null 2>&1; then
+  if [ "${ADJUTANT_RUNTIME_INSTALL_CLAUDE:-0}" = "1" ]; then
+    install_root="${ADJUTANT_STATE_DIR:-/state}/claude"
+    claude_install_cmd="${ADJUTANT_CLAUDE_INSTALL_CMD:-curl -fsSL https://claude.ai/install.sh | bash}"
+    mkdir -p "${install_root}" "${install_root}/.local/bin"
+    echo "adjutant: claude binary not found; ADJUTANT_RUNTIME_INSTALL_CLAUDE=1 — installing into ${install_root}" >&2
+    if ! HOME="${install_root}" sh -c "${claude_install_cmd}"; then
+      echo "adjutant: runtime install of claude failed" >&2
+      exit 1
+    fi
+    PATH="${install_root}/.local/bin:${install_root}/bin:${PATH}"
+    export PATH
+    if ! command -v claude >/dev/null 2>&1; then
+      echo "adjutant: claude still not found on PATH after runtime install" >&2
+      exit 1
+    fi
+  else
+    echo "adjutant: 'claude' binary not found on PATH (checked ${TOOLS_DIR}/bin). Mount shared tools at ${TOOLS_DIR} or set ADJUTANT_RUNTIME_INSTALL_CLAUDE=1." >&2
+    exit 1
+  fi
+fi
+
+# --- 6. Hand off to the loop, threading the model through ---
 
 export ADJUTANT_MODEL="${agent_model}"
 rm -f "${me_tmp}"

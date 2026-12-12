@@ -10,13 +10,22 @@ mkdir -p "${TMP_ROOT}"
 WORK=$(mktemp -d "${TMP_ROOT}/adjutant-claudetest.XXXXXX")
 trap 'rm -rf "${WORK}"' EXIT
 
-mkdir -p "${WORK}/bin"
+mkdir -p "${WORK}/bin" "${WORK}/tools/bin"
 export PATH="${WORK}/bin:${PATH}"
+
+cat > "${WORK}/tools/bin/claude" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+chmod +x "${WORK}/tools/bin/claude"
 
 cat > "${WORK}/bin/agent-loop" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
-printf 'model=%s\n' "${ADJUTANT_MODEL:-}" > "${TEST_LOOP_OUT}"
+{
+  printf 'model=%s\n' "${ADJUTANT_MODEL:-}"
+  printf 'claude=%s\n' "$(command -v claude || true)"
+} > "${TEST_LOOP_OUT}"
 EOF
 chmod +x "${WORK}/bin/agent-loop"
 
@@ -75,10 +84,12 @@ env -i PATH="${PATH}" TMPDIR="${TMP_ROOT}" \
   ADJUTANT_HIVE_RETRY_INTERVAL=0 \
   ADJUTANT_CLAUDE_CONFIG="${case1}/claude.json" \
   ADJUTANT_CLAUDE_CREDS="${case1}/missing-creds" \
+  ADJUTANT_TOOLS_DIR="${WORK}/tools" \
   ADJUTANT_LOOP_BIN="${WORK}/bin/agent-loop" \
   "${ENTRYPOINT}"
 
 grep -q '^model=sonnet$' "${case1}/loop.out"
+grep -q "^claude=${WORK}/tools/bin/claude\$" "${case1}/loop.out"
 if grep -q 'hv-file-secret' "${case1}/curl.args"; then
   echo "FAIL: Hive bearer token leaked into curl argv" >&2
   exit 1
@@ -127,6 +138,7 @@ env -i PATH="${PATH}" TMPDIR="${TMP_ROOT}" \
   SHARKFIN_DAEMON="https://comms.example:443" \
   ADJUTANT_CLAUDE_CONFIG="${case3}/claude.json" \
   ADJUTANT_CLAUDE_CREDS="${case3}/missing-creds" \
+  ADJUTANT_TOOLS_DIR="${WORK}/tools" \
   ADJUTANT_LOOP_BIN="${WORK}/bin/agent-loop" \
   "${ENTRYPOINT}"
 
@@ -135,5 +147,74 @@ grep -q 'https://hive.example:17443/v1/agents/me' "${case3}/curl.args"
 [ "$(jq -r '.mcpServers.sharkfin.env.SHARKFIN_CLIENT_CERT' "${case3}/claude.json")" = "/certs/client.pem" ]
 [ "$(jq -r '.mcpServers.hive.env.HIVE_URL' "${case3}/claude.json")" = "https://hive.example:17443" ]
 [ "$(jq -r '.mcpServers.hive.env.HIVE_CA_CERT' "${case3}/claude.json")" = "/certs/ca.pem" ]
+
+# 4. Missing claude without ADJUTANT_RUNTIME_INSTALL_CLAUDE fails cleanly
+mkdir -p "${WORK}/sysbin"
+for tool in bash cat chmod dirname env grep jq mkdir mktemp printf rm sh sleep stat; do
+  p=$(PATH="/usr/bin:/bin:${PATH}" type -P "${tool}" || true)
+  if [ -n "${p}" ]; then
+    ln -sf "${p}" "${WORK}/sysbin/${tool}"
+  fi
+done
+
+case4="${WORK}/case4"
+mkdir -p "${case4}/empty-tools/bin"
+set +e
+env -i PATH="${WORK}/bin:${WORK}/sysbin" TMPDIR="${TMP_ROOT}" \
+  TEST_CURL_ARGS="${case4}/curl.args" \
+  TEST_CURL_ATTEMPT="${case4}/attempt" \
+  TEST_CURL_BODY='{"Name":"w-4","Runtime":"claude-cli","Model":"sonnet"}' \
+  TEST_LOOP_OUT="${case4}/loop.out" \
+  HIVE_URL="http://hive.example:17000" \
+  HIVE_TOKEN="hv-direct" \
+  SHARKFIN_API_KEY="sf-direct" \
+  ADJUTANT_CLAUDE_CONFIG="${case4}/claude.json" \
+  ADJUTANT_CLAUDE_CREDS="${case4}/missing-creds" \
+  ADJUTANT_TOOLS_DIR="${case4}/empty-tools" \
+  ADJUTANT_LOOP_BIN="${WORK}/bin/agent-loop" \
+  "${ENTRYPOINT}" 2>"${case4}/err.log"
+rc=$?
+set -e
+if [ "${rc}" -eq 0 ]; then
+  echo "FAIL: expected non-zero exit when claude is missing and runtime install is off" >&2
+  exit 1
+fi
+if ! grep -q "ADJUTANT_RUNTIME_INSTALL_CLAUDE=1" "${case4}/err.log"; then
+  echo "FAIL: unexpected case4 stderr:" >&2
+  cat "${case4}/err.log" >&2
+  exit 1
+fi
+
+# 5. ADJUTANT_RUNTIME_INSTALL_CLAUDE=1 bootstraps claude into state dir and launches loop
+case5="${WORK}/case5"
+mkdir -p "${case5}/empty-tools/bin" "${case5}/state"
+cat > "${case5}/install-stub.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+mkdir -p "${HOME}/.local/bin"
+printf '#!/bin/sh\nexit 0\n' > "${HOME}/.local/bin/claude"
+chmod +x "${HOME}/.local/bin/claude"
+EOF
+chmod +x "${case5}/install-stub.sh"
+
+env -i PATH="${WORK}/bin:${WORK}/sysbin" TMPDIR="${TMP_ROOT}" \
+  TEST_CURL_ARGS="${case5}/curl.args" \
+  TEST_CURL_ATTEMPT="${case5}/attempt" \
+  TEST_CURL_BODY='{"Name":"w-5","Runtime":"claude-cli","Model":"opus"}' \
+  TEST_LOOP_OUT="${case5}/loop.out" \
+  HIVE_URL="http://hive.example:17000" \
+  HIVE_TOKEN="hv-direct" \
+  SHARKFIN_API_KEY="sf-direct" \
+  ADJUTANT_CLAUDE_CONFIG="${case5}/claude.json" \
+  ADJUTANT_CLAUDE_CREDS="${case5}/missing-creds" \
+  ADJUTANT_TOOLS_DIR="${case5}/empty-tools" \
+  ADJUTANT_STATE_DIR="${case5}/state" \
+  ADJUTANT_RUNTIME_INSTALL_CLAUDE=1 \
+  ADJUTANT_CLAUDE_INSTALL_CMD="${case5}/install-stub.sh" \
+  ADJUTANT_LOOP_BIN="${WORK}/bin/agent-loop" \
+  "${ENTRYPOINT}"
+
+grep -q '^model=opus$' "${case5}/loop.out"
+grep -q "^claude=${case5}/state/claude/.local/bin/claude\$" "${case5}/loop.out"
 
 echo "PASS: claude-cli entrypoint tests"
