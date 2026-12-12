@@ -1,6 +1,7 @@
 # Local agent credential directories (never commit).
 .sharkfin/
 .nexus/
+.hive/
 
 # Per-variant build artifacts.
 */bin/
