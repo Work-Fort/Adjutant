@@ -32,7 +32,7 @@ jobs:
           default_bump: false
           release_branches: ^master$
           tag_prefix: v
-          path_filter: claude-cli,openai,acp,tools-updater
+          path_filter: openai,acp,tools-updater
 
       - name: Check if new tag was created
         id: check_tag
@@ -53,14 +53,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - variant: claude-cli
-            image: ghcr.io/work-fort/adjutant-claude-cli
-            platform: linux/amd64
-            runner: ubuntu-latest
-          - variant: claude-cli
-            image: ghcr.io/work-fort/adjutant-claude-cli
-            platform: linux/arm64
-            runner: ubuntu-24.04-arm
           - variant: openai
             image: ghcr.io/work-fort/adjutant-openai
             platform: linux/amd64
@@ -131,8 +123,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - variant: claude-cli
-            image: ghcr.io/work-fort/adjutant-claude-cli
           - variant: openai
             image: ghcr.io/work-fort/adjutant-openai
           - variant: acp
@@ -193,7 +183,6 @@ jobs:
           \`\`\`bash
           docker pull ghcr.io/work-fort/adjutant-openai:${TAG}
           docker pull ghcr.io/work-fort/adjutant-acp:${TAG}
-          docker pull ghcr.io/work-fort/adjutant-claude-cli:${TAG}
           docker pull ghcr.io/work-fort/adjutant-tools-updater:${TAG}
           \`\`\`
           EOF

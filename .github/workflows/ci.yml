@@ -16,25 +16,18 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - name: Check POSIX shell syntax
-        run: sh -n claude-cli/entrypoint.sh claude-cli/agent-loop.sh
+      - name: Check bash shell syntax
+        run: bash -n tools-updater/entrypoint.sh tools-updater/tools/*.sh tools-updater/test_tools_updater.sh
 
       - name: Run shellcheck
         run: |
           shellcheck \
-            claude-cli/entrypoint.sh \
-            claude-cli/agent-loop.sh \
-            claude-cli/test_entrypoint.sh \
             tools-updater/entrypoint.sh \
             tools-updater/tools/*.sh \
             tools-updater/test_tools_updater.sh \
-            .mise/tasks/claude-cli/* \
             .mise/tasks/openai/* \
             .mise/tasks/acp/* \
             .mise/tasks/tools-updater/*
-
-      - name: Test claude-cli entrypoint
-        run: ./claude-cli/test_entrypoint.sh
 
       - name: Test tools-updater
         run: ./tools-updater/test_tools_updater.sh
@@ -67,12 +60,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - variant: claude-cli
-            platform: linux/amd64
-            runner: ubuntu-latest
-          - variant: claude-cli
-            platform: linux/arm64
-            runner: ubuntu-24.04-arm
           - variant: openai
             platform: linux/amd64
             runner: ubuntu-latest
