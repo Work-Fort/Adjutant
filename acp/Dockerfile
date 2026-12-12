@@ -4,9 +4,10 @@
 # Proprietary ACP binaries (such as agy) are mounted read-only at runtime or
 # layered into a private derived image rather than baked into the public image.
 
-ARG SHARKFIN_IMAGE=ghcr.io/work-fort/sharkfin:v0.43.1
-ARG HIVE_IMAGE=ghcr.io/work-fort/hive:v0.11.3
-ARG COMBINE_IMAGE=ghcr.io/work-fort/combine:v0.1.1
+ARG SHARKFIN_IMAGE=ghcr.io/work-fort/sharkfin:v0.43.2
+ARG HIVE_IMAGE=ghcr.io/work-fort/hive:v0.11.4
+ARG COMBINE_IMAGE=ghcr.io/work-fort/combine:v0.2.0
+ARG FLOW_IMAGE=ghcr.io/work-fort/flow:v0.11.0
 
 FROM --platform=$BUILDPLATFORM golang:1.26-bookworm AS build
 WORKDIR /src
@@ -20,6 +21,7 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
 FROM ${SHARKFIN_IMAGE} AS sharkfin
 FROM ${HIVE_IMAGE} AS hive
 FROM ${COMBINE_IMAGE} AS combine
+FROM ${FLOW_IMAGE} AS flow
 
 FROM registry.fedoraproject.org/fedora-minimal:45
 
@@ -71,7 +73,8 @@ COPY --from=build    /out/adjutant-acp        /usr/local/bin/adjutant-acp
 COPY --from=sharkfin /usr/local/bin/sharkfin   /usr/local/bin/sharkfin
 COPY --from=hive     /usr/local/bin/hive       /usr/local/bin/hive
 COPY --from=combine  /usr/local/bin/combine    /usr/local/bin/combine
-RUN chmod 755 /usr/local/bin/adjutant-acp /usr/local/bin/sharkfin /usr/local/bin/hive /usr/local/bin/combine
+COPY --from=flow     /usr/local/bin/flow       /usr/local/bin/flow
+RUN chmod 755 /usr/local/bin/adjutant-acp /usr/local/bin/sharkfin /usr/local/bin/hive /usr/local/bin/combine /usr/local/bin/flow
 
 RUN mkdir -p /etc/adjutant /state /workspace /opt/workfort/tools/bin
 COPY bootstrap.md /etc/adjutant/bootstrap.md

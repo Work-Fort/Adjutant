@@ -15,6 +15,9 @@ fi
 if [ -n "${COMBINE_IMAGE:-}" ]; then
   build_args+=(--build-arg "COMBINE_IMAGE=${COMBINE_IMAGE}")
 fi
+if [ -n "${FLOW_IMAGE:-}" ]; then
+  build_args+=(--build-arg "FLOW_IMAGE=${FLOW_IMAGE}")
+fi
 
 docker build "${build_args[@]}" -t adjutant-openai:local openai/
 echo "Built adjutant-openai:local"

@@ -40,12 +40,13 @@ mise run tools-updater:test    # run tools-updater offline tests
 mise run tools-updater:build   # build adjutant-tools-updater:local
 ```
 
-Runtime variants pull the Sharkfin, Hive, and Combine binaries directly from their GHCR release images during `docker build` on top of `registry.fedoraproject.org/fedora-minimal:45`. Override any source image if needed:
+Runtime variants pull the Sharkfin, Hive, Combine, and Flow binaries directly from their GHCR release images during `docker build` on top of `registry.fedoraproject.org/fedora-minimal:45`. Override any source image if needed:
 
 ```sh
-SHARKFIN_IMAGE=ghcr.io/work-fort/sharkfin:v0.43.1 \
-HIVE_IMAGE=ghcr.io/work-fort/hive:v0.11.3 \
-COMBINE_IMAGE=ghcr.io/work-fort/combine:v0.1.1 \
+SHARKFIN_IMAGE=ghcr.io/work-fort/sharkfin:v0.43.2 \
+HIVE_IMAGE=ghcr.io/work-fort/hive:v0.11.4 \
+COMBINE_IMAGE=ghcr.io/work-fort/combine:v0.2.0 \
+FLOW_IMAGE=ghcr.io/work-fort/flow:v0.11.0 \
 mise run acp:build
 ```
 
