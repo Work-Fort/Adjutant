@@ -41,6 +41,18 @@ func TestLoadFromEnvDefaultsAndSecretFiles(t *testing.T) {
 	if cfg.ReasoningBudgetTokens != 4096 || cfg.CompactReasoningBudgetTokens != 512 || cfg.CompactMaxBytes != 8192 {
 		t.Fatalf("unexpected defaults: %+v", cfg)
 	}
+	if cfg.AgentName != "adjutant-openai" {
+		t.Fatalf("expected default AgentName adjutant-openai, got %q", cfg.AgentName)
+	}
+
+	env["ADJUTANT_AGENT_NAME"] = "agent-sandbox-openai"
+	cfg, err = LoadFromEnv(func(k string) string { return env[k] })
+	if err != nil {
+		t.Fatalf("LoadFromEnv with ADJUTANT_AGENT_NAME: %v", err)
+	}
+	if cfg.AgentName != "agent-sandbox-openai" {
+		t.Fatalf("expected custom AgentName agent-sandbox-openai, got %q", cfg.AgentName)
+	}
 }
 
 func TestBuildTLSConfigRequiresPair(t *testing.T) {

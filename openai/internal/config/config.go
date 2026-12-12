@@ -74,6 +74,7 @@ type Config struct {
 
 	SharkfinBin string
 	WatchBurst  time.Duration
+	AgentName   string
 
 	StateDir      string
 	Workspace     string
@@ -140,6 +141,7 @@ func LoadFromEnv(getenv func(string) string) (Config, error) {
 
 		SharkfinBin: envString(getenv, "ADJUTANT_SHARKFIN_BIN", "sharkfin"),
 		WatchBurst:  envDuration(getenv, "ADJUTANT_WATCH_BURST", 3*time.Second),
+		AgentName:   envString(getenv, "ADJUTANT_AGENT_NAME", "adjutant-openai"),
 
 		StateDir:      envString(getenv, "ADJUTANT_STATE_DIR", "/state"),
 		Workspace:     envString(getenv, "ADJUTANT_WORKSPACE", "/workspace"),

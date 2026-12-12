@@ -42,7 +42,7 @@ func run() int {
 	defer stop()
 
 	model := cfg.OpenAIModel
-	agentName := "adjutant-openai"
+	agentName := cfg.AgentName
 	if cfg.HiveURL != "" {
 		info, err := hive.FetchMe(ctx, cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, cfg.HiveRetryAttempts, cfg.HiveRetryInterval, cfg.ExpectedRuntime)
 		if err != nil {
