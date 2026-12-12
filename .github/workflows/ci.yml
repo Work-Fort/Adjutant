@@ -27,6 +27,7 @@ jobs:
             tools-updater/test_tools_updater.sh \
             .mise/tasks/openai/* \
             .mise/tasks/acp/* \
+            .mise/tasks/acp-media/* \
             .mise/tasks/tools-updater/*
 
       - name: Test tools-updater
@@ -63,31 +64,82 @@ jobs:
           - variant: openai
             platform: linux/amd64
             runner: ubuntu-latest
+            context: ./openai
+            file: ./openai/Dockerfile
           - variant: openai
             platform: linux/arm64
             runner: ubuntu-24.04-arm
+            context: ./openai
+            file: ./openai/Dockerfile
           - variant: acp
             platform: linux/amd64
             runner: ubuntu-latest
+            context: ./acp
+            file: ./acp/Dockerfile
           - variant: acp
             platform: linux/arm64
             runner: ubuntu-24.04-arm
+            context: ./acp
+            file: ./acp/Dockerfile
+          - variant: acp-media
+            platform: linux/amd64
+            runner: ubuntu-latest
+            context: .
+            file: ./acp-media/Dockerfile
+            smoke: true
+          - variant: acp-media
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+            context: .
+            file: ./acp-media/Dockerfile
+            smoke: true
           - variant: tools-updater
             platform: linux/amd64
             runner: ubuntu-latest
+            context: ./tools-updater
+            file: ./tools-updater/Dockerfile
           - variant: tools-updater
             platform: linux/arm64
             runner: ubuntu-24.04-arm
+            context: ./tools-updater
+            file: ./tools-updater/Dockerfile
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v6
 
       - uses: docker/setup-buildx-action@v4
 
-      - uses: docker/build-push-action@v7
+      - name: Build image
+        uses: docker/build-push-action@v7
         with:
-          context: ./${{ matrix.variant }}
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
           platforms: ${{ matrix.platform }}
+          load: ${{ matrix.smoke == true }}
           push: false
+          tags: adjutant-${{ matrix.variant }}:ci
           cache-from: type=gha,scope=${{ matrix.variant }}-${{ matrix.platform }}
           cache-to: type=gha,scope=${{ matrix.variant }}-${{ matrix.platform }},mode=max
+
+      - name: Smoke test acp-media image
+        if: matrix.smoke == true
+        run: |
+          docker run --rm --entrypoint bash adjutant-acp-media:ci -c '
+            set -euo pipefail
+            test -s /etc/ssl/certs/ca-certificates.crt
+            /usr/bin/chromium --version
+            /usr/bin/chromium --headless --no-sandbox --dump-dom about:blank | grep -q "<html>"
+            ffmpeg -hide_banner -filters 2>/dev/null | grep -qE "\bloudnorm\b"
+            ffmpeg -hide_banner -filters 2>/dev/null | grep -qE "\bass\b"
+            ffmpeg -hide_banner -encoders 2>/dev/null | grep -qE "\bffv1\b"
+            ffmpeg -hide_banner -encoders 2>/dev/null | grep -qE "\bflac\b"
+            ffmpeg -hide_banner -encoders 2>/dev/null | grep -qE "\blibopenh264\b"
+            ffmpeg -hide_banner -encoders 2>/dev/null | grep -qE "\blibvpx-vp9\b"
+            resvg --version
+            uv --version
+            python3 -c "import cairo; print(cairo.cairo_version_string())"
+            sharkfin --version
+            hive --version
+            combine --version
+            flow --help >/dev/null
+          '

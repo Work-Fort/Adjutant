@@ -10,6 +10,7 @@ An *adjutant* is whatever is running inside an agent VM: the thing that holds th
 |---|---|---|---|
 | [`openai/`](openai/) | `ghcr.io/work-fort/adjutant-openai` | active | Static Go loop for OpenAI-compatible endpoints + Bash tools + KV-preserving self-compaction + `sharkfin watch`. |
 | [`acp/`](acp/) | `ghcr.io/work-fort/adjutant-acp` | active | Minimal Go ACP supervisor for `agy acp`, `claude-agent-acp`, and generic stdio ACP agents + Bash tools + `pending-auth` gate. |
+| [`acp-media/`](acp-media/) | `ghcr.io/work-fort/adjutant-acp-media` | active | UI & media variant of `adjutant-acp` adding headless Chromium, Playwright libs, `ffmpeg-free` (`openh264`), `resvg`, `python3-cairo`, and `uv`. |
 | [`tools-updater/`](tools-updater/) | `ghcr.io/work-fort/adjutant-tools-updater` | active | Proprietary-free helper that installs/updates external agent CLIs (`claude`, `agy`, `claude-agent-acp`) into a shared `/opt/workfort/tools` volume. |
 
 Each variant has its own `README.md` with image-specific details. The core runtime contract is shared — see below.
@@ -36,6 +37,7 @@ mise run openai:test           # run openai unit tests
 mise run openai:build          # build adjutant-openai:local
 mise run acp:test              # run acp unit tests
 mise run acp:build             # build adjutant-acp:local
+mise run acp-media:build       # build adjutant-acp-media:local
 mise run tools-updater:test    # run tools-updater offline tests
 mise run tools-updater:build   # build adjutant-tools-updater:local
 ```
@@ -43,9 +45,9 @@ mise run tools-updater:build   # build adjutant-tools-updater:local
 Runtime variants pull the Sharkfin, Hive, Combine, and Flow binaries directly from their GHCR release images during `docker build` on top of `registry.fedoraproject.org/fedora-minimal:45`. Override any source image if needed:
 
 ```sh
-SHARKFIN_IMAGE=ghcr.io/work-fort/sharkfin:v0.43.2 \
+SHARKFIN_IMAGE=ghcr.io/work-fort/sharkfin:v0.44.0 \
 HIVE_IMAGE=ghcr.io/work-fort/hive:v0.11.4 \
-COMBINE_IMAGE=ghcr.io/work-fort/combine:v0.2.0 \
+COMBINE_IMAGE=ghcr.io/work-fort/combine:v0.2.1 \
 FLOW_IMAGE=ghcr.io/work-fort/flow:v0.11.0 \
 mise run acp:build
 ```

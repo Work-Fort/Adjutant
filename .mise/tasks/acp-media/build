@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Build the acp-media adjutant image (adjutant-acp-media:local)"
+set -euo pipefail
+
+cd "$(dirname "$0")/../../.."
+
+build_args=()
+if [ -n "${SHARKFIN_IMAGE:-}" ]; then
+  build_args+=(--build-arg "SHARKFIN_IMAGE=${SHARKFIN_IMAGE}")
+fi
+if [ -n "${HIVE_IMAGE:-}" ]; then
+  build_args+=(--build-arg "HIVE_IMAGE=${HIVE_IMAGE}")
+fi
+if [ -n "${COMBINE_IMAGE:-}" ]; then
+  build_args+=(--build-arg "COMBINE_IMAGE=${COMBINE_IMAGE}")
+fi
+if [ -n "${FLOW_IMAGE:-}" ]; then
+  build_args+=(--build-arg "FLOW_IMAGE=${FLOW_IMAGE}")
+fi
+
+docker build "${build_args[@]}" -f acp-media/Dockerfile -t adjutant-acp-media:local .
+echo "Built adjutant-acp-media:local"

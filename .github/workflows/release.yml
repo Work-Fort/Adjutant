@@ -32,7 +32,7 @@ jobs:
           default_bump: false
           release_branches: ^master$
           tag_prefix: v
-          path_filter: openai,acp,tools-updater
+          path_filter: openai,acp,acp-media,tools-updater
 
       - name: Check if new tag was created
         id: check_tag
@@ -57,26 +57,50 @@ jobs:
             image: ghcr.io/work-fort/adjutant-openai
             platform: linux/amd64
             runner: ubuntu-latest
+            context: ./openai
+            file: ./openai/Dockerfile
           - variant: openai
             image: ghcr.io/work-fort/adjutant-openai
             platform: linux/arm64
             runner: ubuntu-24.04-arm
+            context: ./openai
+            file: ./openai/Dockerfile
           - variant: acp
             image: ghcr.io/work-fort/adjutant-acp
             platform: linux/amd64
             runner: ubuntu-latest
+            context: ./acp
+            file: ./acp/Dockerfile
           - variant: acp
             image: ghcr.io/work-fort/adjutant-acp
             platform: linux/arm64
             runner: ubuntu-24.04-arm
+            context: ./acp
+            file: ./acp/Dockerfile
+          - variant: acp-media
+            image: ghcr.io/work-fort/adjutant-acp-media
+            platform: linux/amd64
+            runner: ubuntu-latest
+            context: .
+            file: ./acp-media/Dockerfile
+          - variant: acp-media
+            image: ghcr.io/work-fort/adjutant-acp-media
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+            context: .
+            file: ./acp-media/Dockerfile
           - variant: tools-updater
             image: ghcr.io/work-fort/adjutant-tools-updater
             platform: linux/amd64
             runner: ubuntu-latest
+            context: ./tools-updater
+            file: ./tools-updater/Dockerfile
           - variant: tools-updater
             image: ghcr.io/work-fort/adjutant-tools-updater
             platform: linux/arm64
             runner: ubuntu-24.04-arm
+            context: ./tools-updater
+            file: ./tools-updater/Dockerfile
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v6
@@ -95,7 +119,8 @@ jobs:
         id: build
         uses: docker/build-push-action@v7
         with:
-          context: ./${{ matrix.variant }}
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
           platforms: ${{ matrix.platform }}
           outputs: type=image,name=${{ matrix.image }},push-by-digest=true,name-canonical=true,push=true
           cache-from: type=gha,scope=${{ matrix.variant }}-${{ matrix.platform }}
@@ -127,6 +152,8 @@ jobs:
             image: ghcr.io/work-fort/adjutant-openai
           - variant: acp
             image: ghcr.io/work-fort/adjutant-acp
+          - variant: acp-media
+            image: ghcr.io/work-fort/adjutant-acp-media
           - variant: tools-updater
             image: ghcr.io/work-fort/adjutant-tools-updater
     steps:
@@ -183,6 +210,7 @@ jobs:
           \`\`\`bash
           docker pull ghcr.io/work-fort/adjutant-openai:${TAG}
           docker pull ghcr.io/work-fort/adjutant-acp:${TAG}
+          docker pull ghcr.io/work-fort/adjutant-acp-media:${TAG}
           docker pull ghcr.io/work-fort/adjutant-tools-updater:${TAG}
           \`\`\`
           EOF
