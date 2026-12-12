@@ -37,11 +37,12 @@ mise run claude-cli:build      # build the image locally
 mise run claude-cli:import     # import into Nexus's containerd namespace
 ```
 
-`claude-cli` bundles the Sharkfin and Hive MCP bridge binaries from sibling repos, so those must be built first:
+`claude-cli` pulls the Sharkfin and Hive MCP bridge binaries directly from their GHCR container images during `docker build`. Override either source image if needed:
 
 ```sh
-cd ../../sharkfin/lead && mise run build:release
-cd ../../hive/lead     && mise run build:release
+SHARKFIN_IMAGE=ghcr.io/work-fort/sharkfin:v0.25.0 \
+HIVE_IMAGE=ghcr.io/work-fort/hive:v0.7.0 \
+mise run claude-cli:build
 ```
 
 ## Running on Nexus

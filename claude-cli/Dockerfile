@@ -7,6 +7,12 @@
 # and behavior come at runtime via env + Hive provisioning — the image itself
 # is role-agnostic.
 
+ARG SHARKFIN_IMAGE=ghcr.io/work-fort/sharkfin:v0.25.0
+ARG HIVE_IMAGE=ghcr.io/work-fort/hive:v0.7.0
+
+FROM ${SHARKFIN_IMAGE} AS sharkfin
+FROM ${HIVE_IMAGE} AS hive
+
 FROM alpine:3.20
 
 # - gcompat: glibc shim for the Sharkfin/Hive Go binaries (built without CGO
@@ -32,10 +38,9 @@ RUN curl -fsSL https://mise.run | MISE_INSTALL_PATH=/usr/local/bin/mise sh
 ENV MISE_TRUSTED_CONFIG_PATHS=/root
 ENV PATH=/root/.local/share/mise/shims:/usr/local/bin:/usr/bin:/bin
 
-# MCP bridges. Staged into ./bin/ on the host before `docker build` —
-# see .mise/tasks/docker/build.
-COPY bin/sharkfin /usr/local/bin/sharkfin
-COPY bin/hive     /usr/local/bin/hive
+# MCP bridges copied from their multi-arch GHCR release images.
+COPY --from=sharkfin /usr/local/bin/sharkfin /usr/local/bin/sharkfin
+COPY --from=hive     /usr/local/bin/hive     /usr/local/bin/hive
 RUN chmod 755 /usr/local/bin/sharkfin /usr/local/bin/hive
 
 # Bootstrap prompt + scripts.
