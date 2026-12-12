@@ -9,7 +9,7 @@ umask 0022
 
 TOOLS_DIR="${ADJUTANT_TOOLS_DIR:-/opt/workfort/tools}"
 HANDLERS_DIR="${TOOLS_HANDLERS_DIR:-/usr/local/lib/adjutant-tools-updater/tools}"
-TOOLS_ENABLED="${TOOLS_ENABLED:-claude,agy}"
+TOOLS_ENABLED="${TOOLS_ENABLED:-claude,agy,claude-agent-acp}"
 UPDATE_INTERVAL="${UPDATE_INTERVAL:-0}"
 TOOLS_FAIL_ON_ERROR="${TOOLS_FAIL_ON_ERROR:-0}"
 

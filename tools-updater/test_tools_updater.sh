@@ -7,6 +7,7 @@ ENTRYPOINT="${SCRIPT_DIR}/entrypoint.sh"
 CLAUDE_SH="${SCRIPT_DIR}/tools/claude.sh"
 AGY_SH="${SCRIPT_DIR}/tools/agy.sh"
 
+CLAUDE_ACP_SH="${SCRIPT_DIR}/tools/claude-agent-acp.sh"
 TMP_ROOT="${TMPDIR:-${HOME}/.cache/tmp}"
 mkdir -p "${TMP_ROOT}"
 WORK=$(mktemp -d "${TMP_ROOT}/adjutant-tools-updater-test.XXXXXX")
@@ -135,21 +136,65 @@ AGY_DOWNLOAD_URL="file://${pkg3}/agy-1.6.0.tar.gz" \
   "${AGY_SH}" "${tools3}"
 [ "$("${tools3}/bin/agy" --version)" = "1.6.0" ]
 
-# --- 4. entrypoint.sh e2e with TOOLS_ENABLED=claude,agy + umask 0022 ---
+# --- 4. claude-agent-acp.sh versioned install + upgrade + 0755 permissions ---
+tools_acp="${WORK}/tools_acp"
+mkdir -p "${tools_acp}"
+cat > "${WORK}/stubs/install-claude-acp.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+ver="${CLAUDE_AGENT_ACP_TEST_VER:-0.117.0}"
+pkg_dir="${CLAUDE_AGENT_ACP_STAGE_DIR}/node_modules/@agentclientprotocol/claude-agent-acp"
+bin_dir="${CLAUDE_AGENT_ACP_STAGE_DIR}/node_modules/.bin"
+mkdir -p "${pkg_dir}/dist" "${bin_dir}"
+printf '{"name":"@agentclientprotocol/claude-agent-acp","version":"%s"}\n' "${ver}" > "${pkg_dir}/package.json"
+cat > "${pkg_dir}/dist/index.js" <<BIN
+#!/usr/bin/env bash
+if [ "\${1:-}" = "--version" ]; then
+  echo "${ver}"
+  exit 0
+fi
+BIN
+chmod 0750 "${pkg_dir}/dist/index.js"
+ln -sfn "../@agentclientprotocol/claude-agent-acp/dist/index.js" "${bin_dir}/claude-agent-acp"
+EOF
+chmod 0755 "${WORK}/stubs/install-claude-acp.sh"
+
+CLAUDE_AGENT_ACP_TEST_VER="0.117.0" \
+  CLAUDE_AGENT_ACP_INSTALL_CMD="${WORK}/stubs/install-claude-acp.sh" \
+  "${CLAUDE_ACP_SH}" "${tools_acp}"
+
+[ -L "${tools_acp}/bin/claude-agent-acp" ]
+[ "$(readlink "${tools_acp}/bin/claude-agent-acp")" = "../claude-agent-acp/current/node_modules/.bin/claude-agent-acp" ]
+[ "$(readlink "${tools_acp}/claude-agent-acp/current")" = "versions/0.117.0" ]
+[ "$("${tools_acp}/bin/claude-agent-acp" --version)" = "0.117.0" ]
+[ "$(stat -c '%a' "$(readlink -f "${tools_acp}/bin/claude-agent-acp")")" = "755" ]
+
+CLAUDE_AGENT_ACP_TEST_VER="0.117.1" \
+  CLAUDE_AGENT_ACP_INSTALL_CMD="${WORK}/stubs/install-claude-acp.sh" \
+  "${CLAUDE_ACP_SH}" "${tools_acp}"
+
+[ "$("${tools_acp}/bin/claude-agent-acp" --version)" = "0.117.1" ]
+[ "$(readlink "${tools_acp}/claude-agent-acp/current")" = "versions/0.117.1" ]
+[ -x "${tools_acp}/claude-agent-acp/versions/0.117.0/node_modules/.bin/claude-agent-acp" ]
+
+# --- 5. entrypoint.sh e2e with TOOLS_ENABLED=claude,agy,claude-agent-acp + umask 0022 ---
 tools4="${WORK}/tools4"
 mkdir -p "${tools4}"
 
 ADJUTANT_TOOLS_DIR="${tools4}" \
   TOOLS_HANDLERS_DIR="${SCRIPT_DIR}/tools" \
-  TOOLS_ENABLED="claude,agy" \
+  TOOLS_ENABLED="claude,agy,claude-agent-acp" \
   UPDATE_INTERVAL=0 \
   CLAUDE_INSTALL_CMD="${WORK}/stubs/install-claude.sh" \
+  CLAUDE_AGENT_ACP_TEST_VER="0.117.1" \
+  CLAUDE_AGENT_ACP_INSTALL_CMD="${WORK}/stubs/install-claude-acp.sh" \
   AGY_SOURCE_BIN="${host2}/agy" \
   AGY_SELF_UPDATE=0 \
   "${ENTRYPOINT}"
 
 [ "$("${tools4}/bin/claude" --version)" = "2.1.0 (Claude Code)" ]
 [ "$("${tools4}/bin/agy" --version)" = "1.5.28" ]
+[ "$("${tools4}/bin/claude-agent-acp" --version)" = "0.117.1" ]
 [ "$(stat -c '%a' "${tools4}")" = "755" ]
 [ "$(stat -c '%a' "${tools4}/bin")" = "755" ]
 
