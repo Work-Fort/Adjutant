@@ -15,8 +15,8 @@ Provide a lightweight, container/VM-native runtime (`acp/`, image `ghcr.io/work-
 - **glibc Base (no Alpine musl/`gcompat`):**
   - Local inspection of `antigravity-cli` (`1.5.27-1`, `x86_64`) confirmed `/usr/bin/agy` is a single self-contained `x86_64` ELF executable dynamically linked solely against standard glibc libraries (`GLIBC_2.26` max symbol version).
   - Target either an Arch/CachyOS `glibc` base (where `antigravity-cli` is packaged natively for cluster-built images) or `debian:bookworm-slim` (`linux/amd64`, `linux/arm64`; glibc 2.36) with `/usr/local/bin/agy` mounted read-only at runtime.
-- **Included tools:** `bash`, `git`, `curl`, `jq`, `openssh-client`, `ca-certificates`, `mise`, static Go supervisor `/usr/local/bin/adjutant-acp` (`CGO_ENABLED=0`), plus `/usr/local/bin/sharkfin` (`v0.32.0`) and `/usr/local/bin/hive` (`v0.10.1`).
-- **Proprietary ACP binaries (`agy`):** Because `agy` carries a proprietary license (`LicenseRef-Google-Antigravity`), the public `ghcr.io/work-fort/adjutant-acp` image must not redistribute `agy`; operators mount `/usr/local/bin/agy` read-only (configured via `ADJUTANT_ACP_BIN`) or build a private derived image.
+- **Included tools:** `bash`, `git`, `curl`, `jq`, `openssh-client`, `ca-certificates`, `mise`, static Go supervisor `/usr/local/bin/adjutant-acp` (`CGO_ENABLED=0`), plus `/usr/local/bin/sharkfin` (`v0.33.0`) and `/usr/local/bin/hive` (`v0.10.1`).
+- **Proprietary ACP binaries (`agy`):** Because `agy` carries a proprietary license (`LicenseRef-Google-Antigravity`), the public `ghcr.io/work-fort/adjutant-acp` image must not redistribute `agy`; operators mount shared tools populated by `adjutant-tools-updater` at `/opt/workfort/tools:ro` (`$ADJUTANT_TOOLS_DIR/bin/agy` checked automatically), mount `/usr/local/bin/agy` read-only, or set `ADJUTANT_ACP_BIN`.
 
 ## Auth & Secret Hygiene (Zero Secrets in `argv`)
 

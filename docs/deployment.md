@@ -1,6 +1,6 @@
 # Deployment & Secret Hygiene Guide
 
-This guide defines the runtime authentication, secret-handling, and container mount patterns across all Adjutant variants (`openai/`, `acp/`, and `claude-cli/`).
+This guide defines the runtime authentication, secret-handling, and container mount patterns across all Adjutant variants (`openai/`, `acp/`, `claude-cli/`, and `tools-updater/`).
 
 ## Secret Hygiene Rules
 
@@ -19,14 +19,18 @@ This guide defines the runtime authentication, secret-handling, and container mo
 - **Git:** `GIT_TERMINAL_PROMPT=0` and `GIT_CONFIG_NOSYSTEM=1` are baked in; set `ADJUTANT_GIT_REPO` plus mounted `ADJUTANT_GIT_SSH_KEY_FILE` or `ADJUTANT_GIT_TOKEN_FILE`.
 
 ### 2. `acp/` (`ghcr.io/work-fort/adjutant-acp`)
-- **Binary mount:** Proprietary `agy` is not baked in; mount `/usr/local/bin/agy` read-only (`:ro,nosuid,nodev`) or set `ADJUTANT_ACP_BIN`.
+- **Binary mount:** Proprietary `agy` is not baked in; mount shared tools read-only at `/opt/workfort/tools:ro` (`$ADJUTANT_TOOLS_DIR/bin/agy` checked automatically, populated by `adjutant-tools-updater`) or mount `/usr/local/bin/agy:ro,nosuid,nodev` / set `ADJUTANT_ACP_BIN`.
 - **State mount:** One private, writable `/state` drive per instance (`--gemini-dir /state/gemini`). Never share an OAuth state directory across concurrent `agy` processes.
 - **Headless keyring bypass:** `DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent` is set unconditionally so `agy` writes file-backed tokens (`0600`). To authenticate interactively via container/VM PTY:
   ```sh
-  DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent /usr/local/bin/agy acp --login --gemini-dir /state/gemini
+  DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent /opt/workfort/tools/bin/agy acp --login --gemini-dir /state/gemini
   ```
 
 ### 3. `claude-cli/` (`ghcr.io/work-fort/adjutant-claude-cli`)
+- **Binary mount:** Proprietary `claude` is not baked in; mount `/opt/workfort/tools:ro` (populated by `adjutant-tools-updater`) or set `ADJUTANT_RUNTIME_INSTALL_CLAUDE=1` for standalone per-instance runtime install under `${ADJUTANT_STATE_DIR:-/state}/claude`.
 - **Auth:** `entrypoint.sh` generates `/root/.claude.json` (`0600`) putting `SHARKFIN_*` and `HIVE_*` settings in each MCP server's `env` block (`args: ["mcp-bridge", "--log-level", "disabled"]`), never in `args`.
 - **Boot DNS resilience:** Hive `/v1/agents/me` fetches retry up to `ADJUTANT_HIVE_RETRY_ATTEMPTS` (`10`) every `ADJUTANT_HIVE_RETRY_INTERVAL` (`2s`) using `curl -K -` stdin headers (never `-H` in `argv`) and `--tlsv1.3` for HTTPS.
 - **Claude OAuth:** Mount per-agent credentials at `/root/.claude/.credentials.json`.
+
+### 4. `tools-updater/` (`ghcr.io/work-fort/adjutant-tools-updater`)
+- **Role:** Runs as a one-shot (`UPDATE_INTERVAL=0`) or periodic container writing external CLIs (`claude`, `agy`) into a shared tools volume (`ADJUTANT_TOOLS_DIR=/opt/workfort/tools`) with `umask 0022` and `0755`/`0644` permissions suitable for NFSv4.2 `root_squash` read-only cluster mounts (`:ro`).

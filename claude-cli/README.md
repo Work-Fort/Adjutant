@@ -2,7 +2,7 @@
 
 Image: `ghcr.io/work-fort/adjutant-claude-cli`
 
-Runs the official Anthropic Claude Code CLI inside the container. Per iteration of the responder loop, a fresh `claude -p` invocation:
+Runs Claude Code CLI inside the container without baking any proprietary binary into the public image. Provide the `claude` binary at runtime via the shared tools mount (`ADJUTANT_TOOLS_DIR=/opt/workfort/tools`, populated by `adjutant-tools-updater`), or set `ADJUTANT_RUNTIME_INSTALL_CLAUDE=1` for standalone per-instance bootstrap into `${ADJUTANT_STATE_DIR:-/state}/claude`. Per iteration of the responder loop, a fresh `claude -p` invocation:
 
 1. Reads the bootstrap prompt (`/etc/adjutant/bootstrap.md`).
 2. Calls `hive.get_provisioning` to fetch identity + role document + memory.
@@ -23,15 +23,17 @@ The outer shell loop then re-invokes `claude -p` for the next iteration. Claude 
 | `SHARKFIN_DAEMON` | no | `sharkfin.nexus:16000` | Sharkfin daemon address/URL (`https://...` for TLS) |
 | `SHARKFIN_CLIENT_CERT` / `_KEY` / `SHARKFIN_CA_CERT` | mTLS | `ADJUTANT_TLS_*` | Sharkfin TLS 1.3 mTLS PEM paths |
 | `SHARKFIN_CREDENTIALS_FILE` / `SHARKFIN_TOKEN_FILE` / `SHARKFIN_API_KEY` | key fallback | — | Scoped Sharkfin credentials file (`0600`) or API key |
+| `ADJUTANT_TOOLS_DIR` | no | `/opt/workfort/tools` | Shared tools mount (`<dir>/bin` prepended to `PATH`) |
+| `ADJUTANT_RUNTIME_INSTALL_CLAUDE` | no | `0` | Set `1` to bootstrap `claude` into `$ADJUTANT_STATE_DIR/claude` when absent |
 
 See [docs/deployment.md](../docs/deployment.md) for secret-hygiene and mount details.
 
 ## What's in the image
 
-- Alpine 3.20 base + `gcompat`, `nodejs`, `npm`, `bash`, `curl`, `git`, `jq`, `mise`
-- `/usr/local/bin/sharkfin` — Sharkfin MCP bridge binary
-- `/usr/local/bin/hive` — Hive MCP bridge binary
-- `@anthropic-ai/claude-code` globally via npm
+- Debian `bookworm-slim` (`glibc`) base + `bash`, `ca-certificates`, `curl`, `git`, `jq`, `openssh-client`, `mise`
+- `/usr/local/bin/sharkfin` — Sharkfin MCP bridge binary (`v0.33.0`)
+- `/usr/local/bin/hive` — Hive MCP bridge binary (`v0.10.1`)
+- Zero baked proprietary binaries (`claude` comes from `$ADJUTANT_TOOLS_DIR/bin` or opt-in runtime install)
 
 ## Signal handling
 
