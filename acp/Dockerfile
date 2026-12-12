@@ -4,8 +4,8 @@
 # Proprietary ACP binaries (such as agy) are mounted read-only at runtime or
 # layered into a private derived image rather than baked into the public image.
 
-ARG SHARKFIN_IMAGE=ghcr.io/work-fort/sharkfin:v0.29.1
-ARG HIVE_IMAGE=ghcr.io/work-fort/hive:v0.9.0
+ARG SHARKFIN_IMAGE=ghcr.io/work-fort/sharkfin:v0.32.0
+ARG HIVE_IMAGE=ghcr.io/work-fort/hive:v0.10.1
 
 FROM --platform=$BUILDPLATFORM golang:1.26-bookworm AS build
 WORKDIR /src
