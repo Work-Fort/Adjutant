@@ -325,3 +325,56 @@ func TestHandleBurstSoftRedirectBetweenToolCalls(t *testing.T) {
 		t.Fatalf("expected steer queued during non-tool Complete to trigger step 3, got %+v", last)
 	}
 }
+
+func TestHandleBurstAccumulatesTurnUsage(t *testing.T) {
+	step := 0
+	client := fakeCompleter{
+		fn: func(_ context.Context, _ llm.ChatRequest) (llm.ChatResponse, error) {
+			step++
+			switch step {
+			case 1:
+				return llm.ChatResponse{
+					Message: llm.Message{Role: "assistant", ToolCalls: []llm.ToolCall{{
+						ID: "bash_1", Type: "function",
+						Function: llm.FunctionCall{Name: "bash", Arguments: `{"command":"true"}`},
+					}}},
+					Usage: llm.Usage{PromptTokens: 100, CompletionTokens: 10, TotalTokens: 110},
+				}, nil
+			case 2:
+				return llm.ChatResponse{
+					Message: llm.Message{Role: "assistant", Content: "done"},
+					Usage:   llm.Usage{PromptTokens: 150, CompletionTokens: 20, TotalTokens: 170},
+				}, nil
+			case 3:
+				return llm.ChatResponse{
+					Message: llm.Message{Role: "assistant", Content: "second"},
+					Usage:   llm.Usage{PromptTokens: 7, CompletionTokens: 3, TotalTokens: 10},
+				}, nil
+			default:
+				return llm.ChatResponse{}, errors.New("boom")
+			}
+		},
+	}
+	runner := NewRunner(client, "m", "sys", testConfig(), nil, func(context.Context, string) string { return "exit_code: 0" })
+
+	if _, err := runner.HandleBurst(context.Background(), "first"); err != nil {
+		t.Fatalf("HandleBurst: %v", err)
+	}
+	if got := runner.LastTurnUsage(); got != (llm.Usage{PromptTokens: 250, CompletionTokens: 30, TotalTokens: 280}) {
+		t.Fatalf("first burst usage = %+v", got)
+	}
+
+	if _, err := runner.HandleBurst(context.Background(), "second"); err != nil {
+		t.Fatalf("HandleBurst: %v", err)
+	}
+	if got := runner.LastTurnUsage(); got != (llm.Usage{PromptTokens: 7, CompletionTokens: 3, TotalTokens: 10}) {
+		t.Fatalf("usage must reset per burst, got %+v", got)
+	}
+
+	if _, err := runner.HandleBurst(context.Background(), "third"); err == nil {
+		t.Fatal("expected error")
+	}
+	if got := runner.LastTurnUsage(); got != (llm.Usage{}) {
+		t.Fatalf("errored burst with no completions should report zero usage, got %+v", got)
+	}
+}

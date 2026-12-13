@@ -21,6 +21,7 @@ import (
 	"github.com/Work-Fort/Adjutant/acp/internal/auth"
 	"github.com/Work-Fort/Adjutant/acp/internal/config"
 	"github.com/Work-Fort/Adjutant/acp/internal/hive"
+	"github.com/Work-Fort/Adjutant/acp/internal/hook"
 	"github.com/Work-Fort/Adjutant/acp/internal/watch"
 	"github.com/Work-Fort/Adjutant/acp/internal/workspace"
 )
@@ -316,9 +317,13 @@ func run() int {
 			activeClient := client
 			activeSessionID := sessionID
 			guard.begin(cancel)
+			turnStarted := time.Now()
 			err = activeClient.PromptWithIdle(turnCtx, activeSessionID, promptText, cfg.IdleTurnTimeout)
 			guard.end()
 			cancel()
+			// Fail-open, bounded, and detached from ctx so usage still flushes
+			// when a SIGTERM (ephemeral worker shutdown) interrupted the turn.
+			runPromptDone(ctx, cfg, agentName, time.Since(turnStarted), acpTurnStatus(ctx, err, guard.preempted.Load()))
 			if err == nil {
 				_ = guard.takePreempted()
 				sentBootstrap = true
@@ -366,6 +371,53 @@ func run() int {
 			break
 		}
 	}
+}
+
+// acpTurnStatus maps a PromptWithIdle outcome to ADJUTANT_TURN_STATUS.
+func acpTurnStatus(ctx context.Context, err error, preempted bool) string {
+	switch {
+	case err == nil:
+		return hook.StatusOK
+	case ctx.Err() != nil, preempted, errors.Is(err, acpclient.ErrPromptCancelled):
+		return hook.StatusCancelled
+	case errors.Is(err, acpclient.ErrIdleTimeout), errors.Is(err, context.DeadlineExceeded):
+		return hook.StatusTimeout
+	default:
+		return hook.StatusError
+	}
+}
+
+// promptDoneMeta builds the non-secret prompt_done metadata for cfg's ACP mode.
+func promptDoneMeta(cfg config.Config, agentName string, dur time.Duration, status string) hook.Meta {
+	meta := hook.Meta{
+		AgentName: agentName,
+		Runtime:   "acp",
+		ACPMode:   cfg.ACPMode,
+		StateDir:  cfg.StateDir,
+		Workspace: cfg.Workspace,
+		Status:    status,
+		Duration:  dur,
+	}
+	switch {
+	case cfg.ACPMode == "claude" || cfg.ACPMode == "claude-agent-acp":
+		meta.ClaudeConfigDir = cfg.ClaudeConfigDir
+	case cfg.ACPMode == "agy":
+		meta.GeminiDir = cfg.GeminiDir
+	}
+	return meta
+}
+
+// runPromptDone invokes the bounded, fail-open prompt_done hook (no-op when
+// ADJUTANT_PROMPT_DONE_HOOK resolves to "").
+func runPromptDone(ctx context.Context, cfg config.Config, agentName string, dur time.Duration, status string) hook.Result {
+	return hook.RunPromptDone(ctx, hook.Config{
+		Hook:      cfg.PromptDoneHook,
+		Args:      cfg.PromptDoneArgs,
+		Timeout:   cfg.PromptDoneTimeout,
+		Workspace: cfg.Workspace,
+	}, promptDoneMeta(cfg, agentName, dur, status), func(format string, args ...any) {
+		log.Printf("adjutant-acp: "+format, args...)
+	})
 }
 
 func hasSharedCredentials(cfg config.Config) bool {

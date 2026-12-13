@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Work-Fort/Adjutant/acp/internal/hook"
 )
 
 // TLSConfig holds optional PEM paths for TLS server verification and mTLS client auth.
@@ -67,22 +69,22 @@ type Config struct {
 	ToolsDir  string
 	AgentName string
 
-	StateDir              string
-	GeminiDir             string
-	GeminiTokenFile       string
-	ClaudeConfigDir       string
-	ClaudeCredentialsFile string
-	ClaudeCodeExecutable  string
-	AnthropicAPIKey       string
-	AuthSentinel            string
-	AuthPollInterval        time.Duration
-	AuthKeeper              bool
-	AuthKeeperInterval      time.Duration
-	AuthKeeperRefreshLead   time.Duration
+	StateDir                 string
+	GeminiDir                string
+	GeminiTokenFile          string
+	ClaudeConfigDir          string
+	ClaudeCredentialsFile    string
+	ClaudeCodeExecutable     string
+	AnthropicAPIKey          string
+	AuthSentinel             string
+	AuthPollInterval         time.Duration
+	AuthKeeper               bool
+	AuthKeeperInterval       time.Duration
+	AuthKeeperRefreshLead    time.Duration
 	AuthKeeperRefreshTimeout time.Duration
-	AuthKeeperOutputMode    os.FileMode
-	AuthKeeperClaudeOut     string
-	AuthKeeperClaudeArgs    []string
+	AuthKeeperOutputMode     os.FileMode
+	AuthKeeperClaudeOut      string
+	AuthKeeperClaudeArgs     []string
 
 	Workspace     string
 	BootstrapFile string
@@ -109,6 +111,12 @@ type Config struct {
 	HiveRetryInterval  time.Duration
 	HiveMemoryMaxBytes int
 	ExpectedRuntime    string
+
+	// PromptDoneHook is the resolved post-turn hook executable ("" = disabled);
+	// see hook.ResolvePromptDoneHook for ADJUTANT_PROMPT_DONE_HOOK precedence.
+	PromptDoneHook    string
+	PromptDoneArgs    []string
+	PromptDoneTimeout time.Duration
 }
 
 // Load reads Config from the process environment.
@@ -220,13 +228,13 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		ToolsDir:  toolsDir,
 		AgentName: agentName,
 
-		StateDir:              stateDir,
-		GeminiDir:             geminiDir,
-		GeminiTokenFile:       geminiTokenFile,
-		ClaudeConfigDir:       claudeConfigDir,
-		ClaudeCredentialsFile: claudeCredentialsFile,
-		ClaudeCodeExecutable:  claudeExec,
-		AnthropicAPIKey:       anthropicAPIKey,
+		StateDir:                 stateDir,
+		GeminiDir:                geminiDir,
+		GeminiTokenFile:          geminiTokenFile,
+		ClaudeConfigDir:          claudeConfigDir,
+		ClaudeCredentialsFile:    claudeCredentialsFile,
+		ClaudeCodeExecutable:     claudeExec,
+		AnthropicAPIKey:          anthropicAPIKey,
 		AuthSentinel:             authSentinel,
 		AuthPollInterval:         envDuration(getenv, "ADJUTANT_AUTH_POLL_INTERVAL", 5*time.Second),
 		AuthKeeper:               authKeeper,
@@ -266,6 +274,10 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		HiveRetryInterval:  envDuration(getenv, "ADJUTANT_HIVE_RETRY_INTERVAL", 2*time.Second),
 		HiveMemoryMaxBytes: envInt(getenv, "ADJUTANT_HIVE_MEMORY_MAX_BYTES", 16384),
 		ExpectedRuntime:    envString(getenv, "ADJUTANT_EXPECTED_RUNTIME", "acp"),
+
+		PromptDoneHook:    hook.ResolvePromptDoneHook(getenv("ADJUTANT_PROMPT_DONE_HOOK"), getenv("ALLOT_HUB_URL"), toolsDir),
+		PromptDoneArgs:    strings.Fields(strings.TrimSpace(getenv("ADJUTANT_PROMPT_DONE_ARGS"))),
+		PromptDoneTimeout: envDuration(getenv, "ADJUTANT_PROMPT_DONE_TIMEOUT", hook.DefaultTimeout),
 	}
 
 	return cfg, nil

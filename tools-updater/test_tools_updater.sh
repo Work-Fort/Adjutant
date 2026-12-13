@@ -6,6 +6,7 @@ SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 ENTRYPOINT="${SCRIPT_DIR}/entrypoint.sh"
 CLAUDE_SH="${SCRIPT_DIR}/tools/claude.sh"
 AGY_SH="${SCRIPT_DIR}/tools/agy.sh"
+ALLOT_PUSH_SH="${SCRIPT_DIR}/tools/allot-push.sh"
 
 CLAUDE_ACP_SH="${SCRIPT_DIR}/tools/claude-agent-acp.sh"
 TMP_ROOT="${TMPDIR:-${HOME}/.cache/tmp}"
@@ -197,5 +198,94 @@ ADJUTANT_TOOLS_DIR="${tools4}" \
 [ "$("${tools4}/bin/claude-agent-acp" --version)" = "0.117.1" ]
 [ "$(stat -c '%a' "${tools4}")" = "755" ]
 [ "$(stat -c '%a' "${tools4}/bin")" = "755" ]
+
+# --- 6. allot-push.sh source seed + archive/raw download + sha256 + atomic swap ---
+tools_ap="${WORK}/tools_ap"
+pkg_ap="${WORK}/pkg_ap"
+mkdir -p "${tools_ap}" "${pkg_ap}/bundle/allot-push-0.6.0/bin"
+
+write_allot_push() {
+  cat > "$1" <<EOF
+#!/usr/bin/env bash
+if [ "\${1:-}" = "--version" ]; then
+  echo "allot-push v$2"
+  exit 0
+fi
+EOF
+  chmod 0750 "$1"
+}
+
+# Source binary seed (0750 on host must be normalised to 0755)
+write_allot_push "${pkg_ap}/host-allot-push" "0.5.0"
+ALLOT_PUSH_SOURCE_BIN="${pkg_ap}/host-allot-push" "${ALLOT_PUSH_SH}" "${tools_ap}"
+[ "$("${tools_ap}/bin/allot-push" --version)" = "allot-push v0.5.0" ]
+[ "$(readlink "${tools_ap}/allot-push/current")" = "versions/0.5.0" ]
+[ "$(readlink "${tools_ap}/bin/allot-push")" = "../allot-push/current/allot-push" ]
+[ "$(stat -c '%a' "${tools_ap}/allot-push/versions/0.5.0/allot-push")" = "755" ]
+[ "$(stat -c '%a' "${tools_ap}/allot-push/versions/0.5.0")" = "755" ]
+[ "$(stat -c '%a' "${tools_ap}/allot-push")" = "755" ]
+
+# Archive download (.tar.gz) with nested layout
+write_allot_push "${pkg_ap}/bundle/allot-push-0.6.0/bin/allot-push" "0.6.0"
+tar -czf "${pkg_ap}/allot-push-0.6.0.tar.gz" -C "${pkg_ap}/bundle" .
+ap_sha=$(sha256sum "${pkg_ap}/allot-push-0.6.0.tar.gz" | awk '{print $1}')
+
+# Bad checksum rejected; current stays at 0.5.0 and no stage dirs leak
+set +e
+ALLOT_PUSH_DOWNLOAD_URL="file://${pkg_ap}/allot-push-0.6.0.tar.gz" \
+  ALLOT_PUSH_DOWNLOAD_SHA256="0000000000000000000000000000000000000000000000000000000000000000" \
+  "${ALLOT_PUSH_SH}" "${tools_ap}" 2>/dev/null
+rc=$?
+set -e
+if [ "${rc}" -eq 0 ]; then
+  echo "FAIL: expected bad sha256 to reject allot-push tarball" >&2
+  exit 1
+fi
+[ "$(readlink "${tools_ap}/allot-push/current")" = "versions/0.5.0" ]
+[ ! -e "${tools_ap}/allot-push/versions/0.6.0" ]
+if compgen -G "${tools_ap}/allot-push/.stage.*" >/dev/null; then
+  echo "FAIL: allot-push stage dir leaked" >&2
+  exit 1
+fi
+
+ALLOT_PUSH_DOWNLOAD_URL="file://${pkg_ap}/allot-push-0.6.0.tar.gz" \
+  ALLOT_PUSH_DOWNLOAD_SHA256="${ap_sha}" \
+  "${ALLOT_PUSH_SH}" "${tools_ap}"
+[ "$("${tools_ap}/bin/allot-push" --version)" = "allot-push v0.6.0" ]
+[ "$(readlink "${tools_ap}/allot-push/current")" = "versions/0.6.0" ]
+[ -x "${tools_ap}/allot-push/versions/0.5.0/allot-push" ]
+[ "$(stat -c '%a' "${tools_ap}/allot-push/versions/0.6.0/allot-push")" = "755" ]
+
+# Raw binary download without a parseable version -> sha256-<12hex> fallback
+printf '#!/usr/bin/env bash\necho unknown\n' > "${pkg_ap}/allot-push-raw"
+ALLOT_PUSH_DOWNLOAD_URL="file://${pkg_ap}/allot-push-raw" "${ALLOT_PUSH_SH}" "${tools_ap}"
+raw_ver="sha256-$(sha256sum "${pkg_ap}/allot-push-raw" | awk '{print substr($1,1,12)}')"
+[ "$(readlink "${tools_ap}/allot-push/current")" = "versions/${raw_ver}" ]
+[ "$(stat -c '%a' "${tools_ap}/allot-push/versions/${raw_ver}/allot-push")" = "755" ]
+
+# No source but an existing install: keep it, exit 0
+ALLOT_PUSH_SOURCE_BIN="${pkg_ap}/missing" "${ALLOT_PUSH_SH}" "${tools_ap}"
+[ "$(readlink "${tools_ap}/allot-push/current")" = "versions/${raw_ver}" ]
+
+# No source and nothing installed: fail
+set +e
+ALLOT_PUSH_SOURCE_BIN="${pkg_ap}/missing" "${ALLOT_PUSH_SH}" "${WORK}/tools_ap_empty" 2>/dev/null
+rc=$?
+set -e
+if [ "${rc}" -eq 0 ]; then
+  echo "FAIL: expected allot-push.sh to fail with no source" >&2
+  exit 1
+fi
+
+# entrypoint opt-in via TOOLS_ENABLED
+tools_ap2="${WORK}/tools_ap2"
+mkdir -p "${tools_ap2}"
+ADJUTANT_TOOLS_DIR="${tools_ap2}" \
+  TOOLS_HANDLERS_DIR="${SCRIPT_DIR}/tools" \
+  TOOLS_ENABLED="allot-push" \
+  UPDATE_INTERVAL=0 \
+  ALLOT_PUSH_SOURCE_BIN="${pkg_ap}/host-allot-push" \
+  "${ENTRYPOINT}"
+[ "$("${tools_ap2}/bin/allot-push" --version)" = "allot-push v0.5.0" ]
 
 echo "PASS: tools-updater tests"
