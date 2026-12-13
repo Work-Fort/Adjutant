@@ -38,17 +38,15 @@ type turnGuard struct {
 	active    bool
 	startedAt time.Time
 	cancel    context.CancelFunc
-	cancelACP func()
 	preempted atomic.Bool
 }
 
-func (g *turnGuard) begin(cancel context.CancelFunc, cancelACP func()) {
+func (g *turnGuard) begin(cancel context.CancelFunc) {
 	g.preempted.Store(false)
 	g.mu.Lock()
 	g.active = true
 	g.startedAt = time.Now()
 	g.cancel = cancel
-	g.cancelACP = cancelACP
 	g.mu.Unlock()
 }
 
@@ -56,7 +54,6 @@ func (g *turnGuard) end() {
 	g.mu.Lock()
 	g.active = false
 	g.cancel = nil
-	g.cancelACP = nil
 	g.mu.Unlock()
 }
 
@@ -70,13 +67,9 @@ func (g *turnGuard) tryPreempt(grace time.Duration, urgent bool) bool {
 		return false
 	}
 	cancel := g.cancel
-	cancelACP := g.cancelACP
 	g.preempted.Store(true)
 	g.mu.Unlock()
 
-	if cancelACP != nil {
-		cancelACP()
-	}
 	if cancel != nil {
 		cancel()
 	}
@@ -322,15 +315,12 @@ func run() int {
 			turnCtx, cancel := context.WithTimeout(ctx, cfg.PromptTimeout)
 			activeClient := client
 			activeSessionID := sessionID
-			guard.begin(cancel, func() {
-				if activeClient != nil {
-					_ = activeClient.CancelSession(activeSessionID)
-				}
-			})
+			guard.begin(cancel)
 			err = activeClient.PromptWithIdle(turnCtx, activeSessionID, promptText, cfg.IdleTurnTimeout)
 			guard.end()
 			cancel()
 			if err == nil {
+				_ = guard.takePreempted()
 				sentBootstrap = true
 				break
 			}
@@ -338,10 +328,16 @@ func run() int {
 				log.Printf("adjutant-acp: shutting down during prompt")
 				return 0
 			}
+			if errors.Is(err, acpclient.ErrPromptCancelled) && guard.takePreempted() {
+				sentBootstrap = true
+				log.Printf("adjutant-acp: turn redirected cleanly (preserving sessionId=%s); delivering queued user message", activeSessionID)
+				interruptedNotice = "[Your previous turn was redirected mid-turn by an urgent user message (earlier session context preserved); address it promptly and report current status.]\n\n"
+				break
+			}
 			closeSession()
 
 			if guard.takePreempted() {
-				log.Printf("adjutant-acp: turn interrupted cleanly; delivering queued urgent message")
+				log.Printf("adjutant-acp: turn redirect fell back to fresh session after cancel failure (%v); delivering queued urgent message", err)
 				interruptedNotice = "[Your previous turn was interrupted by an urgent user message; address it promptly and report current status.]\n\n"
 				break
 			}

@@ -13,9 +13,7 @@ import (
 	"os/signal"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
-	"time"
 
 	"github.com/Work-Fort/Adjutant/openai/internal/config"
 	"github.com/Work-Fort/Adjutant/openai/internal/hive"
@@ -154,31 +152,25 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 	}
 
 	inbox := watch.NewBurstInbox()
+	steerInbox := watch.NewBurstInbox()
+	runner.SetSteerFunc(steerInbox.Drain)
 	var turnMu sync.Mutex
 	var turnActive bool
-	var turnStarted time.Time
-	var turnCancel context.CancelFunc
-	var preempted atomic.Bool
 
 	var watchWG sync.WaitGroup
 	watchWG.Add(1)
 	go func() {
 		defer watchWG.Done()
-		watch.StartWatchLoop(ctx, cfg.SharkfinBin, cfg.WatchBurst, cfg.StateDir, inbox, func(b string) {
-			if !watch.IsUrgentHumanMention(b, agentName, sharkfinHandle) {
+		watch.StartWatchLoop(ctx, cfg.SharkfinBin, cfg.WatchBurst, cfg.StateDir, nil, func(b string) {
+			turnMu.Lock()
+			steerNow := turnActive && watch.IsUrgentHumanMention(b, agentName, sharkfinHandle)
+			turnMu.Unlock()
+			if steerNow {
+				log.Printf("adjutant-openai: urgent user mention received mid-turn; queueing soft steer for next step")
+				steerInbox.Push(b)
 				return
 			}
-			turnMu.Lock()
-			ok := turnActive && (cfg.PreemptGrace <= 0 || time.Since(turnStarted) >= cfg.PreemptGrace)
-			cancel := turnCancel
-			if ok {
-				preempted.Store(true)
-			}
-			turnMu.Unlock()
-			if ok && cancel != nil {
-				log.Printf("adjutant-openai: urgent user mention received mid-turn; interrupting active turn")
-				cancel()
-			}
+			inbox.Push(b)
 		}, log.Printf)
 	}()
 	defer func() {
@@ -186,7 +178,6 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 		watchWG.Wait()
 	}()
 
-	interruptedNotice := ""
 	for {
 		burst := inbox.Drain()
 		if burst == "" {
@@ -203,37 +194,23 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 			}
 		}
 
-		turnBurst := burst
-		if interruptedNotice != "" {
-			turnBurst = interruptedNotice + turnBurst
-			interruptedNotice = ""
-		}
-
-		turnCtx, cancelTurn := context.WithCancel(ctx)
-		preempted.Store(false)
 		turnMu.Lock()
 		turnActive = true
-		turnStarted = time.Now()
-		turnCancel = cancelTurn
 		turnMu.Unlock()
 
-		_, err := runner.HandleBurst(turnCtx, turnBurst)
+		_, err := runner.HandleBurst(ctx, burst)
 
 		turnMu.Lock()
 		turnActive = false
-		turnCancel = nil
 		turnMu.Unlock()
-		cancelTurn()
+		if leftover := steerInbox.Drain(); leftover != "" {
+			inbox.Push(leftover)
+		}
 
 		if err != nil {
 			if ctx.Err() != nil {
 				log.Printf("adjutant-openai: shutting down during turn")
 				return 0
-			}
-			if preempted.Swap(false) {
-				log.Printf("adjutant-openai: turn interrupted cleanly; delivering queued urgent message")
-				interruptedNotice = "[Your previous turn was interrupted by an urgent user message; address it promptly and report current status.]\n\n"
-				continue
 			}
 			log.Printf("adjutant-openai: turn error: %v", err)
 		}

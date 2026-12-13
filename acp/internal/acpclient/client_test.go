@@ -171,3 +171,134 @@ done
 		t.Fatalf("expected ErrIdleTimeout after session/cancel, got %v", err)
 	}
 }
+
+func TestClientCancelPreservesLiveSessionForRedirect(t *testing.T) {
+	dir := t.TempDir()
+	fakeACP := filepath.Join(dir, "redirect-acp.sh")
+	script := `#!/usr/bin/env bash
+set -euo pipefail
+prompt_count=0
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"sess_keep"}}\n' "$id"
+      ;;
+    *'"method":"session/prompt"'*)
+      prompt_id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+      prompt_count=$((prompt_count + 1))
+      if [ "$prompt_count" -eq 1 ]; then
+        printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess_keep","ready":true}}\n'
+        while IFS= read -r next_line; do
+          case "$next_line" in
+            *'"method":"session/cancel"'*'"sessionId":"sess_keep"'*)
+              printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"cancelled"}}\n' "$prompt_id"
+              break
+              ;;
+          esac
+        done
+      else
+        case "$line" in
+          *'"sessionId":"sess_keep"'*)
+            printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$prompt_id"
+            ;;
+          *)
+            printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"unexpected sessionId"}}\n' "$prompt_id"
+            ;;
+        esac
+      fi
+      ;;
+  esac
+done
+`
+	if err := os.WriteFile(fakeACP, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	c, err := Start(fakeACP, nil, dir, nil)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer c.Close()
+
+	initCtx, initCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer initCancel()
+	if err := c.Initialize(initCtx); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+	sid, err := c.NewSession(initCtx, dir)
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	if sid != "sess_keep" {
+		t.Fatalf("unexpected sid %q", sid)
+	}
+
+	turn1Ctx, turn1Cancel := context.WithCancel(context.Background())
+	time.AfterFunc(80*time.Millisecond, turn1Cancel)
+	err = c.PromptWithIdle(turn1Ctx, sid, "first long turn", 5*time.Second)
+	if !errors.Is(err, ErrPromptCancelled) {
+		t.Fatalf("expected ErrPromptCancelled on clean cancel, got %v", err)
+	}
+
+	turn2Ctx, turn2Cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer turn2Cancel()
+	if err := c.PromptWithIdle(turn2Ctx, sid, "immediate redirect turn", 5*time.Second); err != nil {
+		t.Fatalf("expected reused live sessionID to succeed immediately, got %v", err)
+	}
+}
+
+func TestClientCancelGraceExpiryReturnsCtxErr(t *testing.T) {
+	dir := t.TempDir()
+	fakeACP := filepath.Join(dir, "hang-cancel-acp.sh")
+	script := `#!/usr/bin/env bash
+set -euo pipefail
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"sess_hang"}}\n' "$id"
+      ;;
+    *'"method":"session/prompt"'*)
+      # Deliberately ignore session/cancel forever until killed.
+      while IFS= read -r _; do :; done
+      ;;
+  esac
+done
+`
+	if err := os.WriteFile(fakeACP, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	c, err := Start(fakeACP, nil, dir, nil)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer c.Close()
+	c.cancelGrace = 80 * time.Millisecond
+
+	initCtx, initCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer initCancel()
+	if err := c.Initialize(initCtx); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+	sid, err := c.NewSession(initCtx, dir)
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+
+	turnCtx, turnCancel := context.WithCancel(context.Background())
+	time.AfterFunc(40*time.Millisecond, turnCancel)
+	err = c.PromptWithIdle(turnCtx, sid, "hung turn", 5*time.Second)
+	if !errors.Is(err, context.Canceled) || errors.Is(err, ErrPromptCancelled) {
+		t.Fatalf("expected context.Canceled when cancel grace expires, got %v", err)
+	}
+}

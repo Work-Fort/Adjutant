@@ -44,12 +44,34 @@ type Runner struct {
 	history               []llm.Message
 	lastPromptTokens      int
 	SystemPromptRefresher func(ctx context.Context) (string, error)
+	steerFn               func() string
 }
 
 // SetSystemPromptRefresher registers a callback run after compaction to update
 // the system prompt for subsequent turns without disturbing the compaction prefix.
 func (r *Runner) SetSystemPromptRefresher(fn func(ctx context.Context) (string, error)) {
 	r.SystemPromptRefresher = fn
+}
+
+// SetSteerFunc registers a callback polled between tool steps (and before returning
+// from a turn) to inject urgent mid-turn user messages directly into conversation history.
+func (r *Runner) SetSteerFunc(fn func() string) {
+	r.steerFn = fn
+}
+
+func (r *Runner) appendPendingSteer() bool {
+	if r.steerFn == nil {
+		return false
+	}
+	steer := strings.TrimSpace(r.steerFn())
+	if steer == "" {
+		return false
+	}
+	r.history = append(r.history, llm.Message{
+		Role:    "user",
+		Content: "[Mid-turn redirect from user; adjust your next step immediately while preserving context]\n\n" + steer,
+	})
+	return true
 }
 
 // NewRunner constructs a Runner with the given system prompt and optional extra env for bash.
@@ -87,6 +109,9 @@ func (r *Runner) HandleBurst(ctx context.Context, burstText string) (string, err
 	})
 
 	for turn := 0; turn < r.cfg.MaxTurns; turn++ {
+		if turn > 0 {
+			r.appendPendingSteer()
+		}
 		if r.shouldCompact() {
 			if err := r.Compact(ctx); err != nil {
 				return "", fmt.Errorf("proactive compaction: %w", err)
@@ -115,6 +140,9 @@ func (r *Runner) HandleBurst(ctx context.Context, burstText string) (string, err
 		r.history = append(r.history, assistantMsg)
 
 		if len(assistantMsg.ToolCalls) == 0 {
+			if r.appendPendingSteer() {
+				continue
+			}
 			return assistantMsg.Content, nil
 		}
 

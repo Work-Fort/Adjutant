@@ -20,7 +20,7 @@ Because `agy` (`antigravity-cli`) and `claude-agent-acp` (via `@anthropic-ai/cla
 | `ADJUTANT_IDLE_TURN_TIMEOUT` | no | `5m` | Inactivity cap with zero ACP stdout updates before sending `session/cancel` (`<= 0` disables) |
 | `ADJUTANT_BASH_DEFAULT_TIMEOUT_MS` | no | `120000` | `BASH_DEFAULT_TIMEOUT_MS` merged into `$CLAUDE_CONFIG_DIR/settings.json` for Claude ACP modes |
 | `ADJUTANT_BASH_MAX_TIMEOUT_MS` | no | `300000` | `BASH_MAX_TIMEOUT_MS` merged into `$CLAUDE_CONFIG_DIR/settings.json` for Claude ACP modes |
-| `ADJUTANT_PREEMPT_GRACE` | no | `15s` | Minimum active turn age before direct human `@mention` bursts preempt via `session/cancel` |
+| `ADJUTANT_PREEMPT_GRACE` | no | `15s` | Minimum active turn age before direct human `@mention` bursts issue `session/cancel` for a clean medium redirect (preserves the live `sessionId` when the cancel reply lands within grace, resetting the session only on timeout or exit) |
 | `ADJUTANT_STATE_DIR` | no | `/state` | Private writable directory for `/state/gemini`, `/state/claude`, and `/state/sharkfin-watch.state` |
 | `ADJUTANT_GEMINI_DIR` | no | `/state/gemini` | Writable persistent `--gemini-dir` passed to `agy acp` |
 | `ADJUTANT_GEMINI_TOKEN_FILE` | no | — | Opt-in shared Antigravity token file (e.g. `/run/workfort-auth/gemini/antigravity-oauth-token`) atomically copied (`0600`) into `ADJUTANT_GEMINI_DIR/antigravity-cli/antigravity-oauth-token` and used as the default `pending-auth` sentinel |

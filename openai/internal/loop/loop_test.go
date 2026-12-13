@@ -258,3 +258,70 @@ func TestHandleBurstBlocksUnboundedBashLoopBeforeExecution(t *testing.T) {
 		t.Fatalf("unexpected reply: %q", reply)
 	}
 }
+
+func TestHandleBurstSoftRedirectBetweenToolCalls(t *testing.T) {
+	var queuedSteer string
+	var secondReqMsgs []llm.Message
+	var thirdReqMsgs []llm.Message
+	step := 0
+
+	client := fakeCompleter{
+		fn: func(_ context.Context, req llm.ChatRequest) (llm.ChatResponse, error) {
+			step++
+			switch step {
+			case 1:
+				return llm.ChatResponse{
+					Message: llm.Message{
+						Role: "assistant",
+						ToolCalls: []llm.ToolCall{{
+							ID:       "bash_1",
+							Type:     "function",
+							Function: llm.FunctionCall{Name: "bash", Arguments: `{"command":"echo step1"}`},
+						}},
+					},
+				}, nil
+			case 2:
+				secondReqMsgs = append([]llm.Message(nil), req.Messages...)
+				// Simulate another urgent mention landing while final Complete is in flight.
+				queuedSteer = "[10:02] #adjutant#2 @kazw (user): also check CI logs"
+				return llm.ChatResponse{Message: llm.Message{Role: "assistant", Content: "pivoting now"}}, nil
+			default:
+				thirdReqMsgs = append([]llm.Message(nil), req.Messages...)
+				return llm.ChatResponse{Message: llm.Message{Role: "assistant", Content: "checked CI logs too"}}, nil
+			}
+		},
+	}
+
+	runner := NewRunner(client, "qwen-test", "sys", testConfig(), nil, func(ctx context.Context, _ string) string {
+		if ctx.Err() != nil {
+			t.Fatalf("expected active turn ctx not to be cancelled during soft redirect: %v", ctx.Err())
+		}
+		queuedSteer = "[10:01] #adjutant#1 @kazw (user): stop step 2 and pivot"
+		return "step1-ok"
+	})
+	runner.SetSteerFunc(func() string {
+		out := queuedSteer
+		queuedSteer = ""
+		return out
+	})
+
+	reply, err := runner.HandleBurst(context.Background(), "start long task")
+	if err != nil {
+		t.Fatalf("HandleBurst: %v", err)
+	}
+	if reply != "checked CI logs too" {
+		t.Fatalf("unexpected final reply: %q", reply)
+	}
+	if step != 3 {
+		t.Fatalf("expected 3 Complete turns, got %d", step)
+	}
+	if n := len(secondReqMsgs); n < 4 || secondReqMsgs[n-2].Role != "tool" || secondReqMsgs[n-1].Role != "user" {
+		t.Fatalf("expected tool followed immediately by user steer before step 2, got %+v", secondReqMsgs)
+	}
+	if !strings.Contains(secondReqMsgs[len(secondReqMsgs)-2].Content, "step1-ok") || !strings.Contains(secondReqMsgs[len(secondReqMsgs)-1].Content, "stop step 2 and pivot") {
+		t.Fatalf("unexpected step 2 tail messages: %+v", secondReqMsgs[len(secondReqMsgs)-2:])
+	}
+	if last := thirdReqMsgs[len(thirdReqMsgs)-1]; last.Role != "user" || !strings.Contains(last.Content, "also check CI logs") {
+		t.Fatalf("expected steer queued during non-tool Complete to trigger step 3, got %+v", last)
+	}
+}

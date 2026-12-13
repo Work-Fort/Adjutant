@@ -87,7 +87,9 @@ func StartWatchLoop(
 		if strings.TrimSpace(burst) == "" {
 			continue
 		}
-		inbox.Push(burst)
+		if inbox != nil {
+			inbox.Push(burst)
+		}
 		if onBurst != nil {
 			onBurst(burst)
 		}

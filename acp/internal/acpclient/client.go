@@ -26,6 +26,11 @@ const defaultCancelGrace = 10 * time.Second
 // ErrIdleTimeout is returned when a turn makes no ACP stdout progress for IdleTimeout.
 var ErrIdleTimeout = errors.New("acp turn idle timeout")
 
+// ErrPromptCancelled is returned when a session/prompt turn is cancelled cleanly via
+// session/cancel and the ACP server completes the prompt RPC within cancelGrace,
+// leaving the subprocess and sessionID synchronized and reusable.
+var ErrPromptCancelled = errors.New("acp prompt cancelled cleanly")
+
 // Client manages a single ACP subprocess over newline-delimited JSON-RPC 2.0 stdio.
 type Client struct {
 	cmd    *exec.Cmd
@@ -254,29 +259,56 @@ func (c *Client) call(ctx context.Context, method string, params any, sessionID 
 			graceTimer.Stop()
 		}
 	}()
+	startCancelGrace := func() {
+		if graceTimer != nil {
+			return
+		}
+		grace := c.cancelGrace
+		if grace <= 0 {
+			grace = defaultCancelGrace
+		}
+		graceTimer = time.NewTimer(grace)
+		cancelGraceC = graceTimer.C
+	}
+	ctxDoneC := ctx.Done()
 	cancelledForIdle := false
+	cancelledByCtx := false
 
 	wantID := strconv.FormatInt(id, 10)
 	for {
 		select {
-		case <-ctx.Done():
-			_ = c.CancelSession(sessionID)
-			return nil, ctx.Err()
+		case <-ctxDoneC:
+			if sessionID == "" {
+				return nil, ctx.Err()
+			}
+			ctxDoneC = nil
+			idleC = nil
+			if idleTimer != nil {
+				idleTimer.Stop()
+			}
+			if !cancelledForIdle {
+				cancelledByCtx = true
+				_ = c.CancelSession(sessionID)
+				startCancelGrace()
+			}
 		case <-idleC:
 			idleC = nil
-			cancelledForIdle = true
-			_ = c.CancelSession(sessionID)
-			grace := c.cancelGrace
-			if grace <= 0 {
-				grace = defaultCancelGrace
+			if !cancelledByCtx {
+				cancelledForIdle = true
+				_ = c.CancelSession(sessionID)
+				startCancelGrace()
 			}
-			graceTimer = time.NewTimer(grace)
-			cancelGraceC = graceTimer.C
 		case <-cancelGraceC:
+			if cancelledByCtx {
+				return nil, ctx.Err()
+			}
 			return nil, ErrIdleTimeout
 		case err, ok := <-c.done:
 			if cancelledForIdle {
 				return nil, ErrIdleTimeout
+			}
+			if cancelledByCtx {
+				return nil, ctx.Err()
 			}
 			if !ok || err == nil {
 				return nil, fmt.Errorf("acp process exited while waiting for %s", method)
@@ -286,6 +318,9 @@ func (c *Client) call(ctx context.Context, method string, params any, sessionID 
 			if !ok {
 				if cancelledForIdle {
 					return nil, ErrIdleTimeout
+				}
+				if cancelledByCtx {
+					return nil, ctx.Err()
 				}
 				err := <-c.done
 				if err == nil {
@@ -318,14 +353,17 @@ func (c *Client) call(ctx context.Context, method string, params any, sessionID 
 			}
 
 			if matchID(env.ID, wantID) {
-				if env.Error != nil {
-					if cancelledForIdle {
+				if cancelledForIdle {
+					if env.Error != nil {
 						return nil, fmt.Errorf("%w: %s", ErrIdleTimeout, env.Error.Message)
 					}
-					return nil, fmt.Errorf("acp %s error %d: %s", method, env.Error.Code, env.Error.Message)
-				}
-				if cancelledForIdle {
 					return nil, ErrIdleTimeout
+				}
+				if cancelledByCtx {
+					return nil, ErrPromptCancelled
+				}
+				if env.Error != nil {
+					return nil, fmt.Errorf("acp %s error %d: %s", method, env.Error.Code, env.Error.Message)
 				}
 				return env.Result, nil
 			}
