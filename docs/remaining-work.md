@@ -6,8 +6,9 @@ Tracks active priorities, known bugs, and follow-ups across adjutant runtime var
 
 ## Active Priorities
 
-1. **Cluster live validation for Console/API key paths (`acp/`, `openai/`)** — Exercise `ADJUTANT_ACP_MODE=claude-agent-acp` with `ANTHROPIC_API_KEY_FILE` (skipping interactive `.credentials.json` auth gate) and evaluate Gemini Developer API key compatibility per [docs/tos-compliance.md](tos-compliance.md).
-2. **Ongoing provider TOS compliance checks** — Re-verify [docs/tos-compliance.md](tos-compliance.md) (last checked `2026-12-12`) monthly and before any new auth mode, OAuth storage pattern, or runtime preset ships.
+1. **Sharkfin `v0.48+` image bump + role handle rollout (`acp/`, `acp-media/`, `openai/`)** — Merge `feat/sharkfin-handles` and bump `SHARKFIN_IMAGE` across Dockerfiles once Sharkfin publishes `v0.48.0+` with `sharkfin handle claim|release` support (integration already implemented fail-open behind `ADJUTANT_SHARKFIN_HANDLE` and boot-once / `SIGTERM` lifecycle hooks).
+2. **Cluster live validation for Console/API key paths (`acp/`, `openai/`)** — Exercise `ADJUTANT_ACP_MODE=claude-agent-acp` with `ANTHROPIC_API_KEY_FILE` (skipping interactive `.credentials.json` auth gate) and evaluate Gemini Developer API key compatibility per [docs/tos-compliance.md](tos-compliance.md).
+3. **Ongoing provider TOS compliance checks** — Re-verify [docs/tos-compliance.md](tos-compliance.md) (last checked `2026-12-13`) monthly and before any new auth mode, OAuth storage pattern, or runtime preset ships.
 
 ---
 

@@ -188,6 +188,11 @@ func run() int {
 		return nil
 	}
 
+	sharkfinHandle := watch.ResolveHandle(agentName, cfg.SharkfinHandle, cfg.SharkfinHandleSet)
+	if ctx.Err() == nil && watch.ClaimHandle(ctx, cfg.SharkfinBin, sharkfinHandle, log.Printf) {
+		defer watch.ReleaseHandle(cfg.SharkfinBin, sharkfinHandle, log.Printf)
+	}
+
 	for {
 		if ctx.Err() != nil {
 			log.Printf("adjutant-acp: shutting down")

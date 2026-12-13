@@ -309,3 +309,30 @@ func TestLoadFromEnvAuthKeeperDefaultsAndOverrides(t *testing.T) {
 		t.Fatalf("unexpected AuthKeeperClaudeArgs: %v", cfg.AuthKeeperClaudeArgs)
 	}
 }
+
+func TestLoadFromLookupSharkfinHandle(t *testing.T) {
+	lookupMap := func(m map[string]string) func(string) (string, bool) {
+		return func(k string) (string, bool) {
+			v, ok := m[k]
+			return v, ok
+		}
+	}
+
+	// Unset leaves SharkfinHandleSet=false.
+	cfg, err := LoadFromLookup(lookupMap(map[string]string{}))
+	if err != nil || cfg.SharkfinHandleSet || cfg.SharkfinHandle != "" {
+		t.Fatalf("expected unset handle defaults, got set=%v handle=%q err=%v", cfg.SharkfinHandleSet, cfg.SharkfinHandle, err)
+	}
+
+	// Explicitly set empty value sets SharkfinHandleSet=true so claim is skipped.
+	cfg, err = LoadFromLookup(lookupMap(map[string]string{"ADJUTANT_SHARKFIN_HANDLE": ""}))
+	if err != nil || !cfg.SharkfinHandleSet || cfg.SharkfinHandle != "" {
+		t.Fatalf("expected explicit empty override, got set=%v handle=%q err=%v", cfg.SharkfinHandleSet, cfg.SharkfinHandle, err)
+	}
+
+	// Custom value overrides derived handle.
+	cfg, err = LoadFromLookup(lookupMap(map[string]string{"ADJUTANT_SHARKFIN_HANDLE": "showrunner"}))
+	if err != nil || !cfg.SharkfinHandleSet || cfg.SharkfinHandle != "showrunner" {
+		t.Fatalf("expected custom handle, got set=%v handle=%q err=%v", cfg.SharkfinHandleSet, cfg.SharkfinHandle, err)
+	}
+}

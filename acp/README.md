@@ -15,6 +15,7 @@ Because `agy` (`antigravity-cli`) and `claude-agent-acp` (via `@anthropic-ai/cla
 | `ADJUTANT_ACP_MODE` | no | `agy` | `agy`, `claude-agent-acp` (or `claude`), or `generic` |
 | `ADJUTANT_ACP_ARGS` | no | mode default | Explicit space-separated args passed to `ADJUTANT_ACP_BIN` |
 | `ADJUTANT_AGENT_NAME` | no | `adjutant-acp` | Identity name used in bootstrap prompt when `HIVE_URL` is unset (overridden by Hive `.Name` when set) |
+| `ADJUTANT_SHARKFIN_HANDLE` | no | auto (`agent-<project>-<runtime>`) | Override Sharkfin role handle claimed once at boot (`sharkfin handle claim <h>`) and released on `SIGTERM`; set to empty string (`""`) to skip |
 | `ADJUTANT_STATE_DIR` | no | `/state` | Private writable directory for `/state/gemini`, `/state/claude`, and `/state/sharkfin-watch.state` |
 | `ADJUTANT_GEMINI_DIR` | no | `/state/gemini` | Writable persistent `--gemini-dir` passed to `agy acp` |
 | `ADJUTANT_GEMINI_TOKEN_FILE` | no | — | Opt-in shared Antigravity token file (e.g. `/run/workfort-auth/gemini/antigravity-oauth-token`) atomically copied (`0600`) into `ADJUTANT_GEMINI_DIR/antigravity-cli/antigravity-oauth-token` and used as the default `pending-auth` sentinel |

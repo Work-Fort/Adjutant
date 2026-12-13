@@ -146,6 +146,11 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 
 	log.Printf("adjutant-openai: bootstrapped as %s (model=%s, workspace=%s)", agentName, model, cfg.Workspace)
 
+	sharkfinHandle := watch.ResolveHandle(agentName, cfg.SharkfinHandle, cfg.SharkfinHandleSet)
+	if ctx.Err() == nil && watch.ClaimHandle(ctx, cfg.SharkfinBin, sharkfinHandle, log.Printf) {
+		defer watch.ReleaseHandle(cfg.SharkfinBin, sharkfinHandle, log.Printf)
+	}
+
 	for {
 		if ctx.Err() != nil {
 			log.Printf("adjutant-openai: shutting down")

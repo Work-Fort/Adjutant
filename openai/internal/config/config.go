@@ -73,9 +73,11 @@ type Config struct {
 	HiveMemoryMaxBytes int
 	ExpectedRuntime    string
 
-	SharkfinBin string
-	WatchBurst  time.Duration
-	AgentName   string
+	SharkfinBin       string
+	SharkfinHandle    string
+	SharkfinHandleSet bool
+	WatchBurst        time.Duration
+	AgentName         string
 
 	StateDir         string
 	Workspace        string
@@ -99,11 +101,23 @@ type Config struct {
 
 // Load reads Config from the process environment.
 func Load() (Config, error) {
-	return LoadFromEnv(os.Getenv)
+	return LoadFromLookup(os.LookupEnv)
 }
 
 // LoadFromEnv reads Config using the supplied environment lookup function.
 func LoadFromEnv(getenv func(string) string) (Config, error) {
+	return LoadFromLookup(func(k string) (string, bool) {
+		v := getenv(k)
+		return v, v != ""
+	})
+}
+
+// LoadFromLookup reads Config while distinguishing unset variables from explicit empty values.
+func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
+	getenv := func(k string) string {
+		v, _ := lookup(k)
+		return v
+	}
 	fallbackTLS := TLSConfig{
 		CertFile: strings.TrimSpace(getenv("ADJUTANT_TLS_CERT")),
 		KeyFile:  strings.TrimSpace(getenv("ADJUTANT_TLS_KEY")),
@@ -120,6 +134,7 @@ func LoadFromEnv(getenv func(string) string) (Config, error) {
 		return Config{}, fmt.Errorf("hive token: %w", err)
 	}
 
+	rawHandle, handleSet := lookup("ADJUTANT_SHARKFIN_HANDLE")
 	cfg := Config{
 		OpenAIBaseURL: strings.TrimRight(strings.TrimSpace(getenv("ADJUTANT_OPENAI_BASE_URL")), "/"),
 		OpenAIModel:   strings.TrimSpace(getenv("ADJUTANT_OPENAI_MODEL")),
@@ -142,9 +157,11 @@ func LoadFromEnv(getenv func(string) string) (Config, error) {
 		HiveMemoryMaxBytes: envInt(getenv, "ADJUTANT_HIVE_MEMORY_MAX_BYTES", 16384),
 		ExpectedRuntime:    envString(getenv, "ADJUTANT_EXPECTED_RUNTIME", "openai"),
 
-		SharkfinBin: envString(getenv, "ADJUTANT_SHARKFIN_BIN", "sharkfin"),
-		WatchBurst:  envDuration(getenv, "ADJUTANT_WATCH_BURST", 3*time.Second),
-		AgentName:   envString(getenv, "ADJUTANT_AGENT_NAME", "adjutant-openai"),
+		SharkfinBin:       envString(getenv, "ADJUTANT_SHARKFIN_BIN", "sharkfin"),
+		SharkfinHandle:    strings.TrimSpace(rawHandle),
+		SharkfinHandleSet: handleSet,
+		WatchBurst:        envDuration(getenv, "ADJUTANT_WATCH_BURST", 3*time.Second),
+		AgentName:         envString(getenv, "ADJUTANT_AGENT_NAME", "adjutant-openai"),
 
 		StateDir:         envString(getenv, "ADJUTANT_STATE_DIR", "/state"),
 		Workspace:        envString(getenv, "ADJUTANT_WORKSPACE", "/workspace"),

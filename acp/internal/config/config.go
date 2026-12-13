@@ -87,9 +87,11 @@ type Config struct {
 	Workspace     string
 	BootstrapFile string
 
-	SharkfinBin   string
-	WatchBurst    time.Duration
-	PromptTimeout time.Duration
+	SharkfinBin       string
+	SharkfinHandle    string
+	SharkfinHandleSet bool
+	WatchBurst        time.Duration
+	PromptTimeout     time.Duration
 
 	GitRepo       string
 	GitBranch     string
@@ -107,11 +109,23 @@ type Config struct {
 
 // Load reads Config from the process environment.
 func Load() (Config, error) {
-	return LoadFromEnv(os.Getenv)
+	return LoadFromLookup(os.LookupEnv)
 }
 
 // LoadFromEnv reads Config using the supplied environment lookup function.
 func LoadFromEnv(getenv func(string) string) (Config, error) {
+	return LoadFromLookup(func(k string) (string, bool) {
+		v := getenv(k)
+		return v, v != ""
+	})
+}
+
+// LoadFromLookup reads Config while distinguishing unset variables from explicit empty values.
+func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
+	getenv := func(k string) string {
+		v, _ := lookup(k)
+		return v
+	}
 	fallbackTLS := TLSConfig{
 		CertFile: strings.TrimSpace(getenv("ADJUTANT_TLS_CERT")),
 		KeyFile:  strings.TrimSpace(getenv("ADJUTANT_TLS_KEY")),
@@ -194,6 +208,7 @@ func LoadFromEnv(getenv func(string) string) (Config, error) {
 	}
 	authKeeperClaudeArgs := strings.Fields(strings.TrimSpace(getenv("ADJUTANT_AUTH_KEEPER_CLAUDE_ARGS")))
 
+	rawHandle, handleSet := lookup("ADJUTANT_SHARKFIN_HANDLE")
 	cfg := Config{
 		ACPBin:    acpBin,
 		ACPArgs:   rawArgs,
@@ -221,9 +236,11 @@ func LoadFromEnv(getenv func(string) string) (Config, error) {
 		Workspace:     envString(getenv, "ADJUTANT_WORKSPACE", "/workspace"),
 		BootstrapFile: envString(getenv, "ADJUTANT_BOOTSTRAP_FILE", "/etc/adjutant/bootstrap.md"),
 
-		SharkfinBin:   envString(getenv, "ADJUTANT_SHARKFIN_BIN", "sharkfin"),
-		WatchBurst:    envDuration(getenv, "ADJUTANT_WATCH_BURST", 3*time.Second),
-		PromptTimeout: envDuration(getenv, "ADJUTANT_PROMPT_TIMEOUT", 15*time.Minute),
+		SharkfinBin:       envString(getenv, "ADJUTANT_SHARKFIN_BIN", "sharkfin"),
+		SharkfinHandle:    strings.TrimSpace(rawHandle),
+		SharkfinHandleSet: handleSet,
+		WatchBurst:        envDuration(getenv, "ADJUTANT_WATCH_BURST", 3*time.Second),
+		PromptTimeout:     envDuration(getenv, "ADJUTANT_PROMPT_TIMEOUT", 15*time.Minute),
 
 		GitRepo:       strings.TrimSpace(getenv("ADJUTANT_GIT_REPO")),
 		GitBranch:     strings.TrimSpace(getenv("ADJUTANT_GIT_BRANCH")),
