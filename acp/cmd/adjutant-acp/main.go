@@ -12,6 +12,8 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -31,17 +33,75 @@ func main() {
 	os.Exit(run())
 }
 
+type turnGuard struct {
+	mu        sync.Mutex
+	active    bool
+	startedAt time.Time
+	cancel    context.CancelFunc
+	cancelACP func()
+	preempted atomic.Bool
+}
+
+func (g *turnGuard) begin(cancel context.CancelFunc, cancelACP func()) {
+	g.preempted.Store(false)
+	g.mu.Lock()
+	g.active = true
+	g.startedAt = time.Now()
+	g.cancel = cancel
+	g.cancelACP = cancelACP
+	g.mu.Unlock()
+}
+
+func (g *turnGuard) end() {
+	g.mu.Lock()
+	g.active = false
+	g.cancel = nil
+	g.cancelACP = nil
+	g.mu.Unlock()
+}
+
+func (g *turnGuard) tryPreempt(grace time.Duration, urgent bool) bool {
+	if !urgent {
+		return false
+	}
+	g.mu.Lock()
+	if !g.active || (grace > 0 && time.Since(g.startedAt) < grace) {
+		g.mu.Unlock()
+		return false
+	}
+	cancel := g.cancel
+	cancelACP := g.cancelACP
+	g.preempted.Store(true)
+	g.mu.Unlock()
+
+	if cancelACP != nil {
+		cancelACP()
+	}
+	if cancel != nil {
+		cancel()
+	}
+	return true
+}
+
+func (g *turnGuard) takePreempted() bool {
+	return g.preempted.Swap(false)
+}
+
 func run() int {
 	log.SetFlags(log.LstdFlags | log.LUTC)
 
 	fs := flag.NewFlagSet("adjutant-acp", flag.ContinueOnError)
 	authKeeperFlag := fs.Bool("auth-keeper", false, "run single-writer OAuth credential keeper instead of ACP worker")
+	guardBashFlag := fs.Bool("guard-bash", false, "run Claude PreToolUse Bash guardrail hook on stdin and exit")
 	if err := fs.Parse(os.Args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
 		log.Printf("adjutant-acp: flag error: %v", err)
 		return 2
+	}
+	if *guardBashFlag {
+		return runGuardBash(os.Stdin, os.Stdout, os.Stderr)
 	}
 
 	cfg, err := config.Load()
@@ -120,6 +180,9 @@ func run() int {
 			log.Printf("adjutant-acp: claude config dir error: %v", err)
 			return 1
 		}
+		if err := ensureClaudeSettings(cfg.ClaudeConfigDir, "", cfg.BashDefaultTimeoutMS, cfg.BashMaxTimeoutMS); err != nil {
+			log.Printf("adjutant-acp: claude settings update warning: %v", err)
+		}
 		procEnv = append(procEnv, "CLAUDE_CONFIG_DIR="+cfg.ClaudeConfigDir)
 		if cfg.ClaudeCodeExecutable != "" {
 			procEnv = append(procEnv, "CLAUDE_CODE_EXECUTABLE="+cfg.ClaudeCodeExecutable)
@@ -193,28 +256,38 @@ func run() int {
 		defer watch.ReleaseHandle(cfg.SharkfinBin, sharkfinHandle, log.Printf)
 	}
 
-	for {
-		if ctx.Err() != nil {
-			log.Printf("adjutant-acp: shutting down")
-			return 0
-		}
+	inbox := watch.NewBurstInbox()
+	var guard turnGuard
+	var watchWG sync.WaitGroup
+	watchWG.Add(1)
+	go func() {
+		defer watchWG.Done()
+		watch.StartWatchLoop(ctx, cfg.SharkfinBin, cfg.WatchBurst, cfg.StateDir, inbox, func(b string) {
+			if guard.tryPreempt(cfg.PreemptGrace, watch.IsUrgentHumanMention(b, agentName, sharkfinHandle)) {
+				log.Printf("adjutant-acp: urgent user mention received mid-turn; cancelling stalled/active turn")
+			}
+		}, log.Printf)
+	}()
+	defer func() {
+		stop()
+		watchWG.Wait()
+	}()
 
-		burst, err := watch.WaitOnce(ctx, cfg.SharkfinBin, cfg.WatchBurst, cfg.StateDir)
-		if err != nil {
+	interruptedNotice := ""
+	for {
+		burst := inbox.Drain()
+		if burst == "" {
 			if ctx.Err() != nil {
-				log.Printf("adjutant-acp: shutting down during watch")
+				log.Printf("adjutant-acp: shutting down")
 				return 0
 			}
-			log.Printf("adjutant-acp: watch error: %v", err)
 			select {
 			case <-ctx.Done():
+				log.Printf("adjutant-acp: shutting down")
 				return 0
-			case <-time.After(2 * time.Second):
+			case <-inbox.Notify():
+				continue
 			}
-			continue
-		}
-		if burst == "" {
-			continue
 		}
 
 		changed, syncErr := syncWorkerCredentials(cfg)
@@ -223,6 +296,12 @@ func run() int {
 		} else if changed && client != nil {
 			log.Printf("adjutant-acp: shared credentials updated; restarting ACP session")
 			closeSession()
+		}
+
+		turnBurst := burst
+		if interruptedNotice != "" {
+			turnBurst = interruptedNotice + turnBurst
+			interruptedNotice = ""
 		}
 
 		for attempt := 0; attempt < 2; attempt++ {
@@ -235,13 +314,21 @@ func run() int {
 				break
 			}
 
-			promptText := burst
+			promptText := turnBurst
 			if !sentBootstrap {
-				promptText = bootstrap + "\n\n---\n\nIncoming Sharkfin message burst:\n" + burst
+				promptText = bootstrap + "\n\n---\n\nIncoming Sharkfin message burst:\n" + turnBurst
 			}
 
 			turnCtx, cancel := context.WithTimeout(ctx, cfg.PromptTimeout)
-			err = client.Prompt(turnCtx, sessionID, promptText)
+			activeClient := client
+			activeSessionID := sessionID
+			guard.begin(cancel, func() {
+				if activeClient != nil {
+					_ = activeClient.CancelSession(activeSessionID)
+				}
+			})
+			err = activeClient.PromptWithIdle(turnCtx, activeSessionID, promptText, cfg.IdleTurnTimeout)
+			guard.end()
 			cancel()
 			if err == nil {
 				sentBootstrap = true
@@ -252,6 +339,16 @@ func run() int {
 				return 0
 			}
 			closeSession()
+
+			if guard.takePreempted() {
+				log.Printf("adjutant-acp: turn interrupted cleanly; delivering queued urgent message")
+				interruptedNotice = "[Your previous turn was interrupted by an urgent user message; address it promptly and report current status.]\n\n"
+				break
+			}
+			if errors.Is(err, acpclient.ErrIdleTimeout) {
+				log.Printf("adjutant-acp: turn idle timeout (%s); closed stalled ACP session", cfg.IdleTurnTimeout)
+				break
+			}
 
 			if attempt == 0 && hasSharedCredentials(cfg) {
 				log.Printf("adjutant-acp: prompt error with shared credentials (re-syncing and retrying once): %v", err)

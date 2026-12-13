@@ -318,10 +318,13 @@ func TestLoadFromLookupSharkfinHandle(t *testing.T) {
 		}
 	}
 
-	// Unset leaves SharkfinHandleSet=false.
+	// Unset leaves SharkfinHandleSet=false and guardrail defaults active.
 	cfg, err := LoadFromLookup(lookupMap(map[string]string{}))
 	if err != nil || cfg.SharkfinHandleSet || cfg.SharkfinHandle != "" {
 		t.Fatalf("expected unset handle defaults, got set=%v handle=%q err=%v", cfg.SharkfinHandleSet, cfg.SharkfinHandle, err)
+	}
+	if cfg.IdleTurnTimeout != 5*time.Minute || cfg.BashDefaultTimeoutMS != 120000 || cfg.BashMaxTimeoutMS != 300000 || cfg.PreemptGrace != 15*time.Second {
+		t.Fatalf("unexpected guardrail defaults: idle=%s defMS=%d maxMS=%d grace=%s", cfg.IdleTurnTimeout, cfg.BashDefaultTimeoutMS, cfg.BashMaxTimeoutMS, cfg.PreemptGrace)
 	}
 
 	// Explicitly set empty value sets SharkfinHandleSet=true so claim is skipped.

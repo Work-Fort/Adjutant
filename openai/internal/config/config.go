@@ -77,6 +77,7 @@ type Config struct {
 	SharkfinHandle    string
 	SharkfinHandleSet bool
 	WatchBurst        time.Duration
+	PreemptGrace      time.Duration
 	AgentName         string
 
 	StateDir         string
@@ -161,6 +162,7 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		SharkfinHandle:    strings.TrimSpace(rawHandle),
 		SharkfinHandleSet: handleSet,
 		WatchBurst:        envDuration(getenv, "ADJUTANT_WATCH_BURST", 3*time.Second),
+		PreemptGrace:      envDuration(getenv, "ADJUTANT_PREEMPT_GRACE", 15*time.Second),
 		AgentName:         envString(getenv, "ADJUTANT_AGENT_NAME", "adjutant-openai"),
 
 		StateDir:         envString(getenv, "ADJUTANT_STATE_DIR", "/state"),

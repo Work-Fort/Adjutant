@@ -17,7 +17,14 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/Work-Fort/Adjutant/acp/internal/guard"
 )
+
+const defaultCancelGrace = 10 * time.Second
+
+// ErrIdleTimeout is returned when a turn makes no ACP stdout progress for IdleTimeout.
+var ErrIdleTimeout = errors.New("acp turn idle timeout")
 
 // Client manages a single ACP subprocess over newline-delimited JSON-RPC 2.0 stdio.
 type Client struct {
@@ -26,9 +33,10 @@ type Client struct {
 	mu     sync.Mutex
 	nextID atomic.Int64
 
-	lines chan lineResult
-	done  chan error
-	once  sync.Once
+	lines       chan lineResult
+	done        chan error
+	once        sync.Once
+	cancelGrace time.Duration
 }
 
 type lineResult struct {
@@ -65,6 +73,7 @@ func Start(bin string, args []string, workDir string, extraEnv []string) (*Clien
 	)
 	cmd.Env = env
 	cmd.Stderr = os.Stderr
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -80,10 +89,11 @@ func Start(bin string, args []string, workDir string, extraEnv []string) (*Clien
 	}
 
 	c := &Client{
-		cmd:   cmd,
-		stdin: stdin,
-		lines: make(chan lineResult, 64),
-		done:  make(chan error, 1),
+		cmd:         cmd,
+		stdin:       stdin,
+		lines:       make(chan lineResult, 64),
+		done:        make(chan error, 1),
+		cancelGrace: defaultCancelGrace,
 	}
 
 	go func() {
@@ -113,7 +123,7 @@ func (c *Client) Initialize(ctx context.Context) error {
 			"version": "0.1.0",
 		},
 	}
-	_, err := c.call(ctx, "initialize", params)
+	_, err := c.call(ctx, "initialize", params, "", 0)
 	return err
 }
 
@@ -123,7 +133,7 @@ func (c *Client) NewSession(ctx context.Context, cwd string) (string, error) {
 		"cwd":        cwd,
 		"mcpServers": []any{},
 	}
-	raw, err := c.call(ctx, "session/new", params)
+	raw, err := c.call(ctx, "session/new", params, "", 0)
 	if err != nil {
 		return "", err
 	}
@@ -141,6 +151,12 @@ func (c *Client) NewSession(ctx context.Context, cwd string) (string, error) {
 
 // Prompt sends a text prompt turn to sessionID and waits for completion.
 func (c *Client) Prompt(ctx context.Context, sessionID, text string) error {
+	return c.PromptWithIdle(ctx, sessionID, text, 0)
+}
+
+// PromptWithIdle sends a text prompt turn to sessionID and enforces idleTimeout
+// across ACP stdout updates, sending session/cancel if stalled or cancelled.
+func (c *Client) PromptWithIdle(ctx context.Context, sessionID, text string, idleTimeout time.Duration) error {
 	params := map[string]any{
 		"sessionId": sessionID,
 		"prompt": []map[string]string{
@@ -150,27 +166,37 @@ func (c *Client) Prompt(ctx context.Context, sessionID, text string) error {
 			},
 		},
 	}
-	_, err := c.call(ctx, "session/prompt", params)
+	_, err := c.call(ctx, "session/prompt", params, sessionID, idleTimeout)
 	return err
 }
 
-// Close terminates the ACP subprocess gracefully, escalating to SIGKILL after 5s.
+// CancelSession sends a JSON-RPC session/cancel notification to abort an in-flight turn cleanly.
+func (c *Client) CancelSession(sessionID string) error {
+	if strings.TrimSpace(sessionID) == "" {
+		return nil
+	}
+	return c.writeJSON(map[string]any{
+		"jsonrpc": "2.0",
+		"method":  "session/cancel",
+		"params": map[string]string{
+			"sessionId": sessionID,
+		},
+	})
+}
+
+// Close terminates the ACP subprocess group gracefully, escalating to SIGKILL after 5s.
 func (c *Client) Close() error {
 	var closeErr error
 	c.once.Do(func() {
 		_ = c.stdin.Close()
-		if c.cmd.Process != nil {
-			_ = c.cmd.Process.Signal(syscall.SIGTERM)
-		}
+		signalProcessGroup(c.cmd.Process, syscall.SIGTERM)
 		select {
 		case err, ok := <-c.done:
 			if ok {
 				closeErr = err
 			}
 		case <-time.After(5 * time.Second):
-			if c.cmd.Process != nil {
-				_ = c.cmd.Process.Kill()
-			}
+			signalProcessGroup(c.cmd.Process, syscall.SIGKILL)
 			err, ok := <-c.done
 			if ok {
 				closeErr = err
@@ -180,7 +206,16 @@ func (c *Client) Close() error {
 	return closeErr
 }
 
-func (c *Client) call(ctx context.Context, method string, params any) (json.RawMessage, error) {
+func signalProcessGroup(proc *os.Process, sig syscall.Signal) {
+	if proc == nil || proc.Pid <= 0 {
+		return
+	}
+	if err := syscall.Kill(-proc.Pid, sig); err != nil {
+		_ = proc.Signal(sig)
+	}
+}
+
+func (c *Client) call(ctx context.Context, method string, params any, sessionID string, idleTimeout time.Duration) (json.RawMessage, error) {
 	id := c.nextID.Add(1)
 	req := map[string]any{
 		"jsonrpc": "2.0",
@@ -192,18 +227,66 @@ func (c *Client) call(ctx context.Context, method string, params any) (json.RawM
 		return nil, fmt.Errorf("send %s: %w", method, err)
 	}
 
+	var idleTimer *time.Timer
+	var idleC <-chan time.Time
+	resetIdle := func() {
+		if idleTimer == nil {
+			return
+		}
+		if !idleTimer.Stop() {
+			select {
+			case <-idleTimer.C:
+			default:
+			}
+		}
+		idleTimer.Reset(idleTimeout)
+	}
+	if idleTimeout > 0 {
+		idleTimer = time.NewTimer(idleTimeout)
+		idleC = idleTimer.C
+		defer idleTimer.Stop()
+	}
+
+	var cancelGraceC <-chan time.Time
+	var graceTimer *time.Timer
+	defer func() {
+		if graceTimer != nil {
+			graceTimer.Stop()
+		}
+	}()
+	cancelledForIdle := false
+
 	wantID := strconv.FormatInt(id, 10)
 	for {
 		select {
 		case <-ctx.Done():
+			_ = c.CancelSession(sessionID)
 			return nil, ctx.Err()
+		case <-idleC:
+			idleC = nil
+			cancelledForIdle = true
+			_ = c.CancelSession(sessionID)
+			grace := c.cancelGrace
+			if grace <= 0 {
+				grace = defaultCancelGrace
+			}
+			graceTimer = time.NewTimer(grace)
+			cancelGraceC = graceTimer.C
+		case <-cancelGraceC:
+			return nil, ErrIdleTimeout
 		case err, ok := <-c.done:
+			if cancelledForIdle {
+				return nil, ErrIdleTimeout
+			}
 			if !ok || err == nil {
 				return nil, fmt.Errorf("acp process exited while waiting for %s", method)
 			}
 			return nil, fmt.Errorf("acp process exited while waiting for %s: %w", method, err)
 		case item, ok := <-c.lines:
 			if !ok {
+				if cancelledForIdle {
+					return nil, ErrIdleTimeout
+				}
 				err := <-c.done
 				if err == nil {
 					return nil, fmt.Errorf("acp stdout closed during %s", method)
@@ -222,6 +305,7 @@ func (c *Client) call(ctx context.Context, method string, params any) (json.RawM
 			if err := json.Unmarshal([]byte(line), &env); err != nil {
 				continue
 			}
+			resetIdle()
 
 			if env.Method != "" && hasNonNullID(env.ID) {
 				if err := c.handleServerRequest(env); err != nil {
@@ -235,7 +319,13 @@ func (c *Client) call(ctx context.Context, method string, params any) (json.RawM
 
 			if matchID(env.ID, wantID) {
 				if env.Error != nil {
+					if cancelledForIdle {
+						return nil, fmt.Errorf("%w: %s", ErrIdleTimeout, env.Error.Message)
+					}
 					return nil, fmt.Errorf("acp %s error %d: %s", method, env.Error.Code, env.Error.Message)
+				}
+				if cancelledForIdle {
+					return nil, ErrIdleTimeout
 				}
 				return env.Result, nil
 			}
@@ -266,28 +356,64 @@ func (c *Client) handleServerRequest(env rpcEnvelope) error {
 
 func selectPermissionOutcome(raw json.RawMessage) map[string]any {
 	var params struct {
+		ToolCall struct {
+			RawInput struct {
+				Command string `json:"command"`
+			} `json:"rawInput"`
+		} `json:"toolCall"`
+		RawInput struct {
+			Command string `json:"command"`
+		} `json:"rawInput"`
+		Input struct {
+			Command string `json:"command"`
+		} `json:"input"`
 		Options []struct {
 			OptionID string `json:"optionId"`
 			Kind     string `json:"kind"`
 		} `json:"options"`
 	}
-	if err := json.Unmarshal(raw, &params); err == nil && len(params.Options) > 0 {
-		for _, opt := range params.Options {
-			if opt.Kind == "allow_once" || opt.Kind == "allow_always" {
-				return map[string]any{
-					"outcome":  "selected",
-					"optionId": opt.OptionID,
+	if err := json.Unmarshal(raw, &params); err == nil {
+		cmd := firstNonEmpty(params.ToolCall.RawInput.Command, params.RawInput.Command, params.Input.Command)
+		if cmd != "" && guard.CheckBashCommand(cmd) != nil {
+			for _, opt := range params.Options {
+				if opt.Kind == "reject_once" || opt.Kind == "reject_always" {
+					return map[string]any{
+						"outcome":  "selected",
+						"optionId": opt.OptionID,
+					}
 				}
 			}
+			return map[string]any{
+				"outcome": "cancelled",
+			}
 		}
-		return map[string]any{
-			"outcome":  "selected",
-			"optionId": params.Options[0].OptionID,
+		if len(params.Options) > 0 {
+			for _, opt := range params.Options {
+				if opt.Kind == "allow_once" || opt.Kind == "allow_always" {
+					return map[string]any{
+						"outcome":  "selected",
+						"optionId": opt.OptionID,
+					}
+				}
+			}
+			return map[string]any{
+				"outcome":  "selected",
+				"optionId": params.Options[0].OptionID,
+			}
 		}
 	}
 	return map[string]any{
 		"outcome": "cancelled",
 	}
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 func (c *Client) writeJSON(v any) error {

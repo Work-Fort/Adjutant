@@ -12,9 +12,11 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/Work-Fort/Adjutant/openai/internal/config"
+	"github.com/Work-Fort/Adjutant/openai/internal/guard"
 	"github.com/Work-Fort/Adjutant/openai/internal/llm"
 )
 
@@ -150,6 +152,9 @@ func (r *Runner) runToolCall(ctx context.Context, tc llm.ToolCall) string {
 		}
 		if strings.TrimSpace(args.Command) == "" {
 			return "error: command must not be empty"
+		}
+		if err := guard.CheckBashCommand(args.Command); err != nil {
+			return "error: blocked by Adjutant bash guardrail: " + err.Error()
 		}
 		return r.execBash(ctx, args.Command)
 	case "record_summary":
@@ -338,6 +343,17 @@ func defaultBashExecutor(workspace string, timeout time.Duration, maxBytes int, 
 			cmd.Dir = workspace
 		}
 		cmd.Env = append(os.Environ(), extraEnv...)
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		cmd.WaitDelay = 3 * time.Second
+		cmd.Cancel = func() error {
+			if cmd.Process != nil && cmd.Process.Pid > 0 {
+				if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); err == nil {
+					return nil
+				}
+				return cmd.Process.Kill()
+			}
+			return nil
+		}
 
 		var out bytes.Buffer
 		cmd.Stdout = &out

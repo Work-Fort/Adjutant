@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestLoadFromEnvDefaultsAndSecretFiles(t *testing.T) {
@@ -94,6 +95,9 @@ func TestLoadFromLookupSharkfinHandle(t *testing.T) {
 	cfg, err := LoadFromLookup(lookupMap(map[string]string{"ADJUTANT_OPENAI_BASE_URL": "http://127.0.0.1:8080/v1", "ADJUTANT_OPENAI_MODEL": "m"}))
 	if err != nil || cfg.SharkfinHandleSet || cfg.SharkfinHandle != "" {
 		t.Fatalf("expected unset handle defaults, got set=%v handle=%q err=%v", cfg.SharkfinHandleSet, cfg.SharkfinHandle, err)
+	}
+	if cfg.PreemptGrace != 15*time.Second {
+		t.Fatalf("unexpected PreemptGrace default: %s", cfg.PreemptGrace)
 	}
 
 	cfg, err = LoadFromLookup(lookupMap(map[string]string{"ADJUTANT_OPENAI_BASE_URL": "http://127.0.0.1:8080/v1", "ADJUTANT_OPENAI_MODEL": "m", "ADJUTANT_SHARKFIN_HANDLE": ""}))

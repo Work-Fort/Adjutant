@@ -220,3 +220,41 @@ func TestCompactRefreshesSystemPromptAfterCompletion(t *testing.T) {
 		t.Fatalf("expected prior system prompt %q on refresher failure, got %q", "sys-v2", got)
 	}
 }
+
+func TestHandleBurstBlocksUnboundedBashLoopBeforeExecution(t *testing.T) {
+	executed := false
+	step := 0
+	client := fakeCompleter{
+		fn: func(_ context.Context, _ llm.ChatRequest) (llm.ChatResponse, error) {
+			step++
+			if step == 1 {
+				return llm.ChatResponse{
+					Message: llm.Message{
+						Role: "assistant",
+						ToolCalls: []llm.ToolCall{{
+							ID:       "bash_1",
+							Type:     "function",
+							Function: llm.FunctionCall{Name: "bash", Arguments: `{"command":"while true; do sleep 5; done"}`},
+						}},
+					},
+				}, nil
+			}
+			return llm.ChatResponse{Message: llm.Message{Role: "assistant", Content: "acknowledged"}}, nil
+		},
+	}
+
+	runner := NewRunner(client, "qwen-test", "sys", testConfig(), nil, func(context.Context, string) string {
+		executed = true
+		return "exit_code: 0"
+	})
+	reply, err := runner.HandleBurst(context.Background(), "check PR status")
+	if err != nil {
+		t.Fatalf("HandleBurst: %v", err)
+	}
+	if executed {
+		t.Fatal("expected blocked loop never to reach execBash")
+	}
+	if reply != "acknowledged" {
+		t.Fatalf("unexpected reply: %q", reply)
+	}
+}

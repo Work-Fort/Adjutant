@@ -3,8 +3,11 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/Work-Fort/Adjutant/acp/internal/config"
@@ -122,5 +125,68 @@ func TestSyncWorkerCredentialsAtomicClaudeAndGemini(t *testing.T) {
 	}
 	if hasSharedCredentials(config.Config{ACPMode: "claude-agent-acp", ClaudeCredentialsFile: sharedClaude, AnthropicAPIKey: "sk-ant-api-test"}) {
 		t.Fatal("expected hasSharedCredentials false when AnthropicAPIKey is set")
+	}
+}
+
+func TestRunGuardBashPreToolUseAndSettings(t *testing.T) {
+	// Blocked polling loop emits PreToolUse permissionDecision: deny.
+	var out, errBuf bytes.Buffer
+	badIn := `{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"until false; do sleep 10; done"}}`
+	code := runGuardBash(strings.NewReader(badIn), &out, &errBuf)
+	if code != 0 {
+		t.Fatalf("expected exit 0 with deny JSON, got %d (stderr=%q)", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), `"permissionDecision":"deny"`) {
+		t.Fatalf("expected deny JSON output, got %q", out.String())
+	}
+
+	// Safe command produces empty stdout and exit 0.
+	out.Reset()
+	errBuf.Reset()
+	okIn := `{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"go test -count=1 ./..."}}`
+	code = runGuardBash(strings.NewReader(okIn), &out, &errBuf)
+	if code != 0 || out.Len() != 0 {
+		t.Fatalf("expected empty allow output with exit 0, got code=%d out=%q", code, out.String())
+	}
+
+	// Corrupted hook payload fails closed with exit 2.
+	out.Reset()
+	errBuf.Reset()
+	if code := runGuardBash(strings.NewReader("{bad"), &out, &errBuf); code != 2 {
+		t.Fatalf("expected exit 2 on invalid JSON, got %d", code)
+	}
+
+	// ensureClaudeSettings preserves existing keys and stays idempotent across calls.
+	claudeDir := t.TempDir()
+	settingsPath := filepath.Join(claudeDir, "settings.json")
+	if err := os.WriteFile(settingsPath, []byte(`{"model":"sonnet","env":{"CUSTOM_FLAG":"yes"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureClaudeSettings(claudeDir, "/usr/local/bin/adjutant-acp", 120000, 300000); err != nil {
+		t.Fatalf("ensureClaudeSettings(first): %v", err)
+	}
+	if err := ensureClaudeSettings(claudeDir, "/usr/local/bin/adjutant-acp", 120000, 300000); err != nil {
+		t.Fatalf("ensureClaudeSettings(second): %v", err)
+	}
+
+	raw, err := os.ReadFile(settingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		t.Fatalf("decode settings.json: %v", err)
+	}
+	if parsed["model"] != "sonnet" {
+		t.Fatalf("lost preserved top-level setting model: %v", parsed)
+	}
+	envMap, _ := parsed["env"].(map[string]any)
+	if envMap["CUSTOM_FLAG"] != "yes" || envMap["BASH_DEFAULT_TIMEOUT_MS"] != "120000" || envMap["BASH_MAX_TIMEOUT_MS"] != "300000" {
+		t.Fatalf("unexpected env map: %+v", envMap)
+	}
+	hooksMap, _ := parsed["hooks"].(map[string]any)
+	preList, _ := hooksMap["PreToolUse"].([]any)
+	if len(preList) != 1 {
+		t.Fatalf("expected exactly 1 PreToolUse entry, got %d (%s)", len(preList), raw)
 	}
 }

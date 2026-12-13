@@ -6,13 +6,14 @@ Tracks active priorities, known bugs, and follow-ups across adjutant runtime var
 
 ## Active Priorities
 
-1. **Sharkfin `v0.48+` image bump + role handle rollout (`acp/`, `acp-media/`, `openai/`)** — Merge `feat/sharkfin-handles` and bump `SHARKFIN_IMAGE` across Dockerfiles once Sharkfin publishes `v0.48.0+` with `sharkfin handle claim|release` support (integration already implemented fail-open behind `ADJUTANT_SHARKFIN_HANDLE` and boot-once / `SIGTERM` lifecycle hooks).
-2. **Cluster live validation for Console/API key paths (`acp/`, `openai/`)** — Exercise `ADJUTANT_ACP_MODE=claude-agent-acp` with `ANTHROPIC_API_KEY_FILE` (skipping interactive `.credentials.json` auth gate) and evaluate Gemini Developer API key compatibility per [docs/tos-compliance.md](tos-compliance.md).
-3. **Ongoing provider TOS compliance checks** — Re-verify [docs/tos-compliance.md](tos-compliance.md) (last checked `2026-12-13`) monthly and before any new auth mode, OAuth storage pattern, or runtime preset ships.
+1. **Cluster live validation for Console/API key paths (`acp/`, `openai/`)** — Exercise `ADJUTANT_ACP_MODE=claude-agent-acp` with `ANTHROPIC_API_KEY_FILE` (skipping interactive `.credentials.json` auth gate) and evaluate Gemini Developer API key compatibility per [docs/tos-compliance.md](tos-compliance.md).
+2. **Ongoing provider TOS compliance checks** — Re-verify [docs/tos-compliance.md](tos-compliance.md) (last checked `2026-12-13`) monthly and before any new auth mode, OAuth storage pattern, or runtime preset ships.
 
 ---
 
 ## Shipped Recently
+
+- **Sharkfin `v0.49.0`, role handles, Bash guardrails, idle cancel, human preemption & `catatonit` (`acp/`, `acp-media/`, `openai/`, `v0.9.0`)** — Bumped `SHARKFIN_IMAGE` to `v0.49.0`, wrapped runtime `ENTRYPOINT`s with `catatonit`, wired fail-open role-handle boot claim + `SIGTERM` release (`ADJUTANT_SHARKFIN_HANDLE`), enforced `PreToolUse` / `session/request_permission` / `openai` unbounded-loop blocking (`--guard-bash`, `internal/guard/bash.go`), set `BASH_DEFAULT_TIMEOUT_MS`/`BASH_MAX_TIMEOUT_MS`, added `ADJUTANT_IDLE_TURN_TIMEOUT` (`5m`) `session/cancel` + `Setpgid` process-group teardown, and kept `sharkfin watch` running concurrently to preempt active turns on urgent human `@mentions`.
 
 - **Atomic worker credential sync + CLI-backed `--auth-keeper` (`acp/`, `acp-media/`, `v0.8.3`)** — Replaced `v0.8.2` symlinks with `0600` temp + `rename` atomic copy (`SyncFileAtomic`) at boot and before turns (automatically restarting ACP sessions on rotation + 1x re-sync retry across expiry boundaries), added `adjutant-acp --auth-keeper` (`internal/auth/keeper.go`) holding private `/state/claude` refresh tokens and refreshing proactively via unmodified `claude -p` before publishing `refreshToken`-stripped worker credentials, and updated [docs/tos-compliance.md](tos-compliance.md).
 - **Opt-in shared cluster credentials (`acp/`, `acp-media/`, `v0.8.2`)** — Added `ADJUTANT_CLAUDE_CREDENTIALS_FILE` and `ADJUTANT_GEMINI_TOKEN_FILE` in `adjutant-acp` so authorized VMs wait on shared `workfort-auth` sentinels into per-VM isolated `/state/claude` or `/state/gemini` directories.

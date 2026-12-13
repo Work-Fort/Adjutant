@@ -3,7 +3,7 @@
 # Adjutant ACP runner image with headless Chromium + media toolchain.
 # Build from repository root: docker build -f acp-media/Dockerfile .
 
-ARG SHARKFIN_IMAGE=ghcr.io/work-fort/sharkfin:v0.44.0
+ARG SHARKFIN_IMAGE=ghcr.io/work-fort/sharkfin:v0.49.0
 ARG HIVE_IMAGE=ghcr.io/work-fort/hive:v0.11.4
 ARG COMBINE_IMAGE=ghcr.io/work-fort/combine:v0.2.1
 ARG FLOW_IMAGE=ghcr.io/work-fort/flow:v0.11.0
@@ -34,6 +34,7 @@ RUN microdnf install -y --nodocs --setopt=install_weak_deps=0 \
       bash \
       ca-certificates \
       cairo \
+      catatonit \
       chromium-headless \
       coreutils \
       cups-libs \
@@ -78,7 +79,10 @@ RUN microdnf install -y --nodocs --setopt=install_weak_deps=0 \
     && ch_bin=$(command -v chromium || command -v chromium-browser || command -v headless_shell || find /usr/lib64 /usr/lib -maxdepth 3 -type f \( -name headless_shell -o -name chromium-browser \) 2>/dev/null | head -n1) \
     && test -n "${ch_bin}" \
     && ln -sf "${ch_bin}" /usr/bin/chromium \
-    && ln -sf "${ch_bin}" /usr/bin/chromium-browser
+    && ln -sf "${ch_bin}" /usr/bin/chromium-browser \
+    && catatonit_bin=$(command -v catatonit || find /usr -maxdepth 4 -type f -name catatonit 2>/dev/null | head -n1) \
+    && test -n "${catatonit_bin}" \
+    && ln -sf "${catatonit_bin}" /usr/local/bin/catatonit
 
 RUN case "${TARGETARCH}" in \
       amd64) resvg_arch=x86_64; resvg_sha256=e2a3e1fd663fe4d1bb9569b8080dd86115194a47cdf3462c98bdcb2f1c453bb8 ;; \
@@ -113,4 +117,4 @@ RUN mkdir -p /etc/adjutant /state /workspace /opt/workfort/tools/bin
 COPY acp/bootstrap.md /etc/adjutant/bootstrap.md
 
 WORKDIR /workspace
-ENTRYPOINT ["/usr/local/bin/adjutant-acp"]
+ENTRYPOINT ["/usr/local/bin/catatonit", "--", "/usr/local/bin/adjutant-acp"]

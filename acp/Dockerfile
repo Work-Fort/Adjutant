@@ -4,7 +4,7 @@
 # Proprietary ACP binaries (such as agy) are mounted read-only at runtime or
 # layered into a private derived image rather than baked into the public image.
 
-ARG SHARKFIN_IMAGE=ghcr.io/work-fort/sharkfin:v0.44.0
+ARG SHARKFIN_IMAGE=ghcr.io/work-fort/sharkfin:v0.49.0
 ARG HIVE_IMAGE=ghcr.io/work-fort/hive:v0.11.4
 ARG COMBINE_IMAGE=ghcr.io/work-fort/combine:v0.2.1
 ARG FLOW_IMAGE=ghcr.io/work-fort/flow:v0.11.0
@@ -28,6 +28,7 @@ FROM registry.fedoraproject.org/fedora-minimal:45
 RUN microdnf install -y --nodocs --setopt=install_weak_deps=0 \
       bash \
       ca-certificates \
+      catatonit \
       coreutils \
       curl \
       diffutils \
@@ -57,7 +58,10 @@ RUN microdnf install -y --nodocs --setopt=install_weak_deps=0 \
     && microdnf clean all \
     && rm -rf /var/cache/dnf /var/cache/yum \
     && mkdir -p /etc/ssl/certs \
-    && { [ -e /etc/ssl/certs/ca-certificates.crt ] || ln -s /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/certs/ca-certificates.crt; }
+    && { [ -e /etc/ssl/certs/ca-certificates.crt ] || ln -s /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/certs/ca-certificates.crt; } \
+    && catatonit_bin=$(command -v catatonit || find /usr -maxdepth 4 -type f -name catatonit 2>/dev/null | head -n1) \
+    && test -n "${catatonit_bin}" \
+    && ln -sf "${catatonit_bin}" /usr/local/bin/catatonit
 
 ENV SHELL=/bin/bash
 ENV GIT_TERMINAL_PROMPT=0
@@ -80,4 +84,4 @@ RUN mkdir -p /etc/adjutant /state /workspace /opt/workfort/tools/bin
 COPY bootstrap.md /etc/adjutant/bootstrap.md
 
 WORKDIR /workspace
-ENTRYPOINT ["/usr/local/bin/adjutant-acp"]
+ENTRYPOINT ["/usr/local/bin/catatonit", "--", "/usr/local/bin/adjutant-acp"]

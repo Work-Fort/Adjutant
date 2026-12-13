@@ -12,6 +12,8 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -151,34 +153,87 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 		defer watch.ReleaseHandle(cfg.SharkfinBin, sharkfinHandle, log.Printf)
 	}
 
-	for {
-		if ctx.Err() != nil {
-			log.Printf("adjutant-openai: shutting down")
-			return 0
-		}
+	inbox := watch.NewBurstInbox()
+	var turnMu sync.Mutex
+	var turnActive bool
+	var turnStarted time.Time
+	var turnCancel context.CancelFunc
+	var preempted atomic.Bool
 
-		burst, err := watch.WaitOnce(ctx, cfg.SharkfinBin, cfg.WatchBurst, cfg.StateDir)
-		if err != nil {
+	var watchWG sync.WaitGroup
+	watchWG.Add(1)
+	go func() {
+		defer watchWG.Done()
+		watch.StartWatchLoop(ctx, cfg.SharkfinBin, cfg.WatchBurst, cfg.StateDir, inbox, func(b string) {
+			if !watch.IsUrgentHumanMention(b, agentName, sharkfinHandle) {
+				return
+			}
+			turnMu.Lock()
+			ok := turnActive && (cfg.PreemptGrace <= 0 || time.Since(turnStarted) >= cfg.PreemptGrace)
+			cancel := turnCancel
+			if ok {
+				preempted.Store(true)
+			}
+			turnMu.Unlock()
+			if ok && cancel != nil {
+				log.Printf("adjutant-openai: urgent user mention received mid-turn; interrupting active turn")
+				cancel()
+			}
+		}, log.Printf)
+	}()
+	defer func() {
+		stop()
+		watchWG.Wait()
+	}()
+
+	interruptedNotice := ""
+	for {
+		burst := inbox.Drain()
+		if burst == "" {
 			if ctx.Err() != nil {
-				log.Printf("adjutant-openai: shutting down during watch")
+				log.Printf("adjutant-openai: shutting down")
 				return 0
 			}
-			log.Printf("adjutant-openai: watch error: %v", err)
 			select {
 			case <-ctx.Done():
+				log.Printf("adjutant-openai: shutting down")
 				return 0
-			case <-time.After(2 * time.Second):
+			case <-inbox.Notify():
+				continue
 			}
-			continue
-		}
-		if burst == "" {
-			continue
 		}
 
-		if _, err := runner.HandleBurst(ctx, burst); err != nil {
+		turnBurst := burst
+		if interruptedNotice != "" {
+			turnBurst = interruptedNotice + turnBurst
+			interruptedNotice = ""
+		}
+
+		turnCtx, cancelTurn := context.WithCancel(ctx)
+		preempted.Store(false)
+		turnMu.Lock()
+		turnActive = true
+		turnStarted = time.Now()
+		turnCancel = cancelTurn
+		turnMu.Unlock()
+
+		_, err := runner.HandleBurst(turnCtx, turnBurst)
+
+		turnMu.Lock()
+		turnActive = false
+		turnCancel = nil
+		turnMu.Unlock()
+		cancelTurn()
+
+		if err != nil {
 			if ctx.Err() != nil {
 				log.Printf("adjutant-openai: shutting down during turn")
 				return 0
+			}
+			if preempted.Swap(false) {
+				log.Printf("adjutant-openai: turn interrupted cleanly; delivering queued urgent message")
+				interruptedNotice = "[Your previous turn was interrupted by an urgent user message; address it promptly and report current status.]\n\n"
+				continue
 			}
 			log.Printf("adjutant-openai: turn error: %v", err)
 		}

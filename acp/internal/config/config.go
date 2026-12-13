@@ -87,11 +87,15 @@ type Config struct {
 	Workspace     string
 	BootstrapFile string
 
-	SharkfinBin       string
-	SharkfinHandle    string
-	SharkfinHandleSet bool
-	WatchBurst        time.Duration
-	PromptTimeout     time.Duration
+	SharkfinBin          string
+	SharkfinHandle       string
+	SharkfinHandleSet    bool
+	WatchBurst           time.Duration
+	PromptTimeout        time.Duration
+	IdleTurnTimeout      time.Duration
+	BashDefaultTimeoutMS int
+	BashMaxTimeoutMS     int
+	PreemptGrace         time.Duration
 
 	GitRepo       string
 	GitBranch     string
@@ -236,11 +240,15 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		Workspace:     envString(getenv, "ADJUTANT_WORKSPACE", "/workspace"),
 		BootstrapFile: envString(getenv, "ADJUTANT_BOOTSTRAP_FILE", "/etc/adjutant/bootstrap.md"),
 
-		SharkfinBin:       envString(getenv, "ADJUTANT_SHARKFIN_BIN", "sharkfin"),
-		SharkfinHandle:    strings.TrimSpace(rawHandle),
-		SharkfinHandleSet: handleSet,
-		WatchBurst:        envDuration(getenv, "ADJUTANT_WATCH_BURST", 3*time.Second),
-		PromptTimeout:     envDuration(getenv, "ADJUTANT_PROMPT_TIMEOUT", 15*time.Minute),
+		SharkfinBin:          envString(getenv, "ADJUTANT_SHARKFIN_BIN", "sharkfin"),
+		SharkfinHandle:       strings.TrimSpace(rawHandle),
+		SharkfinHandleSet:    handleSet,
+		WatchBurst:           envDuration(getenv, "ADJUTANT_WATCH_BURST", 3*time.Second),
+		PromptTimeout:        envDuration(getenv, "ADJUTANT_PROMPT_TIMEOUT", 15*time.Minute),
+		IdleTurnTimeout:      envDuration(getenv, "ADJUTANT_IDLE_TURN_TIMEOUT", 5*time.Minute),
+		BashDefaultTimeoutMS: envInt(getenv, "ADJUTANT_BASH_DEFAULT_TIMEOUT_MS", 120000),
+		BashMaxTimeoutMS:     envInt(getenv, "ADJUTANT_BASH_MAX_TIMEOUT_MS", 300000),
+		PreemptGrace:         envDuration(getenv, "ADJUTANT_PREEMPT_GRACE", 15*time.Second),
 
 		GitRepo:       strings.TrimSpace(getenv("ADJUTANT_GIT_REPO")),
 		GitBranch:     strings.TrimSpace(getenv("ADJUTANT_GIT_BRANCH")),
