@@ -67,13 +67,15 @@ type Config struct {
 	ToolsDir  string
 	AgentName string
 
-	StateDir             string
-	GeminiDir            string
-	ClaudeConfigDir      string
-	ClaudeCodeExecutable string
-	AnthropicAPIKey      string
-	AuthSentinel         string
-	AuthPollInterval     time.Duration
+	StateDir              string
+	GeminiDir             string
+	GeminiTokenFile       string
+	ClaudeConfigDir       string
+	ClaudeCredentialsFile string
+	ClaudeCodeExecutable  string
+	AnthropicAPIKey       string
+	AuthSentinel          string
+	AuthPollInterval      time.Duration
 
 	Workspace     string
 	BootstrapFile string
@@ -127,7 +129,9 @@ func LoadFromEnv(getenv func(string) string) (Config, error) {
 	acpMode := envString(getenv, "ADJUTANT_ACP_MODE", "agy")
 	agentName := envString(getenv, "ADJUTANT_AGENT_NAME", "adjutant-acp")
 	geminiDir := envString(getenv, "ADJUTANT_GEMINI_DIR", filepath.Join(stateDir, "gemini"))
+	geminiTokenFile := strings.TrimSpace(getenv("ADJUTANT_GEMINI_TOKEN_FILE"))
 	claudeConfigDir := envString(getenv, "ADJUTANT_CLAUDE_CONFIG_DIR", filepath.Join(stateDir, "claude"))
+	claudeCredentialsFile := strings.TrimSpace(getenv("ADJUTANT_CLAUDE_CREDENTIALS_FILE"))
 
 	claudeExec := strings.TrimSpace(getenv("CLAUDE_CODE_EXECUTABLE"))
 	if claudeExec == "" && isClaudeACPMode(acpMode) {
@@ -158,9 +162,17 @@ func LoadFromEnv(getenv func(string) string) (Config, error) {
 	if authSentinel == "" {
 		switch {
 		case acpMode == "agy":
-			authSentinel = filepath.Join(geminiDir, "antigravity-cli", "antigravity-oauth-token")
+			if geminiTokenFile != "" {
+				authSentinel = geminiTokenFile
+			} else {
+				authSentinel = filepath.Join(geminiDir, "antigravity-cli", "antigravity-oauth-token")
+			}
 		case isClaudeACPMode(acpMode) && anthropicAPIKey == "":
-			authSentinel = filepath.Join(claudeConfigDir, ".credentials.json")
+			if claudeCredentialsFile != "" {
+				authSentinel = claudeCredentialsFile
+			} else {
+				authSentinel = filepath.Join(claudeConfigDir, ".credentials.json")
+			}
 		}
 	}
 
@@ -171,13 +183,15 @@ func LoadFromEnv(getenv func(string) string) (Config, error) {
 		ToolsDir:  toolsDir,
 		AgentName: agentName,
 
-		StateDir:             stateDir,
-		GeminiDir:            geminiDir,
-		ClaudeConfigDir:      claudeConfigDir,
-		ClaudeCodeExecutable: claudeExec,
-		AnthropicAPIKey:      anthropicAPIKey,
-		AuthSentinel:         authSentinel,
-		AuthPollInterval:     envDuration(getenv, "ADJUTANT_AUTH_POLL_INTERVAL", 5*time.Second),
+		StateDir:              stateDir,
+		GeminiDir:             geminiDir,
+		GeminiTokenFile:       geminiTokenFile,
+		ClaudeConfigDir:       claudeConfigDir,
+		ClaudeCredentialsFile: claudeCredentialsFile,
+		ClaudeCodeExecutable:  claudeExec,
+		AnthropicAPIKey:       anthropicAPIKey,
+		AuthSentinel:          authSentinel,
+		AuthPollInterval:      envDuration(getenv, "ADJUTANT_AUTH_POLL_INTERVAL", 5*time.Second),
 
 		Workspace:     envString(getenv, "ADJUTANT_WORKSPACE", "/workspace"),
 		BootstrapFile: envString(getenv, "ADJUTANT_BOOTSTRAP_FILE", "/etc/adjutant/bootstrap.md"),

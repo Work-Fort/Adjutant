@@ -145,6 +145,41 @@ func TestLoadFromEnvAgentNameAndClaudePreset(t *testing.T) {
 		t.Fatalf("expected HiveMemoryMaxBytes 4096, got %d", memCfg.HiveMemoryMaxBytes)
 	}
 
+	// Shared cluster credential paths override AuthSentinel defaults when API key is unset.
+	sharedClaudeCfg, err := LoadFromEnv(func(k string) string {
+		switch k {
+		case "ADJUTANT_ACP_MODE":
+			return "claude-agent-acp"
+		case "ADJUTANT_CLAUDE_CREDENTIALS_FILE":
+			return "/run/workfort-auth/claude/.credentials.json"
+		default:
+			return ""
+		}
+	})
+	if err != nil {
+		t.Fatalf("LoadFromEnv(shared claude): %v", err)
+	}
+	if sharedClaudeCfg.AuthSentinel != "/run/workfort-auth/claude/.credentials.json" {
+		t.Fatalf("expected shared Claude sentinel, got %q", sharedClaudeCfg.AuthSentinel)
+	}
+
+	sharedAgyCfg, err := LoadFromEnv(func(k string) string {
+		switch k {
+		case "ADJUTANT_ACP_MODE":
+			return "agy"
+		case "ADJUTANT_GEMINI_TOKEN_FILE":
+			return "/run/workfort-auth/gemini/antigravity-oauth-token"
+		default:
+			return ""
+		}
+	})
+	if err != nil {
+		t.Fatalf("LoadFromEnv(shared agy): %v", err)
+	}
+	if sharedAgyCfg.AuthSentinel != "/run/workfort-auth/gemini/antigravity-oauth-token" {
+		t.Fatalf("expected shared Gemini sentinel, got %q", sharedAgyCfg.AuthSentinel)
+	}
+
 	// claude-agent-acp preset with OAuth credential sentinel.
 	for _, mode := range []string{"claude-agent-acp", "claude"} {
 		env := map[string]string{

@@ -17,7 +17,9 @@ Because `agy` (`antigravity-cli`) and `claude-agent-acp` (via `@anthropic-ai/cla
 | `ADJUTANT_AGENT_NAME` | no | `adjutant-acp` | Identity name used in bootstrap prompt when `HIVE_URL` is unset (overridden by Hive `.Name` when set) |
 | `ADJUTANT_STATE_DIR` | no | `/state` | Private writable directory for `/state/gemini`, `/state/claude`, and `/state/sharkfin-watch.state` |
 | `ADJUTANT_GEMINI_DIR` | no | `/state/gemini` | Writable persistent `--gemini-dir` passed to `agy acp` |
+| `ADJUTANT_GEMINI_TOKEN_FILE` | no | — | Opt-in shared Antigravity token file (e.g. `/run/workfort-auth/gemini/antigravity-oauth-token`) symlinked into `ADJUTANT_GEMINI_DIR/antigravity-cli/antigravity-oauth-token` and used as the default `pending-auth` sentinel |
 | `ADJUTANT_CLAUDE_CONFIG_DIR` | no | `/state/claude` | `CLAUDE_CONFIG_DIR` passed to `claude-agent-acp` |
+| `ADJUTANT_CLAUDE_CREDENTIALS_FILE` | no | — | Opt-in shared Claude credentials file (e.g. `/run/workfort-auth/claude/.credentials.json`) symlinked into `ADJUTANT_CLAUDE_CONFIG_DIR/.credentials.json` and used as the default `pending-auth` sentinel when `ANTHROPIC_API_KEY_FILE` is unset |
 | `ANTHROPIC_API_KEY_FILE` / `ANTHROPIC_API_KEY` | no | — | Mode `0600` key file (preferred) or env var for `claude-agent-acp` (skips OAuth `.credentials.json` sentinel when set) |
 | `CLAUDE_CODE_EXECUTABLE` | no | `<ToolsDir>/bin/claude` if present | Explicit `claude` binary path passed to `claude-agent-acp` |
 | `ADJUTANT_AUTH_SENTINEL` | no | `<gemini-dir>/antigravity-cli/antigravity-oauth-token` (`agy`) or `<claude-config-dir>/.credentials.json` (`claude-agent-acp` without API key) | File polled before starting ACP session (`pending-auth` gate) |

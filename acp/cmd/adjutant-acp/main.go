@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -64,13 +65,24 @@ func run() int {
 
 	if err := auth.WaitForReady(ctx, cfg.AuthSentinel, cfg.AuthPollInterval, func() {
 		if cfg.ACPMode == "claude" || cfg.ACPMode == "claude-agent-acp" {
-			log.Printf("adjutant-acp: pending-auth — waiting for %s (run: CLAUDE_CONFIG_DIR=%s claude /login, or set ANTHROPIC_API_KEY_FILE)", cfg.AuthSentinel, cfg.ClaudeConfigDir)
+			if cfg.ClaudeCredentialsFile != "" {
+				log.Printf("adjutant-acp: pending-auth — waiting for shared Claude credentials at %s", cfg.AuthSentinel)
+			} else {
+				log.Printf("adjutant-acp: pending-auth — waiting for %s (run: CLAUDE_CONFIG_DIR=%s claude /login, or set ANTHROPIC_API_KEY_FILE)", cfg.AuthSentinel, cfg.ClaudeConfigDir)
+			}
+		} else if cfg.GeminiTokenFile != "" {
+			log.Printf("adjutant-acp: pending-auth — waiting for shared Antigravity credentials at %s", cfg.AuthSentinel)
 		} else {
 			log.Printf("adjutant-acp: pending-auth — waiting for %s (run: DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent %s acp --login --gemini-dir %s)", cfg.AuthSentinel, cfg.ACPBin, cfg.GeminiDir)
 		}
 	}); err != nil {
 		log.Printf("adjutant-acp: auth gate interrupted: %v", err)
 		return 0
+	}
+
+	if err := syncCredentialLinks(cfg); err != nil {
+		log.Printf("adjutant-acp: shared credential link setup failed: %v", err)
+		return 1
 	}
 
 	if err := workspace.Sync(ctx, cfg.Workspace, cfg.GitRepo, cfg.GitBranch, cfg.StateDir, cfg.GitSSHKeyFile, cfg.GitTokenFile); err != nil {
@@ -132,6 +144,9 @@ func run() int {
 				}
 				bootstrap = composeBootstrapPrompt(cfg.BootstrapFile, refName, refreshed, cfg.HiveMemoryMaxBytes)
 			}
+		}
+		if err := syncCredentialLinks(cfg); err != nil {
+			return fmt.Errorf("sync shared credential links: %w", err)
 		}
 		c, err := acpclient.Start(cfg.ACPBin, cfg.ACPArgs, cfg.Workspace, procEnv)
 		if err != nil {
@@ -207,6 +222,42 @@ func run() int {
 		}
 		sentBootstrap = true
 	}
+}
+
+func syncCredentialLinks(cfg config.Config) error {
+	if (cfg.ACPMode == "claude" || cfg.ACPMode == "claude-agent-acp") && cfg.ClaudeCredentialsFile != "" && cfg.AnthropicAPIKey == "" {
+		dst := filepath.Join(cfg.ClaudeConfigDir, ".credentials.json")
+		if err := ensureSymlink(cfg.ClaudeCredentialsFile, dst); err != nil {
+			return err
+		}
+	}
+	if cfg.ACPMode == "agy" && cfg.GeminiTokenFile != "" {
+		dst := filepath.Join(cfg.GeminiDir, "antigravity-cli", "antigravity-oauth-token")
+		if err := ensureSymlink(cfg.GeminiTokenFile, dst); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func ensureSymlink(src, dst string) error {
+	cleanSrc := filepath.Clean(src)
+	cleanDst := filepath.Clean(dst)
+	if cleanSrc == cleanDst {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(cleanDst), 0o700); err != nil {
+		return err
+	}
+	if existing, err := os.Readlink(cleanDst); err == nil && existing == src {
+		return nil
+	}
+	if _, err := os.Lstat(cleanDst); err == nil {
+		if err := os.Remove(cleanDst); err != nil {
+			return err
+		}
+	}
+	return os.Symlink(src, cleanDst)
 }
 
 func composeBootstrapPrompt(path, agentName string, prov hive.ProvisioningResponse, maxMemoryBytes int) string {
