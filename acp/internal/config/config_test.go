@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLoadFromEnvAgyDefaultsAndTLS13(t *testing.T) {
@@ -247,5 +248,64 @@ func TestLoadFromEnvAgentNameAndClaudePreset(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "sk-ant-oat") {
 		t.Fatalf("expected sk-ant-oat refusal error, got %v", err)
+	}
+}
+
+func TestLoadFromEnvAuthKeeperDefaultsAndOverrides(t *testing.T) {
+	toolsDir := t.TempDir()
+	binDir := filepath.Join(toolsDir, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	claudeCLI := filepath.Join(binDir, "claude")
+	if err := os.WriteFile(claudeCLI, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Default keeper fallbacks derive output path from ADJUTANT_CLAUDE_CREDENTIALS_FILE
+	// and resolve ClaudeCodeExecutable from ADJUTANT_TOOLS_DIR even in default ADJUTANT_ACP_MODE.
+	env := map[string]string{
+		"ADJUTANT_AUTH_KEEPER":             "true",
+		"ADJUTANT_TOOLS_DIR":               toolsDir,
+		"ADJUTANT_CLAUDE_CREDENTIALS_FILE": "/run/workfort-auth-rw/claude/.credentials.json",
+	}
+	cfg, err := LoadFromEnv(func(k string) string { return env[k] })
+	if err != nil {
+		t.Fatalf("LoadFromEnv(keeper fallback): %v", err)
+	}
+	if !cfg.AuthKeeper {
+		t.Fatal("expected AuthKeeper=true")
+	}
+	if cfg.AuthKeeperInterval != 15*time.Second || cfg.AuthKeeperRefreshLead != 5*time.Minute || cfg.AuthKeeperRefreshTimeout != 2*time.Minute || cfg.AuthKeeperOutputMode != 0o600 {
+		t.Fatalf("unexpected keeper defaults: interval=%s lead=%s timeout=%s mode=%o", cfg.AuthKeeperInterval, cfg.AuthKeeperRefreshLead, cfg.AuthKeeperRefreshTimeout, cfg.AuthKeeperOutputMode)
+	}
+	if cfg.AuthKeeperClaudeOut != "/run/workfort-auth-rw/claude/.credentials.json" {
+		t.Fatalf("unexpected AuthKeeperClaudeOut: %q", cfg.AuthKeeperClaudeOut)
+	}
+	if cfg.ClaudeCodeExecutable != claudeCLI {
+		t.Fatalf("expected keeper ClaudeCodeExecutable %q, got %q", claudeCLI, cfg.ClaudeCodeExecutable)
+	}
+
+	// Explicit keeper output, mode, intervals, and custom claude args win.
+	env["ADJUTANT_AUTH_KEEPER"] = "1"
+	env["ADJUTANT_AUTH_KEEPER_INTERVAL"] = "30s"
+	env["ADJUTANT_AUTH_KEEPER_REFRESH_LEAD"] = "10m"
+	env["ADJUTANT_AUTH_KEEPER_REFRESH_TIMEOUT"] = "90s"
+	env["ADJUTANT_AUTH_KEEPER_OUTPUT_MODE"] = "0640"
+	env["ADJUTANT_AUTH_KEEPER_CLAUDE_OUT"] = "/custom/claude.json"
+	env["ADJUTANT_AUTH_KEEPER_CLAUDE_ARGS"] = "-p --no-session-persistence ping"
+
+	cfg, err = LoadFromEnv(func(k string) string { return env[k] })
+	if err != nil {
+		t.Fatalf("LoadFromEnv(keeper overrides): %v", err)
+	}
+	if cfg.AuthKeeperInterval != 30*time.Second || cfg.AuthKeeperRefreshLead != 10*time.Minute || cfg.AuthKeeperRefreshTimeout != 90*time.Second || cfg.AuthKeeperOutputMode != 0o640 {
+		t.Fatalf("unexpected keeper overrides: interval=%s lead=%s timeout=%s mode=%o", cfg.AuthKeeperInterval, cfg.AuthKeeperRefreshLead, cfg.AuthKeeperRefreshTimeout, cfg.AuthKeeperOutputMode)
+	}
+	if cfg.AuthKeeperClaudeOut != "/custom/claude.json" {
+		t.Fatalf("unexpected custom keeper out: %q", cfg.AuthKeeperClaudeOut)
+	}
+	if len(cfg.AuthKeeperClaudeArgs) != 3 || cfg.AuthKeeperClaudeArgs[2] != "ping" {
+		t.Fatalf("unexpected AuthKeeperClaudeArgs: %v", cfg.AuthKeeperClaudeArgs)
 	}
 }

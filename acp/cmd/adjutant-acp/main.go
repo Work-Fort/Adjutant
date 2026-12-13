@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"log"
 	"os"
@@ -33,14 +34,31 @@ func main() {
 func run() int {
 	log.SetFlags(log.LstdFlags | log.LUTC)
 
+	fs := flag.NewFlagSet("adjutant-acp", flag.ContinueOnError)
+	authKeeperFlag := fs.Bool("auth-keeper", false, "run single-writer OAuth credential keeper instead of ACP worker")
+	if err := fs.Parse(os.Args[1:]); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		log.Printf("adjutant-acp: flag error: %v", err)
+		return 2
+	}
+
 	cfg, err := config.Load()
 	if err != nil {
 		log.Printf("adjutant-acp: config error: %v", err)
 		return 1
 	}
+	if *authKeeperFlag {
+		cfg.AuthKeeper = true
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
+
+	if cfg.AuthKeeper {
+		return runAuthKeeper(ctx, cfg)
+	}
 
 	agentName := cfg.AgentName
 	var prov hive.ProvisioningResponse
@@ -80,8 +98,8 @@ func run() int {
 		return 0
 	}
 
-	if err := syncCredentialLinks(cfg); err != nil {
-		log.Printf("adjutant-acp: shared credential link setup failed: %v", err)
+	if _, err := syncWorkerCredentials(cfg); err != nil {
+		log.Printf("adjutant-acp: shared credential sync failed: %v", err)
 		return 1
 	}
 
@@ -145,8 +163,8 @@ func run() int {
 				bootstrap = composeBootstrapPrompt(cfg.BootstrapFile, refName, refreshed, cfg.HiveMemoryMaxBytes)
 			}
 		}
-		if err := syncCredentialLinks(cfg); err != nil {
-			return fmt.Errorf("sync shared credential links: %w", err)
+		if _, err := syncWorkerCredentials(cfg); err != nil {
+			return fmt.Errorf("sync shared credentials: %w", err)
 		}
 		c, err := acpclient.Start(cfg.ACPBin, cfg.ACPArgs, cfg.Workspace, procEnv)
 		if err != nil {
@@ -194,70 +212,127 @@ func run() int {
 			continue
 		}
 
-		if err := ensureSession(); err != nil {
-			if ctx.Err() != nil {
-				return 0
-			}
-			log.Printf("adjutant-acp: session start failed: %v", err)
+		changed, syncErr := syncWorkerCredentials(cfg)
+		if syncErr != nil {
+			log.Printf("adjutant-acp: shared credential refresh check failed: %v", syncErr)
+		} else if changed && client != nil {
+			log.Printf("adjutant-acp: shared credentials updated; restarting ACP session")
 			closeSession()
-			continue
 		}
 
-		promptText := burst
-		if !sentBootstrap {
-			promptText = bootstrap + "\n\n---\n\nIncoming Sharkfin message burst:\n" + burst
-		}
+		for attempt := 0; attempt < 2; attempt++ {
+			if err := ensureSession(); err != nil {
+				if ctx.Err() != nil {
+					return 0
+				}
+				log.Printf("adjutant-acp: session start failed: %v", err)
+				closeSession()
+				break
+			}
 
-		turnCtx, cancel := context.WithTimeout(ctx, cfg.PromptTimeout)
-		err = client.Prompt(turnCtx, sessionID, promptText)
-		cancel()
-		if err != nil {
+			promptText := burst
+			if !sentBootstrap {
+				promptText = bootstrap + "\n\n---\n\nIncoming Sharkfin message burst:\n" + burst
+			}
+
+			turnCtx, cancel := context.WithTimeout(ctx, cfg.PromptTimeout)
+			err = client.Prompt(turnCtx, sessionID, promptText)
+			cancel()
+			if err == nil {
+				sentBootstrap = true
+				break
+			}
 			if ctx.Err() != nil {
 				log.Printf("adjutant-acp: shutting down during prompt")
 				return 0
 			}
-			log.Printf("adjutant-acp: prompt error (resetting ACP session): %v", err)
 			closeSession()
-			continue
+
+			if attempt == 0 && hasSharedCredentials(cfg) {
+				log.Printf("adjutant-acp: prompt error with shared credentials (re-syncing and retrying once): %v", err)
+				reSynced, retrySyncErr := syncWorkerCredentials(cfg)
+				if retrySyncErr != nil {
+					log.Printf("adjutant-acp: retry credential sync failed: %v", retrySyncErr)
+				} else if !reSynced {
+					select {
+					case <-ctx.Done():
+						return 0
+					case <-time.After(2 * time.Second):
+					}
+					_, _ = syncWorkerCredentials(cfg)
+				}
+				continue
+			}
+
+			log.Printf("adjutant-acp: prompt error (resetting ACP session): %v", err)
+			break
 		}
-		sentBootstrap = true
 	}
 }
 
-func syncCredentialLinks(cfg config.Config) error {
+func hasSharedCredentials(cfg config.Config) bool {
+	if (cfg.ACPMode == "claude" || cfg.ACPMode == "claude-agent-acp") && cfg.ClaudeCredentialsFile != "" && cfg.AnthropicAPIKey == "" {
+		return true
+	}
+	return cfg.ACPMode == "agy" && cfg.GeminiTokenFile != ""
+}
+
+func runAuthKeeper(ctx context.Context, cfg config.Config) int {
+	claudePrivate := filepath.Join(cfg.ClaudeConfigDir, ".credentials.json")
+	claudeBin := cfg.ClaudeCodeExecutable
+	if claudeBin == "" {
+		candidate := filepath.Join(cfg.ToolsDir, "bin", "claude")
+		if info, statErr := os.Stat(candidate); statErr == nil && !info.IsDir() {
+			claudeBin = candidate
+		} else {
+			claudeBin = "claude"
+		}
+	}
+
+	k, err := auth.NewKeeper(auth.KeeperConfig{
+		Interval:          cfg.AuthKeeperInterval,
+		RefreshLead:       cfg.AuthKeeperRefreshLead,
+		RefreshTimeout:    cfg.AuthKeeperRefreshTimeout,
+		OutputMode:        cfg.AuthKeeperOutputMode,
+		ClaudePrivatePath: claudePrivate,
+		ClaudeOutputPath:  cfg.AuthKeeperClaudeOut,
+		ClaudeBin:         claudeBin,
+		ClaudeRefreshArgs: cfg.AuthKeeperClaudeArgs,
+	})
+	if err != nil {
+		log.Printf("adjutant-acp: auth-keeper configuration error: %v", err)
+		return 1
+	}
+
+	log.Printf("adjutant-acp: starting auth-keeper (bin=%q, interval=%s, refresh_lead=%s, mode=%04o, claude_out=%q)",
+		claudeBin, cfg.AuthKeeperInterval, cfg.AuthKeeperRefreshLead, cfg.AuthKeeperOutputMode, cfg.AuthKeeperClaudeOut)
+	if err := k.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
+		log.Printf("adjutant-acp: auth-keeper stopped with error: %v", err)
+		return 1
+	}
+	log.Printf("adjutant-acp: auth-keeper shutting down")
+	return 0
+}
+
+func syncWorkerCredentials(cfg config.Config) (bool, error) {
+	changed := false
 	if (cfg.ACPMode == "claude" || cfg.ACPMode == "claude-agent-acp") && cfg.ClaudeCredentialsFile != "" && cfg.AnthropicAPIKey == "" {
 		dst := filepath.Join(cfg.ClaudeConfigDir, ".credentials.json")
-		if err := ensureSymlink(cfg.ClaudeCredentialsFile, dst); err != nil {
-			return err
+		updated, err := auth.SyncFileAtomic(cfg.ClaudeCredentialsFile, dst, 0o600)
+		if err != nil {
+			return false, err
 		}
+		changed = changed || updated
 	}
 	if cfg.ACPMode == "agy" && cfg.GeminiTokenFile != "" {
 		dst := filepath.Join(cfg.GeminiDir, "antigravity-cli", "antigravity-oauth-token")
-		if err := ensureSymlink(cfg.GeminiTokenFile, dst); err != nil {
-			return err
+		updated, err := auth.SyncFileAtomic(cfg.GeminiTokenFile, dst, 0o600)
+		if err != nil {
+			return false, err
 		}
+		changed = changed || updated
 	}
-	return nil
-}
-
-func ensureSymlink(src, dst string) error {
-	cleanSrc := filepath.Clean(src)
-	cleanDst := filepath.Clean(dst)
-	if cleanSrc == cleanDst {
-		return nil
-	}
-	if err := os.MkdirAll(filepath.Dir(cleanDst), 0o700); err != nil {
-		return err
-	}
-	if existing, err := os.Readlink(cleanDst); err == nil && existing == src {
-		return nil
-	}
-	if _, err := os.Lstat(cleanDst); err == nil {
-		if err := os.Remove(cleanDst); err != nil {
-			return err
-		}
-	}
-	return os.Symlink(src, cleanDst)
+	return changed, nil
 }
 
 func composeBootstrapPrompt(path, agentName string, prov hive.ProvisioningResponse, maxMemoryBytes int) string {

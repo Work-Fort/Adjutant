@@ -74,8 +74,15 @@ type Config struct {
 	ClaudeCredentialsFile string
 	ClaudeCodeExecutable  string
 	AnthropicAPIKey       string
-	AuthSentinel          string
-	AuthPollInterval      time.Duration
+	AuthSentinel            string
+	AuthPollInterval        time.Duration
+	AuthKeeper              bool
+	AuthKeeperInterval      time.Duration
+	AuthKeeperRefreshLead   time.Duration
+	AuthKeeperRefreshTimeout time.Duration
+	AuthKeeperOutputMode    os.FileMode
+	AuthKeeperClaudeOut     string
+	AuthKeeperClaudeArgs    []string
 
 	Workspace     string
 	BootstrapFile string
@@ -127,6 +134,7 @@ func LoadFromEnv(getenv func(string) string) (Config, error) {
 	stateDir := envString(getenv, "ADJUTANT_STATE_DIR", "/state")
 	toolsDir := envString(getenv, "ADJUTANT_TOOLS_DIR", "/opt/workfort/tools")
 	acpMode := envString(getenv, "ADJUTANT_ACP_MODE", "agy")
+	authKeeper := envBool(getenv, "ADJUTANT_AUTH_KEEPER")
 	agentName := envString(getenv, "ADJUTANT_AGENT_NAME", "adjutant-acp")
 	geminiDir := envString(getenv, "ADJUTANT_GEMINI_DIR", filepath.Join(stateDir, "gemini"))
 	geminiTokenFile := strings.TrimSpace(getenv("ADJUTANT_GEMINI_TOKEN_FILE"))
@@ -134,8 +142,12 @@ func LoadFromEnv(getenv func(string) string) (Config, error) {
 	claudeCredentialsFile := strings.TrimSpace(getenv("ADJUTANT_CLAUDE_CREDENTIALS_FILE"))
 
 	claudeExec := strings.TrimSpace(getenv("CLAUDE_CODE_EXECUTABLE"))
-	if claudeExec == "" && isClaudeACPMode(acpMode) {
-		claudeExec = resolveToolsBinary(toolsDir, "claude", "")
+	if claudeExec == "" && (isClaudeACPMode(acpMode) || authKeeper) {
+		fallback := ""
+		if authKeeper {
+			fallback = "claude"
+		}
+		claudeExec = resolveToolsBinary(toolsDir, "claude", fallback)
 	}
 
 	acpBin := strings.TrimSpace(getenv("ADJUTANT_ACP_BIN"))
@@ -176,6 +188,12 @@ func LoadFromEnv(getenv func(string) string) (Config, error) {
 		}
 	}
 
+	authKeeperClaudeOut := strings.TrimSpace(getenv("ADJUTANT_AUTH_KEEPER_CLAUDE_OUT"))
+	if authKeeperClaudeOut == "" {
+		authKeeperClaudeOut = claudeCredentialsFile
+	}
+	authKeeperClaudeArgs := strings.Fields(strings.TrimSpace(getenv("ADJUTANT_AUTH_KEEPER_CLAUDE_ARGS")))
+
 	cfg := Config{
 		ACPBin:    acpBin,
 		ACPArgs:   rawArgs,
@@ -190,8 +208,15 @@ func LoadFromEnv(getenv func(string) string) (Config, error) {
 		ClaudeCredentialsFile: claudeCredentialsFile,
 		ClaudeCodeExecutable:  claudeExec,
 		AnthropicAPIKey:       anthropicAPIKey,
-		AuthSentinel:          authSentinel,
-		AuthPollInterval:      envDuration(getenv, "ADJUTANT_AUTH_POLL_INTERVAL", 5*time.Second),
+		AuthSentinel:             authSentinel,
+		AuthPollInterval:         envDuration(getenv, "ADJUTANT_AUTH_POLL_INTERVAL", 5*time.Second),
+		AuthKeeper:               authKeeper,
+		AuthKeeperInterval:       envDuration(getenv, "ADJUTANT_AUTH_KEEPER_INTERVAL", 15*time.Second),
+		AuthKeeperRefreshLead:    envDuration(getenv, "ADJUTANT_AUTH_KEEPER_REFRESH_LEAD", 5*time.Minute),
+		AuthKeeperRefreshTimeout: envDuration(getenv, "ADJUTANT_AUTH_KEEPER_REFRESH_TIMEOUT", 2*time.Minute),
+		AuthKeeperOutputMode:     envFileMode(getenv, "ADJUTANT_AUTH_KEEPER_OUTPUT_MODE", 0o600),
+		AuthKeeperClaudeOut:      authKeeperClaudeOut,
+		AuthKeeperClaudeArgs:     authKeeperClaudeArgs,
 
 		Workspace:     envString(getenv, "ADJUTANT_WORKSPACE", "/workspace"),
 		BootstrapFile: envString(getenv, "ADJUTANT_BOOTSTRAP_FILE", "/etc/adjutant/bootstrap.md"),
@@ -296,4 +321,25 @@ func envDuration(getenv func(string) string, key string, def time.Duration) time
 		return def
 	}
 	return d
+}
+
+func envBool(getenv func(string) string, key string) bool {
+	switch strings.ToLower(strings.TrimSpace(getenv(key))) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}
+
+func envFileMode(getenv func(string) string, key string, def os.FileMode) os.FileMode {
+	v := strings.TrimSpace(getenv(key))
+	if v == "" {
+		return def
+	}
+	parsed, err := strconv.ParseUint(v, 8, 32)
+	if err != nil || parsed == 0 {
+		return def
+	}
+	return os.FileMode(parsed)
 }

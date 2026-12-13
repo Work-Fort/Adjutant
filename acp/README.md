@@ -17,9 +17,9 @@ Because `agy` (`antigravity-cli`) and `claude-agent-acp` (via `@anthropic-ai/cla
 | `ADJUTANT_AGENT_NAME` | no | `adjutant-acp` | Identity name used in bootstrap prompt when `HIVE_URL` is unset (overridden by Hive `.Name` when set) |
 | `ADJUTANT_STATE_DIR` | no | `/state` | Private writable directory for `/state/gemini`, `/state/claude`, and `/state/sharkfin-watch.state` |
 | `ADJUTANT_GEMINI_DIR` | no | `/state/gemini` | Writable persistent `--gemini-dir` passed to `agy acp` |
-| `ADJUTANT_GEMINI_TOKEN_FILE` | no | — | Opt-in shared Antigravity token file (e.g. `/run/workfort-auth/gemini/antigravity-oauth-token`) symlinked into `ADJUTANT_GEMINI_DIR/antigravity-cli/antigravity-oauth-token` and used as the default `pending-auth` sentinel |
+| `ADJUTANT_GEMINI_TOKEN_FILE` | no | — | Opt-in shared Antigravity token file (e.g. `/run/workfort-auth/gemini/antigravity-oauth-token`) atomically copied (`0600`) into `ADJUTANT_GEMINI_DIR/antigravity-cli/antigravity-oauth-token` and used as the default `pending-auth` sentinel |
 | `ADJUTANT_CLAUDE_CONFIG_DIR` | no | `/state/claude` | `CLAUDE_CONFIG_DIR` passed to `claude-agent-acp` |
-| `ADJUTANT_CLAUDE_CREDENTIALS_FILE` | no | — | Opt-in shared Claude credentials file (e.g. `/run/workfort-auth/claude/.credentials.json`) symlinked into `ADJUTANT_CLAUDE_CONFIG_DIR/.credentials.json` and used as the default `pending-auth` sentinel when `ANTHROPIC_API_KEY_FILE` is unset |
+| `ADJUTANT_CLAUDE_CREDENTIALS_FILE` | no | — | Opt-in shared Claude credentials file (e.g. `/run/workfort-auth/claude/.credentials.json`) atomically copied (`0600`) into `ADJUTANT_CLAUDE_CONFIG_DIR/.credentials.json` and used as the default `pending-auth` sentinel when `ANTHROPIC_API_KEY_FILE` is unset |
 | `ANTHROPIC_API_KEY_FILE` / `ANTHROPIC_API_KEY` | no | — | Mode `0600` key file (preferred) or env var for `claude-agent-acp` (skips OAuth `.credentials.json` sentinel when set) |
 | `CLAUDE_CODE_EXECUTABLE` | no | `<ToolsDir>/bin/claude` if present | Explicit `claude` binary path passed to `claude-agent-acp` |
 | `ADJUTANT_AUTH_SENTINEL` | no | `<gemini-dir>/antigravity-cli/antigravity-oauth-token` (`agy`) or `<claude-config-dir>/.credentials.json` (`claude-agent-acp` without API key) | File polled before starting ACP session (`pending-auth` gate) |
@@ -38,6 +38,21 @@ When `ADJUTANT_AUTH_SENTINEL` is missing, `adjutant-acp` pauses in `pending-auth
 ```sh
 DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent /usr/local/bin/agy acp --login --gemini-dir /state/gemini
 ```
+
+## Auth-Keeper Mode (`--auth-keeper`)
+
+Run a single designated auth-keeper instance (`adjutant-acp --auth-keeper`, or `ADJUTANT_AUTH_KEEPER=true`) for single-operator cluster auth distribution: the keeper holds the sole private `refreshToken` inside `ADJUTANT_CLAUDE_CONFIG_DIR` (`/state/claude/.credentials.json`), invokes the **unmodified** `claude` binary (`claude -p`) ahead of expiry so `claude` rotates and persists credentials to `/state/claude/.credentials.json` on disk, and atomically writes (`0600` temp + `rename`) a `refreshToken`-stripped copy to a shared `:rw` directory (`ADJUTANT_AUTH_KEEPER_CLAUDE_OUT`). Worker VMs mount that share `:ro` via `ADJUTANT_CLAUDE_CREDENTIALS_FILE`, atomically copy it into `/state/claude/.credentials.json`, restart ACP sessions automatically when rotated tokens arrive, and re-sync/retry once if a turn crosses an expiry boundary. (Active `agy` keeper refresh is deferred; worker `ADJUTANT_GEMINI_TOKEN_FILE` atomic `0600` file sync remains supported.)
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `ADJUTANT_AUTH_KEEPER` | `false` | Enables keeper mode (`--auth-keeper` flag also enables) |
+| `ADJUTANT_AUTH_KEEPER_CLAUDE_OUT` | `ADJUTANT_CLAUDE_CREDENTIALS_FILE` | Output path for `refreshToken`-stripped Claude worker credentials |
+| `ADJUTANT_AUTH_KEEPER_INTERVAL` | `15s` | Poll and expiry check cadence |
+| `ADJUTANT_AUTH_KEEPER_REFRESH_LEAD` | `5m` | Time window before `expiresAt` to invoke `claude` CLI refresh |
+| `ADJUTANT_AUTH_KEEPER_REFRESH_TIMEOUT` | `2m` | Timeout per unmodified `claude` CLI refresh invocation |
+| `ADJUTANT_AUTH_KEEPER_OUTPUT_MODE` | `0600` | File permissions applied to published worker credential files |
+| `ADJUTANT_AUTH_KEEPER_CLAUDE_ARGS` | `-p --no-session-persistence --output-format text Reply OK` | Optional space-separated args passed to `claude` for proactive refresh |
+| `CLAUDE_CODE_EXECUTABLE` | `<ToolsDir>/bin/claude` | Unmodified `claude` binary path invoked by `--auth-keeper` |
 
 ## Building & Testing
 
