@@ -285,3 +285,76 @@ func TestCompactFailedRetryLeavesHistoryUnchanged(t *testing.T) {
 		})
 	}
 }
+
+func bashCall(id, cmd string) llm.Message {
+	return llm.Message{
+		Role: "assistant",
+		ToolCalls: []llm.ToolCall{{
+			ID:       id,
+			Type:     "function",
+			Function: llm.FunctionCall{Name: "bash", Arguments: `{"command":"` + cmd + `"}`},
+		}},
+	}
+}
+
+func TestCompactPreservesUninterpretedToolOutput(t *testing.T) {
+	client := &scriptedCompleter{responses: []scriptedResponse{{msg: summaryCall("sum_1", `{"summary":"ok"}`)}}}
+	runner := newCompactRunner(t, client,
+		llm.Message{Role: "user", Content: "investigate"},
+		bashCall("tc_old", "ls"),
+		llm.Message{Role: "tool", ToolCallID: "tc_old", Content: "OLD OUTPUT"},
+		bashCall("tc_new", "go test"),
+		llm.Message{Role: "tool", ToolCallID: "tc_new", Content: "LATEST OUTPUT: FAIL TestFoo"},
+	)
+	if err := runner.Compact(context.Background()); err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+	tools := map[string]string{}
+	for _, m := range client.requests[0].Messages {
+		if m.Role == "tool" {
+			tools[m.ToolCallID] = m.Content
+		}
+	}
+	if tools["tc_old"] != compactedToolPlaceholder {
+		t.Fatalf("expected older tool output placeholdered, got %q", tools["tc_old"])
+	}
+	if tools["tc_new"] != "LATEST OUTPUT: FAIL TestFoo" {
+		t.Fatalf("expected latest tool output preserved, got %q", tools["tc_new"])
+	}
+	assertToolCallsAnswered(t, client.requests[0].Messages)
+}
+
+func TestCompactBoundsLargeRecentToolOutput(t *testing.T) {
+	huge := "BEGIN 開始 " + strings.Repeat("出力🙂é", 20000) + " END 終了"
+	client := &scriptedCompleter{responses: []scriptedResponse{{msg: summaryCall("sum_1", `{"summary":"ok"}`)}}}
+	runner := newCompactRunner(t, client,
+		llm.Message{Role: "user", Content: "build"},
+		llm.Message{Role: "assistant", ToolCalls: []llm.ToolCall{
+			{ID: "tc_a", Type: "function", Function: llm.FunctionCall{Name: "bash", Arguments: `{"command":"a"}`}},
+			{ID: "tc_b", Type: "function", Function: llm.FunctionCall{Name: "bash", Arguments: `{"command":"b"}`}},
+			{ID: "tc_c", Type: "function", Function: llm.FunctionCall{Name: "bash", Arguments: `{"command":"c"}`}},
+		}},
+		llm.Message{Role: "tool", ToolCallID: "tc_a", Content: huge},
+		llm.Message{Role: "tool", ToolCallID: "tc_b", Content: huge},
+		llm.Message{Role: "tool", ToolCallID: "tc_c", Content: huge},
+	)
+	if err := runner.Compact(context.Background()); err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+	total := 0
+	for _, m := range client.requests[0].Messages {
+		if m.Role != "tool" {
+			continue
+		}
+		total += len(m.Content)
+		if len(m.Content) > compactRecentToolMaxBytes || !utf8.ValidString(m.Content) {
+			t.Fatalf("tool excerpt must be valid UTF-8 within %d bytes, got %d", compactRecentToolMaxBytes, len(m.Content))
+		}
+		if !strings.HasPrefix(m.Content, "BEGIN 開始") || !strings.HasSuffix(m.Content, "END 終了") || !strings.Contains(m.Content, "truncated") {
+			t.Fatalf("expected head, tail, and truncation notice in excerpt")
+		}
+	}
+	if total > compactRecentToolsTotalBytes {
+		t.Fatalf("recent tool outputs exceed total budget: %d > %d", total, compactRecentToolsTotalBytes)
+	}
+}

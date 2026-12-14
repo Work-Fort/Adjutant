@@ -26,7 +26,12 @@ const (
 	compactPrompt            = "Context is nearing capacity. Summarize the conversation so far by calling `record_summary` with a concise handoff covering: active task, key decisions, modified files, command results, and exact next steps."
 	compactRetryShorter      = "COMPACT_RETRY_SHORTER: Your previous summary exceeded the maximum byte limit. Return a strictly shorter `record_summary` under %d bytes preserving only essential facts and next steps."
 	compactSummaryOmitted    = "\n\n[... summary truncated: middle omitted to fit the byte limit ...]\n\n"
-	compactSummaryTooLong    = "error: summary exceeded the %d-byte limit and was not recorded; a shorter summary is required."
+	compactToolOmitted       = "\n\n[... tool output truncated for compaction: middle omitted ...]\n\n"
+	// compactRecentToolMaxBytes bounds each uninterpreted tool result kept in the
+	// compaction input; compactRecentToolsTotalBytes bounds all of them together.
+	compactRecentToolMaxBytes    = 8192
+	compactRecentToolsTotalBytes = 16384
+	compactSummaryTooLong        = "error: summary exceeded the %d-byte limit and was not recorded; a shorter summary is required."
 )
 
 // Completer executes a Chat Completions request.
@@ -228,14 +233,7 @@ func (r *Runner) Compact(ctx context.Context) error {
 		trailingUser = &copyLast
 	}
 
-	compactMsgs := make([]llm.Message, 0, len(r.history)+1)
-	for _, msg := range r.history {
-		copied := msg
-		if copied.Role == "tool" {
-			copied.Content = compactedToolPlaceholder
-		}
-		compactMsgs = append(compactMsgs, copied)
-	}
+	compactMsgs := buildCompactInput(r.history)
 	compactMsgs = append(compactMsgs, llm.Message{
 		Role:    "user",
 		Content: compactPrompt,
@@ -298,6 +296,43 @@ func (r *Runner) Compact(ctx context.Context) error {
 	r.history = newHistory
 	r.lastPromptTokens = 0
 	return nil
+}
+
+// buildCompactInput copies msgs for the summarizer. Tool results already followed
+// by a later assistant message were interpreted by the model and are replaced with
+// compactedToolPlaceholder; uninterpreted recent tool results (e.g. Bash output
+// produced right before compaction) are kept as bounded, UTF-8-safe excerpts so the
+// summary can record them.
+func buildCompactInput(msgs []llm.Message) []llm.Message {
+	lastAssistant := -1
+	recentTools := 0
+	for i, msg := range msgs {
+		switch msg.Role {
+		case "assistant":
+			lastAssistant = i
+			recentTools = 0
+		case "tool":
+			recentTools++
+		}
+	}
+	perTool := compactRecentToolMaxBytes
+	if recentTools > 0 && compactRecentToolsTotalBytes/recentTools < perTool {
+		perTool = compactRecentToolsTotalBytes / recentTools
+	}
+
+	out := make([]llm.Message, 0, len(msgs)+1)
+	for i, msg := range msgs {
+		copied := msg
+		if copied.Role == "tool" {
+			if i < lastAssistant {
+				copied.Content = compactedToolPlaceholder
+			} else {
+				copied.Content = truncateHeadTail(copied.Content, perTool, compactToolOmitted)
+			}
+		}
+		out = append(out, copied)
+	}
+	return out
 }
 
 // buildCompactRetryMessages returns a fresh, protocol-valid transcript asking the
