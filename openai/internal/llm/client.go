@@ -43,6 +43,10 @@ type Message struct {
 	// ExtraContent carries provider-specific opaque data (e.g. Gemini
 	// extra_content.google.thought_signature) that must be echoed back verbatim.
 	ExtraContent json.RawMessage `json:"extra_content,omitempty"`
+	// Native holds a provider's original assistant content for verbatim
+	// replay (e.g. Anthropic thinking blocks with signatures). Never sent on
+	// the Chat Completions wire.
+	Native any `json:"-"`
 }
 
 // Tool describes a callable function tool in Chat Completions.
@@ -90,6 +94,8 @@ type ChatRequest struct {
 	StreamOptions         *StreamOptions `json:"stream_options,omitempty"`
 	ReasoningBudgetTokens int            `json:"reasoning_budget_tokens,omitempty"`
 	ReasoningEffort       string         `json:"reasoning_effort,omitempty"`
+	Temperature           *float64       `json:"temperature,omitempty"`
+	TopP                  *float64       `json:"top_p,omitempty"`
 }
 
 // Usage captures token counts reported by the inference endpoint.
@@ -118,6 +124,29 @@ type Client struct {
 	// deepseek-reasoner, strict-schema gateways) reject the field with HTTP
 	// 400, while Kimi K2 thinking models need it echoed on tool-call turns.
 	echoReasoning bool
+	// extraBody is merged into every request body (settings.extra_body).
+	extraBody   map[string]json.RawMessage
+	temperature *float64
+	topP        *float64
+}
+
+// reservedBodyKeys are never overridden by extra_body: model/messages/tools
+// by contract, stream/stream_options because the response parser relies on them.
+var reservedBodyKeys = map[string]bool{
+	"model": true, "messages": true, "tools": true, "stream": true, "stream_options": true,
+}
+
+// SetExtraBody sets provider options merged into every request body
+// (settings.extra_body). Keys model, messages, tools, stream and
+// stream_options are never overridden.
+func (c *Client) SetExtraBody(extra map[string]json.RawMessage) {
+	c.extraBody = extra
+}
+
+// SetSampling sets default temperature / top_p (nil = provider default).
+func (c *Client) SetSampling(temperature, topP *float64) {
+	c.temperature = temperature
+	c.topP = topP
 }
 
 // NewClient constructs a Client for baseURL (e.g., https://host/v1).
@@ -176,8 +205,14 @@ func (c *Client) Complete(ctx context.Context, req ChatRequest) (ChatResponse, e
 	if !c.echoReasoning {
 		req.Messages = stripReasoningContent(req.Messages)
 	}
+	if req.Temperature == nil {
+		req.Temperature = c.temperature
+	}
+	if req.TopP == nil {
+		req.TopP = c.topP
+	}
 
-	payload, err := json.Marshal(req)
+	payload, err := MergeExtraBody(req, c.extraBody)
 	if err != nil {
 		return ChatResponse{}, fmt.Errorf("marshal chat request: %w", err)
 	}
@@ -232,6 +267,26 @@ func (c *Client) completeOnce(ctx context.Context, payload []byte) (ChatResponse
 		return parseJSONResponse(resp.Body)
 	}
 	return parseSSEResponse(resp.Body)
+}
+
+// MergeExtraBody marshals body and overlays extra's top-level keys, skipping
+// reserved keys (model, messages, tools, stream, stream_options).
+func MergeExtraBody(body any, extra map[string]json.RawMessage) ([]byte, error) {
+	payload, err := json.Marshal(body)
+	if err != nil || len(extra) == 0 {
+		return payload, err
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &m); err != nil {
+		return nil, err
+	}
+	for k, v := range extra {
+		if reservedBodyKeys[k] || !json.Valid(v) {
+			continue
+		}
+		m[k] = v
+	}
+	return json.Marshal(m)
 }
 
 // stripReasoningContent returns messages without reasoning_content, copying

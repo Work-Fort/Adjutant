@@ -9,7 +9,8 @@ ARG FLOW_IMAGE=ghcr.io/work-fort/flow:v0.13.0
 
 FROM --platform=$BUILDPLATFORM golang:1.26-bookworm AS build
 WORKDIR /src
-COPY go.mod ./
+COPY go.mod go.sum ./
+RUN go mod download
 COPY . .
 ARG TARGETOS
 ARG TARGETARCH

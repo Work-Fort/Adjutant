@@ -214,7 +214,7 @@ func TestInvalidProviderExitsTwo(t *testing.T) {
 	t.Setenv("ADJUTANT_OPENAI_BASE_URL", "http://127.0.0.1:1/v1")
 	t.Setenv("ADJUTANT_OPENAI_MODEL", "m")
 	t.Setenv("HIVE_URL", "")
-	for _, p := range []string{"bogus", "anthropic"} {
+	for _, p := range []string{"bogus", "github-copilot"} {
 		t.Setenv("ADJUTANT_PROVIDER", p)
 		var stdout bytes.Buffer
 		if code := run([]string{"--prompt-file", "-"}, strings.NewReader("hi"), &stdout); code != 2 {
