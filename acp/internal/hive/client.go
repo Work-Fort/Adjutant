@@ -30,11 +30,21 @@ type AgentInfo struct {
 
 // AgentIdentity is the caller identity block inside ProvisioningResponse.
 type AgentIdentity struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	TeamID  string `json:"team_id"`
-	Model   string `json:"model,omitempty"`
-	Runtime string `json:"runtime,omitempty"`
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	TeamID   string `json:"team_id"`
+	Model    string `json:"model,omitempty"`
+	Runtime  string `json:"runtime,omitempty"`
+	Provider string `json:"provider,omitempty"`
+}
+
+// ProvisioningBasePrompt is a Hive base prompt profile (Hive v0.12.0+) that
+// applies to the caller, ordered by ascending Priority.
+type ProvisioningBasePrompt struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Priority int    `json:"priority"`
+	Content  string `json:"content"`
 }
 
 // CurrentAssignment is the active workflow lease returned in ProvisioningResponse.
@@ -72,15 +82,16 @@ type ProvisioningRoleGroup struct {
 
 // ProvisioningResponse is returned by GET /v1/agents/me/provisioning.
 type ProvisioningResponse struct {
-	Agent             AgentIdentity           `json:"agent"`
-	CurrentAssignment *CurrentAssignment      `json:"current_assignment,omitempty"`
-	Roles             []ProvisioningRoleGroup `json:"roles"`
-	Memory            []Document              `json:"memory"`
+	Agent             AgentIdentity            `json:"agent"`
+	CurrentAssignment *CurrentAssignment       `json:"current_assignment,omitempty"`
+	Roles             []ProvisioningRoleGroup  `json:"roles"`
+	Memory            []Document               `json:"memory"`
+	BasePrompts       []ProvisioningBasePrompt `json:"base_prompts"`
 }
 
 // FetchMe queries Hive /v1/agents/me with bounded retry for cold-start DNS/daemon
 // races and verifies that the assigned runtime matches expectedRuntime (when set).
-func FetchMe(ctx context.Context, baseURL, token string, tlsCfg config.TLSConfig, attempts int, interval time.Duration, expectedRuntime string) (AgentInfo, error) {
+func FetchMe(ctx context.Context, baseURL, token string, tlsCfg config.TLSConfig, attempts int, interval time.Duration, expectedRuntimes ...string) (AgentInfo, error) {
 	httpClient, err := newHTTPClient(tlsCfg)
 	if err != nil {
 		return AgentInfo{}, err
@@ -96,8 +107,8 @@ func FetchMe(ctx context.Context, baseURL, token string, tlsCfg config.TLSConfig
 	if err := json.Unmarshal(body, &info); err != nil {
 		return AgentInfo{}, fmt.Errorf("decode response: %w", err)
 	}
-	if expectedRuntime != "" && info.Runtime != expectedRuntime {
-		return info, fmt.Errorf("%w: got %q, want %q", ErrRuntimeMismatch, info.Runtime, expectedRuntime)
+	if err := checkRuntime(info.Runtime, expectedRuntimes); err != nil {
+		return info, err
 	}
 	return info, nil
 }
@@ -105,7 +116,7 @@ func FetchMe(ctx context.Context, baseURL, token string, tlsCfg config.TLSConfig
 // FetchProvisioning queries Hive /v1/agents/me/provisioning with bounded retry,
 // falling back to /v1/agents/me on HTTP 403/404 when scoped tokens lack
 // role:read/memory:read or the server predates provisioning.
-func FetchProvisioning(ctx context.Context, baseURL, token string, tlsCfg config.TLSConfig, attempts int, interval time.Duration, expectedRuntime string) (ProvisioningResponse, error) {
+func FetchProvisioning(ctx context.Context, baseURL, token string, tlsCfg config.TLSConfig, attempts int, interval time.Duration, expectedRuntimes ...string) (ProvisioningResponse, error) {
 	httpClient, err := newHTTPClient(tlsCfg)
 	if err != nil {
 		return ProvisioningResponse{}, err
@@ -116,7 +127,7 @@ func FetchProvisioning(ctx context.Context, baseURL, token string, tlsCfg config
 	if err != nil {
 		if statusCode == http.StatusForbidden || statusCode == http.StatusNotFound {
 			log.Printf("hive: %s returned HTTP %d; falling back to /v1/agents/me", endpoint, statusCode)
-			info, meErr := FetchMe(ctx, baseURL, token, tlsCfg, attempts, interval, expectedRuntime)
+			info, meErr := FetchMe(ctx, baseURL, token, tlsCfg, attempts, interval, expectedRuntimes...)
 			if meErr != nil {
 				return ProvisioningResponse{}, meErr
 			}
@@ -135,10 +146,33 @@ func FetchProvisioning(ctx context.Context, baseURL, token string, tlsCfg config
 	if err := json.Unmarshal(body, &prov); err != nil {
 		return ProvisioningResponse{}, fmt.Errorf("decode provisioning response: %w", err)
 	}
-	if expectedRuntime != "" && prov.Agent.Runtime != expectedRuntime {
-		return prov, fmt.Errorf("%w: got %q, want %q", ErrRuntimeMismatch, prov.Agent.Runtime, expectedRuntime)
+	if err := checkRuntime(prov.Agent.Runtime, expectedRuntimes); err != nil {
+		return prov, err
 	}
 	return prov, nil
+}
+
+// checkRuntime returns ErrRuntimeMismatch when accepted contains at least one
+// non-empty runtime and got matches none of them. Empty entries are ignored, so
+// an empty or all-blank list disables the check.
+func checkRuntime(got string, accepted []string) error {
+	var want []string
+	for _, rt := range accepted {
+		if rt == "" {
+			continue
+		}
+		if got == rt {
+			return nil
+		}
+		want = append(want, rt)
+	}
+	if len(want) == 0 {
+		return nil
+	}
+	if len(want) == 1 {
+		return fmt.Errorf("%w: got %q, want %q", ErrRuntimeMismatch, got, want[0])
+	}
+	return fmt.Errorf("%w: got %q, want one of %q", ErrRuntimeMismatch, got, want)
 }
 
 func newHTTPClient(tlsCfg config.TLSConfig) (*http.Client, error) {

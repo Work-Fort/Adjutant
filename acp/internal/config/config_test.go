@@ -435,3 +435,40 @@ func TestFlowWorkerConfig(t *testing.T) {
 		t.Fatal("--work-item must enable worker mode")
 	}
 }
+
+func TestLoadFromEnvExpectedRuntimes(t *testing.T) {
+	cases := []struct {
+		name     string
+		env      map[string]string
+		wantOne  string
+		wantList []string
+	}{
+		{"agy default", map[string]string{"ADJUTANT_ACP_MODE": "agy"}, "acp", []string{"acp", "agy", "antigravity"}},
+		{"claude default", map[string]string{"ADJUTANT_ACP_MODE": "claude", "ANTHROPIC_API_KEY": "k"}, "acp", []string{"acp", "claude", "claude-agent-acp"}},
+		{"claude-agent-acp default", map[string]string{"ADJUTANT_ACP_MODE": "claude-agent-acp", "ANTHROPIC_API_KEY": "k"}, "acp", []string{"acp", "claude", "claude-agent-acp"}},
+		{"explicit overrides mode", map[string]string{"ADJUTANT_ACP_MODE": "agy", "ADJUTANT_EXPECTED_RUNTIME": " acp "}, "acp", []string{"acp"}},
+		{"explicit custom", map[string]string{"ADJUTANT_ACP_MODE": "claude", "ANTHROPIC_API_KEY": "k", "ADJUTANT_EXPECTED_RUNTIME": "agy"}, "agy", []string{"agy"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.env["ADJUTANT_STATE_DIR"] = t.TempDir()
+			cfg, err := LoadFromEnv(func(k string) string { return tc.env[k] })
+			if err != nil {
+				t.Fatalf("LoadFromEnv: %v", err)
+			}
+			if cfg.ExpectedRuntime != tc.wantOne {
+				t.Fatalf("ExpectedRuntime = %q, want %q", cfg.ExpectedRuntime, tc.wantOne)
+			}
+			if strings.Join(cfg.ExpectedRuntimes, ",") != strings.Join(tc.wantList, ",") {
+				t.Fatalf("ExpectedRuntimes = %v, want %v", cfg.ExpectedRuntimes, tc.wantList)
+			}
+			for _, bad := range []string{"openai", ""} {
+				for _, rt := range cfg.ExpectedRuntimes {
+					if rt == bad {
+						t.Fatalf("ExpectedRuntimes %v must not contain %q", cfg.ExpectedRuntimes, bad)
+					}
+				}
+			}
+		})
+	}
+}

@@ -5,7 +5,7 @@
 # layered into a private derived image rather than baked into the public image.
 
 ARG SHARKFIN_IMAGE=ghcr.io/work-fort/sharkfin:v0.49.0
-ARG HIVE_IMAGE=ghcr.io/work-fort/hive:v0.11.4
+ARG HIVE_IMAGE=ghcr.io/work-fort/hive:v0.12.0
 ARG COMBINE_IMAGE=ghcr.io/work-fort/combine:v0.2.1
 ARG FLOW_IMAGE=ghcr.io/work-fort/flow:v0.13.0
 
