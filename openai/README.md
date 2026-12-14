@@ -8,10 +8,14 @@ Minimal, container-native Go runtime (`CGO_ENABLED=0`) built on `registry.fedora
 
 | Variable | Required | Default | Purpose |
 |---|---|---|---|
-| `ADJUTANT_OPENAI_BASE_URL` | yes | — | Base URL for OpenAI Chat Completions (e.g., `http://host:8080/v1`) |
+| `ADJUTANT_PROVIDER` | no | `openai-compatible` | Provider preset: `openai-compatible` (alias `openai`) or `google` (Gemini API, see [docs/gemini-api-mode.md](../docs/gemini-api-mode.md)). `anthropic` / `github-copilot` are reserved and rejected; unknown values exit `2`. Exported to the bash tool and `prompt_done` hook as `ADJUTANT_PROVIDER` |
+| `ADJUTANT_OPENAI_BASE_URL` | yes (except `google`) | `google`: `https://generativelanguage.googleapis.com/v1beta/openai` | Base URL for OpenAI Chat Completions (e.g., `http://host:8080/v1`) |
 | `ADJUTANT_OPENAI_MODEL` | unless `HIVE_URL` sets it | — | Model identifier sent on normal and compaction requests |
-| `ADJUTANT_OPENAI_API_KEY_FILE` | no | — | Mode `0600` file containing bearer API key (preferred over env) |
-| `ADJUTANT_OPENAI_API_KEY` | no | — | Direct bearer API key (optional for keyless proxies/local endpoints) |
+| `ADJUTANT_OPENAI_API_KEY_FILE` | `google`: yes | — | Mode `0600` file containing bearer API key (preferred over env) |
+| `ADJUTANT_GOOGLE_API_KEY_FILE` | no | — | Alias for `ADJUTANT_OPENAI_API_KEY_FILE` when `ADJUTANT_PROVIDER=google` |
+| `ADJUTANT_OPENAI_API_KEY` | no | — | Direct bearer API key (optional for keyless proxies/local endpoints; refused with `google`) |
+| `ADJUTANT_LLM_MAX_RETRIES` | no | `4` | Retries for HTTP `429`/`503`, `RESOURCE_EXHAUSTED`, `UNAVAILABLE` (jittered exponential backoff; `0` disables) |
+| `ADJUTANT_LLM_RETRY_MAX_DELAY` | no | `60s` | Cap per retry wait; a `Retry-After`/`RetryInfo` above it fails fast with a quota error |
 | `ADJUTANT_TLS_CERT` / `_KEY` / `_CA` | no | — | Fallback mTLS client cert/key/CA PEM paths (`ADJUTANT_OPENAI_TLS_*` overrides) |
 | `HIVE_URL` | no | — | Optional Hive base URL for `/v1/agents/me/provisioning` (10×2s boot retry, falling back to `/v1/agents/me` on HTTP `403`/`404`) |
 | `HIVE_TOKEN_FILE` / `HIVE_TOKEN` | no | — | Optional Hive Bearer token (`HIVE_CLIENT_CERT/KEY`, `HIVE_CA_CERT` for mTLS) |
@@ -28,7 +32,7 @@ Minimal, container-native Go runtime (`CGO_ENABLED=0`) built on `registry.fedora
 | `ADJUTANT_WORKSPACE` | no | `/workspace` | Working directory for `bash` tool and Git repo |
 | `ADJUTANT_CONTEXT_WINDOW` | no | `102400` | Context window size in tokens |
 | `ADJUTANT_COMPACT_THRESHOLD` | no | `0.75` | Fraction of `ADJUTANT_CONTEXT_WINDOW` triggering proactive compaction |
-| `ADJUTANT_REASONING_BUDGET_TOKENS` | no | `4096` | Normal-turn thinking budget (`0` omits field) |
+| `ADJUTANT_REASONING_BUDGET_TOKENS` | no | `4096` | Normal-turn thinking budget (`0` omits field); with `google` mapped to `reasoning_effort` (`≤1024` low, `≤8192` medium, else high) |
 | `ADJUTANT_COMPACT_REASONING_BUDGET_TOKENS` | no | `512` | Compaction-turn thinking budget (keeps KV prefix cache active) |
 | `ADJUTANT_COMPACT_MAX_BYTES` | no | `8192` | Max summary size before issuing a shorter-summary retry |
 | `ADJUTANT_TOOLS_DIR` | no | `/opt/workfort/tools` | Shared tools volume used to locate `bin/allot-push` |
@@ -45,7 +49,12 @@ After every turn (success, redirect/cancel, idle or prompt timeout, error — an
 - **Environment:** inherits the runner environment (so `ALLOT_*`, `ADJUTANT_TLS_*`, `FLOW_*` pass through) minus direct secret variables (`ANTHROPIC_API_KEY`, `ADJUTANT_OPENAI_API_KEY`, `OPENAI_API_KEY`, `HIVE_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN`); use file-based credentials such as `ALLOT_TOKEN_FILE` or mTLS cert/key paths. Account attribution must come from an explicit non-secret `ALLOT_ACCOUNT`. The runner sets:
   - `ADJUTANT_HOOK_EVENT=prompt_done`, `ADJUTANT_RUNTIME=openai`, `ADJUTANT_AGENT_NAME`, `ADJUTANT_STATE_DIR`, `ADJUTANT_WORKSPACE`
   - `ADJUTANT_TURN_STATUS=ok|cancelled|timeout|error`, `ADJUTANT_TURN_DURATION_MS`
+  - `ADJUTANT_PROVIDER` (`openai-compatible` | `google`)
   - `ADJUTANT_OPENAI_MODEL`, `ADJUTANT_TURN_PROMPT_TOKENS`, `ADJUTANT_TURN_COMPLETION_TOKENS`, `ADJUTANT_TURN_TOTAL_TOKENS` (summed across every tool step and compaction call of the burst; also in `--prompt-file` mode)
+
+## Gemini API (`ADJUTANT_PROVIDER=google`)
+
+Runs on Google AI Studio's OpenAI-compatible endpoint with a paid API key (Antigravity quota fallback). The preset keeps Gemini thought signatures through history and compaction, maps the reasoning budget to `reasoning_effort`, sanitizes tool schemas, synthesizes missing tool-call IDs, parses list-wrapped errors, and retries `429`/`RESOURCE_EXHAUSTED`/`503` with bounded backoff. When retries are exhausted it posts a rate-limited quota notice to the requesting Sharkfin channel and keeps running. The full env block, secret contract, and rollback steps are in [docs/gemini-api-mode.md](../docs/gemini-api-mode.md).
 
 ## Headless One-Shot Mode
 
@@ -67,4 +76,5 @@ When `ADJUTANT_BOOTSTRAP_FILE` is unset in `--prompt-file` mode, `adjutant-opena
 ```sh
 mise run openai:test
 mise run openai:build
+ADJUTANT_GOOGLE_API_KEY_FILE=/path/to/key mise run openai:smoke-gemini   # optional live check; skipped when unset
 ```

@@ -68,6 +68,9 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 	cfg, err := config.Load()
 	if err != nil {
 		log.Printf("adjutant-openai: config error: %v", err)
+		if errors.Is(err, config.ErrInvalidProvider) {
+			return 2
+		}
 		return 1
 	}
 
@@ -108,6 +111,9 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 		log.Printf("adjutant-openai: git env setup failed: %v", err)
 		return 1
 	}
+	// Export the canonical provider (Sharkfin agent metadata `provider`, see
+	// wi_85318dd0) to the bash tool; the prompt_done hook receives it too.
+	bashEnv = append(bashEnv, "ADJUTANT_PROVIDER="+cfg.Provider)
 
 	headlessDefault := *promptFile != "" && !cfg.BootstrapFileSet
 	systemPrompt := composeSystemPrompt(cfg.BootstrapFile, headlessDefault, agentName, prov, cfg.HiveMemoryMaxBytes)
@@ -117,6 +123,13 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 		log.Printf("adjutant-openai: llm client init failed: %v", err)
 		return 1
 	}
+	llmClient.SetProvider(cfg.Provider)
+	retry := llm.DefaultRetryPolicy()
+	retry.MaxRetries = cfg.LLMMaxRetries
+	if cfg.LLMRetryMaxDelay > 0 {
+		retry.MaxDelay = cfg.LLMRetryMaxDelay
+	}
+	llmClient.SetRetryPolicy(retry)
 
 	runner := loop.NewRunner(llmClient, model, systemPrompt, cfg, bashEnv, nil)
 	if cfg.HiveURL != "" {
@@ -134,7 +147,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 	}
 
 	if *promptFile != "" {
-		log.Printf("adjutant-openai: running one-shot prompt as %s (model=%s, workspace=%s, bytes=%d)", agentName, model, cfg.Workspace, len(oneShotPrompt))
+		log.Printf("adjutant-openai: running one-shot prompt as %s (provider=%s, model=%s, workspace=%s, bytes=%d)", agentName, cfg.Provider, model, cfg.Workspace, len(oneShotPrompt))
 		started := time.Now()
 		reply, err := runner.HandleBurst(ctx, oneShotPrompt)
 		runPromptDone(ctx, cfg, agentName, model, runner.LastTurnUsage(), time.Since(started), err)
@@ -148,7 +161,8 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 		return 0
 	}
 
-	log.Printf("adjutant-openai: bootstrapped as %s (model=%s, workspace=%s)", agentName, model, cfg.Workspace)
+	log.Printf("adjutant-openai: bootstrapped as %s (provider=%s, model=%s, workspace=%s)", agentName, cfg.Provider, model, cfg.Workspace)
+	notifier := &watch.Notifier{SharkfinBin: cfg.SharkfinBin, Cooldown: quotaNoticeCooldown}
 
 	sharkfinHandle := watch.ResolveHandle(agentName, cfg.SharkfinHandle, cfg.SharkfinHandleSet)
 	if ctx.Err() == nil && watch.ClaimHandle(ctx, cfg.SharkfinBin, sharkfinHandle, log.Printf) {
@@ -219,8 +233,41 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 				return 0
 			}
 			log.Printf("adjutant-openai: turn error: %v", err)
+			if errors.Is(err, llm.ErrRateLimited) {
+				surfaceQuotaError(ctx, notifier, burst, cfg.Provider, model, err)
+			}
 		}
 	}
+}
+
+// quotaNoticeCooldown bounds quota notices to one per channel per window.
+const quotaNoticeCooldown = 15 * time.Minute
+
+// surfaceQuotaError tells the requesting channel that the turn was dropped
+// because the provider quota / rate limit is exhausted. The runner keeps
+// running (no crash-loop); the next message triggers a fresh attempt.
+func surfaceQuotaError(ctx context.Context, n *watch.Notifier, burst, provider, model string, turnErr error) {
+	channel := watch.ChannelFromBurst(burst)
+	if channel == "" {
+		log.Printf("adjutant-openai: quota exhausted; no channel found in burst to notify")
+		return
+	}
+	text := fmt.Sprintf("⚠️ LLM provider quota / rate limit exhausted (provider=%s, model=%s); I could not process the last message after bounded retries. Please resend later or switch provider. Detail: %s",
+		provider, model, truncate(turnErr.Error(), 300))
+	sent, err := n.Notify(ctx, channel, text)
+	switch {
+	case err != nil:
+		log.Printf("adjutant-openai: quota notice to #%s failed: %v", channel, err)
+	case sent:
+		log.Printf("adjutant-openai: posted quota notice to #%s", channel)
+	}
+}
+
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n] + "…"
 }
 
 // turnStatus maps a HandleBurst outcome to ADJUTANT_TURN_STATUS.
@@ -248,6 +295,7 @@ func runPromptDone(ctx context.Context, cfg config.Config, agentName, model stri
 	}, hook.Meta{
 		AgentName: agentName,
 		Runtime:   "openai",
+		Provider:  cfg.Provider,
 		StateDir:  cfg.StateDir,
 		Workspace: cfg.Workspace,
 		Status:    turnStatus(ctx, turnErr),

@@ -1,0 +1,235 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package llm
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"math/rand/v2"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// apiError is the OpenAI-style error object; Gemini adds Status
+// (e.g. RESOURCE_EXHAUSTED) and google.rpc details such as RetryInfo.
+type apiError struct {
+	Code    any    `json:"code"`
+	Message string `json:"message"`
+	Status  string `json:"status"`
+	Details []struct {
+		Type       string `json:"@type"`
+		RetryDelay string `json:"retryDelay"`
+	} `json:"details"`
+}
+
+// providerError is a classified non-overflow error from the endpoint.
+type providerError struct {
+	status     int
+	code       string
+	apiStatus  string
+	message    string
+	retryAfter time.Duration
+}
+
+func (e *providerError) Error() string {
+	var b strings.Builder
+	if e.status > 0 {
+		fmt.Fprintf(&b, "chat completion HTTP %d", e.status)
+	} else {
+		b.WriteString("chat completion error")
+	}
+	tags := make([]string, 0, 2)
+	if e.apiStatus != "" {
+		tags = append(tags, e.apiStatus)
+	}
+	if e.code != "" && e.code != "<nil>" && e.code != strconv.Itoa(e.status) {
+		tags = append(tags, e.code)
+	}
+	if len(tags) > 0 {
+		b.WriteString(" (" + strings.Join(tags, ", ") + ")")
+	}
+	b.WriteString(": " + e.message)
+	return b.String()
+}
+
+// retryable reports whether the error is a rate-limit, quota, or overload error.
+func (e *providerError) retryable() bool {
+	if e.status == http.StatusTooManyRequests || e.status == http.StatusServiceUnavailable {
+		return true
+	}
+	switch strings.ToUpper(e.apiStatus) {
+	case "RESOURCE_EXHAUSTED", "UNAVAILABLE":
+		return true
+	}
+	switch strings.ToLower(e.code) {
+	case "429", "503", "rate_limit_exceeded", "resource_exhausted", "unavailable":
+		return true
+	}
+	return false
+}
+
+// extractAPIError finds an error object in body, accepting both the OpenAI
+// shape {"error":{...}} and Gemini's list-wrapped [{"error":{...}}].
+func extractAPIError(body []byte) *apiError {
+	trimmed := strings.TrimSpace(string(body))
+	if trimmed == "" {
+		return nil
+	}
+	type wrapper struct {
+		Error *apiError `json:"error"`
+	}
+	if strings.HasPrefix(trimmed, "[") {
+		var list []wrapper
+		if err := json.Unmarshal([]byte(trimmed), &list); err == nil {
+			for _, w := range list {
+				if w.Error != nil {
+					return w.Error
+				}
+			}
+		}
+		return nil
+	}
+	if !strings.HasPrefix(trimmed, "{") || !strings.Contains(trimmed, `"error"`) {
+		return nil
+	}
+	var w wrapper
+	if err := json.Unmarshal([]byte(trimmed), &w); err == nil && w.Error != nil {
+		return w.Error
+	}
+	return nil
+}
+
+func classifyHTTPError(status int, body string, retryAfter time.Duration) error {
+	if apiErr := extractAPIError([]byte(body)); apiErr != nil {
+		return classifyAPIError(status, apiErr, retryAfter)
+	}
+	return classifyErrorMessage(status, "", "", strings.TrimSpace(body), retryAfter)
+}
+
+func classifyAPIError(status int, apiErr *apiError, retryAfter time.Duration) error {
+	if retryAfter <= 0 {
+		for _, d := range apiErr.Details {
+			if strings.HasSuffix(d.Type, "google.rpc.RetryInfo") && d.RetryDelay != "" {
+				if dur, err := time.ParseDuration(d.RetryDelay); err == nil && dur > 0 {
+					retryAfter = dur
+				}
+			}
+		}
+	}
+	code := ""
+	if apiErr.Code != nil {
+		code = fmt.Sprint(apiErr.Code)
+	}
+	return classifyErrorMessage(status, code, apiErr.Status, strings.TrimSpace(apiErr.Message), retryAfter)
+}
+
+func classifyErrorMessage(status int, code, apiStatus, msg string, retryAfter time.Duration) error {
+	lower := strings.ToLower(code + " " + msg)
+	if status == http.StatusRequestEntityTooLarge ||
+		strings.Contains(lower, "context_length_exceeded") ||
+		strings.Contains(lower, "maximum context length") ||
+		strings.Contains(lower, "exceed_context_size") ||
+		strings.Contains(lower, "context window") ||
+		strings.Contains(lower, "too many tokens") ||
+		strings.Contains(lower, "prompt is too long") ||
+		// Gemini: "The input token count (N) exceeds the maximum number of tokens allowed (M)."
+		strings.Contains(lower, "exceeds the maximum number of tokens") {
+		return fmt.Errorf("%w: HTTP %d: %s", ErrContextOverflow, status, msg)
+	}
+	return &providerError{status: status, code: code, apiStatus: apiStatus, message: msg, retryAfter: retryAfter}
+}
+
+// parseRetryAfter parses a Retry-After header (delta-seconds or HTTP-date).
+func parseRetryAfter(v string, now time.Time) time.Duration {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return 0
+	}
+	if secs, err := strconv.ParseFloat(v, 64); err == nil {
+		if secs <= 0 {
+			return 0
+		}
+		return time.Duration(secs * float64(time.Second))
+	}
+	if t, err := http.ParseTime(v); err == nil {
+		if d := t.Sub(now); d > 0 {
+			return d
+		}
+	}
+	return 0
+}
+
+// RetryPolicy bounds retries of rate-limit / overload errors.
+type RetryPolicy struct {
+	// MaxRetries is the number of retries after the first attempt (0 disables).
+	MaxRetries int
+	// BaseDelay is the first backoff step; it doubles per attempt.
+	BaseDelay time.Duration
+	// MaxDelay caps each individual wait. A server Retry-After above MaxDelay
+	// aborts retrying immediately (the quota will not recover in time).
+	MaxDelay time.Duration
+	// Sleep waits for d or until ctx is done (nil uses a timer).
+	Sleep func(ctx context.Context, d time.Duration) error
+	// Jitter returns a random duration in [0, n) (nil uses math/rand/v2).
+	Jitter func(n time.Duration) time.Duration
+}
+
+// DefaultRetryPolicy is 4 retries with 2s→4s→8s→16s full-jitter backoff
+// (each capped at 60s), honouring Retry-After up to 60s.
+func DefaultRetryPolicy() RetryPolicy {
+	return RetryPolicy{MaxRetries: 4, BaseDelay: 2 * time.Second, MaxDelay: 60 * time.Second}
+}
+
+// delay returns how long to wait before retry number attempt+1, or a negative
+// duration when the server's Retry-After exceeds MaxDelay.
+func (p RetryPolicy) delay(attempt int, retryAfter time.Duration) time.Duration {
+	maxDelay := p.MaxDelay
+	if maxDelay <= 0 {
+		maxDelay = 60 * time.Second
+	}
+	if retryAfter > 0 {
+		if retryAfter > maxDelay {
+			return -1
+		}
+		// Honour the server hint plus a little jitter to de-synchronise clients.
+		return retryAfter + p.jitter(retryAfter/10+time.Millisecond)
+	}
+	base := p.BaseDelay
+	if base <= 0 {
+		base = 2 * time.Second
+	}
+	backoff := base << min(attempt, 20)
+	if backoff <= 0 || backoff > maxDelay {
+		backoff = maxDelay
+	}
+	// Equal jitter: half fixed, half random, so waits never collapse to ~0.
+	half := backoff / 2
+	return half + p.jitter(half+time.Millisecond)
+}
+
+func (p RetryPolicy) jitter(n time.Duration) time.Duration {
+	if n <= 0 {
+		return 0
+	}
+	if p.Jitter != nil {
+		return p.Jitter(n)
+	}
+	return rand.N(n)
+}
+
+func (p RetryPolicy) sleep(ctx context.Context, d time.Duration) error {
+	if p.Sleep != nil {
+		return p.Sleep(ctx, d)
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}

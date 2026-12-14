@@ -16,6 +16,9 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/Work-Fort/Adjutant/openai/internal/llm"
+	"github.com/Work-Fort/Adjutant/openai/internal/watch"
 )
 
 func TestPromptFileOneShotExecutionAndStdin(t *testing.T) {
@@ -204,5 +207,32 @@ func TestTurnStatus(t *testing.T) {
 		if got := turnStatus(tc.ctx, tc.err); got != tc.want {
 			t.Errorf("turnStatus(%v) = %q want %q", tc.err, got, tc.want)
 		}
+	}
+}
+
+func TestInvalidProviderExitsTwo(t *testing.T) {
+	t.Setenv("ADJUTANT_OPENAI_BASE_URL", "http://127.0.0.1:1/v1")
+	t.Setenv("ADJUTANT_OPENAI_MODEL", "m")
+	t.Setenv("HIVE_URL", "")
+	for _, p := range []string{"bogus", "anthropic"} {
+		t.Setenv("ADJUTANT_PROVIDER", p)
+		var stdout bytes.Buffer
+		if code := run([]string{"--prompt-file", "-"}, strings.NewReader("hi"), &stdout); code != 2 {
+			t.Fatalf("ADJUTANT_PROVIDER=%s: expected exit 2, got %d", p, code)
+		}
+	}
+}
+
+func TestSurfaceQuotaErrorPostsToBurstChannel(t *testing.T) {
+	var got []string
+	n := &watch.Notifier{Send: func(_ context.Context, _, channel, text string) error {
+		got = append(got, channel+"|"+text)
+		return nil
+	}}
+	err := fmt.Errorf("wrap: %w", llm.ErrRateLimited)
+	surfaceQuotaError(context.Background(), n, "[#adjutant#210] kazw (user): @adjutant-lead go", "google", "gemini-2.5-pro", err)
+	surfaceQuotaError(context.Background(), n, "no channel", "google", "gemini-2.5-pro", err)
+	if len(got) != 1 || !strings.HasPrefix(got[0], "adjutant|") || !strings.Contains(got[0], "provider=google") || !strings.Contains(got[0], "quota") {
+		t.Fatalf("unexpected notices: %v", got)
 	}
 }

@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Live Gemini API smoke test (2-turn tool call); skipped unless ADJUTANT_GOOGLE_API_KEY_FILE is set"
+set -euo pipefail
+
+if [ -z "${ADJUTANT_GOOGLE_API_KEY_FILE:-}" ]; then
+  echo "openai:smoke-gemini: ADJUTANT_GOOGLE_API_KEY_FILE is unset; skipping live Gemini smoke test"
+  exit 0
+fi
+if [ ! -r "${ADJUTANT_GOOGLE_API_KEY_FILE}" ]; then
+  echo "openai:smoke-gemini: ADJUTANT_GOOGLE_API_KEY_FILE is not readable" >&2
+  exit 1
+fi
+
+cd "$(dirname "$0")/../../../openai"
+ADJUTANT_GEMINI_SMOKE=1 go test -count=1 -v -run '^TestGeminiLiveSmoke$' ./internal/llm/

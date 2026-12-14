@@ -4,8 +4,10 @@ package config
 
 import (
 	"crypto/tls"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -163,5 +165,81 @@ func TestPromptDoneHookConfig(t *testing.T) {
 	if cfg.PromptDoneHook != "/opt/hook" || cfg.PromptDoneTimeout != 3*time.Second ||
 		len(cfg.PromptDoneArgs) != 2 || cfg.PromptDoneArgs[0] != "--once" || cfg.PromptDoneArgs[1] != "--quiet" {
 		t.Fatalf("explicit hook config not applied: %+v", cfg)
+	}
+}
+
+func TestProviderPresets(t *testing.T) {
+	dir := t.TempDir()
+	keyPath := filepath.Join(dir, "gemini.key")
+	if err := os.WriteFile(keyPath, []byte("AIza-test\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	load := func(env map[string]string) (Config, error) {
+		return LoadFromEnv(func(k string) string { return env[k] })
+	}
+
+	// Default and aliases.
+	for _, v := range []string{"", "openai-compatible", "openai", " OpenAI "} {
+		cfg, err := load(map[string]string{"ADJUTANT_PROVIDER": v, "ADJUTANT_OPENAI_BASE_URL": "http://x/v1", "ADJUTANT_OPENAI_MODEL": "m"})
+		if err != nil || cfg.Provider != ProviderOpenAICompatible {
+			t.Fatalf("provider %q: got %q err=%v", v, cfg.Provider, err)
+		}
+	}
+	// openai-compatible still requires a base URL.
+	if _, err := load(map[string]string{"ADJUTANT_OPENAI_MODEL": "m"}); err == nil {
+		t.Fatal("expected base URL required for openai-compatible")
+	}
+
+	// google: default base URL, key file required.
+	cfg, err := load(map[string]string{"ADJUTANT_PROVIDER": "google", "ADJUTANT_OPENAI_MODEL": "gemini-2.5-pro", "ADJUTANT_OPENAI_API_KEY_FILE": keyPath})
+	if err != nil {
+		t.Fatalf("google: %v", err)
+	}
+	if cfg.Provider != ProviderGoogle || cfg.OpenAIBaseURL != GoogleOpenAIBaseURL || cfg.OpenAIAPIKey != "AIza-test" {
+		t.Fatalf("google preset not applied: provider=%q base=%q keyset=%v", cfg.Provider, cfg.OpenAIBaseURL, cfg.OpenAIAPIKey != "")
+	}
+	// Alias key file and explicit base URL override.
+	cfg, err = load(map[string]string{"ADJUTANT_PROVIDER": "google", "ADJUTANT_OPENAI_MODEL": "m", "ADJUTANT_GOOGLE_API_KEY_FILE": keyPath, "ADJUTANT_OPENAI_BASE_URL": "https://proxy.example.invalid/v1beta/openai/"})
+	if err != nil || cfg.OpenAIAPIKey != "AIza-test" || cfg.OpenAIBaseURL != "https://proxy.example.invalid/v1beta/openai" {
+		t.Fatalf("alias key file / base override: %+v err=%v", cfg.OpenAIBaseURL, err)
+	}
+	// Missing key, env-value key, and empty key file are refused.
+	if _, err := load(map[string]string{"ADJUTANT_PROVIDER": "google", "ADJUTANT_OPENAI_MODEL": "m"}); err == nil || !strings.Contains(err.Error(), "ADJUTANT_OPENAI_API_KEY_FILE") {
+		t.Fatalf("expected missing key file error, got %v", err)
+	}
+	if _, err := load(map[string]string{"ADJUTANT_PROVIDER": "google", "ADJUTANT_OPENAI_MODEL": "m", "ADJUTANT_OPENAI_API_KEY": "AIza-env"}); err == nil || strings.Contains(err.Error(), "AIza-env") {
+		t.Fatalf("expected env-value key refusal without echoing it, got %v", err)
+	}
+	empty := filepath.Join(dir, "empty.key")
+	if err := os.WriteFile(empty, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := load(map[string]string{"ADJUTANT_PROVIDER": "google", "ADJUTANT_OPENAI_MODEL": "m", "ADJUTANT_GOOGLE_API_KEY_FILE": empty}); err == nil {
+		t.Fatal("expected empty key file error")
+	}
+
+	// Reserved and unknown providers.
+	for _, v := range []string{"anthropic", "github-copilot", "gemini", "bogus"} {
+		_, err := load(map[string]string{"ADJUTANT_PROVIDER": v, "ADJUTANT_OPENAI_BASE_URL": "http://x/v1", "ADJUTANT_OPENAI_MODEL": "m"})
+		if !errors.Is(err, ErrInvalidProvider) {
+			t.Fatalf("provider %q: expected ErrInvalidProvider, got %v", v, err)
+		}
+	}
+	if _, err := ParseProvider("anthropic"); err == nil || !strings.Contains(err.Error(), "reserved") {
+		t.Fatalf("anthropic must be rejected as reserved: %v", err)
+	}
+}
+
+func TestLLMRetryConfig(t *testing.T) {
+	env := map[string]string{"ADJUTANT_OPENAI_BASE_URL": "http://x/v1", "ADJUTANT_OPENAI_MODEL": "m"}
+	cfg, err := LoadFromEnv(func(k string) string { return env[k] })
+	if err != nil || cfg.LLMMaxRetries != 4 || cfg.LLMRetryMaxDelay != 60*time.Second {
+		t.Fatalf("defaults: retries=%d delay=%s err=%v", cfg.LLMMaxRetries, cfg.LLMRetryMaxDelay, err)
+	}
+	env["ADJUTANT_LLM_MAX_RETRIES"] = "-3"
+	env["ADJUTANT_LLM_RETRY_MAX_DELAY"] = "2m"
+	cfg, err = LoadFromEnv(func(k string) string { return env[k] })
+	if err != nil || cfg.LLMMaxRetries != 0 || cfg.LLMRetryMaxDelay != 2*time.Minute {
+		t.Fatalf("overrides: retries=%d delay=%s err=%v", cfg.LLMMaxRetries, cfg.LLMRetryMaxDelay, err)
 	}
 }

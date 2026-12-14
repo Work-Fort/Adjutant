@@ -91,11 +91,13 @@ func TestRunPromptDonePassesStructuredEnv(t *testing.T) {
 	t.Setenv("HIVE_TOKEN", "hive-should-not-leak")
 	t.Setenv("ADJUTANT_TURN_STATUS", "stale")
 	t.Setenv("ADJUTANT_GEMINI_DIR", "/stale/gemini")
+	t.Setenv("ADJUTANT_PROVIDER", "stale-provider")
 
 	cfg := Config{Hook: hookPath, Args: []string{"--once", "--quiet"}, Timeout: 5 * time.Second, Workspace: ws}
 	meta := Meta{
 		AgentName:       "agent-x",
 		Runtime:         "acp",
+		Provider:        "google",
 		ACPMode:         "claude",
 		StateDir:        "/state",
 		Workspace:       ws,
@@ -114,6 +116,7 @@ func TestRunPromptDonePassesStructuredEnv(t *testing.T) {
 		"ADJUTANT_HOOK_EVENT":             "prompt_done",
 		"ADJUTANT_AGENT_NAME":             "agent-x",
 		"ADJUTANT_RUNTIME":                "acp",
+		"ADJUTANT_PROVIDER":               "google",
 		"ADJUTANT_ACP_MODE":               "claude",
 		"ADJUTANT_STATE_DIR":              "/state",
 		"ADJUTANT_WORKSPACE":              ws,

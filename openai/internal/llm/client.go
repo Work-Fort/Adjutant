@@ -11,8 +11,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Work-Fort/Adjutant/openai/internal/config"
@@ -21,6 +21,17 @@ import (
 // ErrContextOverflow indicates the inference endpoint rejected the prompt for exceeding context length.
 var ErrContextOverflow = errors.New("context window exceeded")
 
+// ErrRateLimited indicates the provider kept rejecting the request with a
+// rate-limit / quota / overload error (HTTP 429 or 503, RESOURCE_EXHAUSTED,
+// UNAVAILABLE) after the bounded retry budget was exhausted.
+var ErrRateLimited = errors.New("provider rate limit or quota exhausted")
+
+// Provider identifiers (aligned with config.Provider* and Sharkfin metadata).
+const (
+	ProviderOpenAICompatible = config.ProviderOpenAICompatible
+	ProviderGoogle           = config.ProviderGoogle
+)
+
 // Message represents an OpenAI Chat Completions message.
 type Message struct {
 	Role             string     `json:"role"`
@@ -28,6 +39,9 @@ type Message struct {
 	ReasoningContent string     `json:"reasoning_content,omitempty"`
 	ToolCalls        []ToolCall `json:"tool_calls,omitempty"`
 	ToolCallID       string     `json:"tool_call_id,omitempty"`
+	// ExtraContent carries provider-specific opaque data (e.g. Gemini
+	// extra_content.google.thought_signature) that must be echoed back verbatim.
+	ExtraContent json.RawMessage `json:"extra_content,omitempty"`
 }
 
 // Tool describes a callable function tool in Chat Completions.
@@ -49,6 +63,9 @@ type ToolCall struct {
 	ID       string       `json:"id"`
 	Type     string       `json:"type"`
 	Function FunctionCall `json:"function"`
+	// ExtraContent carries Gemini's extra_content.google.thought_signature;
+	// it must be sent back unchanged in history or Gemini returns HTTP 400.
+	ExtraContent json.RawMessage `json:"extra_content,omitempty"`
 }
 
 // FunctionCall carries the function name and JSON arguments string.
@@ -71,6 +88,7 @@ type ChatRequest struct {
 	Stream                bool           `json:"stream"`
 	StreamOptions         *StreamOptions `json:"stream_options,omitempty"`
 	ReasoningBudgetTokens int            `json:"reasoning_budget_tokens,omitempty"`
+	ReasoningEffort       string         `json:"reasoning_effort,omitempty"`
 }
 
 // Usage captures token counts reported by the inference endpoint.
@@ -91,7 +109,10 @@ type ChatResponse struct {
 type Client struct {
 	baseURL    string
 	apiKey     string
+	provider   string
 	httpClient *http.Client
+	retry      RetryPolicy
+	callSeq    atomic.Uint64
 }
 
 // NewClient constructs a Client for baseURL (e.g., https://host/v1).
@@ -111,20 +132,66 @@ func NewClient(baseURL, apiKey string, tlsCfg config.TLSConfig) (*Client, error)
 			Transport: transport,
 			Timeout:   10 * time.Minute,
 		},
+		provider: ProviderOpenAICompatible,
+		retry:    DefaultRetryPolicy(),
 	}, nil
 }
 
+// SetProvider selects provider-specific request shaping ("google" enables the
+// Gemini OpenAI-compatibility adjustments). Empty means openai-compatible.
+func (c *Client) SetProvider(provider string) {
+	if provider == "" {
+		provider = ProviderOpenAICompatible
+	}
+	c.provider = provider
+}
+
+// SetRetryPolicy overrides the 429/503 retry policy.
+func (c *Client) SetRetryPolicy(p RetryPolicy) {
+	c.retry = p
+}
+
 // Complete executes a streaming Chat Completions request (falling back to JSON
-// if the server responds with application/json).
+// if the server responds with application/json). Rate-limit / overload errors
+// (HTTP 429/503, RESOURCE_EXHAUSTED, UNAVAILABLE) are retried with jittered
+// exponential backoff honouring Retry-After, up to the client's RetryPolicy;
+// once exhausted the returned error wraps ErrRateLimited.
 func (c *Client) Complete(ctx context.Context, req ChatRequest) (ChatResponse, error) {
 	req.Stream = true
 	req.StreamOptions = &StreamOptions{IncludeUsage: true}
+	if c.provider == ProviderGoogle {
+		req = adaptGoogleRequest(req)
+	}
 
 	payload, err := json.Marshal(req)
 	if err != nil {
 		return ChatResponse{}, fmt.Errorf("marshal chat request: %w", err)
 	}
 
+	for attempt := 0; ; attempt++ {
+		resp, err := c.completeOnce(ctx, payload)
+		if err == nil {
+			c.fillToolCallIDs(&resp.Message)
+			return resp, nil
+		}
+		var pe *providerError
+		if !errors.As(err, &pe) || !pe.retryable() {
+			return ChatResponse{}, err
+		}
+		if attempt >= c.retry.MaxRetries {
+			return ChatResponse{}, fmt.Errorf("%w after %d attempts: %v", ErrRateLimited, attempt+1, err)
+		}
+		delay := c.retry.delay(attempt, pe.retryAfter)
+		if delay < 0 {
+			return ChatResponse{}, fmt.Errorf("%w (server asked to retry after %s, above the %s cap): %v", ErrRateLimited, pe.retryAfter, c.retry.MaxDelay, err)
+		}
+		if err := c.retry.sleep(ctx, delay); err != nil {
+			return ChatResponse{}, err
+		}
+	}
+}
+
+func (c *Client) completeOnce(ctx context.Context, payload []byte) (ChatResponse, error) {
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/chat/completions", bytes.NewReader(payload))
 	if err != nil {
 		return ChatResponse{}, fmt.Errorf("build chat request: %w", err)
@@ -143,7 +210,7 @@ func (c *Client) Complete(ctx context.Context, req ChatRequest) (ChatResponse, e
 
 	if resp.StatusCode >= 400 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		return ChatResponse{}, classifyHTTPError(resp.StatusCode, string(body))
+		return ChatResponse{}, classifyHTTPError(resp.StatusCode, string(body), parseRetryAfter(resp.Header.Get("Retry-After"), time.Now()))
 	}
 
 	ct := strings.ToLower(resp.Header.Get("Content-Type"))
@@ -153,15 +220,32 @@ func (c *Client) Complete(ctx context.Context, req ChatRequest) (ChatResponse, e
 	return parseSSEResponse(resp.Body)
 }
 
+// fillToolCallIDs synthesizes stable, unique IDs for tool calls returned
+// without one (Gemini may omit them); the same ID is used for the assistant
+// tool call in history and the matching tool result.
+func (c *Client) fillToolCallIDs(msg *Message) {
+	for i := range msg.ToolCalls {
+		msg.ToolCalls[i].Index = 0
+		if msg.ToolCalls[i].Type == "" {
+			msg.ToolCalls[i].Type = "function"
+		}
+		if strings.TrimSpace(msg.ToolCalls[i].ID) == "" {
+			msg.ToolCalls[i].ID = fmt.Sprintf("call_adj_%d", c.callSeq.Add(1))
+		}
+	}
+}
+
 func parseJSONResponse(r io.Reader) (ChatResponse, error) {
 	body, err := io.ReadAll(io.LimitReader(r, 16<<20))
 	if err != nil {
 		return ChatResponse{}, fmt.Errorf("read json response: %w", err)
 	}
 
+	if apiErr := extractAPIError(body); apiErr != nil {
+		return ChatResponse{}, classifyAPIError(0, apiErr, 0)
+	}
 	var parsed struct {
-		Error   *apiError `json:"error"`
-		Usage   Usage     `json:"usage"`
+		Usage   Usage `json:"usage"`
 		Choices []struct {
 			Message      Message `json:"message"`
 			FinishReason string  `json:"finish_reason"`
@@ -169,9 +253,6 @@ func parseJSONResponse(r io.Reader) (ChatResponse, error) {
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
 		return ChatResponse{}, fmt.Errorf("decode json response: %w", err)
-	}
-	if parsed.Error != nil {
-		return ChatResponse{}, classifyErrorMessage(0, parsed.Error.Code, parsed.Error.Message)
 	}
 	if len(parsed.Choices) == 0 {
 		return ChatResponse{}, errors.New("empty choices in chat completion response")
@@ -193,9 +274,10 @@ func parseSSEResponse(r io.Reader) (ChatResponse, error) {
 
 	var contentBuf strings.Builder
 	var reasoningBuf strings.Builder
-	toolCalls := make(map[int]*ToolCall)
+	var acc toolCallAccumulator
 	var finishReason string
 	var usage Usage
+	var msgExtra json.RawMessage
 
 	for scanner.Scan() {
 		line := strings.TrimRight(scanner.Text(), "\r")
@@ -210,12 +292,12 @@ func parseSSEResponse(r io.Reader) (ChatResponse, error) {
 			break
 		}
 
+		if apiErr := extractAPIError([]byte(data)); apiErr != nil {
+			return ChatResponse{}, classifyAPIError(0, apiErr, 0)
+		}
 		var chunk sseChunk
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
 			return ChatResponse{}, fmt.Errorf("decode sse chunk: %w", err)
-		}
-		if chunk.Error != nil {
-			return ChatResponse{}, classifyErrorMessage(0, chunk.Error.Code, chunk.Error.Message)
 		}
 		if chunk.Usage != nil {
 			usage = *chunk.Usage
@@ -234,39 +316,13 @@ func parseSSEResponse(r io.Reader) (ChatResponse, error) {
 		if choice.Delta.ReasoningContent != "" {
 			reasoningBuf.WriteString(choice.Delta.ReasoningContent)
 		}
-		for _, dtc := range choice.Delta.ToolCalls {
-			tc, ok := toolCalls[dtc.Index]
-			if !ok {
-				tc = &ToolCall{Index: dtc.Index, Type: "function"}
-				toolCalls[dtc.Index] = tc
-			}
-			if dtc.ID != "" {
-				tc.ID = dtc.ID
-			}
-			if dtc.Type != "" {
-				tc.Type = dtc.Type
-			}
-			if dtc.Function.Name != "" {
-				tc.Function.Name += dtc.Function.Name
-			}
-			if dtc.Function.Arguments != "" {
-				tc.Function.Arguments += dtc.Function.Arguments
-			}
+		if isNonEmptyRaw(choice.Delta.ExtraContent) {
+			msgExtra = choice.Delta.ExtraContent
 		}
+		acc.addChunk(choice.Delta.ToolCalls)
 	}
 	if err := scanner.Err(); err != nil {
 		return ChatResponse{}, fmt.Errorf("read sse stream: %w", err)
-	}
-
-	indices := make([]int, 0, len(toolCalls))
-	for idx := range toolCalls {
-		indices = append(indices, idx)
-	}
-	sort.Ints(indices)
-
-	orderedCalls := make([]ToolCall, 0, len(indices))
-	for _, idx := range indices {
-		orderedCalls = append(orderedCalls, *toolCalls[idx])
 	}
 
 	return ChatResponse{
@@ -274,56 +330,103 @@ func parseSSEResponse(r io.Reader) (ChatResponse, error) {
 			Role:             "assistant",
 			Content:          contentBuf.String(),
 			ReasoningContent: reasoningBuf.String(),
-			ToolCalls:        orderedCalls,
+			ToolCalls:        acc.result(),
+			ExtraContent:     msgExtra,
 		},
 		FinishReason: finishReason,
 		Usage:        usage,
 	}, nil
 }
 
-type apiError struct {
-	Code    any    `json:"code"`
-	Message string `json:"message"`
+// sseToolCall is a streamed tool-call delta; Index is a pointer so a missing
+// index (Gemini sends whole tool calls, sometimes without one) is detectable.
+type sseToolCall struct {
+	Index        *int            `json:"index"`
+	ID           string          `json:"id"`
+	Type         string          `json:"type"`
+	Function     FunctionCall    `json:"function"`
+	ExtraContent json.RawMessage `json:"extra_content"`
+}
+
+// toolCallAccumulator reassembles tool calls from both OpenAI-style split
+// deltas (same index across chunks, name/arguments fragments) and Gemini-style
+// whole deltas (complete calls, possibly sharing or omitting the index).
+type toolCallAccumulator struct {
+	calls   []*ToolCall
+	byIndex map[int]int
+}
+
+func (a *toolCallAccumulator) addChunk(deltas []sseToolCall) {
+	if a.byIndex == nil {
+		a.byIndex = make(map[int]int)
+	}
+	seenInChunk := make(map[int]bool)
+	for _, d := range deltas {
+		idx := -1
+		if d.Index != nil {
+			idx = *d.Index
+		}
+		pos, ok := a.byIndex[idx]
+		if ok {
+			cur := a.calls[pos]
+			switch {
+			case seenInChunk[idx]:
+				// Two calls with the same (or missing) index in one chunk are distinct.
+				ok = false
+			case d.ID != "" && cur.ID != "" && d.ID != cur.ID:
+				ok = false
+			case d.Index == nil && d.Function.Name != "" && cur.Function.Name != "":
+				ok = false
+			}
+		}
+		if !ok {
+			a.calls = append(a.calls, &ToolCall{Type: "function"})
+			pos = len(a.calls) - 1
+			a.byIndex[idx] = pos
+		}
+		seenInChunk[idx] = true
+		tc := a.calls[pos]
+		if d.ID != "" {
+			tc.ID = d.ID
+		}
+		if d.Type != "" {
+			tc.Type = d.Type
+		}
+		if d.Function.Name != "" {
+			tc.Function.Name += d.Function.Name
+		}
+		if d.Function.Arguments != "" {
+			tc.Function.Arguments += d.Function.Arguments
+		}
+		if isNonEmptyRaw(d.ExtraContent) {
+			tc.ExtraContent = d.ExtraContent
+		}
+	}
+}
+
+func (a *toolCallAccumulator) result() []ToolCall {
+	out := make([]ToolCall, 0, len(a.calls))
+	for _, tc := range a.calls {
+		out = append(out, *tc)
+	}
+	return out
+}
+
+func isNonEmptyRaw(raw json.RawMessage) bool {
+	t := strings.TrimSpace(string(raw))
+	return t != "" && t != "null" && t != "{}"
 }
 
 type sseChunk struct {
-	Error   *apiError `json:"error"`
-	Usage   *Usage    `json:"usage"`
+	Usage   *Usage `json:"usage"`
 	Choices []struct {
 		FinishReason string `json:"finish_reason"`
 		Delta        struct {
-			Role             string     `json:"role"`
-			Content          string     `json:"content"`
-			ReasoningContent string     `json:"reasoning_content"`
-			ToolCalls        []ToolCall `json:"tool_calls"`
+			Role             string          `json:"role"`
+			Content          string          `json:"content"`
+			ReasoningContent string          `json:"reasoning_content"`
+			ToolCalls        []sseToolCall   `json:"tool_calls"`
+			ExtraContent     json.RawMessage `json:"extra_content"`
 		} `json:"delta"`
 	} `json:"choices"`
-}
-
-func classifyHTTPError(status int, body string) error {
-	var parsed struct {
-		Error *apiError `json:"error"`
-	}
-	if err := json.Unmarshal([]byte(body), &parsed); err == nil && parsed.Error != nil {
-		return classifyErrorMessage(status, parsed.Error.Code, parsed.Error.Message)
-	}
-	return classifyErrorMessage(status, "", body)
-}
-
-func classifyErrorMessage(status int, code any, msg string) error {
-	codeStr := fmt.Sprint(code)
-	lower := strings.ToLower(codeStr + " " + msg)
-	if status == http.StatusRequestEntityTooLarge ||
-		strings.Contains(lower, "context_length_exceeded") ||
-		strings.Contains(lower, "maximum context length") ||
-		strings.Contains(lower, "exceed_context_size") ||
-		strings.Contains(lower, "context window") ||
-		strings.Contains(lower, "too many tokens") ||
-		strings.Contains(lower, "prompt is too long") {
-		return fmt.Errorf("%w: HTTP %d: %s", ErrContextOverflow, status, strings.TrimSpace(msg))
-	}
-	if status > 0 {
-		return fmt.Errorf("chat completion HTTP %d: %s", status, strings.TrimSpace(msg))
-	}
-	return fmt.Errorf("chat completion error (%s): %s", codeStr, strings.TrimSpace(msg))
 }
