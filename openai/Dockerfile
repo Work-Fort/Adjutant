@@ -61,13 +61,14 @@ RUN microdnf install -y --nodocs --setopt=install_weak_deps=0 \
     && ln -sf "${catatonit_bin}" /usr/local/bin/catatonit
 
 ENV SHELL=/bin/bash
+ENV HOME=/home/agent
 ENV GIT_TERMINAL_PROMPT=0
 ENV GIT_CONFIG_NOSYSTEM=1
 
 RUN curl -fsSL https://mise.run | MISE_INSTALL_PATH=/usr/local/bin/mise sh
 ENV ADJUTANT_TOOLS_DIR=/opt/workfort/tools
 ENV MISE_TRUSTED_CONFIG_PATHS=/workspace
-ENV PATH=/opt/workfort/tools/bin:/root/.local/share/mise/shims:/usr/local/bin:/usr/bin:/bin
+ENV PATH=/opt/workfort/tools/bin:/home/agent/.local/share/mise/shims:/usr/local/bin:/usr/bin:/bin
 
 COPY --from=build    /out/adjutant-openai      /usr/local/bin/adjutant-openai
 COPY --from=sharkfin /usr/local/bin/sharkfin   /usr/local/bin/sharkfin
@@ -76,8 +77,26 @@ COPY --from=combine  /usr/local/bin/combine    /usr/local/bin/combine
 COPY --from=flow     /usr/local/bin/flow       /usr/local/bin/flow
 RUN chmod 755 /usr/local/bin/adjutant-openai /usr/local/bin/sharkfin /usr/local/bin/hive /usr/local/bin/combine /usr/local/bin/flow
 
-RUN mkdir -p /etc/adjutant /state /workspace /opt/workfort/tools/bin
+# Non-root runtime user (numeric 1000:1000). Nexus parseNumericUser only
+# accepts a numeric UID:GID from the image config, so the USER line below must
+# stay numeric. fedora-minimal ships without shadow-utils, so the passwd/group
+# entries are appended idempotently instead of via useradd/groupadd.
+RUN set -eu; \
+    if ! grep -q '^agent:' /etc/group; then \
+      ! awk -F: '$3 == 1000 { found = 1 } END { exit !found }' /etc/group || { echo "GID 1000 already taken" >&2; exit 1; }; \
+      echo 'agent:x:1000:' >> /etc/group; \
+    fi; \
+    if ! grep -q '^agent:' /etc/passwd; then \
+      ! awk -F: '$3 == 1000 { found = 1 } END { exit !found }' /etc/passwd || { echo "UID 1000 already taken" >&2; exit 1; }; \
+      echo 'agent:x:1000:1000:Adjutant agent:/home/agent:/bin/bash' >> /etc/passwd; \
+    fi; \
+    mkdir -p /etc/adjutant /home/agent /state /workspace /opt/workfort/tools/bin; \
+    chown 1000:1000 /home/agent /state /workspace; \
+    chmod 0755 /home/agent /state /workspace /etc/adjutant
 COPY bootstrap.md /etc/adjutant/bootstrap.md
+RUN chmod 0644 /etc/adjutant/bootstrap.md
+
+USER 1000:1000
 
 WORKDIR /workspace
 ENTRYPOINT ["/usr/local/bin/catatonit", "--", "/usr/local/bin/adjutant-openai"]
