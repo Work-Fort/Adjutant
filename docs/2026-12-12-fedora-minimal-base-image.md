@@ -3,7 +3,7 @@
 # Fedora 45 Base Image & Standardized CLI Toolset (`v0.7.0`)
 
 **Date:** 2026-12-12
-**Scope:** `openai/` (`adjutant-openai`), `acp/` (`adjutant-acp`), `tools-updater/` (`adjutant-tools-updater`)
+**Scope:** `openai/` (`adjutant-openai`), `acp/` (`adjutant-acp`), `tools-updater/` (`adjutant-tools-updater`), `acp-media/` (`adjutant-acp-media`, non-root user section)
 **Depends on:** `registry.fedoraproject.org/fedora-minimal:45`, `sharkfin:v0.43.1`, `hive:v0.11.3`, `combine:v0.1.1`
 
 ## Rationale
@@ -24,3 +24,8 @@
    - `/usr/local/bin/mise` via `mise.run`
 3. **TLS CA Bundle Compatibility:**
    - Fedora 45 ships `/etc/ssl/certs/ca-certificates.crt` symlinked to `/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem`. Dockerfiles also guard `[ -e /etc/ssl/certs/ca-certificates.crt ] || ln -s /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/certs/ca-certificates.crt` so `SSL_CERT_FILE`, `HIVE_CA_CERT`, `SHARKFIN_CA_CERT`, and container CA bind-mounts work unchanged.
+4. **Non-root runtime user (`USER 1000:1000`, added 2026-12-14):**
+   - All four images (`acp/`, `acp-media/`, `openai/`, `tools-updater/`) end with a numeric `USER 1000:1000` and set `HOME=/home/agent`. `fedora-minimal:45` has no `shadow-utils` (`useradd`/`groupadd`), so the Dockerfiles append `agent:x:1000:` to `/etc/group` and `agent:x:1000:1000:Adjutant agent:/home/agent:/bin/bash` to `/etc/passwd` idempotently, failing the build if UID or GID `1000` is already in use.
+   - The user must be numeric because Nexus `parseNumericUser` reads the image config without mounting the rootfs and rejects names; a bare `USER 1000` would leave the GID at `0`.
+   - `PATH` uses `/home/agent/.local/share/mise/shims` instead of `/root/...`. `/home/agent`, `/state`, and `/workspace` (and `/opt/workfort/tools` in `tools-updater/`) are owned `1000:1000`; `/etc/adjutant` and `/usr/local/bin/*` stay root-owned and world-readable.
+   - Derived images switch to `USER 0` around `microdnf` or `/usr/local` installs and restore `USER 1000:1000` at the end. See [deployment.md](deployment.md#non-root-runtime-user-user-10001000) for migrating existing VMs.

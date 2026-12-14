@@ -27,6 +27,7 @@ RUN microdnf install -y --nodocs --setopt=install_weak_deps=0 \
     && mkdir -p /etc/ssl/certs \
     && { [ -e /etc/ssl/certs/ca-certificates.crt ] || ln -s /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/certs/ca-certificates.crt; }
 
+ENV HOME=/home/agent
 ENV ADJUTANT_TOOLS_DIR=/opt/workfort/tools
 # allot-push stays opt-in (append ,allot-push to TOOLS_ENABLED) until
 # KazW/allot Slice 5 ships a release artifact.
@@ -37,7 +38,26 @@ ENV TOOLS_HANDLERS_DIR=/usr/local/lib/adjutant-tools-updater/tools
 COPY entrypoint.sh /usr/local/bin/adjutant-tools-updater
 COPY tools/        /usr/local/lib/adjutant-tools-updater/tools/
 RUN chmod 755 /usr/local/bin/adjutant-tools-updater /usr/local/lib/adjutant-tools-updater/tools/*.sh \
- && mkdir -p /opt/workfort/tools/bin \
- && chmod 755 /opt/workfort/tools /opt/workfort/tools/bin
+ && mkdir -p /opt/workfort/tools/bin
+# Non-root runtime user (numeric 1000:1000). Nexus parseNumericUser only
+# accepts a numeric UID:GID from the image config, so the USER line below must
+# stay numeric. fedora-minimal ships without shadow-utils, so the passwd/group
+# entries are appended idempotently instead of via useradd/groupadd.
+RUN set -eu; \
+    if ! grep -q '^agent:' /etc/group; then \
+      ! awk -F: '$3 == 1000 { found = 1 } END { exit !found }' /etc/group || { echo "GID 1000 already taken" >&2; exit 1; }; \
+      echo 'agent:x:1000:' >> /etc/group; \
+    fi; \
+    if ! grep -q '^agent:' /etc/passwd; then \
+      ! awk -F: '$3 == 1000 { found = 1 } END { exit !found }' /etc/passwd || { echo "UID 1000 already taken" >&2; exit 1; }; \
+      echo 'agent:x:1000:1000:Adjutant agent:/home/agent:/bin/bash' >> /etc/passwd; \
+    fi; \
+    mkdir -p /home/agent /opt/workfort/tools/bin; \
+    chown -R 1000:1000 /home/agent /opt/workfort/tools; \
+    chmod -R a+rX /opt/workfort/tools; \
+    chmod 0755 /home/agent /opt/workfort/tools /opt/workfort/tools/bin
+
+USER 1000:1000
+WORKDIR /home/agent
 
 ENTRYPOINT ["/usr/local/bin/adjutant-tools-updater"]
