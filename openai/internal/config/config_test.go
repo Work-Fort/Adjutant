@@ -243,3 +243,27 @@ func TestLLMRetryConfig(t *testing.T) {
 		t.Fatalf("overrides: retries=%d delay=%s err=%v", cfg.LLMMaxRetries, cfg.LLMRetryMaxDelay, err)
 	}
 }
+
+func TestEchoReasoningContentConfig(t *testing.T) {
+	base := map[string]string{
+		"ADJUTANT_OPENAI_BASE_URL": "https://api.novita.ai/openai",
+		"ADJUTANT_OPENAI_MODEL":    "moonshotai/kimi-k2-thinking",
+	}
+	load := func(v string) (Config, error) {
+		env := map[string]string{}
+		for k, val := range base {
+			env[k] = val
+		}
+		env["ADJUTANT_OPENAI_ECHO_REASONING_CONTENT"] = v
+		return LoadFromEnv(func(k string) string { return env[k] })
+	}
+	if cfg, err := load(""); err != nil || cfg.EchoReasoningContent {
+		t.Fatalf("default must be off: %+v %v", cfg.EchoReasoningContent, err)
+	}
+	if cfg, err := load("true"); err != nil || !cfg.EchoReasoningContent {
+		t.Fatalf("true must enable: %v", err)
+	}
+	if _, err := load("maybe"); err == nil {
+		t.Fatal("invalid boolean must be a config error")
+	}
+}

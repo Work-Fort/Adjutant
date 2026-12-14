@@ -6,13 +6,14 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/Work-Fort/Adjutant/openai/internal/config"
@@ -112,7 +113,11 @@ type Client struct {
 	provider   string
 	httpClient *http.Client
 	retry      RetryPolicy
-	callSeq    atomic.Uint64
+	// echoReasoning keeps assistant reasoning_content in request history.
+	// Off by default: some OpenAI-compatible endpoints (e.g. DeepSeek
+	// deepseek-reasoner, strict-schema gateways) reject the field with HTTP
+	// 400, while Kimi K2 thinking models need it echoed on tool-call turns.
+	echoReasoning bool
 }
 
 // NewClient constructs a Client for baseURL (e.g., https://host/v1).
@@ -146,6 +151,12 @@ func (c *Client) SetProvider(provider string) {
 	c.provider = provider
 }
 
+// SetEchoReasoningContent controls whether assistant reasoning_content is
+// sent back in request history (ADJUTANT_OPENAI_ECHO_REASONING_CONTENT).
+func (c *Client) SetEchoReasoningContent(enabled bool) {
+	c.echoReasoning = enabled
+}
+
 // SetRetryPolicy overrides the 429/503 retry policy.
 func (c *Client) SetRetryPolicy(p RetryPolicy) {
 	c.retry = p
@@ -161,6 +172,9 @@ func (c *Client) Complete(ctx context.Context, req ChatRequest) (ChatResponse, e
 	req.StreamOptions = &StreamOptions{IncludeUsage: true}
 	if c.provider == ProviderGoogle {
 		req = adaptGoogleRequest(req)
+	}
+	if !c.echoReasoning {
+		req.Messages = stripReasoningContent(req.Messages)
 	}
 
 	payload, err := json.Marshal(req)
@@ -220,9 +234,41 @@ func (c *Client) completeOnce(ctx context.Context, payload []byte) (ChatResponse
 	return parseSSEResponse(resp.Body)
 }
 
-// fillToolCallIDs synthesizes stable, unique IDs for tool calls returned
-// without one (Gemini may omit them); the same ID is used for the assistant
-// tool call in history and the matching tool result.
+// stripReasoningContent returns messages without reasoning_content, copying
+// the slice only when a message actually carries it (the caller's history is
+// never mutated).
+func stripReasoningContent(msgs []Message) []Message {
+	var out []Message
+	for i, m := range msgs {
+		if m.ReasoningContent == "" {
+			continue
+		}
+		if out == nil {
+			out = make([]Message, len(msgs))
+			copy(out, msgs)
+		}
+		out[i].ReasoningContent = ""
+	}
+	if out == nil {
+		return msgs
+	}
+	return out
+}
+
+// newToolCallID returns a synthesized tool-call ID with a random suffix, so
+// IDs stay unique across process restarts and resumed histories.
+func newToolCallID() string {
+	var b [12]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		// crypto/rand does not fail on supported platforms; fall back to time.
+		return fmt.Sprintf("call_adj_%x", time.Now().UnixNano())
+	}
+	return "call_adj_" + hex.EncodeToString(b[:])
+}
+
+// fillToolCallIDs synthesizes unique IDs for tool calls returned without one
+// (Gemini may omit them); the same ID is used for the assistant tool call in
+// history and the matching tool result.
 func (c *Client) fillToolCallIDs(msg *Message) {
 	for i := range msg.ToolCalls {
 		msg.ToolCalls[i].Index = 0
@@ -230,7 +276,7 @@ func (c *Client) fillToolCallIDs(msg *Message) {
 			msg.ToolCalls[i].Type = "function"
 		}
 		if strings.TrimSpace(msg.ToolCalls[i].ID) == "" {
-			msg.ToolCalls[i].ID = fmt.Sprintf("call_adj_%d", c.callSeq.Add(1))
+			msg.ToolCalls[i].ID = newToolCallID()
 		}
 	}
 }
@@ -377,6 +423,11 @@ func (a *toolCallAccumulator) addChunk(deltas []sseToolCall) {
 				ok = false
 			case d.Index == nil && d.Function.Name != "" && cur.Function.Name != "":
 				ok = false
+			case d.ID == "" && cur.ID == "" && d.Function.Name != "" && cur.Function.Name != "" && completeJSON(cur.Function.Arguments):
+				// A whole call re-using an index (no ids) after the previous
+				// call's arguments already form a complete JSON value is a
+				// new call, not a name/arguments fragment.
+				ok = false
 			}
 		}
 		if !ok {
@@ -410,6 +461,12 @@ func (a *toolCallAccumulator) result() []ToolCall {
 		out = append(out, *tc)
 	}
 	return out
+}
+
+// completeJSON reports whether s is a non-empty, syntactically complete JSON value.
+func completeJSON(s string) bool {
+	s = strings.TrimSpace(s)
+	return s != "" && json.Valid([]byte(s))
 }
 
 func isNonEmptyRaw(raw json.RawMessage) bool {

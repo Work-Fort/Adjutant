@@ -124,6 +124,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 		return 1
 	}
 	llmClient.SetProvider(cfg.Provider)
+	llmClient.SetEchoReasoningContent(cfg.EchoReasoningContent)
 	retry := llm.DefaultRetryPolicy()
 	retry.MaxRetries = cfg.LLMMaxRetries
 	if cfg.LLMRetryMaxDelay > 0 {

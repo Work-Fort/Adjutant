@@ -1,0 +1,14 @@
+data: {"id":"chatcmpl-kimi-1","object":"chat.completion.chunk","model":"moonshotai/kimi-k2-thinking","choices":[{"index":0,"delta":{"role":"assistant","content":"","reasoning_content":"The user wants the branch. "}}]}
+
+data: {"id":"chatcmpl-kimi-1","object":"chat.completion.chunk","model":"moonshotai/kimi-k2-thinking","choices":[{"index":0,"delta":{"reasoning_content":"I should run git status."}}]}
+
+data: {"id":"chatcmpl-kimi-1","object":"chat.completion.chunk","model":"moonshotai/kimi-k2-thinking","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"functions.bash:0","type":"function","function":{"name":"bash","arguments":""}}]}}]}
+
+data: {"id":"chatcmpl-kimi-1","object":"chat.completion.chunk","model":"moonshotai/kimi-k2-thinking","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"command\":"}}]}}]}
+
+data: {"id":"chatcmpl-kimi-1","object":"chat.completion.chunk","model":"moonshotai/kimi-k2-thinking","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"git status\"}"}}]},"finish_reason":"tool_calls"}]}
+
+data: {"id":"chatcmpl-kimi-1","object":"chat.completion.chunk","model":"moonshotai/kimi-k2-thinking","choices":[],"usage":{"prompt_tokens":900,"completion_tokens":40,"total_tokens":940}}
+
+data: [DONE]
+

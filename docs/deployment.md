@@ -18,6 +18,7 @@ This guide defines the runtime authentication, secret-handling, and container mo
 - **Lifecycle & guardrails:** Runs under `catatonit` (`PID 1` zombie reaper), bundles `sharkfin:v0.49.0`, claims its Sharkfin role handle once at boot (`ADJUTANT_SHARKFIN_HANDLE` override) and releases on `SIGTERM`, blocks unbounded polling loops (`guard.CheckBashCommand`) before `bash` execution, kills child process groups on timeout, and injects urgent human `@mentions` directly into conversation history between tool steps without cancelling the active turn.
 - **Mounts:** Writable `/state` (Sharkfin watch cursor and file-backed `git-askpass.sh`) and `/workspace`; read-only `0600` key/cert files.
 - **Gemini API fallback:** `ADJUTANT_PROVIDER=google` with a `0600` key file (`ADJUTANT_OPENAI_API_KEY_FILE`) runs on Google AI Studio's OpenAI-compatible endpoint; see [gemini-api-mode.md](gemini-api-mode.md).
+- **Hosted OpenAI-compatible providers (Novita / Kimi K2):** see [openai-compatible-providers.md](openai-compatible-providers.md), including `ADJUTANT_OPENAI_ECHO_REASONING_CONTENT`.
 - **Git:** `GIT_TERMINAL_PROMPT=0` and `GIT_CONFIG_NOSYSTEM=1` are baked in; set `ADJUTANT_GIT_REPO` plus mounted `ADJUTANT_GIT_SSH_KEY_FILE` or `ADJUTANT_GIT_TOKEN_FILE`.
 
 ### 2. `acp/` (`ghcr.io/work-fort/adjutant-acp`)
