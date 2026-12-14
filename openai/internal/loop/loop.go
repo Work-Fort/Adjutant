@@ -226,14 +226,18 @@ func (r *Runner) Compact(ctx context.Context) error {
 		return nil
 	}
 
+	// The active trailing user message is excluded from the summarizer input and
+	// re-appended verbatim after the summary so it appears exactly once.
 	var trailingUser *llm.Message
+	toSummarize := r.history
 	last := r.history[len(r.history)-1]
 	if last.Role == "user" && len(r.history) > 2 {
 		copyLast := last
 		trailingUser = &copyLast
+		toSummarize = r.history[:len(r.history)-1]
 	}
 
-	compactMsgs := buildCompactInput(r.history)
+	compactMsgs := buildCompactInput(toSummarize)
 	compactMsgs = append(compactMsgs, llm.Message{
 		Role:    "user",
 		Content: compactPrompt,

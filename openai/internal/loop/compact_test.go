@@ -358,3 +358,57 @@ func TestCompactBoundsLargeRecentToolOutput(t *testing.T) {
 		t.Fatalf("recent tool outputs exceed total budget: %d > %d", total, compactRecentToolsTotalBytes)
 	}
 }
+
+func TestCompactExcludesActiveTrailingUser(t *testing.T) {
+	const active = "ACTIVE REQUEST: please deploy now"
+	client := &scriptedCompleter{responses: []scriptedResponse{{msg: summaryCall("sum_1", `{"summary":"handoff"}`)}}}
+	runner := newCompactRunner(t, client,
+		llm.Message{Role: "user", Content: "earlier request"},
+		bashCall("tc_1", "make"),
+		llm.Message{Role: "tool", ToolCallID: "tc_1", Content: "BUILD OUTPUT"},
+		llm.Message{Role: "user", Content: active},
+	)
+	if err := runner.Compact(context.Background()); err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+	sent := client.requests[0].Messages
+	for _, m := range sent {
+		if strings.Contains(m.Content, active) {
+			t.Fatal("active trailing user message must not be sent to the summarizer")
+		}
+	}
+	if last := sent[len(sent)-1]; last.Role != "user" || last.Content != compactPrompt {
+		t.Fatalf("expected compaction prompt last, got %#v", last)
+	}
+	// The steer-style trailing user does not hide the uninterpreted tool output.
+	if tool := sent[len(sent)-2]; tool.Role != "tool" || tool.Content != "BUILD OUTPUT" {
+		t.Fatalf("expected latest tool output preserved before the prompt, got %#v", tool)
+	}
+	count := 0
+	for _, m := range runner.history {
+		if m.Content == active {
+			count++
+		}
+	}
+	if count != 1 || runner.history[len(runner.history)-1].Content != active || len(runner.history) != 3 {
+		t.Fatalf("expected [system, summary, active user], got %#v", runner.history)
+	}
+}
+
+func TestCompactIncludesAllHistoryWithoutTrailingUser(t *testing.T) {
+	client := &scriptedCompleter{responses: []scriptedResponse{{msg: summaryCall("sum_1", `{"summary":"handoff"}`)}}}
+	runner := newCompactRunner(t, client,
+		llm.Message{Role: "user", Content: "request"},
+		llm.Message{Role: "assistant", Content: "FINAL ANSWER"},
+	)
+	if err := runner.Compact(context.Background()); err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+	sent := client.requests[0].Messages
+	if len(sent) != 4 || sent[1].Content != "request" || sent[2].Content != "FINAL ANSWER" || sent[3].Content != compactPrompt {
+		t.Fatalf("expected full history plus compaction prompt, got %#v", sent)
+	}
+	if len(runner.history) != 2 {
+		t.Fatalf("expected [system, summary], got %#v", runner.history)
+	}
+}
