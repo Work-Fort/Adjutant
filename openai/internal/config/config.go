@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Work-Fort/Adjutant/openai/internal/hook"
 )
 
 // TLSConfig holds optional PEM paths for TLS server verification and mTLS client auth.
@@ -98,6 +100,14 @@ type Config struct {
 	MaxTurns                     int
 	BashTimeout                  time.Duration
 	BashMaxOutputBytes           int
+
+	// ToolsDir is the shared tools volume (ADJUTANT_TOOLS_DIR).
+	ToolsDir string
+	// PromptDoneHook is the resolved post-turn hook executable ("" = disabled);
+	// see hook.ResolvePromptDoneHook for ADJUTANT_PROMPT_DONE_HOOK precedence.
+	PromptDoneHook    string
+	PromptDoneArgs    []string
+	PromptDoneTimeout time.Duration
 }
 
 // Load reads Config from the process environment.
@@ -135,6 +145,7 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		return Config{}, fmt.Errorf("hive token: %w", err)
 	}
 
+	toolsDir := envString(getenv, "ADJUTANT_TOOLS_DIR", "/opt/workfort/tools")
 	rawHandle, handleSet := lookup("ADJUTANT_SHARKFIN_HANDLE")
 	cfg := Config{
 		OpenAIBaseURL: strings.TrimRight(strings.TrimSpace(getenv("ADJUTANT_OPENAI_BASE_URL")), "/"),
@@ -183,6 +194,11 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		MaxTurns:                     envInt(getenv, "ADJUTANT_MAX_TURNS", 50),
 		BashTimeout:                  envDuration(getenv, "ADJUTANT_BASH_TIMEOUT", 120*time.Second),
 		BashMaxOutputBytes:           envInt(getenv, "ADJUTANT_BASH_MAX_OUTPUT_BYTES", 32768),
+
+		ToolsDir:          toolsDir,
+		PromptDoneHook:    hook.ResolvePromptDoneHook(getenv("ADJUTANT_PROMPT_DONE_HOOK"), getenv("ALLOT_HUB_URL"), toolsDir),
+		PromptDoneArgs:    strings.Fields(strings.TrimSpace(getenv("ADJUTANT_PROMPT_DONE_ARGS"))),
+		PromptDoneTimeout: envDuration(getenv, "ADJUTANT_PROMPT_DONE_TIMEOUT", hook.DefaultTimeout),
 	}
 
 	if cfg.OpenAIBaseURL == "" {

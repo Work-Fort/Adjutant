@@ -4,7 +4,7 @@
 #
 # Proprietary-free Fedora 45 minimal + Node 22 image containing modular updater
 # scripts that install and update external agent CLIs (Claude Code, agy, and
-# claude-agent-acp) into a shared runtime volume ($ADJUTANT_TOOLS_DIR, default
+# claude-agent-acp; opt-in allot-push) into a shared runtime volume ($ADJUTANT_TOOLS_DIR, default
 # /opt/workfort/tools) with world-readable/executable permissions (umask 0022,
 # 0755/0644) for NFSv4.2 root_squash exports and zero baked proprietary binaries.
 
@@ -28,6 +28,8 @@ RUN microdnf install -y --nodocs --setopt=install_weak_deps=0 \
     && { [ -e /etc/ssl/certs/ca-certificates.crt ] || ln -s /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/certs/ca-certificates.crt; }
 
 ENV ADJUTANT_TOOLS_DIR=/opt/workfort/tools
+# allot-push stays opt-in (TOOLS_ENABLED=claude,agy,claude-agent-acp,allot-push)
+# until KazW/allot Slice 5 ships a release artifact.
 ENV TOOLS_ENABLED=claude,agy,claude-agent-acp
 ENV UPDATE_INTERVAL=0
 ENV TOOLS_HANDLERS_DIR=/usr/local/lib/adjutant-tools-updater/tools

@@ -110,3 +110,58 @@ func TestLoadFromLookupSharkfinHandle(t *testing.T) {
 		t.Fatalf("expected custom handle, got set=%v handle=%q err=%v", cfg.SharkfinHandleSet, cfg.SharkfinHandle, err)
 	}
 }
+
+func TestPromptDoneHookConfig(t *testing.T) {
+	tools := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(tools, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	base := map[string]string{
+		"ADJUTANT_OPENAI_BASE_URL": "http://localhost:8080/v1",
+		"ADJUTANT_OPENAI_MODEL":    "m",
+		"ADJUTANT_TOOLS_DIR":       tools,
+	}
+	load := func(extra map[string]string) Config {
+		t.Helper()
+		env := map[string]string{}
+		for k, v := range base {
+			env[k] = v
+		}
+		for k, v := range extra {
+			env[k] = v
+		}
+		cfg, err := LoadFromEnv(func(k string) string { return env[k] })
+		if err != nil {
+			t.Fatalf("LoadFromEnv: %v", err)
+		}
+		return cfg
+	}
+
+	cfg := load(nil)
+	if cfg.PromptDoneHook != "" || cfg.PromptDoneTimeout != 15*time.Second || len(cfg.PromptDoneArgs) != 0 {
+		t.Fatalf("hook must be disabled by default: %+v", cfg)
+	}
+	if cfg := load(map[string]string{"ALLOT_HUB_URL": "https://hub"}); cfg.PromptDoneHook != "" {
+		t.Fatalf("hub URL without staged binary must stay disabled, got %q", cfg.PromptDoneHook)
+	}
+
+	allot := filepath.Join(tools, "bin", "allot-push")
+	if err := os.WriteFile(allot, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if cfg := load(map[string]string{"ALLOT_HUB_URL": "https://hub"}); cfg.PromptDoneHook != allot {
+		t.Fatalf("hub URL + staged binary: got %q want %q", cfg.PromptDoneHook, allot)
+	}
+	if cfg := load(map[string]string{"ALLOT_HUB_URL": "https://hub", "ADJUTANT_PROMPT_DONE_HOOK": "off"}); cfg.PromptDoneHook != "" {
+		t.Fatalf("explicit off must win: %q", cfg.PromptDoneHook)
+	}
+	cfg = load(map[string]string{
+		"ADJUTANT_PROMPT_DONE_HOOK":    "/opt/hook",
+		"ADJUTANT_PROMPT_DONE_ARGS":    " --once  --quiet ",
+		"ADJUTANT_PROMPT_DONE_TIMEOUT": "3s",
+	})
+	if cfg.PromptDoneHook != "/opt/hook" || cfg.PromptDoneTimeout != 3*time.Second ||
+		len(cfg.PromptDoneArgs) != 2 || cfg.PromptDoneArgs[0] != "--once" || cfg.PromptDoneArgs[1] != "--quiet" {
+		t.Fatalf("explicit hook config not applied: %+v", cfg)
+	}
+}

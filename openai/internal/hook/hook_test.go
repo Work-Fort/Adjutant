@@ -1,0 +1,255 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package hook
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+)
+
+type logRecorder struct {
+	mu    sync.Mutex
+	lines []string
+}
+
+func (l *logRecorder) logf(format string, args ...any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.lines = append(l.lines, fmt.Sprintf(format, args...))
+}
+
+func (l *logRecorder) joined() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return strings.Join(l.lines, "\n")
+}
+
+func writeScript(t *testing.T, dir, name, body string) string {
+	t.Helper()
+	p := filepath.Join(dir, name)
+	if err := os.WriteFile(p, []byte("#!/usr/bin/env bash\n"+body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func readEnvDump(t *testing.T, path string) map[string]string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("hook did not write env dump: %v", err)
+	}
+	env := map[string]string{}
+	for _, line := range strings.Split(string(data), "\n") {
+		if k, v, ok := strings.Cut(line, "="); ok {
+			env[k] = v
+		}
+	}
+	return env
+}
+
+func TestRunPromptDoneDisabledByDefault(t *testing.T) {
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "ran")
+	_ = writeScript(t, dir, "hook", "touch "+marker+"\n")
+	var rec logRecorder
+	res := RunPromptDone(context.Background(), Config{Workspace: dir}, Meta{}, rec.logf)
+	if res.Ran || res.Err != nil {
+		t.Fatalf("expected no-op, got %+v", res)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("hook executed while disabled")
+	}
+	if rec.joined() != "" {
+		t.Fatalf("unexpected logs: %q", rec.joined())
+	}
+}
+
+func TestRunPromptDonePassesStructuredEnv(t *testing.T) {
+	dir := t.TempDir()
+	ws := filepath.Join(dir, "ws")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dump := filepath.Join(dir, "env.txt")
+	argsDump := filepath.Join(dir, "args.txt")
+	hookPath := writeScript(t, dir, "hook", fmt.Sprintf("env > %q\necho \"$PWD|$*\" > %q\n", dump, argsDump))
+
+	t.Setenv("ALLOT_ACCOUNT", "acct-1")
+	t.Setenv("ALLOT_HUB_URL", "https://hub.example.invalid")
+	t.Setenv("ADJUTANT_TLS_CERT", "/certs/tls.crt")
+	t.Setenv("FLOW_URL", "https://flow.example.invalid")
+	t.Setenv("ANTHROPIC_API_KEY", "sk-should-not-leak")
+	t.Setenv("HIVE_TOKEN", "hive-should-not-leak")
+	t.Setenv("ADJUTANT_TURN_STATUS", "stale")
+	t.Setenv("ADJUTANT_GEMINI_DIR", "/stale/gemini")
+
+	cfg := Config{Hook: hookPath, Args: []string{"--once", "--quiet"}, Timeout: 5 * time.Second, Workspace: ws}
+	meta := Meta{
+		AgentName:       "agent-x",
+		Runtime:         "acp",
+		ACPMode:         "claude",
+		StateDir:        "/state",
+		Workspace:       ws,
+		ClaudeConfigDir: "/state/claude",
+		Status:          StatusTimeout,
+		Duration:        1500 * time.Millisecond,
+		Usage:           &Usage{Model: "m-1", PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15},
+	}
+	res := RunPromptDone(context.Background(), cfg, meta, t.Logf)
+	if !res.Ran || res.Err != nil || res.TimedOut {
+		t.Fatalf("unexpected result: %+v", res)
+	}
+
+	env := readEnvDump(t, dump)
+	want := map[string]string{
+		"ADJUTANT_HOOK_EVENT":             "prompt_done",
+		"ADJUTANT_AGENT_NAME":             "agent-x",
+		"ADJUTANT_RUNTIME":                "acp",
+		"ADJUTANT_ACP_MODE":               "claude",
+		"ADJUTANT_STATE_DIR":              "/state",
+		"ADJUTANT_WORKSPACE":              ws,
+		"CLAUDE_CONFIG_DIR":               "/state/claude",
+		"ADJUTANT_TURN_STATUS":            "timeout",
+		"ADJUTANT_TURN_DURATION_MS":       "1500",
+		"ADJUTANT_OPENAI_MODEL":           "m-1",
+		"ADJUTANT_TURN_PROMPT_TOKENS":     "10",
+		"ADJUTANT_TURN_COMPLETION_TOKENS": "5",
+		"ADJUTANT_TURN_TOTAL_TOKENS":      "15",
+		"ALLOT_ACCOUNT":                   "acct-1",
+		"ALLOT_HUB_URL":                   "https://hub.example.invalid",
+		"ADJUTANT_TLS_CERT":               "/certs/tls.crt",
+		"FLOW_URL":                        "https://flow.example.invalid",
+	}
+	for k, v := range want {
+		if env[k] != v {
+			t.Errorf("env %s = %q, want %q", k, env[k], v)
+		}
+	}
+	for _, k := range []string{"ANTHROPIC_API_KEY", "HIVE_TOKEN", "ADJUTANT_GEMINI_DIR"} {
+		if _, ok := env[k]; ok {
+			t.Errorf("env %s must not be passed to hook", k)
+		}
+	}
+
+	args, err := os.ReadFile(argsDump)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(string(args)); got != ws+"|--once --quiet" {
+		t.Fatalf("cwd/args = %q", got)
+	}
+}
+
+func TestRunPromptDoneKillsHungProcessGroup(t *testing.T) {
+	dir := t.TempDir()
+	pidFile := filepath.Join(dir, "child.pid")
+	hookPath := writeScript(t, dir, "hook", fmt.Sprintf("sleep 60 &\necho $! > %q\nwait\n", pidFile))
+
+	var rec logRecorder
+	start := time.Now()
+	res := RunPromptDone(context.Background(), Config{Hook: hookPath, Timeout: 300 * time.Millisecond, Workspace: dir}, Meta{}, rec.logf)
+	elapsed := time.Since(start)
+
+	if !res.TimedOut || res.Err == nil {
+		t.Fatalf("expected timeout, got %+v", res)
+	}
+	if elapsed > 5*time.Second {
+		t.Fatalf("hung hook not bounded: %s", elapsed)
+	}
+	if !strings.Contains(rec.joined(), "timed out") {
+		t.Fatalf("expected timeout log, got %q", rec.joined())
+	}
+	raw, err := os.ReadFile(pidFile)
+	if err != nil {
+		t.Fatalf("child pid not recorded: %v", err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if err := syscall.Kill(pid, 0); err != nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("grandchild %d survived process group kill", pid)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestRunPromptDoneNonZeroExitFailsOpen(t *testing.T) {
+	dir := t.TempDir()
+	hookPath := writeScript(t, dir, "hook", "echo 'hub unreachable' >&2\nexit 3\n")
+	var rec logRecorder
+	res := RunPromptDone(context.Background(), Config{Hook: hookPath, Timeout: 5 * time.Second, Workspace: dir}, Meta{}, rec.logf)
+	if !res.Ran || res.Err == nil || res.TimedOut {
+		t.Fatalf("unexpected result: %+v", res)
+	}
+	logs := rec.joined()
+	if !strings.Contains(logs, "failed (continuing)") || !strings.Contains(logs, "hub unreachable") {
+		t.Fatalf("expected concise fail-open log, got %q", logs)
+	}
+}
+
+func TestRunPromptDoneMissingBinaryFailsOpen(t *testing.T) {
+	var rec logRecorder
+	res := RunPromptDone(context.Background(), Config{Hook: "/nonexistent/allot-push", Timeout: time.Second, Workspace: t.TempDir()}, Meta{}, rec.logf)
+	if !res.Ran || res.Err == nil {
+		t.Fatalf("expected logged failure, got %+v", res)
+	}
+	if !strings.Contains(rec.joined(), "failed (continuing)") {
+		t.Fatalf("expected fail-open log, got %q", rec.joined())
+	}
+}
+
+func TestRunPromptDoneRunsAfterParentCancel(t *testing.T) {
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "ran")
+	hookPath := writeScript(t, dir, "hook", "touch "+marker+"\n")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	res := RunPromptDone(ctx, Config{Hook: hookPath, Timeout: 5 * time.Second, Workspace: dir}, Meta{}, t.Logf)
+	if res.Err != nil {
+		t.Fatalf("hook should still run after shutdown signal: %+v", res)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatal("hook did not run with cancelled parent context")
+	}
+}
+
+func TestResolvePromptDoneHook(t *testing.T) {
+	tools := t.TempDir()
+	empty := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(tools, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(AllotPushPath(tools), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name, raw, hub, tools, want string
+	}{
+		{"unset disabled", "", "", tools, ""},
+		{"hub url + binary", "", "https://hub", tools, AllotPushPath(tools)},
+		{"hub url without binary", "", "https://hub", empty, ""},
+		{"auto", "auto", "", empty, AllotPushPath(empty)},
+		{"explicit path", "/usr/local/bin/my-hook", "", tools, "/usr/local/bin/my-hook"},
+		{"off beats hub url", "off", "https://hub", tools, ""},
+	}
+	for _, tc := range cases {
+		if got := ResolvePromptDoneHook(tc.raw, tc.hub, tc.tools); got != tc.want {
+			t.Errorf("%s: got %q want %q", tc.name, got, tc.want)
+		}
+	}
+}

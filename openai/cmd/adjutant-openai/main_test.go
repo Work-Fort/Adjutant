@@ -4,7 +4,10 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -113,5 +116,93 @@ func TestPromptFileErrors(t *testing.T) {
 	}
 	if code := run([]string{"extra-arg"}, strings.NewReader(""), &stdout); code != 2 {
 		t.Fatalf("expected exit 2 for positional args, got %d", code)
+	}
+}
+
+func TestPromptFileOneShotRunsPromptDoneHookWithUsage(t *testing.T) {
+	var turnCount atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		if turnCount.Add(1) == 1 {
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"c1","type":"function","function":{"name":"bash","arguments":"{\"command\":\"true\"}"}}]}}],"usage":{"prompt_tokens":100,"completion_tokens":10,"total_tokens":110}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"ok"}}],"usage":{"prompt_tokens":120,"completion_tokens":5,"total_tokens":125}}`))
+	}))
+	defer srv.Close()
+
+	hookDir := t.TempDir()
+	dump := filepath.Join(hookDir, "env.txt")
+	hookPath := filepath.Join(hookDir, "hook.sh")
+	// Non-zero exit must not change the runner's exit code (fail-open).
+	if err := os.WriteFile(hookPath, []byte(fmt.Sprintf("#!/usr/bin/env bash\nenv > %q\nexit 7\n", dump)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	promptPath := filepath.Join(t.TempDir(), "prompt.txt")
+	if err := os.WriteFile(promptPath, []byte("go"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	stateDir := t.TempDir()
+	t.Setenv("ADJUTANT_OPENAI_BASE_URL", srv.URL)
+	t.Setenv("ADJUTANT_OPENAI_MODEL", "eval-model")
+	t.Setenv("ADJUTANT_WORKSPACE", t.TempDir())
+	t.Setenv("ADJUTANT_STATE_DIR", stateDir)
+	t.Setenv("ADJUTANT_AGENT_NAME", "eval-runner")
+	t.Setenv("ADJUTANT_BOOTSTRAP_FILE", "")
+	t.Setenv("HIVE_URL", "")
+	t.Setenv("ADJUTANT_PROMPT_DONE_HOOK", hookPath)
+	t.Setenv("ADJUTANT_PROMPT_DONE_TIMEOUT", "5s")
+	t.Setenv("ALLOT_ACCOUNT", "acct-1")
+
+	var stdout bytes.Buffer
+	if code := run([]string{"--prompt-file", promptPath}, strings.NewReader(""), &stdout); code != 0 {
+		t.Fatalf("expected exit 0 despite failing hook, got %d", code)
+	}
+	data, err := os.ReadFile(dump)
+	if err != nil {
+		t.Fatalf("hook did not run: %v", err)
+	}
+	env := string(data)
+	for _, want := range []string{
+		"ADJUTANT_HOOK_EVENT=prompt_done",
+		"ADJUTANT_RUNTIME=openai",
+		"ADJUTANT_AGENT_NAME=eval-runner",
+		"ADJUTANT_STATE_DIR=" + stateDir,
+		"ADJUTANT_TURN_STATUS=ok",
+		"ADJUTANT_OPENAI_MODEL=eval-model",
+		"ADJUTANT_TURN_PROMPT_TOKENS=220",
+		"ADJUTANT_TURN_COMPLETION_TOKENS=15",
+		"ADJUTANT_TURN_TOTAL_TOKENS=235",
+		"ALLOT_ACCOUNT=acct-1",
+	} {
+		if !strings.Contains(env, want+"\n") {
+			t.Errorf("hook env missing %q", want)
+		}
+	}
+	if strings.Contains("\n"+env, "\nADJUTANT_ACP_MODE=") {
+		t.Error("openai hook must not set ADJUTANT_ACP_MODE")
+	}
+}
+
+func TestTurnStatus(t *testing.T) {
+	live := context.Background()
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	cases := []struct {
+		ctx  context.Context
+		err  error
+		want string
+	}{
+		{live, nil, "ok"},
+		{live, fmt.Errorf("wrap: %w", context.DeadlineExceeded), "timeout"},
+		{cancelled, errors.New("stream closed"), "cancelled"},
+		{live, errors.New("boom"), "error"},
+	}
+	for _, tc := range cases {
+		if got := turnStatus(tc.ctx, tc.err); got != tc.want {
+			t.Errorf("turnStatus(%v) = %q want %q", tc.err, got, tc.want)
+		}
 	}
 }

@@ -14,9 +14,11 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/Work-Fort/Adjutant/openai/internal/config"
 	"github.com/Work-Fort/Adjutant/openai/internal/hive"
+	"github.com/Work-Fort/Adjutant/openai/internal/hook"
 	"github.com/Work-Fort/Adjutant/openai/internal/llm"
 	"github.com/Work-Fort/Adjutant/openai/internal/loop"
 	"github.com/Work-Fort/Adjutant/openai/internal/watch"
@@ -133,7 +135,9 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 
 	if *promptFile != "" {
 		log.Printf("adjutant-openai: running one-shot prompt as %s (model=%s, workspace=%s, bytes=%d)", agentName, model, cfg.Workspace, len(oneShotPrompt))
+		started := time.Now()
 		reply, err := runner.HandleBurst(ctx, oneShotPrompt)
+		runPromptDone(ctx, cfg, agentName, model, runner.LastTurnUsage(), time.Since(started), err)
 		if err != nil {
 			log.Printf("adjutant-openai: one-shot turn failed: %v", err)
 			return 1
@@ -198,7 +202,9 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 		turnActive = true
 		turnMu.Unlock()
 
+		started := time.Now()
 		_, err := runner.HandleBurst(ctx, burst)
+		runPromptDone(ctx, cfg, agentName, model, runner.LastTurnUsage(), time.Since(started), err)
 
 		turnMu.Lock()
 		turnActive = false
@@ -215,6 +221,46 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 			log.Printf("adjutant-openai: turn error: %v", err)
 		}
 	}
+}
+
+// turnStatus maps a HandleBurst outcome to ADJUTANT_TURN_STATUS.
+func turnStatus(ctx context.Context, err error) string {
+	switch {
+	case err == nil:
+		return hook.StatusOK
+	case errors.Is(err, context.DeadlineExceeded):
+		return hook.StatusTimeout
+	case ctx.Err() != nil || errors.Is(err, context.Canceled):
+		return hook.StatusCancelled
+	default:
+		return hook.StatusError
+	}
+}
+
+// runPromptDone invokes the bounded, fail-open prompt_done hook (no-op when
+// ADJUTANT_PROMPT_DONE_HOOK resolves to "").
+func runPromptDone(ctx context.Context, cfg config.Config, agentName, model string, usage llm.Usage, dur time.Duration, turnErr error) hook.Result {
+	return hook.RunPromptDone(ctx, hook.Config{
+		Hook:      cfg.PromptDoneHook,
+		Args:      cfg.PromptDoneArgs,
+		Timeout:   cfg.PromptDoneTimeout,
+		Workspace: cfg.Workspace,
+	}, hook.Meta{
+		AgentName: agentName,
+		Runtime:   "openai",
+		StateDir:  cfg.StateDir,
+		Workspace: cfg.Workspace,
+		Status:    turnStatus(ctx, turnErr),
+		Duration:  dur,
+		Usage: &hook.Usage{
+			Model:            model,
+			PromptTokens:     usage.PromptTokens,
+			CompletionTokens: usage.CompletionTokens,
+			TotalTokens:      usage.TotalTokens,
+		},
+	}, func(format string, args ...any) {
+		log.Printf("adjutant-openai: "+format, args...)
+	})
 }
 
 func readPromptInput(path string, stdin io.Reader) (string, error) {

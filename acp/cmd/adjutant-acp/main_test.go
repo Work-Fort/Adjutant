@@ -4,12 +4,17 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/Work-Fort/Adjutant/acp/internal/acpclient"
 	"github.com/Work-Fort/Adjutant/acp/internal/config"
 )
 
@@ -188,5 +193,111 @@ func TestRunGuardBashPreToolUseAndSettings(t *testing.T) {
 	preList, _ := hooksMap["PreToolUse"].([]any)
 	if len(preList) != 1 {
 		t.Fatalf("expected exactly 1 PreToolUse entry, got %d (%s)", len(preList), raw)
+	}
+}
+
+func TestACPTurnStatus(t *testing.T) {
+	live := context.Background()
+	shutdown, cancel := context.WithCancel(context.Background())
+	cancel()
+	cases := []struct {
+		name      string
+		ctx       context.Context
+		err       error
+		preempted bool
+		want      string
+	}{
+		{"ok", live, nil, false, "ok"},
+		{"redirect", live, acpclient.ErrPromptCancelled, true, "cancelled"},
+		{"preempt fallback", live, errors.New("cancel failed"), true, "cancelled"},
+		{"sigterm", shutdown, errors.New("stream closed"), false, "cancelled"},
+		{"idle", live, fmt.Errorf("%w: stalled", acpclient.ErrIdleTimeout), false, "timeout"},
+		{"prompt deadline", live, context.DeadlineExceeded, false, "timeout"},
+		{"error", live, errors.New("boom"), false, "error"},
+	}
+	for _, tc := range cases {
+		if got := acpTurnStatus(tc.ctx, tc.err, tc.preempted); got != tc.want {
+			t.Errorf("%s: got %q want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestRunPromptDoneACPModesAndFailOpen(t *testing.T) {
+	dir := t.TempDir()
+	dump := filepath.Join(dir, "env.txt")
+	hookPath := filepath.Join(dir, "hook.sh")
+	if err := os.WriteFile(hookPath, []byte(fmt.Sprintf("#!/usr/bin/env bash\nenv > %q\nexit 9\n", dump)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ALLOT_ACCOUNT", "acct-1")
+	t.Setenv("FLOW_URL", "https://flow.example.invalid")
+
+	base := config.Config{
+		StateDir:          "/state",
+		Workspace:         dir,
+		ClaudeConfigDir:   "/state/claude",
+		GeminiDir:         "/state/gemini",
+		PromptDoneHook:    hookPath,
+		PromptDoneTimeout: 5 * time.Second,
+	}
+
+	claude := base
+	claude.ACPMode = "claude-agent-acp"
+	res := runPromptDone(context.Background(), claude, "agent-x", 2*time.Second, "ok")
+	if !res.Ran || res.Err == nil || res.TimedOut {
+		t.Fatalf("expected non-zero hook exit to be reported (fail-open), got %+v", res)
+	}
+	env, err := os.ReadFile(dump)
+	if err != nil {
+		t.Fatalf("hook did not run: %v", err)
+	}
+	for _, want := range []string{
+		"ADJUTANT_HOOK_EVENT=prompt_done",
+		"ADJUTANT_RUNTIME=acp",
+		"ADJUTANT_ACP_MODE=claude-agent-acp",
+		"ADJUTANT_AGENT_NAME=agent-x",
+		"ADJUTANT_STATE_DIR=/state",
+		"ADJUTANT_WORKSPACE=" + dir,
+		"CLAUDE_CONFIG_DIR=/state/claude",
+		"ADJUTANT_TURN_STATUS=ok",
+		"ADJUTANT_TURN_DURATION_MS=2000",
+		"ALLOT_ACCOUNT=acct-1",
+		"FLOW_URL=https://flow.example.invalid",
+	} {
+		if !strings.Contains(string(env), want+"\n") {
+			t.Errorf("claude hook env missing %q", want)
+		}
+	}
+	for _, unwanted := range []string{"ADJUTANT_GEMINI_DIR=", "ADJUTANT_TURN_TOTAL_TOKENS="} {
+		if strings.Contains("\n"+string(env), "\n"+unwanted) {
+			t.Errorf("claude hook env must not contain %q", unwanted)
+		}
+	}
+
+	agy := base
+	agy.ACPMode = "agy"
+	runPromptDone(context.Background(), agy, "agent-y", time.Second, "timeout")
+	env, err = os.ReadFile(dump)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(env), "ADJUTANT_GEMINI_DIR=/state/gemini\n") || strings.Contains("\n"+string(env), "\nCLAUDE_CONFIG_DIR=") {
+		t.Error("agy hook env should carry ADJUTANT_GEMINI_DIR and not CLAUDE_CONFIG_DIR")
+	}
+	if !strings.Contains(string(env), "ADJUTANT_TURN_STATUS=timeout\n") {
+		t.Error("agy hook env missing timeout status")
+	}
+
+	// Disabled hook: zero execs.
+	if err := os.Remove(dump); err != nil {
+		t.Fatal(err)
+	}
+	disabled := claude
+	disabled.PromptDoneHook = ""
+	if res := runPromptDone(context.Background(), disabled, "agent-x", time.Second, "ok"); res.Ran {
+		t.Fatal("disabled hook must not run")
+	}
+	if _, err := os.Stat(dump); err == nil {
+		t.Fatal("disabled hook executed")
 	}
 }

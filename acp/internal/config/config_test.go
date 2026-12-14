@@ -339,3 +339,51 @@ func TestLoadFromLookupSharkfinHandle(t *testing.T) {
 		t.Fatalf("expected custom handle, got set=%v handle=%q err=%v", cfg.SharkfinHandleSet, cfg.SharkfinHandle, err)
 	}
 }
+
+func TestPromptDoneHookConfig(t *testing.T) {
+	tools := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(tools, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	load := func(extra map[string]string) Config {
+		t.Helper()
+		env := map[string]string{"ADJUTANT_TOOLS_DIR": tools}
+		for k, v := range extra {
+			env[k] = v
+		}
+		cfg, err := LoadFromEnv(func(k string) string { return env[k] })
+		if err != nil {
+			t.Fatalf("LoadFromEnv: %v", err)
+		}
+		return cfg
+	}
+
+	cfg := load(nil)
+	if cfg.PromptDoneHook != "" || cfg.PromptDoneTimeout != 15*time.Second || len(cfg.PromptDoneArgs) != 0 {
+		t.Fatalf("hook must be disabled by default: %+v", cfg)
+	}
+	if cfg := load(map[string]string{"ALLOT_HUB_URL": "https://hub"}); cfg.PromptDoneHook != "" {
+		t.Fatalf("hub URL without staged binary must stay disabled, got %q", cfg.PromptDoneHook)
+	}
+	allot := filepath.Join(tools, "bin", "allot-push")
+	if cfg := load(map[string]string{"ADJUTANT_PROMPT_DONE_HOOK": "auto"}); cfg.PromptDoneHook != allot {
+		t.Fatalf("auto: got %q want %q", cfg.PromptDoneHook, allot)
+	}
+	if err := os.WriteFile(allot, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if cfg := load(map[string]string{"ALLOT_HUB_URL": "https://hub"}); cfg.PromptDoneHook != allot {
+		t.Fatalf("hub URL + staged binary: got %q want %q", cfg.PromptDoneHook, allot)
+	}
+	if cfg := load(map[string]string{"ALLOT_HUB_URL": "https://hub", "ADJUTANT_PROMPT_DONE_HOOK": "none"}); cfg.PromptDoneHook != "" {
+		t.Fatalf("explicit none must win: %q", cfg.PromptDoneHook)
+	}
+	cfg = load(map[string]string{
+		"ADJUTANT_PROMPT_DONE_HOOK":    "/opt/hook",
+		"ADJUTANT_PROMPT_DONE_ARGS":    "--once",
+		"ADJUTANT_PROMPT_DONE_TIMEOUT": "2s",
+	})
+	if cfg.PromptDoneHook != "/opt/hook" || cfg.PromptDoneTimeout != 2*time.Second || len(cfg.PromptDoneArgs) != 1 {
+		t.Fatalf("explicit hook config not applied: %+v", cfg)
+	}
+}

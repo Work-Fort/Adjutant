@@ -43,6 +43,7 @@ type Runner struct {
 	tools                 []llm.Tool
 	history               []llm.Message
 	lastPromptTokens      int
+	turnUsage             llm.Usage
 	SystemPromptRefresher func(ctx context.Context) (string, error)
 	steerFn               func() string
 }
@@ -91,6 +92,19 @@ func NewRunner(client Completer, model, systemPrompt string, cfg config.Config, 
 	}
 }
 
+// LastTurnUsage returns LLM token usage accumulated across every completion
+// (tool steps and compaction) of the most recent HandleBurst call, including
+// partial usage when the burst ended in an error.
+func (r *Runner) LastTurnUsage() llm.Usage {
+	return r.turnUsage
+}
+
+func (r *Runner) addUsage(u llm.Usage) {
+	r.turnUsage.PromptTokens += u.PromptTokens
+	r.turnUsage.CompletionTokens += u.CompletionTokens
+	r.turnUsage.TotalTokens += u.TotalTokens
+}
+
 // History returns a shallow copy of the current conversation history.
 func (r *Runner) History() []llm.Message {
 	out := make([]llm.Message, len(r.history))
@@ -100,6 +114,7 @@ func (r *Runner) History() []llm.Message {
 
 // HandleBurst appends an incoming message burst and runs tool turns until completion.
 func (r *Runner) HandleBurst(ctx context.Context, burstText string) (string, error) {
+	r.turnUsage = llm.Usage{}
 	if strings.TrimSpace(burstText) == "" {
 		return "", nil
 	}
@@ -160,13 +175,17 @@ func (r *Runner) HandleBurst(ctx context.Context, burstText string) (string, err
 }
 
 func (r *Runner) completeTurn(ctx context.Context) (llm.ChatResponse, error) {
-	return r.client.Complete(ctx, llm.ChatRequest{
+	resp, err := r.client.Complete(ctx, llm.ChatRequest{
 		Model:                 r.model,
 		Messages:              r.history,
 		Tools:                 r.tools,
 		ToolChoice:            "auto",
 		ReasoningBudgetTokens: r.cfg.ReasoningBudgetTokens,
 	})
+	if err == nil {
+		r.addUsage(resp.Usage)
+	}
+	return resp, err
 }
 
 func (r *Runner) runToolCall(ctx context.Context, tc llm.ToolCall) string {
@@ -229,6 +248,7 @@ func (r *Runner) Compact(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("compaction request: %w", err)
 	}
+	r.addUsage(resp.Usage)
 
 	summary := extractSummary(resp.Message)
 	if r.cfg.CompactMaxBytes > 0 && len(summary) > r.cfg.CompactMaxBytes {
@@ -244,6 +264,7 @@ func (r *Runner) Compact(ctx context.Context) error {
 			ReasoningBudgetTokens: r.cfg.CompactReasoningBudgetTokens,
 		})
 		if retryErr == nil {
+			r.addUsage(retryResp.Usage)
 			if shorter := extractSummary(retryResp.Message); shorter != "" {
 				summary = shorter
 			}
