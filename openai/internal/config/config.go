@@ -60,8 +60,44 @@ func BuildTLSConfig(t TLSConfig) (*tls.Config, error) {
 	return tlsCfg, nil
 }
 
+// Provider identifiers accepted by ADJUTANT_PROVIDER. They match the Sharkfin
+// agent metadata `provider` contract (anthropic | google | openai-compatible |
+// github-copilot).
+const (
+	ProviderOpenAICompatible = "openai-compatible"
+	ProviderGoogle           = "google"
+	ProviderAnthropic        = "anthropic"
+	ProviderGitHubCopilot    = "github-copilot"
+)
+
+// GoogleOpenAIBaseURL is the default base URL for ADJUTANT_PROVIDER=google.
+const GoogleOpenAIBaseURL = "https://generativelanguage.googleapis.com/v1beta/openai"
+
+// ErrInvalidProvider marks an unknown or not-yet-supported ADJUTANT_PROVIDER;
+// the runner exits 2 (configuration error, do not restart-loop).
+var ErrInvalidProvider = errors.New("invalid ADJUTANT_PROVIDER")
+
+// ParseProvider normalizes ADJUTANT_PROVIDER. Empty, "openai-compatible" and
+// the alias "openai" yield openai-compatible; "google" yields google.
+// "anthropic" and "github-copilot" are reserved for native providers that are
+// not implemented in this runtime yet.
+func ParseProvider(raw string) (string, error) {
+	switch v := strings.ToLower(strings.TrimSpace(raw)); v {
+	case "", ProviderOpenAICompatible, "openai":
+		return ProviderOpenAICompatible, nil
+	case ProviderGoogle:
+		return ProviderGoogle, nil
+	case ProviderAnthropic, ProviderGitHubCopilot:
+		return "", fmt.Errorf("%w: %q is reserved for the native provider runtime and is not supported by adjutant-openai yet (use openai-compatible or google)", ErrInvalidProvider, v)
+	default:
+		return "", fmt.Errorf("%w: unknown provider %q (valid: openai-compatible, openai, google)", ErrInvalidProvider, raw)
+	}
+}
+
 // Config holds all runtime configuration for adjutant-openai.
 type Config struct {
+	// Provider is the canonical ADJUTANT_PROVIDER value (openai-compatible or google).
+	Provider      string
 	OpenAIBaseURL string
 	OpenAIModel   string
 	OpenAIAPIKey  string
@@ -96,10 +132,14 @@ type Config struct {
 	CompactThreshold             float64
 	ReasoningBudgetTokens        int
 	CompactReasoningBudgetTokens int
-	CompactMaxBytes              int
-	MaxTurns                     int
-	BashTimeout                  time.Duration
-	BashMaxOutputBytes           int
+	// LLMMaxRetries bounds retries of 429/503/RESOURCE_EXHAUSTED responses.
+	LLMMaxRetries int
+	// LLMRetryMaxDelay caps each retry wait (and the honoured Retry-After).
+	LLMRetryMaxDelay   time.Duration
+	CompactMaxBytes    int
+	MaxTurns           int
+	BashTimeout        time.Duration
+	BashMaxOutputBytes int
 
 	// ToolsDir is the shared tools volume (ADJUTANT_TOOLS_DIR).
 	ToolsDir string
@@ -135,9 +175,22 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		CAFile:   strings.TrimSpace(getenv("ADJUTANT_TLS_CA")),
 	}
 
-	openAIKey, err := resolveSecret(getenv("ADJUTANT_OPENAI_API_KEY_FILE"), getenv("ADJUTANT_OPENAI_API_KEY"))
+	provider, err := ParseProvider(getenv("ADJUTANT_PROVIDER"))
 	if err != nil {
-		return Config{}, fmt.Errorf("openai api key: %w", err)
+		return Config{}, err
+	}
+
+	var openAIKey string
+	if provider == ProviderGoogle {
+		openAIKey, err = resolveGoogleKey(getenv)
+		if err != nil {
+			return Config{}, err
+		}
+	} else {
+		openAIKey, err = resolveSecret(getenv("ADJUTANT_OPENAI_API_KEY_FILE"), getenv("ADJUTANT_OPENAI_API_KEY"))
+		if err != nil {
+			return Config{}, fmt.Errorf("openai api key: %w", err)
+		}
 	}
 
 	hiveToken, err := resolveSecret(getenv("HIVE_TOKEN_FILE"), getenv("HIVE_TOKEN"))
@@ -148,6 +201,7 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 	toolsDir := envString(getenv, "ADJUTANT_TOOLS_DIR", "/opt/workfort/tools")
 	rawHandle, handleSet := lookup("ADJUTANT_SHARKFIN_HANDLE")
 	cfg := Config{
+		Provider:      provider,
 		OpenAIBaseURL: strings.TrimRight(strings.TrimSpace(getenv("ADJUTANT_OPENAI_BASE_URL")), "/"),
 		OpenAIModel:   strings.TrimSpace(getenv("ADJUTANT_OPENAI_MODEL")),
 		OpenAIAPIKey:  openAIKey,
@@ -190,6 +244,8 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		CompactThreshold:             envFloat(getenv, "ADJUTANT_COMPACT_THRESHOLD", 0.75),
 		ReasoningBudgetTokens:        envInt(getenv, "ADJUTANT_REASONING_BUDGET_TOKENS", 4096),
 		CompactReasoningBudgetTokens: envInt(getenv, "ADJUTANT_COMPACT_REASONING_BUDGET_TOKENS", 512),
+		LLMMaxRetries:                envInt(getenv, "ADJUTANT_LLM_MAX_RETRIES", 4),
+		LLMRetryMaxDelay:             envDuration(getenv, "ADJUTANT_LLM_RETRY_MAX_DELAY", 60*time.Second),
 		CompactMaxBytes:              envInt(getenv, "ADJUTANT_COMPACT_MAX_BYTES", 8192),
 		MaxTurns:                     envInt(getenv, "ADJUTANT_MAX_TURNS", 50),
 		BashTimeout:                  envDuration(getenv, "ADJUTANT_BASH_TIMEOUT", 120*time.Second),
@@ -201,6 +257,9 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		PromptDoneTimeout: envDuration(getenv, "ADJUTANT_PROMPT_DONE_TIMEOUT", hook.DefaultTimeout),
 	}
 
+	if cfg.OpenAIBaseURL == "" && provider == ProviderGoogle {
+		cfg.OpenAIBaseURL = GoogleOpenAIBaseURL
+	}
 	if cfg.OpenAIBaseURL == "" {
 		return Config{}, errors.New("ADJUTANT_OPENAI_BASE_URL is required")
 	}
@@ -209,6 +268,9 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 	}
 	if cfg.CompactThreshold <= 0 || cfg.CompactThreshold > 1 {
 		return Config{}, fmt.Errorf("ADJUTANT_COMPACT_THRESHOLD must be in (0, 1], got %v", cfg.CompactThreshold)
+	}
+	if cfg.LLMMaxRetries < 0 {
+		cfg.LLMMaxRetries = 0
 	}
 	if cfg.ContextWindow <= 0 {
 		return Config{}, fmt.Errorf("ADJUTANT_CONTEXT_WINDOW must be positive, got %d", cfg.ContextWindow)
@@ -227,6 +289,27 @@ func ReadSecretFile(path string) (string, error) {
 		return "", fmt.Errorf("secret file %s is empty", path)
 	}
 	return val, nil
+}
+
+// resolveGoogleKey reads the Gemini API key for ADJUTANT_PROVIDER=google.
+// Only file-based keys are accepted (ADJUTANT_OPENAI_API_KEY_FILE, or the alias
+// ADJUTANT_GOOGLE_API_KEY_FILE); a key in an env value is refused.
+func resolveGoogleKey(getenv func(string) string) (string, error) {
+	path := strings.TrimSpace(getenv("ADJUTANT_OPENAI_API_KEY_FILE"))
+	if path == "" {
+		path = strings.TrimSpace(getenv("ADJUTANT_GOOGLE_API_KEY_FILE"))
+	}
+	if path == "" {
+		if strings.TrimSpace(getenv("ADJUTANT_OPENAI_API_KEY")) != "" {
+			return "", errors.New("ADJUTANT_PROVIDER=google refuses ADJUTANT_OPENAI_API_KEY in an env value; mount the key as a 0600 file and set ADJUTANT_OPENAI_API_KEY_FILE (or ADJUTANT_GOOGLE_API_KEY_FILE)")
+		}
+		return "", errors.New("ADJUTANT_PROVIDER=google requires ADJUTANT_OPENAI_API_KEY_FILE (or ADJUTANT_GOOGLE_API_KEY_FILE) pointing at a file containing only the Gemini API key")
+	}
+	key, err := ReadSecretFile(path)
+	if err != nil {
+		return "", fmt.Errorf("google api key: %w", err)
+	}
+	return key, nil
 }
 
 func resolveSecret(filePath, direct string) (string, error) {

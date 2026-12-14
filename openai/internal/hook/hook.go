@@ -56,6 +56,7 @@ var managedEnvKeys = map[string]struct{}{
 	"ADJUTANT_HOOK_EVENT":             {},
 	"ADJUTANT_AGENT_NAME":             {},
 	"ADJUTANT_RUNTIME":                {},
+	"ADJUTANT_PROVIDER":               {},
 	"ADJUTANT_ACP_MODE":               {},
 	"ADJUTANT_STATE_DIR":              {},
 	"ADJUTANT_WORKSPACE":              {},
@@ -93,6 +94,7 @@ type Usage struct {
 type Meta struct {
 	AgentName       string
 	Runtime         string
+	Provider        string
 	ACPMode         string
 	StateDir        string
 	Workspace       string
@@ -120,6 +122,7 @@ func Env(meta Meta) []string {
 	}
 	add("ADJUTANT_AGENT_NAME", meta.AgentName)
 	add("ADJUTANT_RUNTIME", meta.Runtime)
+	add("ADJUTANT_PROVIDER", meta.Provider)
 	add("ADJUTANT_ACP_MODE", meta.ACPMode)
 	add("ADJUTANT_STATE_DIR", meta.StateDir)
 	add("ADJUTANT_WORKSPACE", meta.Workspace)
