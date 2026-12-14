@@ -135,3 +135,81 @@ func TestCompactAcceptsValidSummaries(t *testing.T) {
 		})
 	}
 }
+
+func TestCompactOversizedToolCallRetryIsProtocolValid(t *testing.T) {
+	long := strings.Repeat("x", 200)
+	first := summaryCall("sum_big", `{"summary":"`+long+`"}`)
+	first.Role = "" // normalized to assistant in the retry transcript
+	client := &scriptedCompleter{responses: []scriptedResponse{
+		{msg: first},
+		{msg: summaryCall("sum_short", `{"summary":"short handoff"}`)},
+	}}
+	runner := newCompactRunner(t, client)
+	if err := runner.Compact(context.Background()); err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+	if len(client.requests) != 2 {
+		t.Fatalf("expected 2 requests, got %d", len(client.requests))
+	}
+	firstLen := len(client.requests[0].Messages)
+	retry := client.requests[1].Messages
+	if len(retry) != firstLen+3 {
+		t.Fatalf("expected retry transcript of %d messages, got %d", firstLen+3, len(retry))
+	}
+	if !reflect.DeepEqual(retry[:firstLen], client.requests[0].Messages) {
+		t.Fatal("retry transcript must extend the original compaction prefix unchanged")
+	}
+	assistant := retry[firstLen]
+	if assistant.Role != "assistant" || len(assistant.ToolCalls) != 1 {
+		t.Fatalf("expected assistant tool-call message, got %#v", assistant)
+	}
+	tool := retry[firstLen+1]
+	if tool.Role != "tool" || tool.ToolCallID != "sum_big" || tool.Content == "" {
+		t.Fatalf("expected matching tool result for sum_big, got %#v", tool)
+	}
+	user := retry[firstLen+2]
+	if user.Role != "user" || !strings.Contains(user.Content, "COMPACT_RETRY_SHORTER") {
+		t.Fatalf("expected user retry prompt last, got %#v", user)
+	}
+	assertToolCallsAnswered(t, retry)
+	if got := runner.history[1].Content; !strings.HasSuffix(got, "short handoff") {
+		t.Fatalf("expected retry summary in history, got %q", got)
+	}
+}
+
+func TestCompactOversizedProseRetryIsProtocolValid(t *testing.T) {
+	client := &scriptedCompleter{responses: []scriptedResponse{
+		{msg: llm.Message{Role: "assistant", Content: strings.Repeat("y", 200)}},
+		{msg: llm.Message{Role: "assistant", Content: "short prose handoff"}},
+	}}
+	runner := newCompactRunner(t, client)
+	if err := runner.Compact(context.Background()); err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+	retry := client.requests[1].Messages
+	n := len(retry)
+	if retry[n-2].Role != "assistant" || retry[n-1].Role != "user" {
+		t.Fatalf("expected assistant -> user tail, got %q -> %q", retry[n-2].Role, retry[n-1].Role)
+	}
+	assertToolCallsAnswered(t, retry)
+	if got := runner.history[1].Content; !strings.HasSuffix(got, "short prose handoff") {
+		t.Fatalf("expected retry summary in history, got %q", got)
+	}
+}
+
+// assertToolCallsAnswered checks every assistant tool call is immediately followed
+// by matching tool messages before any other role.
+func assertToolCallsAnswered(t *testing.T, msgs []llm.Message) {
+	t.Helper()
+	for i, m := range msgs {
+		if m.Role != "assistant" || len(m.ToolCalls) == 0 {
+			continue
+		}
+		for k, tc := range m.ToolCalls {
+			j := i + 1 + k
+			if j >= len(msgs) || msgs[j].Role != "tool" || msgs[j].ToolCallID != tc.ID {
+				t.Fatalf("tool call %q at message %d is not immediately answered", tc.ID, i)
+			}
+		}
+	}
+}

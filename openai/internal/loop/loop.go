@@ -24,6 +24,7 @@ const (
 	compactedToolPlaceholder = "result shown after the summary"
 	compactPrompt            = "Context is nearing capacity. Summarize the conversation so far by calling `record_summary` with a concise handoff covering: active task, key decisions, modified files, command results, and exact next steps."
 	compactRetryShorter      = "COMPACT_RETRY_SHORTER: Your previous summary exceeded the maximum byte limit. Return a strictly shorter `record_summary` under %d bytes preserving only essential facts and next steps."
+	compactSummaryTooLong    = "error: summary exceeded the %d-byte limit and was not recorded; a shorter summary is required."
 )
 
 // Completer executes a Chat Completions request.
@@ -255,10 +256,7 @@ func (r *Runner) Compact(ctx context.Context) error {
 		return fmt.Errorf("compaction summary: %w", err)
 	}
 	if r.cfg.CompactMaxBytes > 0 && len(summary) > r.cfg.CompactMaxBytes {
-		retryMsgs := append(compactMsgs, resp.Message, llm.Message{
-			Role:    "user",
-			Content: fmt.Sprintf(compactRetryShorter, r.cfg.CompactMaxBytes),
-		})
+		retryMsgs := buildCompactRetryMessages(compactMsgs, resp.Message, r.cfg.CompactMaxBytes)
 		retryResp, retryErr := r.client.Complete(ctx, llm.ChatRequest{
 			Model:                 r.model,
 			Messages:              retryMsgs,
@@ -298,6 +296,29 @@ func (r *Runner) Compact(ctx context.Context) error {
 	r.history = newHistory
 	r.lastPromptTokens = 0
 	return nil
+}
+
+// buildCompactRetryMessages returns a fresh, protocol-valid transcript asking the
+// model for a shorter summary: every assistant tool call is answered by a matching
+// tool message before the user retry prompt. compactMsgs is never mutated.
+func buildCompactRetryMessages(compactMsgs []llm.Message, assistant llm.Message, maxBytes int) []llm.Message {
+	retryMsgs := make([]llm.Message, 0, len(compactMsgs)+len(assistant.ToolCalls)+2)
+	retryMsgs = append(retryMsgs, compactMsgs...)
+	if assistant.Role == "" {
+		assistant.Role = "assistant"
+	}
+	retryMsgs = append(retryMsgs, assistant)
+	for _, tc := range assistant.ToolCalls {
+		retryMsgs = append(retryMsgs, llm.Message{
+			Role:       "tool",
+			ToolCallID: tc.ID,
+			Content:    fmt.Sprintf(compactSummaryTooLong, maxBytes),
+		})
+	}
+	return append(retryMsgs, llm.Message{
+		Role:    "user",
+		Content: fmt.Sprintf(compactRetryShorter, maxBytes),
+	})
 }
 
 // extractSummary validates a compaction response and returns its summary text.
