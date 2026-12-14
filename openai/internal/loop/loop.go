@@ -250,7 +250,10 @@ func (r *Runner) Compact(ctx context.Context) error {
 	}
 	r.addUsage(resp.Usage)
 
-	summary := extractSummary(resp.Message)
+	summary, err := extractSummary(resp.Message)
+	if err != nil {
+		return fmt.Errorf("compaction summary: %w", err)
+	}
 	if r.cfg.CompactMaxBytes > 0 && len(summary) > r.cfg.CompactMaxBytes {
 		retryMsgs := append(compactMsgs, resp.Message, llm.Message{
 			Role:    "user",
@@ -265,17 +268,13 @@ func (r *Runner) Compact(ctx context.Context) error {
 		})
 		if retryErr == nil {
 			r.addUsage(retryResp.Usage)
-			if shorter := extractSummary(retryResp.Message); shorter != "" {
+			if shorter, shortErr := extractSummary(retryResp.Message); shortErr == nil {
 				summary = shorter
 			}
 		}
 		if len(summary) > r.cfg.CompactMaxBytes {
 			summary = summary[:r.cfg.CompactMaxBytes]
 		}
-	}
-
-	if strings.TrimSpace(summary) == "" {
-		summary = "(compacted prior context; no summary text returned)"
 	}
 
 	newHistory := []llm.Message{
@@ -301,18 +300,39 @@ func (r *Runner) Compact(ctx context.Context) error {
 	return nil
 }
 
-func extractSummary(msg llm.Message) string {
+// extractSummary validates a compaction response and returns its summary text.
+// A valid record_summary tool call is preferred; non-empty prose is accepted only
+// when the response carries no tool calls (OpenAI-compatible endpoints that reply
+// in prose). Unrelated tool calls, malformed record_summary arguments, and empty
+// responses are rejected so a failed compaction never wipes history.
+func extractSummary(msg llm.Message) (string, error) {
+	if len(msg.ToolCalls) == 0 {
+		summary := strings.TrimSpace(msg.Content)
+		if summary == "" {
+			return "", errors.New("empty compaction response: no record_summary call and no content")
+		}
+		return summary, nil
+	}
+	summary := ""
 	for _, tc := range msg.ToolCalls {
-		if tc.Function.Name == "record_summary" {
-			var args struct {
-				Summary string `json:"summary"`
-			}
-			if err := json.Unmarshal([]byte(tc.Function.Arguments), &args); err == nil && strings.TrimSpace(args.Summary) != "" {
-				return strings.TrimSpace(args.Summary)
-			}
+		if tc.Function.Name != "record_summary" {
+			return "", fmt.Errorf("unexpected tool call %q during compaction", tc.Function.Name)
+		}
+		var args struct {
+			Summary string `json:"summary"`
+		}
+		if err := json.Unmarshal([]byte(tc.Function.Arguments), &args); err != nil {
+			return "", fmt.Errorf("malformed record_summary arguments: %w", err)
+		}
+		trimmed := strings.TrimSpace(args.Summary)
+		if trimmed == "" {
+			return "", errors.New("record_summary called with empty summary")
+		}
+		if summary == "" {
+			summary = trimmed
 		}
 	}
-	return strings.TrimSpace(msg.Content)
+	return summary, nil
 }
 
 func (r *Runner) shouldCompact() bool {
