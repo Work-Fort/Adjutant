@@ -23,12 +23,18 @@ import (
 	"github.com/Work-Fort/Adjutant/acp/internal/hive"
 	"github.com/Work-Fort/Adjutant/acp/internal/hook"
 	"github.com/Work-Fort/Adjutant/acp/internal/watch"
+	"github.com/Work-Fort/Adjutant/acp/internal/worker"
 	"github.com/Work-Fort/Adjutant/acp/internal/workspace"
 )
 
 const defaultBootstrapPrompt = `You are a WorkFort agent running inside a container environment.
 Use bash and installed CLI utilities (such as sharkfin, hive, git, mise, jq, and curl) directly.
 Always reply to Sharkfin messages before starting work, and never print or commit secret keys or credentials.`
+
+const defaultWorkerBootstrapPrompt = `You are a one-shot ephemeral WorkFort worker spawned by Flow for a single work item.
+Use bash and installed CLI utilities (such as flow, combine, hive, git, mise, jq, and curl) directly.
+There is no Sharkfin chat loop: do not run sharkfin watch or wait for messages; execute the assigned work item below and finish by submitting it for review.
+Never print or commit secret keys, credentials, or internal deployment hostnames.`
 
 func main() {
 	os.Exit(run())
@@ -87,6 +93,8 @@ func run() int {
 	fs := flag.NewFlagSet("adjutant-acp", flag.ContinueOnError)
 	authKeeperFlag := fs.Bool("auth-keeper", false, "run single-writer OAuth credential keeper instead of ACP worker")
 	guardBashFlag := fs.Bool("guard-bash", false, "run Claude PreToolUse Bash guardrail hook on stdin and exit")
+	workItemFlag := fs.String("work-item", "", "run one-shot ephemeral worker for this Flow work item id (overrides FLOW_WORK_ITEM_ID)")
+	flowInstanceFlag := fs.String("flow-instance", "", "Flow instance id for --work-item (overrides FLOW_INSTANCE_ID)")
 	if err := fs.Parse(os.Args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -106,6 +114,7 @@ func run() int {
 	if *authKeeperFlag {
 		cfg.AuthKeeper = true
 	}
+	cfg.ApplyWorkerOverrides(*workItemFlag, *flowInstanceFlag)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
@@ -186,7 +195,13 @@ func run() int {
 		}
 	}
 
-	bootstrap := composeBootstrapPrompt(cfg.BootstrapFile, agentName, prov, cfg.HiveMemoryMaxBytes)
+	compose := func(name string, p hive.ProvisioningResponse) string {
+		if cfg.WorkerMode() {
+			return composeWorkerBootstrapPrompt(name, p, cfg.HiveMemoryMaxBytes)
+		}
+		return composeBootstrapPrompt(cfg.BootstrapFile, name, p, cfg.HiveMemoryMaxBytes)
+	}
+	bootstrap := compose(agentName, prov)
 	log.Printf("adjutant-acp: bootstrapped as %s (bin=%s, mode=%s, workspace=%s)", agentName, cfg.ACPBin, cfg.ACPMode, cfg.Workspace)
 
 	var client *acpclient.Client
@@ -217,7 +232,7 @@ func run() int {
 				if refreshed.Agent.Name != "" {
 					refName = refreshed.Agent.Name
 				}
-				bootstrap = composeBootstrapPrompt(cfg.BootstrapFile, refName, refreshed, cfg.HiveMemoryMaxBytes)
+				bootstrap = compose(refName, refreshed)
 			}
 		}
 		if _, err := syncWorkerCredentials(cfg); err != nil {
@@ -243,6 +258,18 @@ func run() int {
 		sentBootstrap = false
 		sessionStarts++
 		return nil
+	}
+
+	if cfg.WorkerMode() {
+		// Ephemeral worker: no Sharkfin handle claim and no watch loop.
+		return runWorker(ctx, cfg, agentName, workerSession{
+			bootstrap: func() string { return bootstrap },
+			ensure:    ensureSession,
+			close:     closeSession,
+			prompt: func(turnCtx context.Context, text string, idle time.Duration) error {
+				return client.PromptWithIdle(turnCtx, sessionID, text, idle)
+			},
+		})
 	}
 
 	sharkfinHandle := watch.ResolveHandle(agentName, cfg.SharkfinHandle, cfg.SharkfinHandleSet)
@@ -373,6 +400,99 @@ func run() int {
 	}
 }
 
+// workerSession abstracts the ACP session closures used by runWorker.
+type workerSession struct {
+	bootstrap func() string
+	ensure    func() error
+	close     func()
+	prompt    func(ctx context.Context, text string, idle time.Duration) error
+}
+
+// runWorker executes the single assigned Flow work item and returns the
+// process exit code: 0 on completion or SIGTERM/SIGINT teardown (Flow's
+// teardown_worker stops the VM right after trn_df_review), 1 on failure.
+func runWorker(ctx context.Context, cfg config.Config, agentName string, s workerSession) int {
+	wc, err := worker.FetchContext(ctx, worker.Options{
+		FlowBin:    cfg.FlowBin,
+		WorkItemID: cfg.FlowWorkItemID,
+		InstanceID: cfg.FlowInstanceID,
+		Attempts:   cfg.FlowRetryAttempts,
+		Interval:   cfg.FlowRetryInterval,
+		Logf: func(format string, args ...any) {
+			log.Printf("adjutant-acp: worker: "+format, args...)
+		},
+	})
+	if err != nil {
+		if ctx.Err() != nil {
+			log.Printf("adjutant-acp: worker: teardown signal received before start; exiting")
+			return 0
+		}
+		log.Printf("adjutant-acp: worker: fetch work item %s failed: %v", cfg.FlowWorkItemID, err)
+		return 1
+	}
+	itemPrompt := worker.FormatPrompt(wc)
+	log.Printf("adjutant-acp: worker: executing work item %s (instance=%s, timeout=%s)", wc.Item.ID, wc.Item.InstanceID, cfg.WorkerTimeout)
+
+	for attempt := 0; attempt < 2; attempt++ {
+		if err := s.ensure(); err != nil {
+			if ctx.Err() != nil {
+				log.Printf("adjutant-acp: worker: teardown signal received; exiting cleanly")
+				return 0
+			}
+			log.Printf("adjutant-acp: worker: session start failed: %v", err)
+			return 1
+		}
+
+		promptText := s.bootstrap() + "\n\n---\n\n" + itemPrompt
+		turnCtx, cancel := context.WithTimeout(ctx, cfg.WorkerTimeout)
+		started := time.Now()
+		err := s.prompt(turnCtx, promptText, cfg.IdleTurnTimeout)
+		workerTimedOut := err != nil && ctx.Err() == nil && errors.Is(turnCtx.Err(), context.DeadlineExceeded)
+		cancel()
+		status := acpTurnStatus(ctx, err, false)
+		if workerTimedOut {
+			status = hook.StatusTimeout
+		}
+		// Flush usage before exit, including on SIGTERM (hook is detached from ctx).
+		runPromptDone(ctx, cfg, agentName, time.Since(started), status)
+		if err == nil {
+			log.Printf("adjutant-acp: worker: work item %s turn completed; exiting", wc.Item.ID)
+			return 0
+		}
+		if ctx.Err() != nil {
+			log.Printf("adjutant-acp: worker: teardown signal received mid-turn; exiting cleanly")
+			return 0
+		}
+		s.close()
+		if errors.Is(err, acpclient.ErrIdleTimeout) {
+			log.Printf("adjutant-acp: worker: turn idle timeout (%s): %v", cfg.IdleTurnTimeout, err)
+			return 1
+		}
+		if workerTimedOut {
+			log.Printf("adjutant-acp: worker: worker timeout (%s) exceeded", cfg.WorkerTimeout)
+			return 1
+		}
+		if attempt == 0 && hasSharedCredentials(cfg) {
+			log.Printf("adjutant-acp: worker: prompt error with shared credentials (re-syncing and retrying once): %v", err)
+			reSynced, syncErr := syncWorkerCredentials(cfg)
+			if syncErr != nil {
+				log.Printf("adjutant-acp: worker: retry credential sync failed: %v", syncErr)
+			} else if !reSynced {
+				select {
+				case <-ctx.Done():
+					return 0
+				case <-time.After(2 * time.Second):
+				}
+				_, _ = syncWorkerCredentials(cfg)
+			}
+			continue
+		}
+		log.Printf("adjutant-acp: worker: prompt failed: %v", err)
+		return 1
+	}
+	return 1
+}
+
 // acpTurnStatus maps a PromptWithIdle outcome to ADJUTANT_TURN_STATUS.
 func acpTurnStatus(ctx context.Context, err error, preempted bool) string {
 	switch {
@@ -492,6 +612,14 @@ func composeBootstrapPrompt(path, agentName string, prov hive.ProvisioningRespon
 		return base
 	}
 	return base + "\n\n---\n\n" + formatted
+}
+
+func composeWorkerBootstrapPrompt(agentName string, prov hive.ProvisioningResponse, maxMemoryBytes int) string {
+	base := fmt.Sprintf("Agent identity: %s\n\n%s", agentName, defaultWorkerBootstrapPrompt)
+	if formatted := hive.FormatProvisioning(prov, maxMemoryBytes); formatted != "" {
+		return base + "\n\n---\n\n" + formatted
+	}
+	return base
 }
 
 func loadBootstrapPrompt(path, agentName string) string {

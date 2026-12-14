@@ -117,6 +117,30 @@ type Config struct {
 	PromptDoneHook    string
 	PromptDoneArgs    []string
 	PromptDoneTimeout time.Duration
+
+	// FlowWorkItemID enables one-shot ephemeral worker mode when non-empty
+	// (FLOW_WORK_ITEM_ID, overridden by --work-item).
+	FlowWorkItemID    string
+	FlowInstanceID    string
+	FlowBin           string
+	WorkerTimeout     time.Duration
+	FlowRetryAttempts int
+	FlowRetryInterval time.Duration
+}
+
+// WorkerMode reports whether the runner should execute a single Flow work item and exit.
+func (c Config) WorkerMode() bool {
+	return c.FlowWorkItemID != ""
+}
+
+// ApplyWorkerOverrides applies --work-item / --flow-instance flag values over env.
+func (c *Config) ApplyWorkerOverrides(workItem, instance string) {
+	if v := strings.TrimSpace(workItem); v != "" {
+		c.FlowWorkItemID = v
+	}
+	if v := strings.TrimSpace(instance); v != "" {
+		c.FlowInstanceID = v
+	}
 }
 
 // Load reads Config from the process environment.
@@ -278,6 +302,13 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		PromptDoneHook:    hook.ResolvePromptDoneHook(getenv("ADJUTANT_PROMPT_DONE_HOOK"), getenv("ALLOT_HUB_URL"), toolsDir),
 		PromptDoneArgs:    strings.Fields(strings.TrimSpace(getenv("ADJUTANT_PROMPT_DONE_ARGS"))),
 		PromptDoneTimeout: envDuration(getenv, "ADJUTANT_PROMPT_DONE_TIMEOUT", hook.DefaultTimeout),
+
+		FlowWorkItemID:    strings.TrimSpace(getenv("FLOW_WORK_ITEM_ID")),
+		FlowInstanceID:    strings.TrimSpace(getenv("FLOW_INSTANCE_ID")),
+		FlowBin:           envString(getenv, "ADJUTANT_FLOW_BIN", "flow"),
+		WorkerTimeout:     envDuration(getenv, "ADJUTANT_WORKER_TIMEOUT", 45*time.Minute),
+		FlowRetryAttempts: envInt(getenv, "ADJUTANT_FLOW_RETRY_ATTEMPTS", 5),
+		FlowRetryInterval: envDuration(getenv, "ADJUTANT_FLOW_RETRY_INTERVAL", 2*time.Second),
 	}
 
 	return cfg, nil

@@ -1,0 +1,281 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// fakeWorkerACP answers initialize/session/new and handles session/prompt per
+// FAKE_ACP_MODE: ok, error, errfirst (error then ok on the next process),
+// idle (silent until session/cancel), sigterm (SIGTERM the runner mid-turn).
+const fakeWorkerACP = `#!/usr/bin/env bash
+set -uo pipefail
+pending=""
+reply_cancelled() {
+  if [ -n "$pending" ]; then
+    printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"cancelled"}}\n' "$pending"
+    pending=""
+  fi
+}
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id" ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"sess_w"}}\n' "$id" ;;
+    *'"method":"session/cancel"'*)
+      reply_cancelled ;;
+    *'"method":"session/prompt"'*)
+      printf '%s\n' "$line" >> "$FAKE_PROMPT_LOG"
+      mode="$FAKE_ACP_MODE"
+      if [ "$mode" = errfirst ]; then
+        if [ -f "$FAKE_PROMPT_LOG.first" ]; then mode=ok; else touch "$FAKE_PROMPT_LOG.first"; mode=error; fi
+      fi
+      case "$mode" in
+        ok) printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id" ;;
+        error) printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"auth expired"}}\n' "$id" ;;
+        idle) pending="$id" ;;
+        sigterm) pending="$id"; kill -TERM "$PPID" ;;
+      esac
+      ;;
+  esac
+done
+`
+
+const fakeWorkerFlow = `#!/usr/bin/env bash
+echo "$*" >> "$FAKE_FLOW_LOG"
+shift 2
+case "$1 $2" in
+  "items get")
+    if [ -n "${FAKE_FLOW_FAIL:-}" ]; then echo 'Error: API 404: not found' >&2; exit 1; fi
+    echo '{"id":"wi_e2e","instance_id":"ins_e2e","title":"E2E item","description":"Build the widget.","current_step_id":"stp_df_in_progress","priority":"high","fields":{"base_branch":"master","combine_branch":"feat/widget"}}' ;;
+  "items history") echo '[]' ;;
+  "instances get") echo '{"id":"ins_e2e","name":"widget-sdlc"}' ;;
+esac
+`
+
+type workerHarness struct {
+	root, promptLog, flowLog, sharkfinLog, hookLog string
+}
+
+func newWorkerHarness(t *testing.T, mode string, extraEnv map[string]string) workerHarness {
+	t.Helper()
+	root := t.TempDir()
+	h := workerHarness{
+		root:        root,
+		promptLog:   filepath.Join(root, "prompts.log"),
+		flowLog:     filepath.Join(root, "flow.log"),
+		sharkfinLog: filepath.Join(root, "sharkfin.log"),
+		hookLog:     filepath.Join(root, "hook.log"),
+	}
+	write := func(name, body string) string {
+		p := filepath.Join(root, name)
+		if err := os.WriteFile(p, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	acp := write("fake-acp", fakeWorkerACP)
+	flowBin := write("flow", fakeWorkerFlow)
+	sharkfin := write("sharkfin", "#!/usr/bin/env bash\necho \"$*\" >> "+shellQuote(h.sharkfinLog)+"\n")
+	hookBin := write("hook", "#!/usr/bin/env bash\necho \"$ADJUTANT_HOOK_EVENT $ADJUTANT_TURN_STATUS $ADJUTANT_AGENT_NAME\" >> "+shellQuote(h.hookLog)+"\n")
+
+	env := map[string]string{
+		"FAKE_ACP_MODE":                    mode,
+		"FAKE_PROMPT_LOG":                  h.promptLog,
+		"FAKE_FLOW_LOG":                    h.flowLog,
+		"FAKE_FLOW_FAIL":                   "",
+		"ADJUTANT_ACP_MODE":                "claude-agent-acp",
+		"ADJUTANT_ACP_BIN":                 acp,
+		"ADJUTANT_ACP_ARGS":                "",
+		"ADJUTANT_AGENT_NAME":              "agent-worker-test",
+		"ADJUTANT_STATE_DIR":               filepath.Join(root, "state"),
+		"ADJUTANT_TOOLS_DIR":               filepath.Join(root, "tools"),
+		"ADJUTANT_WORKSPACE":               filepath.Join(root, "workspace"),
+		"ADJUTANT_CLAUDE_CONFIG_DIR":       filepath.Join(root, "state", "claude"),
+		"ADJUTANT_CLAUDE_CREDENTIALS_FILE": "",
+		"ADJUTANT_AUTH_SENTINEL":           "",
+		"ADJUTANT_BOOTSTRAP_FILE":          filepath.Join(root, "missing-bootstrap.md"),
+		"ADJUTANT_SHARKFIN_BIN":            sharkfin,
+		"ADJUTANT_SHARKFIN_HANDLE":         "",
+		"ADJUTANT_FLOW_BIN":                flowBin,
+		"ADJUTANT_FLOW_RETRY_ATTEMPTS":     "1",
+		"ADJUTANT_PROMPT_DONE_HOOK":        hookBin,
+		"ADJUTANT_IDLE_TURN_TIMEOUT":       "10s",
+		"ADJUTANT_WORKER_TIMEOUT":          "30s",
+		"ADJUTANT_GIT_REPO":                "",
+		"ADJUTANT_GIT_BRANCH":              "",
+		"ANTHROPIC_API_KEY":                "sk-ant-api-test",
+		"ANTHROPIC_API_KEY_FILE":           "",
+		"CLAUDE_CODE_EXECUTABLE":           "/bin/true",
+		"HIVE_URL":                         "",
+		"ALLOT_HUB_URL":                    "",
+		"FLOW_WORK_ITEM_ID":                "",
+		"FLOW_INSTANCE_ID":                 "",
+	}
+	for k, v := range extraEnv {
+		env[k] = v
+	}
+	for k, v := range env {
+		t.Setenv(k, v)
+	}
+	return h
+}
+
+func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+
+func runWithArgs(t *testing.T, args ...string) int {
+	t.Helper()
+	saved := os.Args
+	os.Args = append([]string{"adjutant-acp"}, args...)
+	defer func() { os.Args = saved }()
+	return run()
+}
+
+func readLog(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func (h workerHarness) assertNoSharkfin(t *testing.T) {
+	t.Helper()
+	if got := readLog(t, h.sharkfinLog); got != "" {
+		t.Fatalf("worker mode must not invoke sharkfin, got calls:\n%s", got)
+	}
+}
+
+func TestWorkerModeCompletesSingleTurnWithoutSharkfin(t *testing.T) {
+	h := newWorkerHarness(t, "ok", nil)
+	if code := runWithArgs(t, "--work-item", "wi_e2e", "--flow-instance", "ins_e2e"); code != 0 {
+		t.Fatalf("exit code %d, want 0", code)
+	}
+	h.assertNoSharkfin(t)
+
+	prompts := readLog(t, h.promptLog)
+	if n := strings.Count(prompts, "session/prompt"); n != 1 {
+		t.Fatalf("expected exactly 1 session/prompt, got %d", n)
+	}
+	for _, want := range []string{
+		"Agent identity: agent-worker-test",
+		"one-shot ephemeral WorkFort worker",
+		"- **Work item:** `wi_e2e`",
+		"- **Instance name:** `widget-sdlc`",
+		"Build the widget.",
+		"trn_df_review",
+	} {
+		if !strings.Contains(prompts, want) {
+			t.Errorf("prompt missing %q", want)
+		}
+	}
+	if strings.Contains(prompts, "Incoming Sharkfin message burst") {
+		t.Error("worker prompt must not use the Sharkfin burst framing")
+	}
+	flowCalls := readLog(t, h.flowLog)
+	if !strings.Contains(flowCalls, "items get wi_e2e --json") || !strings.Contains(flowCalls, "instances get ins_e2e --json") {
+		t.Fatalf("unexpected flow calls:\n%s", flowCalls)
+	}
+	if got := readLog(t, h.hookLog); got != "prompt_done ok agent-worker-test\n" {
+		t.Fatalf("expected one prompt_done ok hook call, got %q", got)
+	}
+}
+
+func TestWorkerModeEnvEnablesWorker(t *testing.T) {
+	h := newWorkerHarness(t, "ok", map[string]string{"FLOW_WORK_ITEM_ID": "wi_e2e"})
+	if code := runWithArgs(t); code != 0 {
+		t.Fatalf("exit code %d, want 0", code)
+	}
+	h.assertNoSharkfin(t)
+	// instance derived from the item's instance_id.
+	if !strings.Contains(readLog(t, h.flowLog), "instances get ins_e2e --json") {
+		t.Fatal("expected instance lookup derived from item")
+	}
+}
+
+func TestWorkerModeSIGTERMMidTurnExitsZeroAndFlushesHook(t *testing.T) {
+	h := newWorkerHarness(t, "sigterm", nil)
+	if code := runWithArgs(t, "--work-item", "wi_e2e"); code != 0 {
+		t.Fatalf("exit code %d, want 0 on teardown SIGTERM", code)
+	}
+	h.assertNoSharkfin(t)
+	if got := readLog(t, h.hookLog); got != "prompt_done cancelled agent-worker-test\n" {
+		t.Fatalf("expected prompt_done cancelled after SIGTERM, got %q", got)
+	}
+}
+
+func TestWorkerModePromptErrorExitsOne(t *testing.T) {
+	h := newWorkerHarness(t, "error", nil)
+	if code := runWithArgs(t, "--work-item", "wi_e2e"); code != 1 {
+		t.Fatalf("exit code %d, want 1", code)
+	}
+	if n := strings.Count(readLog(t, h.promptLog), "session/prompt"); n != 1 {
+		t.Fatalf("API-key mode must not retry, got %d prompts", n)
+	}
+	if got := readLog(t, h.hookLog); got != "prompt_done error agent-worker-test\n" {
+		t.Fatalf("unexpected hook log %q", got)
+	}
+}
+
+func TestWorkerModeIdleTimeoutExitsOne(t *testing.T) {
+	h := newWorkerHarness(t, "idle", map[string]string{"ADJUTANT_IDLE_TURN_TIMEOUT": "300ms"})
+	if code := runWithArgs(t, "--work-item", "wi_e2e"); code != 1 {
+		t.Fatalf("exit code %d, want 1 on idle timeout", code)
+	}
+	if got := readLog(t, h.hookLog); got != "prompt_done timeout agent-worker-test\n" {
+		t.Fatalf("unexpected hook log %q", got)
+	}
+}
+
+func TestWorkerModeWorkerTimeoutExitsOne(t *testing.T) {
+	h := newWorkerHarness(t, "idle", map[string]string{"ADJUTANT_WORKER_TIMEOUT": "300ms"})
+	if code := runWithArgs(t, "--work-item", "wi_e2e"); code != 1 {
+		t.Fatalf("exit code %d, want 1 on worker timeout", code)
+	}
+	if got := readLog(t, h.hookLog); got != "prompt_done timeout agent-worker-test\n" {
+		t.Fatalf("unexpected hook log %q", got)
+	}
+}
+
+func TestWorkerModeFetchFailureExitsOneWithoutACP(t *testing.T) {
+	h := newWorkerHarness(t, "ok", map[string]string{"FAKE_FLOW_FAIL": "1"})
+	if code := runWithArgs(t, "--work-item", "wi_e2e"); code != 1 {
+		t.Fatalf("exit code %d, want 1", code)
+	}
+	if readLog(t, h.promptLog) != "" || readLog(t, h.hookLog) != "" {
+		t.Fatal("no ACP turn or hook expected when the work item fetch fails")
+	}
+	h.assertNoSharkfin(t)
+}
+
+func TestWorkerModeSharedCredentialRetry(t *testing.T) {
+	root := t.TempDir()
+	shared := filepath.Join(root, "shared", ".credentials.json")
+	if err := os.MkdirAll(filepath.Dir(shared), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(shared, []byte(`{"claudeAiOauth":{"accessToken":"tok"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h := newWorkerHarness(t, "errfirst", map[string]string{
+		"ANTHROPIC_API_KEY":                "",
+		"ADJUTANT_CLAUDE_CREDENTIALS_FILE": shared,
+	})
+	if code := runWithArgs(t, "--work-item", "wi_e2e"); code != 0 {
+		t.Fatalf("exit code %d, want 0 after shared-credential retry", code)
+	}
+	if n := strings.Count(readLog(t, h.promptLog), "session/prompt"); n != 2 {
+		t.Fatalf("expected 2 prompts (1 retry), got %d", n)
+	}
+	if got := readLog(t, h.hookLog); got != "prompt_done error agent-worker-test\nprompt_done ok agent-worker-test\n" {
+		t.Fatalf("unexpected hook log %q", got)
+	}
+	h.assertNoSharkfin(t)
+}

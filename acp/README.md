@@ -39,6 +39,11 @@ Because `agy` (`antigravity-cli`) and `claude-agent-acp` (via `@anthropic-ai/cla
 | `ADJUTANT_PROMPT_DONE_HOOK` | no | `""` (disabled) | Post-turn `prompt_done` hook executable; `auto` = `<ToolsDir>/bin/allot-push`; `off`/`none` force-disable. When unset, enabled only if `ALLOT_HUB_URL` is set **and** `<ToolsDir>/bin/allot-push` exists. See [Post-turn `prompt_done` hook](#post-turn-prompt_done-hook) |
 | `ADJUTANT_PROMPT_DONE_ARGS` | no | — | Whitespace-split argv passed to the hook (never put secrets here) |
 | `ADJUTANT_PROMPT_DONE_TIMEOUT` | no | `15s` | Hard cap per hook run; on expiry the hook's whole process group is `SIGKILL`ed |
+| `FLOW_WORK_ITEM_ID` | no | — | Enables one-shot [ephemeral worker mode](#ephemeral-flow-worker-mode---work-item) for this Flow work item (overridden by `--work-item`) |
+| `FLOW_INSTANCE_ID` | no | item's `instance_id` | Flow instance for worker mode (overridden by `--flow-instance`) |
+| `ADJUTANT_WORKER_TIMEOUT` | no | `45m` | Hard cap on the single worker-mode turn (replaces `ADJUTANT_PROMPT_TIMEOUT`; `ADJUTANT_IDLE_TURN_TIMEOUT` still applies) |
+| `ADJUTANT_FLOW_BIN` | no | `flow` | Flow CLI used to fetch the work item (inherits `FLOW_*` mTLS/token env; nothing secret in argv) |
+| `ADJUTANT_FLOW_RETRY_ATTEMPTS` / `ADJUTANT_FLOW_RETRY_INTERVAL` | no | `5` / `2s` | Bounded cold-start retry for `flow items get` on transport/5xx errors (4xx fails fast) |
 
 ## Post-turn `prompt_done` hook
 
@@ -50,6 +55,17 @@ After every turn (success, redirect/cancel, idle or prompt timeout, error — an
   - `ADJUTANT_HOOK_EVENT=prompt_done`, `ADJUTANT_RUNTIME=acp`, `ADJUTANT_AGENT_NAME`, `ADJUTANT_STATE_DIR`, `ADJUTANT_WORKSPACE`
   - `ADJUTANT_TURN_STATUS=ok|cancelled|timeout|error`, `ADJUTANT_TURN_DURATION_MS`
   - `ADJUTANT_ACP_MODE`, plus `CLAUDE_CONFIG_DIR` (Claude modes) or `ADJUTANT_GEMINI_DIR` (`agy` mode)
+
+## Ephemeral Flow Worker Mode (`--work-item`)
+
+When `FLOW_WORK_ITEM_ID` (or `--work-item <id>`) is set, as Flow `v0.13.0`'s `spawn_worker` runtime hook does for ephemeral `worker-<wi>` VMs, the runner performs the usual boot stages (Hive provisioning, auth gate, credential sync, workspace sync, Claude settings) and then:
+
+1. Fetches the item with `flow items get <id> --json` (required; bounded retry), plus best-effort `flow items history` (rework/rejection reasons) and `flow instances get` (name, template, Combine repo).
+2. Never claims a Sharkfin handle or starts `sharkfin watch`.
+3. Sends one ACP prompt: a worker-specific bootstrap preamble, Hive provisioning, and the formatted work item with instructions to branch, implement, run CI, push to Combine and finish with `flow items transition <id> --transition trn_df_review`.
+4. Runs the `prompt_done` hook after the turn, including when `SIGTERM` (Flow `teardown_worker`) interrupts it, then exits.
+
+Exit codes: `0` on turn completion or `SIGTERM`/`SIGINT` teardown; `1` on fetch failure, session/prompt error, idle timeout or `ADJUTANT_WORKER_TIMEOUT`. With shared credentials, a failed turn is re-synced and retried once, as in daemon mode.
 
 ## Interactive Headless Auth (`agy`)
 
