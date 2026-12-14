@@ -126,7 +126,7 @@ func run() int {
 	agentName := cfg.AgentName
 	var prov hive.ProvisioningResponse
 	if cfg.HiveURL != "" {
-		prov, err = hive.FetchProvisioning(ctx, cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, cfg.HiveRetryAttempts, cfg.HiveRetryInterval, cfg.ExpectedRuntime)
+		prov, err = hive.FetchProvisioning(ctx, cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, cfg.HiveRetryAttempts, cfg.HiveRetryInterval, cfg.ExpectedRuntimes...)
 		if err != nil {
 			log.Printf("adjutant-acp: hive bootstrap failed: %v", err)
 			if errors.Is(err, hive.ErrRuntimeMismatch) {
@@ -224,7 +224,7 @@ func run() int {
 			return nil
 		}
 		if sessionStarts > 0 && cfg.HiveURL != "" {
-			refreshed, refErr := hive.FetchProvisioning(ctx, cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, 2, cfg.HiveRetryInterval, cfg.ExpectedRuntime)
+			refreshed, refErr := hive.FetchProvisioning(ctx, cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, 2, cfg.HiveRetryInterval, cfg.ExpectedRuntimes...)
 			if refErr != nil {
 				log.Printf("adjutant-acp: provisioning refresh failed on session restart: %v", refErr)
 			} else {

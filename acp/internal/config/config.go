@@ -110,7 +110,13 @@ type Config struct {
 	HiveRetryAttempts  int
 	HiveRetryInterval  time.Duration
 	HiveMemoryMaxBytes int
-	ExpectedRuntime    string
+	// ExpectedRuntime is the explicit ADJUTANT_EXPECTED_RUNTIME, or "acp" when
+	// unset. Use ExpectedRuntimes for the actual Hive runtime check.
+	ExpectedRuntime string
+	// ExpectedRuntimes is the set of Hive agent runtimes accepted at boot. An
+	// explicit ADJUTANT_EXPECTED_RUNTIME yields exactly that runtime; otherwise
+	// "acp" plus the runtimes native to ACPMode (see DefaultExpectedRuntimes).
+	ExpectedRuntimes []string
 
 	// PromptDoneHook is the resolved post-turn hook executable ("" = disabled);
 	// see hook.ResolvePromptDoneHook for ADJUTANT_PROMPT_DONE_HOOK precedence.
@@ -298,6 +304,7 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		HiveRetryInterval:  envDuration(getenv, "ADJUTANT_HIVE_RETRY_INTERVAL", 2*time.Second),
 		HiveMemoryMaxBytes: envInt(getenv, "ADJUTANT_HIVE_MEMORY_MAX_BYTES", 16384),
 		ExpectedRuntime:    envString(getenv, "ADJUTANT_EXPECTED_RUNTIME", "acp"),
+		ExpectedRuntimes:   expectedRuntimes(getenv("ADJUTANT_EXPECTED_RUNTIME"), acpMode),
 
 		PromptDoneHook:    hook.ResolvePromptDoneHook(getenv("ADJUTANT_PROMPT_DONE_HOOK"), getenv("ALLOT_HUB_URL"), toolsDir),
 		PromptDoneArgs:    strings.Fields(strings.TrimSpace(getenv("ADJUTANT_PROMPT_DONE_ARGS"))),
@@ -354,6 +361,27 @@ func resolveToolsBinary(toolsDir, binName, fallback string) string {
 		return candidate
 	}
 	return fallback
+}
+
+// DefaultExpectedRuntimes returns the Hive runtimes adjutant-acp accepts when
+// ADJUTANT_EXPECTED_RUNTIME is unset: "acp" plus the runtime names native to
+// mode, so Hive records may name the concrete agent (e.g. "agy" for Neon leads).
+func DefaultExpectedRuntimes(mode string) []string {
+	switch {
+	case mode == "agy":
+		return []string{"acp", "agy", "antigravity"}
+	case isClaudeACPMode(mode):
+		return []string{"acp", "claude", "claude-agent-acp"}
+	default:
+		return []string{"acp"}
+	}
+}
+
+func expectedRuntimes(explicit, mode string) []string {
+	if v := strings.TrimSpace(explicit); v != "" {
+		return []string{v}
+	}
+	return DefaultExpectedRuntimes(mode)
 }
 
 func isClaudeACPMode(mode string) bool {

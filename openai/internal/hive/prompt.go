@@ -9,11 +9,17 @@ import (
 	"time"
 )
 
-// FormatProvisioning formats active assignment, root-to-leaf role instructions,
-// and bounded memory documents from a Hive provisioning payload. It returns an
-// empty string when the payload has no assignment, role documents, or memory.
+// FormatProvisioning formats Hive base prompts, active assignment, root-to-leaf
+// role instructions, and bounded memory documents from a Hive provisioning
+// payload. Base prompts render first so global and runtime guardrails take
+// precedence. It returns an empty string when the payload has no base prompts,
+// assignment, role documents, or memory.
 func FormatProvisioning(resp ProvisioningResponse, maxMemoryBytes int) string {
 	var sections []string
+
+	if section := formatBasePrompts(resp.BasePrompts); section != "" {
+		sections = append(sections, section)
+	}
 
 	if section := formatAssignment(resp.CurrentAssignment); section != "" {
 		sections = append(sections, section)
@@ -26,6 +32,48 @@ func FormatProvisioning(resp ProvisioningResponse, maxMemoryBytes int) string {
 	}
 
 	return strings.Join(sections, "\n\n")
+}
+
+func formatBasePrompts(prompts []ProvisioningBasePrompt) string {
+	if len(prompts) == 0 {
+		return ""
+	}
+
+	sorted := make([]ProvisioningBasePrompt, len(prompts))
+	copy(sorted, prompts)
+	sort.SliceStable(sorted, func(i, j int) bool {
+		if sorted[i].Priority != sorted[j].Priority {
+			return sorted[i].Priority < sorted[j].Priority
+		}
+		return sorted[i].Name < sorted[j].Name
+	})
+
+	var blocks []string
+	for _, p := range sorted {
+		content := strings.TrimSpace(p.Content)
+		if content == "" {
+			continue
+		}
+		name := strings.TrimSpace(p.Name)
+		id := strings.TrimSpace(p.ID)
+		var heading string
+		switch {
+		case name != "" && id != "":
+			heading = fmt.Sprintf("### %s (%s)", name, id)
+		case name != "":
+			heading = "### " + name
+		case id != "":
+			heading = fmt.Sprintf("### Untitled (%s)", id)
+		default:
+			heading = "### Untitled"
+		}
+		blocks = append(blocks, heading+"\n\n"+content)
+	}
+
+	if len(blocks) == 0 {
+		return ""
+	}
+	return "## Base Prompts\n\n" + strings.Join(blocks, "\n\n")
 }
 
 func formatAssignment(a *CurrentAssignment) string {
