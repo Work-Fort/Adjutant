@@ -46,9 +46,14 @@ agent is an Antigravity model name.
 
 | Model ID | Use |
 |---|---|
-| `gemini-2.5-pro` | Recommended default for Leads (strong tool use, 1M context) |
-| `gemini-2.5-flash` | Cheaper or faster; fine for workers and smoke tests |
-| `gemini-3-pro-preview` | Latest Pro tier, where your key has access; thought signatures are mandatory here, and they are handled |
+| `gemini-4-neon` | Recommended default for Leads |
+| `gemini-3.1-pro-preview` | Lead fallback if `gemini-4-neon` is unavailable to your key; thought signatures are mandatory here, and they are handled |
+| `gemini-3.8-flash` | Cheaper or faster; fine for workers |
+| `gemini-3.5-flash-lite` | Cheapest; default for `mise run openai:smoke-gemini` |
+
+Google retires older models for new API keys: as of 2026-12-14, `gemini-2.5-*` and `gemini-4-argon` return
+`404 ... no longer available to new users` on a freshly issued key, even though older keys may still reach them.
+Do not assume a model in this table (or in a running deployment) is still served to your key.
 
 Model availability changes, so check what your key can use:
 
@@ -98,7 +103,7 @@ ghcr.io/work-fort/adjutant-openai:<release-tag>
 
 # env
 ADJUTANT_PROVIDER=google
-ADJUTANT_OPENAI_MODEL=gemini-2.5-pro
+ADJUTANT_OPENAI_MODEL=gemini-4-neon
 ADJUTANT_OPENAI_API_KEY_FILE=/run/secrets/gemini-api-key
 ADJUTANT_CONTEXT_WINDOW=200000
 ADJUTANT_EXPECTED_RUNTIME=openai          # or the agent's current Hive runtime, see step 2
@@ -122,14 +127,14 @@ docker run -d --name <lead> \
   -v <state-volume>:/state -v <workspace-volume>:/workspace \
   -v /srv/secrets/gemini-api-key:/run/secrets/gemini-api-key:ro \
   -e ADJUTANT_PROVIDER=google \
-  -e ADJUTANT_OPENAI_MODEL=gemini-2.5-pro \
+  -e ADJUTANT_OPENAI_MODEL=gemini-4-neon \
   -e ADJUTANT_OPENAI_API_KEY_FILE=/run/secrets/gemini-api-key \
   -e ADJUTANT_CONTEXT_WINDOW=200000 \
   <existing HIVE_*, SHARKFIN_*, FLOW_*, ADJUTANT_TLS_* env> \
   ghcr.io/work-fort/adjutant-openai:<release-tag>
 ```
 
-4. **Verify.** The log shows `bootstrapped as <name> (provider=google, model=gemini-2.5-pro, …)`. Send the Lead a
+4. **Verify.** The log shows `bootstrapped as <name> (provider=google, model=gemini-4-neon, …)`. Send the Lead a
    Sharkfin message that needs a tool call, and check that it replies.
 
 Conversation state does not carry over. ACP sessions live inside `agy`, while `adjutant-openai` keeps its history in
@@ -141,6 +146,9 @@ Before the switch, you can optionally run the live check from a machine that has
 ```sh
 ADJUTANT_GOOGLE_API_KEY_FILE=/srv/secrets/gemini-api-key mise run openai:smoke-gemini
 ```
+
+The smoke test uses `gemini-3.5-flash-lite` unless `ADJUTANT_OPENAI_MODEL` is set; set it to the model you plan to
+deploy (for example `ADJUTANT_OPENAI_MODEL=gemini-4-neon`) to check that exact model.
 
 ## Rollback
 

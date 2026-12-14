@@ -42,6 +42,11 @@ mise run tools-updater:test    # run tools-updater offline tests
 mise run tools-updater:build   # build adjutant-tools-updater:local
 ```
 
+`mise.toml` pins the Go toolchain (`mise install` fetches it). On hosts with less than 3 GiB of RAM, the Go test tasks
+(`openai:test`, `acp:test`, `openai:smoke-gemini`) set `GOFLAGS=-p=1 GOGC=25` automatically, because linking
+`anthropic-sdk-go` with default parallelism can run a 2 GB VM out of memory. Existing `GOFLAGS`/`GOGC` values win;
+`ADJUTANT_LOW_RAM=1` forces the low-RAM settings and `ADJUTANT_LOW_RAM=0` turns them off.
+
 Runtime variants pull the Sharkfin, Hive, Combine, and Flow binaries directly from their GHCR release images during `docker build` on top of `registry.fedoraproject.org/fedora-minimal:45`. Override any source image if needed:
 
 ```sh
