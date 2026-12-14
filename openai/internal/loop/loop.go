@@ -14,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Work-Fort/Adjutant/openai/internal/config"
 	"github.com/Work-Fort/Adjutant/openai/internal/guard"
@@ -24,6 +25,7 @@ const (
 	compactedToolPlaceholder = "result shown after the summary"
 	compactPrompt            = "Context is nearing capacity. Summarize the conversation so far by calling `record_summary` with a concise handoff covering: active task, key decisions, modified files, command results, and exact next steps."
 	compactRetryShorter      = "COMPACT_RETRY_SHORTER: Your previous summary exceeded the maximum byte limit. Return a strictly shorter `record_summary` under %d bytes preserving only essential facts and next steps."
+	compactSummaryOmitted    = "\n\n[... summary truncated: middle omitted to fit the byte limit ...]\n\n"
 	compactSummaryTooLong    = "error: summary exceeded the %d-byte limit and was not recorded; a shorter summary is required."
 )
 
@@ -264,15 +266,15 @@ func (r *Runner) Compact(ctx context.Context) error {
 			ToolChoice:            "auto",
 			ReasoningBudgetTokens: r.cfg.CompactReasoningBudgetTokens,
 		})
-		if retryErr == nil {
-			r.addUsage(retryResp.Usage)
-			if shorter, shortErr := extractSummary(retryResp.Message); shortErr == nil {
-				summary = shorter
-			}
+		if retryErr != nil {
+			return fmt.Errorf("compaction shorter-summary retry: %w", retryErr)
 		}
-		if len(summary) > r.cfg.CompactMaxBytes {
-			summary = summary[:r.cfg.CompactMaxBytes]
+		r.addUsage(retryResp.Usage)
+		shorter, shortErr := extractSummary(retryResp.Message)
+		if shortErr != nil {
+			return fmt.Errorf("compaction shorter-summary retry: %w", shortErr)
 		}
+		summary = truncateHeadTail(shorter, r.cfg.CompactMaxBytes, compactSummaryOmitted)
 	}
 
 	newHistory := []llm.Message{
@@ -319,6 +321,40 @@ func buildCompactRetryMessages(compactMsgs []llm.Message, assistant llm.Message,
 		Role:    "user",
 		Content: fmt.Sprintf(compactRetryShorter, maxBytes),
 	})
+}
+
+// truncateHeadTail bounds s to at most maxBytes bytes without splitting UTF-8
+// runes, keeping both the beginning and the end of s around the omission marker.
+// When maxBytes cannot fit the marker plus some content, a rune-safe prefix of s
+// is returned instead.
+func truncateHeadTail(s string, maxBytes int, marker string) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	avail := maxBytes - len(marker)
+	if avail < 2 {
+		return s[:runeStartAtOrBefore(s, maxBytes)]
+	}
+	headBytes := avail - avail/2
+	tailBytes := avail / 2
+	head := s[:runeStartAtOrBefore(s, headBytes)]
+	tailStart := len(s) - tailBytes
+	for tailStart < len(s) && !utf8.RuneStart(s[tailStart]) {
+		tailStart++
+	}
+	return head + marker + s[tailStart:]
+}
+
+// runeStartAtOrBefore returns the largest index <= n (and <= len(s)) that does
+// not fall inside a multi-byte UTF-8 sequence.
+func runeStartAtOrBefore(s string, n int) int {
+	if n >= len(s) {
+		return len(s)
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return n
 }
 
 // extractSummary validates a compaction response and returns its summary text.

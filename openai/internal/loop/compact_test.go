@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/Work-Fort/Adjutant/openai/internal/llm"
 )
@@ -211,5 +212,76 @@ func assertToolCallsAnswered(t *testing.T, msgs []llm.Message) {
 				t.Fatalf("tool call %q at message %d is not immediately answered", tc.ID, i)
 			}
 		}
+	}
+}
+
+func TestTruncateHeadTailUTF8Safe(t *testing.T) {
+	s := "HEAD-TASK 決定事項 café 🚀🚀 " + strings.Repeat("中文🙂é", 200) + " NEXT-STEPS 次の手順 ✅"
+	for _, max := range []int{0, 1, 2, 3, 5, 10, 40, 64, 77, 78, 79, 80, 81, 128, 257, 1000} {
+		got := truncateHeadTail(s, max, compactSummaryOmitted)
+		if max <= 0 {
+			if got != s {
+				t.Fatalf("max=%d: expected unchanged input", max)
+			}
+			continue
+		}
+		if len(got) > max {
+			t.Fatalf("max=%d: result is %d bytes", max, len(got))
+		}
+		if !utf8.ValidString(got) {
+			t.Fatalf("max=%d: result is not valid UTF-8: %q", max, got)
+		}
+	}
+	got := truncateHeadTail(s, 128, compactSummaryOmitted)
+	if !strings.HasPrefix(got, "HEAD-TASK") || !strings.HasSuffix(got, "次の手順 ✅") || !strings.Contains(got, compactSummaryOmitted) {
+		t.Fatalf("expected head, marker, and tail to be retained, got %q", got)
+	}
+	if short := "short 🙂"; truncateHeadTail(short, 128, compactSummaryOmitted) != short {
+		t.Fatal("strings within the limit must be returned unchanged")
+	}
+}
+
+func TestCompactStillOversizedRetryIsTruncatedSafely(t *testing.T) {
+	long := "TASK: migrate 数据库 ✨ " + strings.Repeat("詳細🙂ü", 100) + " NEXT: run tests 🚀"
+	client := &scriptedCompleter{responses: []scriptedResponse{
+		{msg: llm.Message{Role: "assistant", Content: long + " (first)"}},
+		{msg: summaryCall("sum_2", `{"summary":"`+long+`"}`)},
+	}}
+	runner := newCompactRunner(t, client)
+	if err := runner.Compact(context.Background()); err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+	summary := strings.TrimPrefix(runner.history[1].Content, "Conversation summary from earlier turns:\n\n")
+	if len(summary) > runner.cfg.CompactMaxBytes || !utf8.ValidString(summary) {
+		t.Fatalf("summary must be valid UTF-8 within %d bytes, got %d bytes: %q", runner.cfg.CompactMaxBytes, len(summary), summary)
+	}
+	if !strings.HasPrefix(summary, "TASK: migrate") || !strings.HasSuffix(summary, "NEXT: run tests 🚀") {
+		t.Fatalf("expected head and tail details retained, got %q", summary)
+	}
+	if strings.Contains(summary, "(first)") {
+		t.Fatal("retry summary must be preferred over the first summary")
+	}
+}
+
+func TestCompactFailedRetryLeavesHistoryUnchanged(t *testing.T) {
+	oversized := llm.Message{Role: "assistant", Content: strings.Repeat("z", 200)}
+	cases := map[string]scriptedResponse{
+		"client error":   {err: errors.New("retry boom")},
+		"empty response": {msg: llm.Message{Role: "assistant"}},
+		"bash call": {msg: llm.Message{Role: "assistant", ToolCalls: []llm.ToolCall{{
+			ID: "tc_bash", Type: "function", Function: llm.FunctionCall{Name: "bash", Arguments: `{"command":"ls"}`},
+		}}}},
+		"empty summary": {msg: summaryCall("sum_2", `{"summary":""}`)},
+	}
+	for name, retry := range cases {
+		t.Run(name, func(t *testing.T) {
+			client := &scriptedCompleter{responses: []scriptedResponse{{msg: oversized}, retry}}
+			runner := newCompactRunner(t, client)
+			before := snapshotHistory(runner)
+			assertCompactFailedUnchanged(t, runner, before, runner.Compact(context.Background()))
+			if len(client.requests) != 2 {
+				t.Fatalf("expected a retry request, got %d requests", len(client.requests))
+			}
+		})
 	}
 }
