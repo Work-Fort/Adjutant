@@ -102,6 +102,10 @@ type Config struct {
 	OpenAIModel   string
 	OpenAIAPIKey  string
 	OpenAITLS     TLSConfig
+	// EchoReasoningContent sends assistant reasoning_content back in request
+	// history (ADJUTANT_OPENAI_ECHO_REASONING_CONTENT, default false). Kimi K2
+	// thinking models need it on tool-call turns; some endpoints reject it.
+	EchoReasoningContent bool
 
 	HiveURL            string
 	HiveToken          string
@@ -198,6 +202,11 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		return Config{}, fmt.Errorf("hive token: %w", err)
 	}
 
+	echoReasoning, err := envBool(getenv, "ADJUTANT_OPENAI_ECHO_REASONING_CONTENT", false)
+	if err != nil {
+		return Config{}, err
+	}
+
 	toolsDir := envString(getenv, "ADJUTANT_TOOLS_DIR", "/opt/workfort/tools")
 	rawHandle, handleSet := lookup("ADJUTANT_SHARKFIN_HANDLE")
 	cfg := Config{
@@ -210,6 +219,7 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 			KeyFile:  strings.TrimSpace(getenv("ADJUTANT_OPENAI_TLS_KEY")),
 			CAFile:   strings.TrimSpace(getenv("ADJUTANT_OPENAI_TLS_CA")),
 		}, fallbackTLS),
+		EchoReasoningContent: echoReasoning,
 
 		HiveURL:   strings.TrimRight(strings.TrimSpace(getenv("HIVE_URL")), "/"),
 		HiveToken: hiveToken,
@@ -338,6 +348,18 @@ func envString(getenv func(string) string, key, def string) string {
 		return v
 	}
 	return def
+}
+
+func envBool(getenv func(string) string, key string, def bool) (bool, error) {
+	v := strings.TrimSpace(getenv(key))
+	if v == "" {
+		return def, nil
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		return false, fmt.Errorf("%s must be a boolean (true/false), got %q", key, v)
+	}
+	return b, nil
 }
 
 func envInt(getenv func(string) string, key string, def int) int {

@@ -78,3 +78,28 @@ func TestSendMessageUsesStdin(t *testing.T) {
 		t.Fatalf("unexpected sharkfin invocation: %q", got)
 	}
 }
+
+// A quota notice for a DM burst goes to the DM channel name with the "dm:"
+// display prefix removed; `sharkfin send <dm-channel-name>` posts to the DM
+// (the target is the channel or DM channel name, positional).
+func TestNotifierDMBurstTargetsDMChannel(t *testing.T) {
+	dir := t.TempDir()
+	out := filepath.Join(dir, "out.txt")
+	bin := filepath.Join(dir, "sharkfin")
+	script := "#!/bin/sh\necho \"$*\" > " + out + "\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	channel := ChannelFromBurst("[#adjutant#9] a (user): x\n[dm:kazw-adjutant-lead#3] kazw (user): ping")
+	n := &Notifier{SharkfinBin: bin}
+	if ok, err := n.Notify(context.Background(), channel, "quota"); !ok || err != nil {
+		t.Fatalf("notify: %v %v", ok, err)
+	}
+	b, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(string(b)); got != "send kazw-adjutant-lead" {
+		t.Fatalf("unexpected sharkfin invocation: %q", got)
+	}
+}

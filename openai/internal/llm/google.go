@@ -87,9 +87,68 @@ var googleDroppedKeywords = map[string]struct{}{
 // googleStringFormats are the only string formats Gemini accepts.
 var googleStringFormats = map[string]struct{}{"enum": {}, "date-time": {}}
 
+// schemaList returns v as a list of subschemas (nil when it is not a list).
+func schemaList(v any) []any {
+	list, _ := v.([]any)
+	return list
+}
+
+// mergeAllOfMember flattens one (already sanitized) allOf member into out:
+// properties are merged (the parent's definition wins on conflict), required
+// lists are unioned, anyOf alternatives are appended, and any other keyword
+// is copied only when the parent does not already set it. This keeps the
+// common "base object + extension" allOf pattern intact for Gemini, which
+// does not support allOf.
+func mergeAllOfMember(out, sub map[string]any, anyOf *[]any) {
+	for k, v := range sub {
+		switch k {
+		case "properties":
+			props, ok := v.(map[string]any)
+			if !ok {
+				continue
+			}
+			dst, _ := out["properties"].(map[string]any)
+			if dst == nil {
+				dst = make(map[string]any, len(props))
+			}
+			for name, p := range props {
+				if _, exists := dst[name]; !exists {
+					dst[name] = p
+				}
+			}
+			out["properties"] = dst
+		case "required":
+			add, ok := v.([]any)
+			if !ok {
+				continue
+			}
+			cur, _ := out["required"].([]any)
+			seen := make(map[any]bool, len(cur)+len(add))
+			for _, r := range cur {
+				seen[r] = true
+			}
+			for _, r := range add {
+				if !seen[r] {
+					seen[r] = true
+					cur = append(cur, r)
+				}
+			}
+			out["required"] = cur
+		case "anyOf":
+			*anyOf = append(*anyOf, schemaList(v)...)
+		default:
+			if _, exists := out[k]; !exists {
+				out[k] = v
+			}
+		}
+	}
+}
+
 // SanitizeGoogleSchema returns a copy of a JSON-Schema tool parameter object
 // reduced to what Gemini accepts: unsupported keywords are dropped,
-// "const" becomes a one-value "enum", "oneOf" becomes "anyOf", type arrays
+// "const" becomes a one-value "enum", "oneOf" is folded into "anyOf"
+// (combined with any existing "anyOf"), "allOf" members are merged into the
+// parent schema (Gemini has no allOf), type arrays
 // such as ["string","null"] become type+nullable, and unsupported string
 // formats are removed. Property names are never treated as keywords.
 func SanitizeGoogleSchema(schema any) any {
@@ -113,6 +172,8 @@ func sanitizeSchemaNode(node any) any {
 		return node
 	}
 	out := make(map[string]any, len(m))
+	variants := map[string][]any{}
+	var allOf []map[string]any
 	for k, v := range m {
 		if _, drop := googleDroppedKeywords[k]; drop {
 			continue
@@ -134,20 +195,20 @@ func sanitizeSchemaNode(node any) any {
 			} else {
 				out[k] = sanitizeSchemaNode(v)
 			}
-		case "anyOf", "oneOf", "allOf":
-			list, ok := v.([]any)
-			if !ok {
-				continue
+		case "anyOf", "oneOf":
+			// Gemini has no oneOf; fold it into anyOf, combined with (never
+			// replacing) an anyOf on the same node. anyOf members go first,
+			// then oneOf, so the output order is deterministic.
+			for _, item := range schemaList(v) {
+				variants[k] = append(variants[k], sanitizeSchemaNode(item))
 			}
-			clean := make([]any, 0, len(list))
-			for _, item := range list {
-				clean = append(clean, sanitizeSchemaNode(item))
+		case "allOf":
+			// Gemini has no allOf; its members are merged into this node below.
+			for _, item := range schemaList(v) {
+				if sub, ok := sanitizeSchemaNode(item).(map[string]any); ok {
+					allOf = append(allOf, sub)
+				}
 			}
-			key := k
-			if k == "oneOf" {
-				key = "anyOf"
-			}
-			out[key] = clean
 		case "const":
 			out["enum"] = []any{v}
 		case "type":
@@ -171,6 +232,13 @@ func sanitizeSchemaNode(node any) any {
 		default:
 			out[k] = v
 		}
+	}
+	anyOf := append(variants["anyOf"], variants["oneOf"]...)
+	for _, sub := range allOf {
+		mergeAllOfMember(out, sub, &anyOf)
+	}
+	if len(anyOf) > 0 {
+		out["anyOf"] = anyOf
 	}
 	if f, ok := out["format"].(string); ok {
 		t, _ := out["type"].(string)
