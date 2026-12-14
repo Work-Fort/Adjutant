@@ -7,6 +7,8 @@ ENTRYPOINT="${SCRIPT_DIR}/entrypoint.sh"
 CLAUDE_SH="${SCRIPT_DIR}/tools/claude.sh"
 AGY_SH="${SCRIPT_DIR}/tools/agy.sh"
 ALLOT_PUSH_SH="${SCRIPT_DIR}/tools/allot-push.sh"
+VOIDABLE_SH="${SCRIPT_DIR}/tools/voidable.sh"
+SHARKFIN_SH="${SCRIPT_DIR}/tools/sharkfin.sh"
 
 CLAUDE_ACP_SH="${SCRIPT_DIR}/tools/claude-agent-acp.sh"
 TMP_ROOT="${TMPDIR:-${HOME}/.cache/tmp}"
@@ -287,5 +289,197 @@ ADJUTANT_TOOLS_DIR="${tools_ap2}" \
   ALLOT_PUSH_SOURCE_BIN="${pkg_ap}/host-allot-push" \
   "${ENTRYPOINT}"
 [ "$("${tools_ap2}/bin/allot-push" --version)" = "allot-push v0.5.0" ]
+
+# --- 7. voidable.sh / sharkfin.sh GitHub-release fixtures (offline) ---
+# Fake release trees: <rel>/download/v<ver>/<asset> + checksums file, plus a
+# GitHub "releases/latest" API JSON document served over file://.
+write_cli() {
+  # $1 path, $2 --version output
+  cat > "$1" <<EOF
+#!/usr/bin/env bash
+if [ "\${1:-}" = "--version" ]; then
+  echo "$2"
+  exit 0
+fi
+EOF
+  chmod 0750 "$1"
+}
+
+expect_fail() {
+  local what="$1"
+  shift
+  set +e
+  "$@" 2>/dev/null
+  local rc=$?
+  set -e
+  if [ "${rc}" -eq 0 ]; then
+    echo "FAIL: expected ${what} to fail" >&2
+    exit 1
+  fi
+}
+
+no_stage_leak() {
+  if compgen -G "$1/.stage.*" >/dev/null; then
+    echo "FAIL: stage dir leaked under $1" >&2
+    exit 1
+  fi
+}
+
+rel_v="${WORK}/rel_voidable"
+rel_s="${WORK}/rel_sharkfin"
+
+make_voidable_release() {
+  local ver="$1" arch dir stage
+  dir="${rel_v}/download/v${ver}"
+  mkdir -p "${dir}"
+  : > "${dir}/checksums.txt"
+  for arch in amd64 arm64; do
+    stage="${WORK}/vstage_${ver}_${arch}/voidable_${ver}_linux_${arch}"
+    mkdir -p "${stage}"
+    write_cli "${stage}/voidable" "voidable ${ver} (embedded manifest: @voidable/ui ${ver})"
+    printf 'license\n' > "${stage}/LICENSE.md"
+    tar -czf "${dir}/voidable_linux_${arch}.tar.gz" -C "$(dirname "${stage}")" "$(basename "${stage}")"
+    (cd "${dir}" && sha256sum "voidable_linux_${arch}.tar.gz" >> checksums.txt)
+  done
+  printf '{"tag_name":"v%s"}\n' "${ver}" > "${rel_v}/latest.json"
+}
+
+make_sharkfin_release() {
+  local ver="$1" arch dir
+  dir="${rel_s}/download/v${ver}"
+  mkdir -p "${dir}"
+  : > "${dir}/SHA256SUMS"
+  for arch in amd64 arm64; do
+    write_cli "${dir}/sharkfin-linux-${arch}" "sharkfin version v${ver} (${arch})"
+    xz -c "${dir}/sharkfin-linux-${arch}" > "${dir}/sharkfin-linux-${arch}.xz"
+    rm -f "${dir}/sharkfin-linux-${arch}"
+    (cd "${dir}" && sha256sum "sharkfin-linux-${arch}.xz" >> SHA256SUMS)
+  done
+  printf '{"tag_name":"v%s"}\n' "${ver}" > "${rel_s}/latest.json"
+}
+
+export VOIDABLE_RELEASES_URL="file://${rel_v}"
+export VOIDABLE_API_URL="file://${rel_v}/latest.json"
+export SHARKFIN_RELEASES_URL="file://${rel_s}"
+export SHARKFIN_API_URL="file://${rel_s}/latest.json"
+
+# 7a. voidable: latest install (amd64), relative symlinks, 0755
+tools_v="${WORK}/tools_v"
+make_voidable_release 0.23.0
+VOIDABLE_ARCH=x86_64 "${VOIDABLE_SH}" "${tools_v}"
+[ "$("${tools_v}/bin/voidable" --version)" = "voidable 0.23.0 (embedded manifest: @voidable/ui 0.23.0)" ]
+[ "$(readlink "${tools_v}/voidable/current")" = "versions/0.23.0" ]
+[ "$(readlink "${tools_v}/bin/voidable")" = "../voidable/current/voidable" ]
+[ "$(stat -c '%a' "${tools_v}/voidable/versions/0.23.0/voidable")" = "755" ]
+[ "$(stat -c '%a' "${tools_v}/voidable/versions/0.23.0")" = "755" ]
+no_stage_leak "${tools_v}/voidable"
+
+# Same version again: skip without downloading (asset removed to prove it)
+mv "${rel_v}/download/v0.23.0" "${rel_v}/download/v0.23.0.off"
+VOIDABLE_ARCH=x86_64 "${VOIDABLE_SH}" "${tools_v}"
+mv "${rel_v}/download/v0.23.0.off" "${rel_v}/download/v0.23.0"
+
+# New latest (arm64 asset); old version kept for running processes
+make_voidable_release 0.24.0
+VOIDABLE_ARCH=aarch64 "${VOIDABLE_SH}" "${tools_v}"
+[ "$(readlink "${tools_v}/voidable/current")" = "versions/0.24.0" ]
+[ -x "${tools_v}/voidable/versions/0.23.0/voidable" ]
+cmp -s "${tools_v}/voidable/versions/0.24.0/voidable" "${WORK}/vstage_0.24.0_arm64/voidable_0.24.0_linux_arm64/voidable"
+
+# Pinned version rolls back to 0.23.0
+VOIDABLE_VERSION=v0.23.0 VOIDABLE_ARCH=amd64 "${VOIDABLE_SH}" "${tools_v}"
+[ "$(readlink "${tools_v}/voidable/current")" = "versions/0.23.0" ]
+
+# Tampered archive vs checksums.txt is refused; current untouched
+make_voidable_release 0.25.0
+printf 'tampered' >> "${rel_v}/download/v0.25.0/voidable_linux_amd64.tar.gz"
+expect_fail "voidable checksum mismatch" env VOIDABLE_ARCH=amd64 "${VOIDABLE_SH}" "${tools_v}"
+[ "$(readlink "${tools_v}/voidable/current")" = "versions/0.23.0" ]
+[ ! -e "${tools_v}/voidable/versions/0.25.0" ]
+no_stage_leak "${tools_v}/voidable"
+
+# Asset missing from checksums.txt is refused
+make_voidable_release 0.25.1
+sed -i '/linux_amd64/d' "${rel_v}/download/v0.25.1/checksums.txt"
+expect_fail "voidable missing checksum entry" env VOIDABLE_ARCH=amd64 "${VOIDABLE_SH}" "${tools_v}"
+[ "$(readlink "${tools_v}/voidable/current")" = "versions/0.23.0" ]
+
+# Unsupported architecture is refused
+expect_fail "voidable unsupported arch" env VOIDABLE_ARCH=riscv64 "${VOIDABLE_SH}" "${tools_v}"
+
+# Explicit URL override: SHA-256 required, bad SHA rejected, good SHA installs
+ov_url="file://${rel_v}/download/v0.24.0/voidable_linux_amd64.tar.gz"
+ov_sha=$(sha256sum "${rel_v}/download/v0.24.0/voidable_linux_amd64.tar.gz" | awk '{print $1}')
+expect_fail "voidable URL without SHA" env VOIDABLE_DOWNLOAD_URL="${ov_url}" "${VOIDABLE_SH}" "${tools_v}"
+expect_fail "voidable URL bad SHA" env VOIDABLE_DOWNLOAD_URL="${ov_url}" \
+  VOIDABLE_DOWNLOAD_SHA256="0000000000000000000000000000000000000000000000000000000000000000" \
+  "${VOIDABLE_SH}" "${tools_v}"
+[ "$(readlink "${tools_v}/voidable/current")" = "versions/0.23.0" ]
+VOIDABLE_DOWNLOAD_URL="${ov_url}" VOIDABLE_DOWNLOAD_SHA256="${ov_sha}" "${VOIDABLE_SH}" "${tools_v}"
+[ "$(readlink "${tools_v}/voidable/current")" = "versions/0.24.0" ]
+# Pinned version matching the install skips the URL download entirely
+VOIDABLE_DOWNLOAD_URL="file://${WORK}/missing.tar.gz" VOIDABLE_DOWNLOAD_SHA256="${ov_sha}" \
+  VOIDABLE_VERSION=0.24.0 "${VOIDABLE_SH}" "${tools_v}"
+
+# 7b. sharkfin: latest install from .xz + SHA256SUMS
+tools_s="${WORK}/tools_s"
+make_sharkfin_release 0.58.0
+SHARKFIN_ARCH=amd64 "${SHARKFIN_SH}" "${tools_s}"
+[ "$("${tools_s}/bin/sharkfin" --version)" = "sharkfin version v0.58.0 (amd64)" ]
+[ "$(readlink "${tools_s}/sharkfin/current")" = "versions/0.58.0" ]
+[ "$(readlink "${tools_s}/bin/sharkfin")" = "../sharkfin/current/sharkfin" ]
+[ "$(stat -c '%a' "${tools_s}/sharkfin/versions/0.58.0/sharkfin")" = "755" ]
+no_stage_leak "${tools_s}/sharkfin"
+
+# Same version: skip without downloading
+mv "${rel_s}/download/v0.58.0" "${rel_s}/download/v0.58.0.off"
+SHARKFIN_ARCH=amd64 "${SHARKFIN_SH}" "${tools_s}"
+mv "${rel_s}/download/v0.58.0.off" "${rel_s}/download/v0.58.0"
+
+# Upgrade picks the arm64 asset by architecture
+make_sharkfin_release 0.59.0
+SHARKFIN_ARCH=aarch64 "${SHARKFIN_SH}" "${tools_s}"
+[ "$("${tools_s}/bin/sharkfin" --version)" = "sharkfin version v0.59.0 (arm64)" ]
+[ -x "${tools_s}/sharkfin/versions/0.58.0/sharkfin" ]
+
+# Tampered asset is refused
+make_sharkfin_release 0.60.0
+printf 'tampered' >> "${rel_s}/download/v0.60.0/sharkfin-linux-amd64.xz"
+expect_fail "sharkfin checksum mismatch" env SHARKFIN_ARCH=amd64 "${SHARKFIN_SH}" "${tools_s}"
+[ "$(readlink "${tools_s}/sharkfin/current")" = "versions/0.59.0" ]
+[ ! -e "${tools_s}/sharkfin/versions/0.60.0" ]
+no_stage_leak "${tools_s}/sharkfin"
+
+# Unresolvable latest release fails without touching current
+expect_fail "sharkfin unresolvable latest" env SHARKFIN_API_URL="file://${WORK}/missing.json" "${SHARKFIN_SH}" "${tools_s}"
+[ "$(readlink "${tools_s}/sharkfin/current")" = "versions/0.59.0" ]
+
+# URL override (.xz) with SHA-256; version taken from `sharkfin --version`
+s_url="file://${rel_s}/download/v0.58.0/sharkfin-linux-amd64.xz"
+s_sha=$(sha256sum "${rel_s}/download/v0.58.0/sharkfin-linux-amd64.xz" | awk '{print $1}')
+SHARKFIN_DOWNLOAD_URL="${s_url}" SHARKFIN_DOWNLOAD_SHA256="${s_sha}" "${SHARKFIN_SH}" "${tools_s}"
+[ "$(readlink "${tools_s}/sharkfin/current")" = "versions/0.58.0" ]
+
+# 7c. entrypoint with voidable,sharkfin enabled
+tools_vs="${WORK}/tools_vs"
+make_voidable_release 0.24.0
+make_sharkfin_release 0.59.0
+ADJUTANT_TOOLS_DIR="${tools_vs}" \
+  TOOLS_HANDLERS_DIR="${SCRIPT_DIR}/tools" \
+  TOOLS_ENABLED="voidable,sharkfin" \
+  UPDATE_INTERVAL=0 \
+  VOIDABLE_ARCH=amd64 \
+  SHARKFIN_ARCH=amd64 \
+  "${ENTRYPOINT}"
+[ "$(readlink "${tools_vs}/voidable/current")" = "versions/0.24.0" ]
+[ "$("${tools_vs}/bin/sharkfin" --version)" = "sharkfin version v0.59.0 (amd64)" ]
+
+# Replacing a pre-existing plain binary in bin/ with the managed symlink
+tools_plain="${WORK}/tools_plain"
+mkdir -p "${tools_plain}/bin"
+write_cli "${tools_plain}/bin/sharkfin" "sharkfin version v0.1.0"
+SHARKFIN_ARCH=amd64 "${SHARKFIN_SH}" "${tools_plain}"
+[ -L "${tools_plain}/bin/sharkfin" ]
+[ "$("${tools_plain}/bin/sharkfin" --version)" = "sharkfin version v0.59.0 (amd64)" ]
 
 echo "PASS: tools-updater tests"
