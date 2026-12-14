@@ -1,0 +1,143 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/Work-Fort/Adjutant/openai/internal/anthropic"
+	"github.com/Work-Fort/Adjutant/openai/internal/catalog"
+	"github.com/Work-Fort/Adjutant/openai/internal/config"
+)
+
+// runModels implements `adjutant-openai models`: discover the models the
+// resolved account offers and optionally push them to Hive's catalog.
+func runModels(args []string, stdout io.Writer) int {
+	fs := flag.NewFlagSet("adjutant-openai models", flag.ContinueOnError)
+	push := fs.Bool("push", false, "Push discovered models to Hive PUT /v1/catalog/accounts/{account}/models (requires HIVE_URL)")
+	account := fs.String("account", "", "Hive account name for --push (default: Hive profile account or ADJUTANT_ACCOUNT)")
+	asJSON := fs.Bool("json", false, "Print models as a JSON array instead of one ID per line")
+	max := fs.Int("max", catalog.DefaultMaxModels, fmt.Sprintf("Maximum models to keep (hard cap %d)", catalog.HardMaxModels))
+	interval := fs.Duration("interval", 0, "Repeat discovery every interval until SIGTERM (0 = run once; minimum 1m)")
+	timeout := fs.Duration("timeout", 60*time.Second, "Timeout for each discovery/push round")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if fs.NArg() > 0 {
+		log.Printf("adjutant-openai models: unexpected positional arguments: %v", fs.Args())
+		return 2
+	}
+	if *interval != 0 && *interval < time.Minute {
+		log.Printf("adjutant-openai models: --interval must be 0 or at least 1m")
+		return 2
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
+
+	cfg, _, code := resolveConfig(ctx)
+	if code != 0 {
+		return code
+	}
+	acct := *account
+	if acct == "" {
+		acct = cfg.Account
+	}
+	if *push {
+		if cfg.HiveURL == "" {
+			log.Printf("adjutant-openai models: --push requires HIVE_URL")
+			return 2
+		}
+		if acct == "" {
+			log.Printf("adjutant-openai models: --push requires --account (or a Hive profile account / ADJUTANT_ACCOUNT)")
+			return 2
+		}
+	}
+
+	for {
+		roundCtx, cancel := context.WithTimeout(ctx, *timeout)
+		err := modelsRound(roundCtx, cfg, acct, *push, *asJSON, *max, stdout)
+		cancel()
+		if err != nil {
+			log.Printf("adjutant-openai models: %v", err)
+			if *interval == 0 {
+				return 1
+			}
+		}
+		if *interval == 0 {
+			return 0
+		}
+		select {
+		case <-ctx.Done():
+			return 0
+		case <-time.After(*interval):
+		}
+	}
+}
+
+func modelsRound(ctx context.Context, cfg config.Config, account string, push, asJSON bool, max int, stdout io.Writer) error {
+	models, err := discoverModels(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	kept, dropped := catalog.Normalize(models, max)
+	if dropped > 0 {
+		log.Printf("adjutant-openai models: dropped %d invalid, duplicate or over-cap model(s)", dropped)
+	}
+	if asJSON {
+		enc := json.NewEncoder(stdout)
+		if err := enc.Encode(kept); err != nil {
+			return err
+		}
+	} else {
+		for _, m := range kept {
+			fmt.Fprintln(stdout, m.ID)
+		}
+	}
+	if !push {
+		return nil
+	}
+	if err := catalog.Push(ctx, cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, account, kept); err != nil {
+		return err
+	}
+	log.Printf("adjutant-openai models: pushed %d model(s) for account %s", len(kept), account)
+	return nil
+}
+
+func discoverModels(ctx context.Context, cfg config.Config) ([]catalog.Model, error) {
+	if cfg.Harness == config.HarnessAnthropicLoop {
+		c, err := anthropic.NewClient(anthropic.Options{
+			BaseURL:    cfg.OpenAIBaseURL,
+			APIKey:     cfg.OpenAIAPIKey,
+			AuthScheme: cfg.AnthropicAuthScheme,
+			TLS:        cfg.OpenAITLS,
+			MaxRetries: cfg.LLMMaxRetries,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return catalog.ListAnthropic(ctx, c.API())
+	}
+	transport := &http.Transport{Proxy: http.ProxyFromEnvironment}
+	if cfg.OpenAITLS.Enabled() {
+		tc, err := config.BuildTLSConfig(cfg.OpenAITLS)
+		if err != nil {
+			return nil, err
+		}
+		transport.TLSClientConfig = tc
+	}
+	return catalog.ListOpenAI(ctx, &http.Client{Transport: transport, Timeout: 60 * time.Second}, cfg.OpenAIBaseURL, cfg.OpenAIAPIKey)
+}

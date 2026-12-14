@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Work-Fort/Adjutant/openai/internal/anthropic"
 	"github.com/Work-Fort/Adjutant/openai/internal/config"
 	"github.com/Work-Fort/Adjutant/openai/internal/hive"
 	"github.com/Work-Fort/Adjutant/openai/internal/hook"
@@ -42,6 +43,10 @@ func main() {
 func run(args []string, stdin io.Reader, stdout io.Writer) int {
 	log.SetFlags(log.LstdFlags | log.LUTC)
 
+	if len(args) > 0 && args[0] == "models" {
+		return runModels(args[1:], stdout)
+	}
+
 	fs := flag.NewFlagSet("adjutant-openai", flag.ContinueOnError)
 	promptFile := fs.String("prompt-file", "", "Run one prompt turn from file path ('-' for stdin) and exit")
 	if err := fs.Parse(args); err != nil {
@@ -65,36 +70,21 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 		}
 	}
 
-	cfg, err := config.Load()
-	if err != nil {
-		log.Printf("adjutant-openai: config error: %v", err)
-		if errors.Is(err, config.ErrInvalidProvider) {
-			return 2
-		}
-		return 1
-	}
-
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 
+	cfg, prov, code := resolveConfig(ctx)
+	if code != 0 {
+		return code
+	}
+
 	model := cfg.OpenAIModel
 	agentName := cfg.AgentName
-	var prov hive.ProvisioningResponse
-	if cfg.HiveURL != "" {
-		prov, err = hive.FetchProvisioning(ctx, cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, cfg.HiveRetryAttempts, cfg.HiveRetryInterval, cfg.ExpectedRuntime)
-		if err != nil {
-			log.Printf("adjutant-openai: hive bootstrap failed: %v", err)
-			if errors.Is(err, hive.ErrRuntimeMismatch) {
-				return 2
-			}
-			return 1
-		}
-		if prov.Agent.Name != "" {
-			agentName = prov.Agent.Name
-		}
-		if model == "" {
-			model = prov.Agent.Model
-		}
+	if prov.Agent.Name != "" {
+		agentName = prov.Agent.Name
+	}
+	if model == "" {
+		model = prov.Agent.Model
 	}
 	if model == "" {
 		log.Printf("adjutant-openai: no model configured via ADJUTANT_OPENAI_MODEL or Hive")
@@ -118,19 +108,11 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 	headlessDefault := *promptFile != "" && !cfg.BootstrapFileSet
 	systemPrompt := composeSystemPrompt(cfg.BootstrapFile, headlessDefault, agentName, prov, cfg.HiveMemoryMaxBytes)
 
-	llmClient, err := llm.NewClient(cfg.OpenAIBaseURL, cfg.OpenAIAPIKey, cfg.OpenAITLS)
+	llmClient, err := newCompleter(cfg)
 	if err != nil {
 		log.Printf("adjutant-openai: llm client init failed: %v", err)
 		return 1
 	}
-	llmClient.SetProvider(cfg.Provider)
-	llmClient.SetEchoReasoningContent(cfg.EchoReasoningContent)
-	retry := llm.DefaultRetryPolicy()
-	retry.MaxRetries = cfg.LLMMaxRetries
-	if cfg.LLMRetryMaxDelay > 0 {
-		retry.MaxDelay = cfg.LLMRetryMaxDelay
-	}
-	llmClient.SetRetryPolicy(retry)
 
 	runner := loop.NewRunner(llmClient, model, systemPrompt, cfg, bashEnv, nil)
 	if cfg.HiveURL != "" {
@@ -148,7 +130,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 	}
 
 	if *promptFile != "" {
-		log.Printf("adjutant-openai: running one-shot prompt as %s (provider=%s, model=%s, workspace=%s, bytes=%d)", agentName, cfg.Provider, model, cfg.Workspace, len(oneShotPrompt))
+		log.Printf("adjutant-openai: running one-shot prompt as %s (provider=%s, harness=%s, model=%s, workspace=%s, bytes=%d)", agentName, cfg.Provider, cfg.Harness, model, cfg.Workspace, len(oneShotPrompt))
 		started := time.Now()
 		reply, err := runner.HandleBurst(ctx, oneShotPrompt)
 		runPromptDone(ctx, cfg, agentName, model, runner.LastTurnUsage(), time.Since(started), err)
@@ -162,7 +144,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 		return 0
 	}
 
-	log.Printf("adjutant-openai: bootstrapped as %s (provider=%s, model=%s, workspace=%s)", agentName, cfg.Provider, model, cfg.Workspace)
+	log.Printf("adjutant-openai: bootstrapped as %s (provider=%s, harness=%s, model=%s, workspace=%s)", agentName, cfg.Provider, cfg.Harness, model, cfg.Workspace)
 	notifier := &watch.Notifier{SharkfinBin: cfg.SharkfinBin, Cooldown: quotaNoticeCooldown}
 
 	sharkfinHandle := watch.ResolveHandle(agentName, cfg.SharkfinHandle, cfg.SharkfinHandleSet)
@@ -239,6 +221,91 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 			}
 		}
 	}
+}
+
+// resolveConfig loads env config, overlays the Hive profile (when HIVE_URL is
+// set and Hive returns one) and finalizes it. A non-zero code is the process
+// exit status (2 = configuration error, do not restart-loop).
+func resolveConfig(ctx context.Context) (config.Config, hive.ProvisioningResponse, int) {
+	var prov hive.ProvisioningResponse
+	cfg, err := config.LoadUnresolved()
+	if err != nil {
+		log.Printf("adjutant-openai: config error: %v", err)
+		if errors.Is(err, config.ErrInvalidProvider) || errors.Is(err, config.ErrProfile) {
+			return cfg, prov, 2
+		}
+		return cfg, prov, 1
+	}
+	if cfg.HiveURL != "" {
+		prov, err = hive.FetchProvisioning(ctx, cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, cfg.HiveRetryAttempts, cfg.HiveRetryInterval, cfg.ExpectedRuntime)
+		if err != nil {
+			log.Printf("adjutant-openai: hive bootstrap failed: %v", err)
+			if errors.Is(err, hive.ErrRuntimeMismatch) {
+				return cfg, prov, 2
+			}
+			return cfg, prov, 1
+		}
+		if prov.Profile != nil {
+			if err := cfg.ApplyProfile(prov.Profile); err != nil {
+				log.Printf("adjutant-openai: hive profile error: %v", err)
+				if errors.Is(err, config.ErrProfile) || errors.Is(err, config.ErrInvalidProvider) {
+					return cfg, prov, 2
+				}
+				return cfg, prov, 1
+			}
+			log.Printf("adjutant-openai: applied hive profile (account=%s, provider=%s, harness=%s, revision=%d, keyed=%t)",
+				prov.Profile.Account, cfg.Provider, cfg.Harness, cfg.ProfileRevision, cfg.OpenAIAPIKey != "")
+		}
+	}
+	before := cfg.OpenAIBaseURL
+	if err := cfg.Finalize(); err != nil {
+		log.Printf("adjutant-openai: config error: %v", err)
+		if errors.Is(err, config.ErrInvalidProvider) {
+			return cfg, prov, 2
+		}
+		return cfg, prov, 1
+	}
+	if cfg.LocalMode != "" && before != "" && before != cfg.OpenAIBaseURL {
+		log.Printf("adjutant-openai: local mode: rewrote loopback base URL to %s", config.HostGateway(cfg.LocalMode))
+	}
+	return cfg, prov, 0
+}
+
+// newCompleter builds the inference client for cfg.Harness: the Chat
+// Completions client (openai-loop) or the Anthropic Messages API client
+// (anthropic-loop).
+func newCompleter(cfg config.Config) (loop.Completer, error) {
+	if cfg.Harness == config.HarnessAnthropicLoop {
+		return anthropic.NewClient(anthropic.Options{
+			BaseURL:     cfg.OpenAIBaseURL,
+			APIKey:      cfg.OpenAIAPIKey,
+			AuthScheme:  cfg.AnthropicAuthScheme,
+			TLS:         cfg.OpenAITLS,
+			MaxTokens:   cfg.AnthropicMaxTokens,
+			Thinking:    cfg.AnthropicThinking,
+			Effort:      cfg.AnthropicEffort,
+			PromptCache: cfg.AnthropicPromptCache,
+			MaxRetries:  cfg.LLMMaxRetries,
+			Temperature: cfg.Temperature,
+			TopP:        cfg.TopP,
+			ExtraBody:   cfg.ExtraBody,
+		})
+	}
+	c, err := llm.NewClient(cfg.OpenAIBaseURL, cfg.OpenAIAPIKey, cfg.OpenAITLS)
+	if err != nil {
+		return nil, err
+	}
+	c.SetProvider(cfg.Provider)
+	c.SetEchoReasoningContent(cfg.EchoReasoningContent)
+	c.SetExtraBody(cfg.ExtraBody)
+	c.SetSampling(cfg.Temperature, cfg.TopP)
+	retry := llm.DefaultRetryPolicy()
+	retry.MaxRetries = cfg.LLMMaxRetries
+	if cfg.LLMRetryMaxDelay > 0 {
+		retry.MaxDelay = cfg.LLMRetryMaxDelay
+	}
+	c.SetRetryPolicy(retry)
+	return c, nil
 }
 
 // quotaNoticeCooldown bounds quota notices to one per channel per window.

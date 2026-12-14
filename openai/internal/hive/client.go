@@ -87,6 +87,11 @@ type ProvisioningResponse struct {
 	Roles             []ProvisioningRoleGroup  `json:"roles"`
 	Memory            []Document               `json:"memory"`
 	BasePrompts       []ProvisioningBasePrompt `json:"base_prompts"`
+	// Profile is the resolved effective provider profile (Hive wi_f750ab27);
+	// nil when no agent/project profile resolves (env-based config applies).
+	// It may carry base_url and credential_ref and must never be published to
+	// Sharkfin metadata or the system prompt.
+	Profile *config.Profile `json:"profile,omitempty"`
 }
 
 // FetchMe queries Hive /v1/agents/me with bounded retry for cold-start DNS/daemon

@@ -41,13 +41,15 @@ const maxOutputBytes = 4096
 // receive direct credentials; file-path based credentials (ALLOT_TOKEN_FILE,
 // ADJUTANT_TLS_*, FLOW_*) are passed through unchanged.
 var secretEnvKeys = map[string]struct{}{
-	"ANTHROPIC_API_KEY":       {},
-	"ADJUTANT_OPENAI_API_KEY": {},
-	"OPENAI_API_KEY":          {},
-	"HIVE_TOKEN":              {},
-	"CLAUDE_CODE_OAUTH_TOKEN": {},
-	"GH_TOKEN":                {},
-	"GITHUB_TOKEN":            {},
+	"ANTHROPIC_API_KEY":          {},
+	"ADJUTANT_OPENAI_API_KEY":    {},
+	"ADJUTANT_ANTHROPIC_API_KEY": {},
+	"ANTHROPIC_AUTH_TOKEN":       {},
+	"OPENAI_API_KEY":             {},
+	"HIVE_TOKEN":                 {},
+	"CLAUDE_CODE_OAUTH_TOKEN":    {},
+	"GH_TOKEN":                   {},
+	"GITHUB_TOKEN":               {},
 }
 
 // managedEnvKeys are owned by Env: inherited copies are dropped so stale

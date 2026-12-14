@@ -1,0 +1,237 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package config
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+// ErrProfile marks a Hive profile this runtime cannot serve (wrong runtime,
+// unknown provider/harness, invalid base_url or credential_ref); the runner
+// exits 2 (configuration error).
+var ErrProfile = errors.New("invalid hive profile")
+
+// Profile is the resolved effective profile from Hive provisioning
+// (`profile` object, frozen contract in Flow wi_f750ab27).
+type Profile struct {
+	Account                  string          `json:"account,omitempty"`
+	AccountKind              string          `json:"account_kind,omitempty"`
+	Runtime                  string          `json:"runtime,omitempty"`
+	Harness                  string          `json:"harness,omitempty"`
+	Provider                 string          `json:"provider,omitempty"`
+	Model                    string          `json:"model,omitempty"`
+	BaseURL                  string          `json:"base_url,omitempty"`
+	CredentialRef            string          `json:"credential_ref,omitempty"`
+	Settings                 ProfileSettings `json:"settings,omitempty"`
+	ProfileRevision          int64           `json:"profile_revision,omitempty"`
+	RestartRequestedRevision int64           `json:"restart_requested_revision,omitempty"`
+}
+
+// ProfileSettings are the merged per-model settings; unset knobs are omitted.
+type ProfileSettings struct {
+	ContextWindow        int                        `json:"context_window,omitempty"`
+	Temperature          *float64                   `json:"temperature,omitempty"`
+	TopP                 *float64                   `json:"top_p,omitempty"`
+	EchoReasoningContent *bool                      `json:"echo_reasoning_content,omitempty"`
+	ExtraBody            map[string]json.RawMessage `json:"extra_body,omitempty"`
+}
+
+// credentialRefPattern matches Hive's credential_ref contract (a bare file
+// name under the secrets directory; no path separators).
+var credentialRefPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
+
+// ForbiddenExtraBodyKeys can never be overridden by extra_body.
+var ForbiddenExtraBodyKeys = []string{"model", "messages", "tools"}
+
+// ApplyProfile overlays a Hive profile onto env-derived config. The profile is
+// authoritative: provider, harness, model, base_url, credential_ref and
+// settings replace their env counterparts when present. For
+// openai-compatible, an unset credential_ref means keyless (no Authorization
+// header). Call Finalize afterwards.
+func (c *Config) ApplyProfile(p *Profile) error {
+	if p == nil {
+		return nil
+	}
+	if p.Runtime != "" && p.Runtime != RuntimeName {
+		return fmt.Errorf("%w: runtime %q is not served by %s", ErrProfile, p.Runtime, RuntimeName)
+	}
+	if p.Provider != "" {
+		provider, err := ParseProvider(p.Provider)
+		if err != nil {
+			return fmt.Errorf("%w: %v", ErrProfile, err)
+		}
+		if provider != c.Provider {
+			// Provider-specific env endpoints no longer apply.
+			c.OpenAIBaseURL = ""
+			c.OpenAIAPIKey = ""
+		}
+		c.Provider = provider
+	}
+	harness, err := ParseHarness(p.Harness, c.Provider)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrProfile, err)
+	}
+	c.Harness = harness
+	if m := strings.TrimSpace(p.Model); m != "" {
+		c.OpenAIModel = m
+	}
+	if b := strings.TrimRight(strings.TrimSpace(p.BaseURL), "/"); b != "" {
+		if err := ValidateBaseURL(b); err != nil {
+			return fmt.Errorf("%w: %v", ErrProfile, err)
+		}
+		c.OpenAIBaseURL = b
+	}
+	if ref := strings.TrimSpace(p.CredentialRef); ref != "" {
+		if err := c.useCredentialRef(ref); err != nil {
+			return err
+		}
+	} else if c.Provider == ProviderOpenAICompatible {
+		c.CredentialRef = ""
+		c.OpenAIAPIKey = ""
+	}
+	if p.Account != "" {
+		c.Account = p.Account
+	}
+	s := p.Settings
+	if s.ContextWindow > 0 {
+		c.ContextWindow = s.ContextWindow
+	}
+	if s.Temperature != nil {
+		c.Temperature = s.Temperature
+	}
+	if s.TopP != nil {
+		c.TopP = s.TopP
+	}
+	if s.EchoReasoningContent != nil {
+		c.EchoReasoningContent = *s.EchoReasoningContent
+	}
+	if s.ExtraBody != nil {
+		if err := checkExtraBody(s.ExtraBody); err != nil {
+			return fmt.Errorf("%w: settings.extra_body: %v", ErrProfile, err)
+		}
+		c.ExtraBody = s.ExtraBody
+	}
+	c.ProfileRevision = p.ProfileRevision
+	return nil
+}
+
+// useCredentialRef reads the API key from <SecretsDir>/<ref>. A missing or
+// unreadable secret is a (retryable) error, not ErrProfile.
+func (c *Config) useCredentialRef(ref string) error {
+	if !credentialRefPattern.MatchString(ref) {
+		return fmt.Errorf("%w: credential_ref %q must match %s", ErrProfile, ref, credentialRefPattern)
+	}
+	key, err := ReadSecretFile(filepath.Join(c.SecretsDir, ref))
+	if err != nil {
+		return fmt.Errorf("credential_ref %q: %w", ref, err)
+	}
+	c.CredentialRef = ref
+	c.OpenAIAPIKey = key
+	return nil
+}
+
+func parseExtraBody(raw string) (map[string]json.RawMessage, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &m); err != nil {
+		return nil, fmt.Errorf("must be a JSON object: %v", err)
+	}
+	if err := checkExtraBody(m); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+func checkExtraBody(m map[string]json.RawMessage) error {
+	for _, k := range ForbiddenExtraBodyKeys {
+		if _, ok := m[k]; ok {
+			return fmt.Errorf("key %q cannot be overridden", k)
+		}
+	}
+	return nil
+}
+
+// ValidateBaseURL accepts any http(s)://host[:port][/path] URL (no host/port
+// allowlist, #human-needed#405).
+func ValidateBaseURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("base URL is not a valid URL: %v", err)
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return errors.New("base URL must use http:// or https://")
+	}
+	if u.Hostname() == "" {
+		return errors.New("base URL must include a host")
+	}
+	if u.User != nil {
+		return errors.New("base URL must not embed credentials")
+	}
+	if p := u.Port(); p != "" {
+		if n, err := strconv.Atoi(p); err != nil || n < 1 || n > 65535 {
+			return fmt.Errorf("base URL port %q is out of range", p)
+		}
+	}
+	return nil
+}
+
+// HostGateway maps ADJUTANT_LOCAL_MODE to the container host gateway name:
+// "docker" → host.docker.internal, "podman" → host.containers.internal, a
+// literal hostname is used as given, and any other truthy value auto-detects
+// Podman via /run/.containerenv.
+func HostGateway(mode string) string {
+	switch mode = strings.ToLower(strings.TrimSpace(mode)); mode {
+	case "docker":
+		return "host.docker.internal"
+	case "podman", "containers":
+		return "host.containers.internal"
+	}
+	if strings.Contains(mode, ".") {
+		return mode
+	}
+	if _, err := os.Stat("/run/.containerenv"); err == nil {
+		return "host.containers.internal"
+	}
+	return "host.docker.internal"
+}
+
+// RewriteLoopback replaces a loopback host (localhost, *.localhost, 127/8,
+// ::1, 0.0.0.0) in rawURL with gateway, keeping scheme, port and path.
+// Non-loopback or unparsable URLs are returned unchanged.
+func RewriteLoopback(rawURL, gateway string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil || gateway == "" {
+		return rawURL
+	}
+	if !IsLoopbackHost(u.Hostname()) {
+		return rawURL
+	}
+	if p := u.Port(); p != "" {
+		u.Host = net.JoinHostPort(gateway, p)
+	} else {
+		u.Host = gateway
+	}
+	return u.String()
+}
+
+// IsLoopbackHost reports whether host names the local machine.
+func IsLoopbackHost(host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(host, "."))
+	if h == "localhost" || strings.HasSuffix(h, ".localhost") {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && (ip.IsLoopback() || ip.IsUnspecified())
+}

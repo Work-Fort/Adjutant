@@ -219,14 +219,14 @@ func TestProviderPresets(t *testing.T) {
 	}
 
 	// Reserved and unknown providers.
-	for _, v := range []string{"anthropic", "github-copilot", "gemini", "bogus"} {
+	for _, v := range []string{"github-copilot", "gemini", "bogus"} {
 		_, err := load(map[string]string{"ADJUTANT_PROVIDER": v, "ADJUTANT_OPENAI_BASE_URL": "http://x/v1", "ADJUTANT_OPENAI_MODEL": "m"})
 		if !errors.Is(err, ErrInvalidProvider) {
 			t.Fatalf("provider %q: expected ErrInvalidProvider, got %v", v, err)
 		}
 	}
-	if _, err := ParseProvider("anthropic"); err == nil || !strings.Contains(err.Error(), "reserved") {
-		t.Fatalf("anthropic must be rejected as reserved: %v", err)
+	if _, err := ParseProvider("github-copilot"); err == nil || !strings.Contains(err.Error(), "reserved") {
+		t.Fatalf("github-copilot must be rejected as reserved: %v", err)
 	}
 }
 

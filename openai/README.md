@@ -8,12 +8,18 @@ Minimal, container-native Go runtime (`CGO_ENABLED=0`) built on `registry.fedora
 
 | Variable | Required | Default | Purpose |
 |---|---|---|---|
-| `ADJUTANT_PROVIDER` | no | `openai-compatible` | Provider preset: `openai-compatible` (alias `openai`) or `google` (Gemini API, see [docs/gemini-api-mode.md](../docs/gemini-api-mode.md)). `anthropic` / `github-copilot` are reserved and rejected; unknown values exit `2`. Exported to the bash tool and `prompt_done` hook as `ADJUTANT_PROVIDER` |
-| `ADJUTANT_OPENAI_BASE_URL` | yes (except `google`) | `google`: `https://generativelanguage.googleapis.com/v1beta/openai` | Base URL for OpenAI Chat Completions (e.g., `http://host:8080/v1`) |
+| `ADJUTANT_PROVIDER` | no | `openai-compatible` | Provider preset: `openai-compatible` (alias `openai`), `google` (Gemini API, see [docs/gemini-api-mode.md](../docs/gemini-api-mode.md)) or `anthropic` (native Messages API, see [Native Anthropic](#native-anthropic-harnessanthropic-loop)). `github-copilot` is reserved and rejected; unknown values exit `2`. Exported to the bash tool and `prompt_done` hook as `ADJUTANT_PROVIDER` |
+| `ADJUTANT_HARNESS` | no | `anthropic-loop` for `anthropic`, else `openai-loop` | Loop wire protocol: `openai-loop` (Chat Completions) or `anthropic-loop` (Messages API; requires `anthropic`) |
+| `ADJUTANT_CREDENTIAL_REF` | no | — | API key file name under `ADJUTANT_SECRETS_DIR` (`^[a-z0-9][a-z0-9._-]*$`); overrides `*_API_KEY_FILE`. A Hive profile `credential_ref` takes precedence |
+| `ADJUTANT_SECRETS_DIR` | no | `/run/secrets` | Directory `credential_ref` names resolve in |
+| `ADJUTANT_EXTRA_BODY` | no | — | JSON object merged into every inference request (Hive `settings.extra_body` replaces it). `model`, `messages`, `tools` are refused; `stream`/`stream_options` (and `system` for Anthropic) are never overridden |
+| `ADJUTANT_LOCAL_MODE` | no | unset | Scope local mode: rewrite a loopback base URL (`localhost`, `127.0.0.0/8`, `::1`) to the container host gateway. `docker` → `host.docker.internal`, `podman` → `host.containers.internal`, a hostname is used verbatim, any other truthy value auto-detects (Podman when `/run/.containerenv` exists). Unset/`false` = no rewrite |
+| `ADJUTANT_ACCOUNT` | no | — | Hive account name for `adjutant-openai models --push` when Hive has no profile |
+| `ADJUTANT_OPENAI_BASE_URL` | yes (except `google`/`anthropic`, or when a Hive profile sets `base_url`) | `google`: `https://generativelanguage.googleapis.com/v1beta/openai` | Base URL for OpenAI Chat Completions; any `http(s)://host[:port][/path]` (e.g., `http://gpu-box:11434/v1`) |
 | `ADJUTANT_OPENAI_MODEL` | unless `HIVE_URL` sets it | — | Model identifier sent on normal and compaction requests |
 | `ADJUTANT_OPENAI_API_KEY_FILE` | `google`: yes | — | Mode `0600` file containing bearer API key (preferred over env) |
 | `ADJUTANT_GOOGLE_API_KEY_FILE` | no | — | Alias for `ADJUTANT_OPENAI_API_KEY_FILE` when `ADJUTANT_PROVIDER=google` |
-| `ADJUTANT_OPENAI_API_KEY` | no | — | Direct bearer API key (optional for keyless proxies/local endpoints; refused with `google`) |
+| `ADJUTANT_OPENAI_API_KEY` | no | — | Direct bearer API key (local dev only; refused with `google`). With no key, no `Authorization` header is sent (keyless Ollama / LM Studio / vLLM) |
 | `ADJUTANT_LLM_MAX_RETRIES` | no | `4` | Retries for HTTP `429`/`503`, `RESOURCE_EXHAUSTED`, `UNAVAILABLE` (jittered exponential backoff; `0` disables) |
 | `ADJUTANT_LLM_RETRY_MAX_DELAY` | no | `60s` | Cap per retry wait; a `Retry-After`/`RetryInfo` above it fails fast with a quota error |
 | `ADJUTANT_OPENAI_ECHO_REASONING_CONTENT` | no | `false` | Send assistant `reasoning_content` back in request history. Required for Kimi K2 thinking models on tool-call turns (see [docs/openai-compatible-providers.md](../docs/openai-compatible-providers.md)); off by default because some endpoints (e.g. DeepSeek `deepseek-reasoner`) reject the field with HTTP 400 |
@@ -31,7 +37,7 @@ Minimal, container-native Go runtime (`CGO_ENABLED=0`) built on `registry.fedora
 | `ADJUTANT_GIT_TOKEN_FILE` | no | — | Mode `0600` token file wired via `GIT_ASKPASS` (never in URL/`argv`) |
 | `ADJUTANT_STATE_DIR` | no | `/state` | Persistent directory for watch cursor and git askpass helper |
 | `ADJUTANT_WORKSPACE` | no | `/workspace` | Working directory for `bash` tool and Git repo |
-| `ADJUTANT_CONTEXT_WINDOW` | no | `102400` | Context window size in tokens |
+| `ADJUTANT_CONTEXT_WINDOW` | no | `102400` | Context window size in tokens (Hive `settings.context_window` overrides) |
 | `ADJUTANT_COMPACT_THRESHOLD` | no | `0.75` | Fraction of `ADJUTANT_CONTEXT_WINDOW` triggering proactive compaction |
 | `ADJUTANT_REASONING_BUDGET_TOKENS` | no | `4096` | Normal-turn thinking budget (`0` omits field); with `google` mapped to `reasoning_effort` (`≤1024` low, `≤8192` medium, else high) |
 | `ADJUTANT_COMPACT_REASONING_BUDGET_TOKENS` | no | `512` | Compaction-turn thinking budget (keeps KV prefix cache active) |
@@ -47,11 +53,48 @@ After every turn (success, redirect/cancel, idle or prompt timeout, error — an
 
 - **Strictly fail-open:** a missing binary, non-zero exit, or timeout only logs a one-line warning; the turn and runner are never failed.
 - **Bounded:** runs in its own process group with `cwd=ADJUTANT_WORKSPACE`, detached from shutdown cancellation but capped by `ADJUTANT_PROMPT_DONE_TIMEOUT`.
-- **Environment:** inherits the runner environment (so `ALLOT_*`, `ADJUTANT_TLS_*`, `FLOW_*` pass through) minus direct secret variables (`ANTHROPIC_API_KEY`, `ADJUTANT_OPENAI_API_KEY`, `OPENAI_API_KEY`, `HIVE_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN`); use file-based credentials such as `ALLOT_TOKEN_FILE` or mTLS cert/key paths. Account attribution must come from an explicit non-secret `ALLOT_ACCOUNT`. The runner sets:
+- **Environment:** inherits the runner environment (so `ALLOT_*`, `ADJUTANT_TLS_*`, `FLOW_*` pass through) minus direct secret variables (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ADJUTANT_OPENAI_API_KEY`, `ADJUTANT_ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `HIVE_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN`); use file-based credentials such as `ALLOT_TOKEN_FILE` or mTLS cert/key paths. Account attribution must come from an explicit non-secret `ALLOT_ACCOUNT`. The runner sets:
   - `ADJUTANT_HOOK_EVENT=prompt_done`, `ADJUTANT_RUNTIME=openai`, `ADJUTANT_AGENT_NAME`, `ADJUTANT_STATE_DIR`, `ADJUTANT_WORKSPACE`
   - `ADJUTANT_TURN_STATUS=ok|cancelled|timeout|error`, `ADJUTANT_TURN_DURATION_MS`
-  - `ADJUTANT_PROVIDER` (`openai-compatible` | `google`)
+  - `ADJUTANT_PROVIDER` (`openai-compatible` | `google` | `anthropic`)
   - `ADJUTANT_OPENAI_MODEL`, `ADJUTANT_TURN_PROMPT_TOKENS`, `ADJUTANT_TURN_COMPLETION_TOKENS`, `ADJUTANT_TURN_TOTAL_TOKENS` (summed across every tool step and compaction call of the burst; also in `--prompt-file` mode)
+
+## Hive profile
+
+When `HIVE_URL` is set and provisioning returns a `profile` object (Hive `wi_f750ab27`), it is authoritative over env: `provider`, `harness`, `model`, `base_url`, `credential_ref` (read from `ADJUTANT_SECRETS_DIR/<ref>`) and `settings` (`context_window`, `temperature`, `top_p`, `echo_reasoning_content`, `extra_body`) replace their env counterparts. For `openai-compatible`, a profile without `credential_ref` is keyless (no `Authorization` header). A profile whose `runtime` is not `adjutant-openai`, or with an invalid provider/harness/`base_url`/`credential_ref`/`extra_body`, exits `2`; a missing secret file exits `1`. `base_url` and `credential_ref` are never logged, put in the system prompt, or published to Sharkfin. Live switching on `profile_revision` / `restart_requested_revision` is handled by the supervisor (`wi_35d4a65b`).
+
+## Native Anthropic (`harness=anthropic-loop`)
+
+`ADJUTANT_PROVIDER=anthropic` (or a Hive `anthropic-api` profile) runs the same Bash loop over the Anthropic Messages API through the official Go SDK (`github.com/anthropics/anthropic-sdk-go`), streamed. SDK environment defaults (`ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL`, profiles) are ignored; only the variables below apply.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `ADJUTANT_ANTHROPIC_BASE_URL` | `https://api.anthropic.com` | Gateway/proxy base URL (Hive `base_url` overrides). Falls back to `ADJUTANT_OPENAI_BASE_URL` |
+| `ADJUTANT_ANTHROPIC_API_KEY_FILE` (`ADJUTANT_ANTHROPIC_API_KEY` for local dev) | — | Console API key. Required with the default base URL; a custom gateway may be keyless. `sk-ant-oat…` subscription tokens are refused. Prefer `credential_ref` |
+| `ADJUTANT_ANTHROPIC_MODEL` | — | Model ID (falls back to `ADJUTANT_OPENAI_MODEL`, then Hive) |
+| `ADJUTANT_ANTHROPIC_AUTH_SCHEME` | `x-api-key` | `bearer` sends `Authorization: Bearer` for gateways that expect it |
+| `ADJUTANT_ANTHROPIC_MAX_TOKENS` | `64000` | `max_tokens` per request |
+| `ADJUTANT_ANTHROPIC_THINKING` | `adaptive` | `adaptive` (`thinking: {type: adaptive}`), `enabled` (legacy `budget_tokens` = `ADJUTANT_REASONING_BUDGET_TOKENS`, only when ≥1024 and < max tokens), or `off` |
+| `ADJUTANT_ANTHROPIC_EFFORT` | unset | `low`/`medium`/`high`/`xhigh`/`max` → `output_config.effort` |
+| `ADJUTANT_ANTHROPIC_PROMPT_CACHE` | `true` | Cache breakpoints on the system prompt and the last message each request |
+| `ADJUTANT_ANTHROPIC_TLS_CA` / `_CERT` / `_KEY` | — | Custom CA / mTLS (falls back to `ADJUTANT_OPENAI_TLS_*`, then `ADJUTANT_TLS_*`) |
+
+Behaviour: thinking blocks (with signatures) are replayed unchanged in history; tool results are folded into the next user turn; a prompt-too-long `400` maps to the existing reactive compaction; `429`/`529` use the SDK's retries (`ADJUTANT_LLM_MAX_RETRIES`) and then surface the quota notice; `stop_reason: refusal` fails the turn. `ADJUTANT_TURN_PROMPT_TOKENS` includes cache read/write tokens so it matches OpenAI's `prompt_tokens`. With thinking on, Anthropic requires `temperature` unset (or `1`).
+
+## Model catalog CLI (`adjutant-openai models`)
+
+Lists the models the resolved account offers (same env / Hive profile resolution as the runner; no model needed) and optionally pushes them to Hive:
+
+```sh
+adjutant-openai models                    # one ID per line
+adjutant-openai models --json             # [{"id":..,"display_name":..}]
+adjutant-openai models --push             # PUT $HIVE_URL/v1/catalog/accounts/<profile account>/models
+adjutant-openai models --push --account novita --interval 6h   # periodic refresh until SIGTERM
+```
+
+- Discovery: `GET <base_url>/models` for `openai-loop` (no `Authorization` header when keyless; Gemini `models/` prefixes stripped), the Models API for `anthropic-loop`.
+- Bounded push: IDs are validated (`^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$`), de-duplicated, sorted and capped (`--max`, default 200, hard cap 1000). The body is only `{"models":[{"id","display_name"}]}`; Hive merges it additively. `base_url`, `credential_ref` and presets are never sent.
+- Flags: `--account` (default: Hive profile `account`, then `ADJUTANT_ACCOUNT`), `--timeout` per round (default `60s`), `--interval` (`0` = once; minimum `1m`). Exit `2` on usage errors, `1` when a single run fails (periodic mode logs and continues).
 
 ## Gemini API (`ADJUTANT_PROVIDER=google`)
 
