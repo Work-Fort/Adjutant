@@ -32,7 +32,8 @@ jobs:
           if [ -n "$last" ]; then
             bash .mise/tasks/check/breaking "$last..HEAD"
           else
-            echo "no previous v[0-9]* tag; skipping"
+            root="$(git rev-list --max-parents=0 HEAD | tail -n1)"
+            bash .mise/tasks/check/breaking "$root..HEAD"
           fi
 
       - name: Bump version and create tag
