@@ -226,4 +226,55 @@ func TestApplyProfile(t *testing.T) {
 	}
 }
 
+func TestApplyProfileCompactThreshold(t *testing.T) {
+	apply := func(t *testing.T, settings string) (Config, error) {
+		t.Helper()
+		cfg, err := envLoader(map[string]string{
+			"ADJUTANT_OPENAI_BASE_URL":   "http://x/v1",
+			"ADJUTANT_OPENAI_MODEL":      "m",
+			"ADJUTANT_COMPACT_THRESHOLD": "0.6",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var p Profile
+		if err := json.Unmarshal([]byte(`{"settings":`+settings+`}`), &p); err != nil {
+			t.Fatal(err)
+		}
+		err = cfg.ApplyProfile(&p)
+		return cfg, err
+	}
+
+	for _, tc := range []struct {
+		name, settings string
+		want           float64
+	}{
+		{"override", `{"compact_threshold":0.5}`, 0.5},
+		{"absent keeps env", `{}`, 0.6},
+		{"upper bound", `{"compact_threshold":1}`, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := apply(t, tc.settings)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := cfg.Finalize(); err != nil {
+				t.Fatal(err)
+			}
+			if cfg.CompactThreshold != tc.want {
+				t.Fatalf("CompactThreshold = %v, want %v", cfg.CompactThreshold, tc.want)
+			}
+		})
+	}
+
+	for _, v := range []string{"0", "-0.5", "1.01", "75"} {
+		t.Run("reject "+v, func(t *testing.T) {
+			_, err := apply(t, `{"compact_threshold":`+v+`}`)
+			if !errors.Is(err, ErrProfile) || !strings.Contains(err.Error(), "settings.compact_threshold") {
+				t.Fatalf("expected ErrProfile naming settings.compact_threshold, got %v", err)
+			}
+		})
+	}
+}
+
 func boolPtr(b bool) *bool { return &b }

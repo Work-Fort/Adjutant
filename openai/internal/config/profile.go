@@ -39,6 +39,7 @@ type Profile struct {
 // ProfileSettings are the merged per-model settings; unset knobs are omitted.
 type ProfileSettings struct {
 	ContextWindow        int                        `json:"context_window,omitempty"`
+	CompactThreshold     *float64                   `json:"compact_threshold,omitempty"`
 	Temperature          *float64                   `json:"temperature,omitempty"`
 	TopP                 *float64                   `json:"top_p,omitempty"`
 	EchoReasoningContent *bool                      `json:"echo_reasoning_content,omitempty"`
@@ -104,6 +105,13 @@ func (c *Config) ApplyProfile(p *Profile) error {
 	s := p.Settings
 	if s.ContextWindow > 0 {
 		c.ContextWindow = s.ContextWindow
+	}
+	if s.CompactThreshold != nil {
+		v := *s.CompactThreshold
+		if v <= 0 || v > 1 {
+			return fmt.Errorf("%w: settings.compact_threshold must be in (0, 1], got %v", ErrProfile, v)
+		}
+		c.CompactThreshold = v
 	}
 	if s.Temperature != nil {
 		c.Temperature = s.Temperature
