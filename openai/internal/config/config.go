@@ -243,6 +243,13 @@ type Config struct {
 	BashTimeout        time.Duration
 	BashMaxOutputBytes int
 
+	// Background jobs (`adjutant bg`): concurrent jobs (<= 0 disables them),
+	// default and highest allowed timeout, and log size per job.
+	BgMaxJobs     int
+	BgTimeout     time.Duration
+	BgMaxTimeout  time.Duration
+	BgLogMaxBytes int
+
 	// ToolsDir is the shared tools volume (ADJUTANT_TOOLS_DIR).
 	ToolsDir string
 	// PromptDoneHook is the resolved post-turn hook executable ("" = disabled);
@@ -447,6 +454,11 @@ func parse(lookup func(string) (string, bool)) (Config, error) {
 		BashTimeout:                  envDuration(getenv, "ADJUTANT_BASH_TIMEOUT", 120*time.Second),
 		BashMaxOutputBytes:           envInt(getenv, "ADJUTANT_BASH_MAX_OUTPUT_BYTES", 32768),
 
+		BgMaxJobs:     envInt(getenv, "ADJUTANT_BG_MAX_JOBS", 4),
+		BgTimeout:     envPositiveDuration(getenv, "ADJUTANT_BG_TIMEOUT", 30*time.Minute),
+		BgMaxTimeout:  envPositiveDuration(getenv, "ADJUTANT_BG_MAX_TIMEOUT", 2*time.Hour),
+		BgLogMaxBytes: envInt(getenv, "ADJUTANT_BG_LOG_MAX_BYTES", 10<<20),
+
 		ToolsDir:          toolsDir,
 		PromptDoneHook:    hook.ResolvePromptDoneHook(getenv("ADJUTANT_PROMPT_DONE_HOOK"), getenv("ALLOT_HUB_URL"), toolsDir),
 		PromptDoneArgs:    strings.Fields(strings.TrimSpace(getenv("ADJUTANT_PROMPT_DONE_ARGS"))),
@@ -626,4 +638,12 @@ func envDuration(getenv func(string) string, key string, def time.Duration) time
 		return def
 	}
 	return d
+}
+
+// envPositiveDuration is envDuration for limits that cannot be switched off.
+func envPositiveDuration(getenv func(string) string, key string, def time.Duration) time.Duration {
+	if d := envDuration(getenv, key, def); d > 0 {
+		return d
+	}
+	return def
 }

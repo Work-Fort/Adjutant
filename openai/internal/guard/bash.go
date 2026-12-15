@@ -28,9 +28,29 @@ var (
 	reWatchBinary   = regexp.MustCompile(`(?m)(?:^|[;&|(\n])\s*(?:/usr/bin/|/bin/)?watch\s+`)
 )
 
+var (
+	reBackgroundJob = regexp.MustCompile(`(?:^|[;&|(\n])\s*(?:\S*/)?adjutant(?:-openai)?[ \t]+bg[ \t]`)
+	// Conditions that never end a loop, beyond reInfiniteWhile.
+	reEndlessCondition = regexp.MustCompile(`(?m)(?:^|[;&|(\n])\s*(?:while\s+sleep\b|until\s+false\b)`)
+	quotesToNewlines   = strings.NewReplacer("'", "\n", `"`, "\n")
+)
+
 // CheckBashCommand rejects unbounded polling loops, excessive sleeps, and
-// in-container sharkfin watch calls before shell execution.
+// in-container sharkfin watch calls before shell execution. The command given
+// to `adjutant bg` is left to CheckBackgroundCommand, which the runner applies
+// when it receives the job.
 func CheckBashCommand(command string) error {
+	return check(command, false)
+}
+
+// CheckBackgroundCommand is CheckBashCommand for a background job. A job does
+// not block the turn and always has a timeout, so it may wait: long sleeps and
+// polling loops with an exit condition are allowed, endless loops are not.
+func CheckBackgroundCommand(command string) error {
+	return check(command, true)
+}
+
+func check(command string, background bool) error {
 	trimmed := strings.TrimSpace(command)
 	if trimmed == "" {
 		return nil
@@ -40,11 +60,21 @@ func CheckBashCommand(command string) error {
 	sanitized = reCommitMsgDouble.ReplaceAllString(sanitized, "git commit -m <msg>")
 	sanitized = reCommitMsgSingle.ReplaceAllString(sanitized, "git commit -m <msg>")
 
+	if background {
+		// The job is usually quoted (`bash -c '...'`), so look inside quotes too.
+		script := quotesToNewlines.Replace(sanitized)
+		if !reLoopBoundHint.MatchString(sanitized) && (reInfiniteWhile.MatchString(script) || reInfiniteFor.MatchString(script) || reEndlessCondition.MatchString(script)) {
+			return errors.New("endless shell loop is prohibited in a background job; give the loop an exit condition (for example `until <check>; do sleep 30; done`)")
+		}
+	} else {
+		sanitized = stripBackgroundJobs(sanitized)
+	}
+
 	if reInfiniteWhile.MatchString(sanitized) || reInfiniteFor.MatchString(sanitized) {
 		return errors.New("unbounded infinite shell loop (`while true` / `while :` / `for ((;;))`) is prohibited; check state once or use an explicit finite counter / `timeout`")
 	}
 
-	if reLoopWithSleep.MatchString(sanitized) && !reLoopBoundHint.MatchString(sanitized) {
+	if !background && reLoopWithSleep.MatchString(sanitized) && !reLoopBoundHint.MatchString(sanitized) {
 		return errors.New("unbounded polling loop (`until`/`while ... sleep`) is prohibited because it blocks message delivery; check status once and move on, or add an explicit `timeout` / finite retry counter")
 	}
 
@@ -53,7 +83,7 @@ func CheckBashCommand(command string) error {
 			continue
 		}
 		secs, ok := parseSleepSeconds(match[1], match[2])
-		if ok && secs > maxBareSleepSeconds {
+		if ok && !background && secs > maxBareSleepSeconds {
 			return fmt.Errorf("long bare `sleep` (%s%s > %ds) is prohibited; avoid blocking turns waiting on external timers", match[1], match[2], maxBareSleepSeconds)
 		}
 	}
@@ -72,6 +102,57 @@ func CheckBashCommand(command string) error {
 	}
 
 	return nil
+}
+
+// stripBackgroundJobs removes the arguments of every `adjutant bg` call. Calls
+// containing unquoted parentheses or a command substitution are kept, because
+// the shell runs those parts in the foreground.
+func stripBackgroundJobs(s string) string {
+	var out strings.Builder
+	for {
+		loc := reBackgroundJob.FindStringIndex(s)
+		if loc == nil {
+			break
+		}
+		end, ok := simpleCommandEnd(s, loc[1])
+		out.WriteString(s[:loc[1]])
+		if !ok {
+			out.WriteString(s[loc[1]:end])
+		}
+		s = s[end:]
+	}
+	out.WriteString(s)
+	return out.String()
+}
+
+// simpleCommandEnd returns the index of the unquoted operator or newline that
+// ends the command whose arguments start at i. ok is false if the arguments
+// run something themselves or a quote is not closed.
+func simpleCommandEnd(s string, i int) (end int, ok bool) {
+	ok = true
+	var quote byte
+	for ; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case quote == '\'':
+			if c == '\'' {
+				quote = 0
+			}
+		case c == '\\':
+			i++
+		case c == '`' || c == '(' && (quote == 0 || s[i-1] == '$'):
+			ok = false
+		case quote == '"':
+			if c == '"' {
+				quote = 0
+			}
+		case c == '\'' || c == '"':
+			quote = c
+		case strings.IndexByte(";&|)\n", c) >= 0:
+			return i, ok
+		}
+	}
+	return len(s), ok && quote == 0
 }
 
 func hasForbiddenSharkfinWatch(argTail string) bool {

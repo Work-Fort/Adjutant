@@ -184,12 +184,12 @@ func TestSocketAndCLI(t *testing.T) {
 	}
 
 	ctl := NewController(Options{})
-	srv, err := Serve(path, ctl, "")
+	srv, err := Serve(path, ctl, "", nil)
 	if err != nil {
 		t.Fatalf("Serve must replace a stale socket: %v", err)
 	}
 	defer srv.Close()
-	if _, err := Serve(path, ctl, ""); err == nil {
+	if _, err := Serve(path, ctl, "", nil); err == nil {
 		t.Fatal("Serve must not take over a live runner's socket")
 	}
 	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
@@ -240,7 +240,7 @@ func TestWorkerRefused(t *testing.T) {
 	}
 	// From a worker started with --work-item, which the CLI cannot see.
 	delete(c.env, "FLOW_WORK_ITEM_ID")
-	srv, err := Serve(SocketPath(func(k string) string { return c.env[k] }), nil, WorkerRefusal)
+	srv, err := Serve(SocketPath(func(k string) string { return c.env[k] }), nil, WorkerRefusal, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
