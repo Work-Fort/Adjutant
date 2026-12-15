@@ -93,3 +93,60 @@ func TestCheckBashCommand(t *testing.T) {
 		})
 	}
 }
+
+func TestCheckBackgroundCommand(t *testing.T) {
+	for _, cmd := range []string{
+		`sleep 600`,
+		`until gh run view 1 --exit-status; do sleep 30; done`,
+		`bash -c 'while ! curl -sf localhost:8080; do sleep 5; done'`,
+		`go test -race ./...`,
+		`bash -c 'for i in {1..20}; do make check && break; sleep 60; done'`,
+	} {
+		if err := CheckBackgroundCommand(cmd); err != nil {
+			t.Errorf("blocked %q: %v", cmd, err)
+		}
+	}
+	for _, cmd := range []string{
+		`while true; do gh pr view 1; sleep 5; done`,
+		`bash -c 'while true; do gh pr view 1; sleep 5; done'`,
+		`bash -c "while :; do date; done"`,
+		`bash -c 'for ((;;)); do sleep 1; done'`,
+		`while sleep 5; do gh pr view 1; done`,
+		`until false; do gh pr view 1; sleep 5; done`,
+		`sharkfin watch --once`,
+		`watch -n 5 ls`,
+	} {
+		if err := CheckBackgroundCommand(cmd); err == nil {
+			t.Errorf("expected %q to be blocked", cmd)
+		}
+	}
+}
+
+// The foreground check leaves the command of `adjutant bg` to the runner, but
+// nothing around it.
+func TestCheckBashCommandWithBackgroundJob(t *testing.T) {
+	for _, cmd := range []string{
+		`adjutant bg -- sleep 600`,
+		`cd /workspace && adjutant bg --name ci --timeout 20m -- 'until gh run view 1 --exit-status; do sleep 30; done' && echo started`,
+		"adjutant bg -- bash -c 'until test -f x\ndo sleep 30\ndone'",
+		`id=$(adjutant bg -- sleep 600); echo "$id"`,
+	} {
+		if err := CheckBashCommand(cmd); err != nil {
+			t.Errorf("blocked %q: %v", cmd, err)
+		}
+	}
+	for _, cmd := range []string{
+		`adjutant bg -- make test; sleep 600`,
+		`adjutant bg -- make test && until test -f x; do sleep 5; done`,
+		"adjutant bg list\nsleep 600",
+		"adjutant bg\nsleep 600",
+		`adjutant bg -- "$(sleep 600)"`,
+		"adjutant bg -- `until test -f x; do sleep 5; done`",
+		`adjutant bg -- it's; sleep 600`,
+		`sleep 600; adjutant bg list`,
+	} {
+		if err := CheckBashCommand(cmd); err == nil {
+			t.Errorf("expected %q to be blocked", cmd)
+		}
+	}
+}

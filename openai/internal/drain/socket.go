@@ -21,21 +21,28 @@ const (
 
 	// ioTimeout bounds each side of a control exchange. `nexus vm exec` kills
 	// commands after 10s, so the CLI must finish well before that.
-	ioTimeout       = 3 * time.Second
-	maxMessageBytes = 4096
+	ioTimeout        = 3 * time.Second
+	maxRequestBytes  = 512 << 10
+	maxResponseBytes = 1 << 20
 )
 
 // WorkerRefusal is the error returned for ephemeral Flow workers.
 const WorkerRefusal = "ephemeral Flow workers cannot be drained (FLOW_WORK_ITEM_ID is set); they finish their work item and exit on their own"
 
+// Handler answers an additional action on the control socket. It must return
+// well within ioTimeout.
+type Handler func(payload json.RawMessage) (result any, err error)
+
 type request struct {
-	Action string `json:"action"`
+	Action  string          `json:"action"`
+	Payload json.RawMessage `json:"payload,omitempty"`
 }
 
 type response struct {
-	State State     `json:"state,omitempty"`
-	Since time.Time `json:"since,omitzero"`
-	Error string    `json:"error,omitempty"`
+	State  State           `json:"state,omitempty"`
+	Since  time.Time       `json:"since,omitzero"`
+	Error  string          `json:"error,omitempty"`
+	Result json.RawMessage `json:"result,omitempty"`
 }
 
 // SocketPath returns the control socket path: ADJUTANT_DRAIN_SOCKET, or
@@ -57,9 +64,10 @@ type Server struct {
 }
 
 // Serve listens on path (socket mode 0600, in a directory created 0700) and
-// answers requests against ctl. A non-empty refusal rejects every request with
-// that message, and ctl may then be nil.
-func Serve(path string, ctl *Controller, refusal string) (*Server, error) {
+// answers requests against ctl. A non-empty refusal rejects every drain request
+// with that message, and ctl may then be nil. Actions in extra are answered by
+// their handler, regardless of refusal.
+func Serve(path string, ctl *Controller, refusal string, extra map[string]Handler) (*Server, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, fmt.Errorf("create drain socket dir: %w", err)
 	}
@@ -96,7 +104,7 @@ func Serve(path string, ctl *Controller, refusal string) (*Server, error) {
 				time.Sleep(100 * time.Millisecond) // e.g. out of file descriptors
 				continue
 			}
-			go handle(conn, ctl, refusal)
+			go handle(conn, ctl, refusal, extra)
 		}
 	}()
 	return s, nil
@@ -109,11 +117,15 @@ func (s *Server) Close() {
 	}
 }
 
-func handle(conn net.Conn, ctl *Controller, refusal string) {
+func handle(conn net.Conn, ctl *Controller, refusal string, extra map[string]Handler) {
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(ioTimeout))
 	var req request
-	if err := json.NewDecoder(io.LimitReader(conn, maxMessageBytes)).Decode(&req); err != nil {
+	if err := json.NewDecoder(io.LimitReader(conn, maxRequestBytes)).Decode(&req); err != nil {
+		return
+	}
+	if h := extra[req.Action]; h != nil {
+		_ = json.NewEncoder(conn).Encode(runHandler(h, req.Payload))
 		return
 	}
 	var resp response
@@ -134,27 +146,62 @@ func handle(conn net.Conn, ctl *Controller, refusal string) {
 	_ = json.NewEncoder(conn).Encode(resp)
 }
 
-// call performs one control exchange with the runner listening on path.
-func call(path, action string) (response, error) {
-	conn, err := net.DialTimeout("unix", path, ioTimeout)
+func runHandler(h Handler, payload json.RawMessage) response {
+	result, err := h(payload)
 	if err != nil {
-		return response{}, fmt.Errorf("runner unreachable (not running, or still starting): %w", err)
+		return response{Error: err.Error()}
 	}
-	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(ioTimeout))
-	if err := json.NewEncoder(conn).Encode(request{Action: action}); err != nil {
-		return response{}, fmt.Errorf("runner unreachable: send request: %w", err)
+	data, err := json.Marshal(result)
+	if err != nil {
+		return response{Error: err.Error()}
 	}
-	var resp response
-	if err := json.NewDecoder(io.LimitReader(conn, maxMessageBytes)).Decode(&resp); err != nil {
-		return response{}, fmt.Errorf("runner unreachable: read response: %w", err)
+	return response{Result: data}
+}
+
+// Call sends an additional action to the runner listening on path and decodes
+// its answer into result.
+func Call(path, action string, payload, result any) error {
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return err
 	}
-	if resp.Error != "" {
-		return response{}, errors.New(resp.Error)
+	resp, err := exchange(path, request{Action: action, Payload: data})
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(resp.Result, result)
+}
+
+// call sends a drain action to the runner listening on path.
+func call(path, action string) (response, error) {
+	resp, err := exchange(path, request{Action: action})
+	if err != nil {
+		return response{}, err
 	}
 	switch resp.State {
 	case Running, Draining, Drained:
 		return resp, nil
 	}
 	return response{}, fmt.Errorf("runner returned unknown state %q", resp.State)
+}
+
+// exchange performs one control exchange with the runner listening on path.
+func exchange(path string, req request) (response, error) {
+	conn, err := net.DialTimeout("unix", path, ioTimeout)
+	if err != nil {
+		return response{}, fmt.Errorf("runner unreachable (not running, or still starting): %w", err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(ioTimeout))
+	if err := json.NewEncoder(conn).Encode(req); err != nil {
+		return response{}, fmt.Errorf("runner unreachable: send request: %w", err)
+	}
+	var resp response
+	if err := json.NewDecoder(io.LimitReader(conn, maxResponseBytes)).Decode(&resp); err != nil {
+		return response{}, fmt.Errorf("runner unreachable: read response: %w", err)
+	}
+	if resp.Error != "" {
+		return response{}, errors.New(resp.Error)
+	}
+	return resp, nil
 }

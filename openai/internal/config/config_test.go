@@ -267,3 +267,26 @@ func TestEchoReasoningContentConfig(t *testing.T) {
 		t.Fatal("invalid boolean must be a config error")
 	}
 }
+
+func TestBackgroundJobLimits(t *testing.T) {
+	load := func(env map[string]string) Config {
+		t.Helper()
+		env["ADJUTANT_OPENAI_BASE_URL"] = "http://localhost/v1"
+		env["ADJUTANT_OPENAI_MODEL"] = "m"
+		cfg, err := LoadFromEnv(func(k string) string { return env[k] })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cfg
+	}
+	cfg := load(map[string]string{})
+	if cfg.BgMaxJobs != 4 || cfg.BgTimeout != 30*time.Minute || cfg.BgMaxTimeout != 2*time.Hour || cfg.BgLogMaxBytes != 10<<20 {
+		t.Errorf("defaults: %d %s %s %d", cfg.BgMaxJobs, cfg.BgTimeout, cfg.BgMaxTimeout, cfg.BgLogMaxBytes)
+	}
+	cfg = load(map[string]string{
+		"ADJUTANT_BG_MAX_JOBS": "0", "ADJUTANT_BG_TIMEOUT": "5m", "ADJUTANT_BG_MAX_TIMEOUT": "0s", "ADJUTANT_BG_LOG_MAX_BYTES": "100000",
+	})
+	if cfg.BgMaxJobs != 0 || cfg.BgTimeout != 5*time.Minute || cfg.BgMaxTimeout != 2*time.Hour || cfg.BgLogMaxBytes != 100000 {
+		t.Errorf("overrides: %d %s %s %d", cfg.BgMaxJobs, cfg.BgTimeout, cfg.BgMaxTimeout, cfg.BgLogMaxBytes)
+	}
+}

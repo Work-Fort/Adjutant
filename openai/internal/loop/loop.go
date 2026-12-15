@@ -9,16 +9,15 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"os"
 	"os/exec"
 	"strings"
-	"syscall"
 	"time"
 	"unicode/utf8"
 
 	"github.com/Work-Fort/Adjutant/openai/internal/config"
 	"github.com/Work-Fort/Adjutant/openai/internal/guard"
 	"github.com/Work-Fort/Adjutant/openai/internal/llm"
+	"github.com/Work-Fort/Adjutant/openai/internal/shell"
 )
 
 const (
@@ -547,22 +546,7 @@ func defaultBashExecutor(workspace string, timeout time.Duration, maxBytes int, 
 		runCtx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
 
-		cmd := exec.CommandContext(runCtx, "bash", "-lc", command)
-		if workspace != "" {
-			cmd.Dir = workspace
-		}
-		cmd.Env = append(os.Environ(), extraEnv...)
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-		cmd.WaitDelay = 3 * time.Second
-		cmd.Cancel = func() error {
-			if cmd.Process != nil && cmd.Process.Pid > 0 {
-				if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); err == nil {
-					return nil
-				}
-				return cmd.Process.Kill()
-			}
-			return nil
-		}
+		cmd := shell.Command(runCtx, workspace, extraEnv, command)
 
 		var out bytes.Buffer
 		cmd.Stdout = &out

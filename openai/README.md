@@ -46,9 +46,35 @@ Minimal, container-native Go runtime (`CGO_ENABLED=0`) built on `registry.fedora
 | `ADJUTANT_DRAIN_IDLE_TIMEOUT` | no | `15m` | How long a [drained](#graceful-drain-adjutant-drain) runner waits to be stopped before it cancels the drain and resumes work (`<= 0` disables) |
 | `ADJUTANT_DRAIN_SOCKET` | no | `<state-dir>/run/adjutant-drain.sock` | Control socket used by `adjutant drain`. Keep it out of `ADJUTANT_WORKSPACE`; Unix limits the path to 107 bytes |
 | `ADJUTANT_HANDOFF_TIMEOUT` | no | `2m` | Time limit for the turn that saves a [handoff note](#handoff-note) during a drain (`<= 0` disables that turn). Needs `HIVE_URL` |
+| `ADJUTANT_BG_MAX_JOBS` | no | `4` | [Background jobs](#background-jobs-adjutant-bg) running at the same time (`<= 0` disables them) |
+| `ADJUTANT_BG_TIMEOUT` | no | `30m` | Timeout of a background job that does not set `--timeout` |
+| `ADJUTANT_BG_MAX_TIMEOUT` | no | `2h` | Highest timeout a background job may have |
+| `ADJUTANT_BG_LOG_MAX_BYTES` | no | `10485760` | Log size per background job (at least 64 KiB). A full log loses its middle and keeps its start and latest output |
 | `ADJUTANT_PROMPT_DONE_HOOK` | no | `""` (disabled) | Post-turn `prompt_done` hook executable; `auto` = `<ToolsDir>/bin/allot-push`; `off`/`none` force-disable. When unset, enabled only if `ALLOT_HUB_URL` is set **and** `<ToolsDir>/bin/allot-push` exists. See [Post-turn `prompt_done` hook](#post-turn-prompt_done-hook) |
 | `ADJUTANT_PROMPT_DONE_ARGS` | no | — | Whitespace-split argv passed to the hook (never put secrets here) |
 | `ADJUTANT_PROMPT_DONE_TIMEOUT` | no | `15s` | Hard cap per hook run; on expiry the hook's whole process group is `SIGKILL`ed |
+
+## Background jobs (`adjutant bg`)
+
+Lets the agent start a long command and be woken by its result, instead of blocking a turn or polling. There is no extra model tool: the agent calls the CLI from `bash`, and the CLI talks to the runner over the [drain control socket](#graceful-drain-adjutant-drain).
+
+```sh
+adjutant bg --name tests --timeout 45m -- go test -race ./...   # prints the job ID at once
+adjutant bg -- 'make build && make smoke'                       # one argument = a bash command line
+adjutant bg list
+adjutant bg logs <id>       # end of the output, also while the job runs
+adjutant bg cancel <id>     # kills the job; no message follows
+```
+
+Exit codes: `0` on success, `1` with a message on stderr when the runner is unreachable or refuses, `2` for usage errors. The `--` is required.
+
+- **Process:** the runner owns it, so it outlives the bash call and the turn. It has the workspace and environment of the bash tool, and no stdin. On timeout, cancel and shutdown the whole process group is killed, and so is anything still running once the command itself ends.
+- **Result:** when a job succeeds, fails or times out, the agent gets a notice with the job ID, name, exit status, duration, the start and end of the output (about 4 KiB) and the log path. An idle agent starts a turn; a busy one gets it after the current turn. Jobs that end in the meantime are reported together.
+- **Not a user message:** the notice says so, output lines are prefixed with `| `, and it never counts as an urgent mention. Notices wait in `pending-jobs.json`, with the same guarantees as [messages](#graceful-drain-adjutant-drain).
+- **Guard:** the bash guard also checks the command, but allows long `sleep`s and `until`/`while` loops that have an exit condition, because a job does not block the agent and always has a timeout. Endless loops (`while true`), `watch` and `sharkfin watch` stay blocked.
+- **Files:** logs and the job list are in `ADJUTANT_STATE_DIR/jobs` (directory `0700`, files `0600`). The last 20 ended jobs are kept.
+- **Restart:** a drain does not wait for jobs and refuses new ones. Running jobs are listed in the [handoff](#handoff-note) turn and killed at shutdown. After the next boot the agent is told which jobs were interrupted; they are never started again automatically.
+- **Workers:** works with `FLOW_WORK_ITEM_ID` set, but not in one-shot `--prompt-file` runs, which have no control socket.
 
 ## Graceful drain (`adjutant drain`)
 

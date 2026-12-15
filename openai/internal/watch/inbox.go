@@ -22,6 +22,9 @@ const PendingFile = "pending-messages.json"
 // the active turn.
 const PendingSteerFile = "pending-steers.json"
 
+// PendingJobsFile is the same for notices about background jobs.
+const PendingJobsFile = "pending-jobs.json"
+
 // BurstInbox buffers non-empty Sharkfin message bursts produced by the single
 // background watch loop so bursts are never dropped while a turn is active.
 //

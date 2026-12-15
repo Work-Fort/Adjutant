@@ -50,6 +50,7 @@ type daemonHarness struct {
 	agentNote string // saved to Hive when asked for a handoff note
 	summary   string // answer to summary requests
 	fail      bool   // every request fails
+	failCode  int    // with this status instead of 400
 }
 
 func startDaemon(t *testing.T, extraEnv map[string]string) *daemonHarness {
@@ -143,11 +144,15 @@ func (h *daemonHarness) complete(w http.ResponseWriter, r *http.Request) {
 	last := req.Messages[len(req.Messages)-1].Content
 	h.seen = append(h.seen, last)
 	h.systems = append(h.systems, req.Messages[0].Content)
-	gate, fail, agentNote, reply := h.gate, h.fail, h.agentNote, "ok"
+	gate, fail, failCode, agentNote, reply := h.gate, h.fail, h.failCode, h.agentNote, "ok"
 	if strings.Contains(last, "record_summary") {
 		reply = h.summary
 	}
 	h.mu.Unlock()
+	if failCode != 0 {
+		http.Error(w, "failed", failCode)
+		return
+	}
 	if fail {
 		http.Error(w, "failed", http.StatusBadRequest)
 		return
