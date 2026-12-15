@@ -38,7 +38,7 @@ Minimal, container-native Go runtime (`CGO_ENABLED=0`) built on `registry.fedora
 | `ADJUTANT_STATE_DIR` | no | `/state` | Persistent directory for watch cursor and git askpass helper |
 | `ADJUTANT_WORKSPACE` | no | `/workspace` | Working directory for `bash` tool and Git repo |
 | `ADJUTANT_CONTEXT_WINDOW` | no | `102400` | Context window size in tokens (Hive `settings.context_window` overrides, including a window discovered by [`models --push`](#model-catalog-cli-adjutant-openai-models)) |
-| `ADJUTANT_COMPACT_THRESHOLD` | no | `0.75` | Fraction of `ADJUTANT_CONTEXT_WINDOW` triggering proactive compaction |
+| `ADJUTANT_COMPACT_THRESHOLD` | no | `0.75` | Fraction of `ADJUTANT_CONTEXT_WINDOW` triggering proactive compaction, greater than `0` and at most `1` (Hive `settings.compact_threshold` overrides) |
 | `ADJUTANT_REASONING_BUDGET_TOKENS` | no | `4096` | Normal-turn thinking budget (`0` omits field); with `google` mapped to `reasoning_effort` (`≤1024` low, `≤8192` medium, else high) |
 | `ADJUTANT_COMPACT_REASONING_BUDGET_TOKENS` | no | `512` | Compaction-turn thinking budget (keeps KV prefix cache active) |
 | `ADJUTANT_COMPACT_MAX_BYTES` | no | `8192` | Max summary size before issuing a shorter-summary retry |
@@ -61,7 +61,7 @@ After every turn (success, redirect/cancel, idle or prompt timeout, error — an
 
 ## Hive profile
 
-When `HIVE_URL` is set and provisioning returns a `profile` object (Hive `wi_f750ab27`), it is authoritative over env: `provider`, `harness`, `model`, `base_url`, `credential_ref` (read from `ADJUTANT_SECRETS_DIR/<ref>`) and `settings` (`context_window`, `temperature`, `top_p`, `echo_reasoning_content`, `extra_body`) replace their env counterparts. For `openai-compatible`, a profile without `credential_ref` is keyless (no `Authorization` header). A profile whose `runtime` is not `adjutant-openai`, or with an invalid provider/harness/`base_url`/`credential_ref`/`extra_body`, exits `2`; a missing secret file exits `1`. `base_url` and `credential_ref` are never logged, put in the system prompt, or published to Sharkfin. Live switching on `profile_revision` / `restart_requested_revision` is handled by the supervisor (`wi_35d4a65b`).
+When `HIVE_URL` is set and provisioning returns a `profile` object (Hive `wi_f750ab27`), it is authoritative over env: `provider`, `harness`, `model`, `base_url`, `credential_ref` (read from `ADJUTANT_SECRETS_DIR/<ref>`) and `settings` (`context_window`, `compact_threshold`, `temperature`, `top_p`, `echo_reasoning_content`, `extra_body`) replace their env counterparts. For `openai-compatible`, a profile without `credential_ref` is keyless (no `Authorization` header). A profile whose `runtime` is not `adjutant-openai`, or with an invalid provider/harness/`base_url`/`credential_ref`/`extra_body`/`compact_threshold`, exits `2`; a missing secret file exits `1`. `base_url` and `credential_ref` are never logged, put in the system prompt, or published to Sharkfin. Live switching on `profile_revision` / `restart_requested_revision` is handled by the supervisor (`wi_35d4a65b`).
 
 ## Native Anthropic (`harness=anthropic-loop`)
 
