@@ -34,6 +34,33 @@ This guide defines the runtime authentication, secret-handling, and container mo
 ### 3. `tools-updater/` (`ghcr.io/work-fort/adjutant-tools-updater`)
 - **Role:** Runs as a one-shot (`UPDATE_INTERVAL=0`) or periodic container writing external CLIs (`claude`, `agy`, `claude-agent-acp`) into a shared tools volume (`ADJUTANT_TOOLS_DIR=/opt/workfort/tools`) with `umask 0022` and `0755`/`0644` permissions suitable for NFSv4.2 `root_squash` read-only cluster mounts (`:ro`).
 
+## Rolling Updates (`adjutant drain`)
+
+Replace persistent agents one at a time, starting with a canary, without cutting off a turn or losing messages. `adjutant drain` works the same in `adjutant-acp`, `adjutant-acp-media` and `adjutant-openai`; see [acp/README.md](../acp/README.md#graceful-drain-adjutant-drain) for its behaviour.
+
+**Before you start:** `ADJUTANT_STATE_DIR` (`/state`) must be on an attached drive. Unhandled messages and the Sharkfin cursor are saved there, and an image update discards the root filesystem.
+
+For each VM:
+
+1. Request the drain. It returns immediately.
+   ```sh
+   nexus vm exec <vm> -- adjutant drain
+   ```
+2. Check about once a minute until it prints `drained`.
+   ```sh
+   nexus vm exec <vm> -- adjutant drain --status
+   ```
+   If it is not `drained` after 30 minutes, skip this VM and retry later. Do not force a stop.
+   ```sh
+   nexus vm exec <vm> -- adjutant drain --cancel
+   ```
+3. Once `drained`, stop the VM, update its image and start it. Do this within 15 minutes (`ADJUTANT_DRAIN_IDLE_TIMEOUT`), or the agent goes back to work. A drained runner exits well within the 10 seconds Nexus allows.
+4. Wait until `adjutant drain --status` prints `running` and the agent is online in Sharkfin. Saved messages are delivered automatically. Stop the rollout if this fails.
+
+- **First update to a version with `drain`:** the old image does not have the command, so do that update while the agent is idle.
+- **Emergency stop:** a plain stop (`SIGTERM`) still ends the runner immediately and cuts off the active turn. Messages waiting for a turn are saved.
+- **Ephemeral Flow workers:** never drained; the command returns an error. They finish on the old image and new ones start on the new image.
+
 ## Non-Root Runtime User (`USER 1000:1000`)
 
 All four base images (`adjutant-acp`, `adjutant-acp-media`, `adjutant-openai`, `adjutant-tools-updater`) run as the numeric user `USER 1000:1000` by default, with `HOME=/home/agent`. No process in these containers runs as `uid 0`, and files they create on Nexus drives are owned `1000:1000` rather than `root:root`.

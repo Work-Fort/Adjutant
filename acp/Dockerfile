@@ -79,7 +79,8 @@ COPY --from=sharkfin /usr/local/bin/sharkfin   /usr/local/bin/sharkfin
 COPY --from=hive     /usr/local/bin/hive       /usr/local/bin/hive
 COPY --from=combine  /usr/local/bin/combine    /usr/local/bin/combine
 COPY --from=flow     /usr/local/bin/flow       /usr/local/bin/flow
-RUN chmod 755 /usr/local/bin/adjutant-acp /usr/local/bin/sharkfin /usr/local/bin/hive /usr/local/bin/combine /usr/local/bin/flow
+RUN chmod 755 /usr/local/bin/adjutant-acp /usr/local/bin/sharkfin /usr/local/bin/hive /usr/local/bin/combine /usr/local/bin/flow \
+    && ln -s adjutant-acp /usr/local/bin/adjutant
 
 # Non-root runtime user (numeric 1000:1000). Nexus parseNumericUser only
 # accepts a numeric UID:GID from the image config, so the USER line below must

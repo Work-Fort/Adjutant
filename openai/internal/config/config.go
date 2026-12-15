@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Work-Fort/Adjutant/openai/internal/drain"
 	"github.com/Work-Fort/Adjutant/openai/internal/hook"
 )
 
@@ -187,7 +188,12 @@ type Config struct {
 	SharkfinHandleSet bool
 	WatchBurst        time.Duration
 	PreemptGrace      time.Duration
-	AgentName         string
+
+	// DrainSocket is the `adjutant drain` control socket; DrainIdleTimeout ends
+	// a drain that was not followed by a stop (<= 0 disables).
+	DrainSocket      string
+	DrainIdleTimeout time.Duration
+	AgentName        string
 
 	StateDir         string
 	Workspace        string
@@ -389,7 +395,10 @@ func parse(lookup func(string) (string, bool)) (Config, error) {
 		SharkfinHandleSet: handleSet,
 		WatchBurst:        envDuration(getenv, "ADJUTANT_WATCH_BURST", 3*time.Second),
 		PreemptGrace:      envDuration(getenv, "ADJUTANT_PREEMPT_GRACE", 15*time.Second),
-		AgentName:         envString(getenv, "ADJUTANT_AGENT_NAME", "adjutant-openai"),
+
+		DrainSocket:      drain.SocketPath(getenv),
+		DrainIdleTimeout: envDuration(getenv, "ADJUTANT_DRAIN_IDLE_TIMEOUT", drain.DefaultIdleTimeout),
+		AgentName:        envString(getenv, "ADJUTANT_AGENT_NAME", "adjutant-openai"),
 
 		StateDir:         envString(getenv, "ADJUTANT_STATE_DIR", "/state"),
 		Workspace:        envString(getenv, "ADJUTANT_WORKSPACE", "/workspace"),

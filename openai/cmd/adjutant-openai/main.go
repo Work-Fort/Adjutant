@@ -11,6 +11,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/Work-Fort/Adjutant/openai/internal/anthropic"
 	"github.com/Work-Fort/Adjutant/openai/internal/config"
+	"github.com/Work-Fort/Adjutant/openai/internal/drain"
 	"github.com/Work-Fort/Adjutant/openai/internal/hive"
 	"github.com/Work-Fort/Adjutant/openai/internal/hook"
 	"github.com/Work-Fort/Adjutant/openai/internal/llm"
@@ -37,6 +39,9 @@ Use your bash tool and installed CLI utilities directly in your workspace to car
 Never print or commit secret keys or credentials.`
 
 func main() {
+	if code, handled := drain.Dispatch(os.Args, os.Getenv, os.Stdout, os.Stderr); handled {
+		os.Exit(code)
+	}
 	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout))
 }
 
@@ -148,13 +153,42 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 	notifier := &watch.Notifier{SharkfinBin: cfg.SharkfinBin, Cooldown: quotaNoticeCooldown}
 
 	sharkfinHandle := watch.ResolveHandle(agentName, cfg.SharkfinHandle, cfg.SharkfinHandleSet)
-	if ctx.Err() == nil && watch.ClaimHandle(ctx, cfg.SharkfinBin, sharkfinHandle, log.Printf) {
-		defer watch.ReleaseHandle(cfg.SharkfinBin, sharkfinHandle, log.Printf)
-	}
+	claimed := ctx.Err() == nil && watch.ClaimHandle(ctx, cfg.SharkfinBin, sharkfinHandle, log.Printf)
 
-	inbox := watch.NewBurstInbox()
-	steerInbox := watch.NewBurstInbox()
-	runner.SetSteerFunc(steerInbox.Drain)
+	logf := func(format string, args ...any) { log.Printf("adjutant-openai: "+format, args...) }
+	inbox := watch.OpenBurstInbox(filepath.Join(cfg.StateDir, watch.PendingFile), logf)
+	steerInbox := watch.OpenBurstInbox(filepath.Join(cfg.StateDir, watch.PendingSteerFile), logf)
+	// requeueSteers moves steers the model never saw to the main inbox. They are
+	// saved there before leaving the steer file.
+	requeueSteers := func() {
+		steerInbox.Rollback()
+		if leftover := steerInbox.Next(); leftover != "" {
+			inbox.Push(leftover)
+			steerInbox.Commit()
+		}
+	}
+	requeueSteers() // left by a previous run
+	runner.SetSteerFunc(steerInbox.Next)
+	runner.SetAcceptedFunc(func() {
+		inbox.Commit()
+		steerInbox.Commit()
+	})
+
+	ctl := drain.NewController(drain.Options{
+		IdleTimeout: cfg.DrainIdleTimeout,
+		// BeforeDrained: the handoff-note turn goes here.
+		Logf: logf,
+	})
+	refusal := ""
+	if strings.TrimSpace(os.Getenv("FLOW_WORK_ITEM_ID")) != "" {
+		refusal = drain.WorkerRefusal
+	}
+	srv, err := drain.Serve(cfg.DrainSocket, ctl, refusal)
+	if err != nil {
+		log.Printf("adjutant-openai: drain control unavailable: %v", err)
+	}
+	defer srv.Close()
+
 	var turnMu sync.Mutex
 	var turnActive bool
 
@@ -164,9 +198,9 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 		defer watchWG.Done()
 		watch.StartWatchLoop(ctx, cfg.SharkfinBin, cfg.WatchBurst, cfg.StateDir, nil, func(b string) {
 			turnMu.Lock()
-			steerNow := turnActive && watch.IsUrgentHumanMention(b, agentName, sharkfinHandle)
-			turnMu.Unlock()
-			if steerNow {
+			defer turnMu.Unlock()
+			// During a drain the last turn is not redirected; messages wait in the inbox.
+			if turnActive && !ctl.Active() && watch.IsUrgentHumanMention(b, agentName, sharkfinHandle) {
 				log.Printf("adjutant-openai: urgent user mention received mid-turn; queueing soft steer for next step")
 				steerInbox.Push(b)
 				return
@@ -175,24 +209,38 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 		}, log.Printf)
 	}()
 	defer func() {
+		// Each step is bounded by a few seconds; run them together so the
+		// process exits well within the 10s a VM stop allows.
 		stop()
+		var wg sync.WaitGroup
+		if claimed {
+			wg.Go(func() { watch.ReleaseHandle(cfg.SharkfinBin, sharkfinHandle, log.Printf) })
+		}
 		watchWG.Wait()
+		// Saves retry here only if one failed earlier (logged).
+		_ = inbox.Flush()
+		_ = steerInbox.Flush()
+		wg.Wait()
 	}()
 
 	for {
-		burst := inbox.Drain()
+		drainChanged := ctl.Changed()
+		if ctx.Err() != nil {
+			log.Printf("adjutant-openai: shutting down")
+			return 0
+		}
+		if ctl.Active() {
+			ctl.Hold(ctx, inbox.Flush)
+			continue
+		}
+		burst := inbox.Next()
 		if burst == "" {
-			if ctx.Err() != nil {
-				log.Printf("adjutant-openai: shutting down")
-				return 0
-			}
 			select {
 			case <-ctx.Done():
-				log.Printf("adjutant-openai: shutting down")
-				return 0
+			case <-drainChanged:
 			case <-inbox.Notify():
-				continue
 			}
+			continue
 		}
 
 		turnMu.Lock()
@@ -206,9 +254,13 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 		turnMu.Lock()
 		turnActive = false
 		turnMu.Unlock()
-		if leftover := steerInbox.Drain(); leftover != "" {
-			inbox.Push(leftover)
+		if ctx.Err() == nil {
+			// Normally already committed by the first completion; a turn that
+			// failed before it is reported below, not retried. On shutdown an
+			// unseen burst stays saved for the next boot instead.
+			inbox.Commit()
 		}
+		requeueSteers()
 
 		if err != nil {
 			if ctx.Err() != nil {

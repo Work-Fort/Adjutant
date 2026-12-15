@@ -10,10 +10,19 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 )
 
+// watchStopGrace bounds how long a cancelled watch may take to exit after SIGTERM.
+const watchStopGrace = 2 * time.Second
+
 // WaitOnce blocks until sharkfin delivers a burst of messages or ctx is cancelled.
+//
+// `sharkfin watch` advances --state-file per message, before printing it and up
+// to one burst window before exiting. Anything it printed will not be delivered
+// again, so the output is returned even alongside an error, and cancellation
+// sends SIGTERM (a clean exit) rather than killing it mid-message.
 func WaitOnce(ctx context.Context, sharkfinBin string, burst time.Duration, stateDir string) (string, error) {
 	if sharkfinBin == "" {
 		sharkfinBin = "sharkfin"
@@ -31,14 +40,18 @@ func WaitOnce(ctx context.Context, sharkfinBin string, burst time.Duration, stat
 	}
 
 	cmd := exec.CommandContext(ctx, sharkfinBin, args...)
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = watchStopGrace
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
+	err := cmd.Run()
+	out := strings.TrimSpace(stdout.String())
+	if err != nil {
 		if ctx.Err() != nil {
-			return "", ctx.Err()
+			return out, ctx.Err()
 		}
-		return "", fmt.Errorf("%s watch: %w (%s)", sharkfinBin, err, strings.TrimSpace(stderr.String()))
+		return out, fmt.Errorf("%s watch: %w (%s)", sharkfinBin, err, strings.TrimSpace(stderr.String()))
 	}
-	return strings.TrimSpace(stdout.String()), nil
+	return out, nil
 }

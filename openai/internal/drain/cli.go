@@ -1,0 +1,88 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package drain
+
+import (
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"path/filepath"
+	"strings"
+)
+
+// MultiCallName is the runtime-independent name every image links to its runner binary.
+const MultiCallName = "adjutant"
+
+const usage = `Usage: adjutant drain [--status | --cancel] [--json]
+
+Ask the runner to finish its current turn and then stay idle so it can be
+replaced. Every form returns immediately and prints the resulting state
+(running, draining or drained).
+
+  --status   print the current state without changing it
+  --cancel   cancel the drain and return to normal work
+  --json     print {"state":"...","since":"..."} instead of one word
+`
+
+// Dispatch handles `drain` for argv. handled is false when argv should start
+// the runner instead. Invoked as `adjutant`, anything but a known subcommand is
+// a usage error, so a typo can never start a second runner.
+func Dispatch(argv []string, getenv func(string) string, stdout, stderr io.Writer) (code int, handled bool) {
+	if len(argv) > 1 && argv[1] == "drain" {
+		return RunCLI(argv[2:], getenv, stdout, stderr), true
+	}
+	if len(argv) > 0 && filepath.Base(argv[0]) == MultiCallName {
+		fmt.Fprint(stderr, usage)
+		if len(argv) == 2 && (argv[1] == "-h" || argv[1] == "--help" || argv[1] == "help") {
+			return 0, true
+		}
+		return 2, true
+	}
+	return 0, false
+}
+
+// RunCLI runs `adjutant drain` with args and returns the exit code: 0 with the
+// state on stdout, 1 when the runner is unreachable or refuses, 2 on usage errors.
+func RunCLI(args []string, getenv func(string) string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("adjutant drain", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.Usage = func() { fmt.Fprint(stderr, usage) }
+	status := fs.Bool("status", false, "")
+	cancel := fs.Bool("cancel", false, "")
+	asJSON := fs.Bool("json", false, "")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if fs.NArg() > 0 || (*status && *cancel) {
+		fmt.Fprint(stderr, usage)
+		return 2
+	}
+	if strings.TrimSpace(getenv("FLOW_WORK_ITEM_ID")) != "" {
+		fmt.Fprintf(stderr, "adjutant drain: %s\n", WorkerRefusal)
+		return 1
+	}
+
+	action := actionDrain
+	switch {
+	case *status:
+		action = actionStatus
+	case *cancel:
+		action = actionCancel
+	}
+	resp, err := call(SocketPath(getenv), action)
+	if err != nil {
+		fmt.Fprintf(stderr, "adjutant drain: %v\n", err)
+		return 1
+	}
+	if *asJSON {
+		_ = json.NewEncoder(stdout).Encode(resp)
+	} else {
+		fmt.Fprintln(stdout, resp.State)
+	}
+	return 0
+}

@@ -43,9 +43,31 @@ Minimal, container-native Go runtime (`CGO_ENABLED=0`) built on `registry.fedora
 | `ADJUTANT_COMPACT_REASONING_BUDGET_TOKENS` | no | `512` | Compaction-turn thinking budget (keeps KV prefix cache active) |
 | `ADJUTANT_COMPACT_MAX_BYTES` | no | `8192` | Max summary size before issuing a shorter-summary retry |
 | `ADJUTANT_TOOLS_DIR` | no | `/opt/workfort/tools` | Shared tools volume used to locate `bin/allot-push` |
+| `ADJUTANT_DRAIN_IDLE_TIMEOUT` | no | `15m` | How long a [drained](#graceful-drain-adjutant-drain) runner waits to be stopped before it cancels the drain and resumes work (`<= 0` disables) |
+| `ADJUTANT_DRAIN_SOCKET` | no | `<state-dir>/run/adjutant-drain.sock` | Control socket used by `adjutant drain`. Keep it out of `ADJUTANT_WORKSPACE`; Unix limits the path to 107 bytes |
 | `ADJUTANT_PROMPT_DONE_HOOK` | no | `""` (disabled) | Post-turn `prompt_done` hook executable; `auto` = `<ToolsDir>/bin/allot-push`; `off`/`none` force-disable. When unset, enabled only if `ALLOT_HUB_URL` is set **and** `<ToolsDir>/bin/allot-push` exists. See [Post-turn `prompt_done` hook](#post-turn-prompt_done-hook) |
 | `ADJUTANT_PROMPT_DONE_ARGS` | no | — | Whitespace-split argv passed to the hook (never put secrets here) |
 | `ADJUTANT_PROMPT_DONE_TIMEOUT` | no | `15s` | Hard cap per hook run; on expiry the hook's whole process group is `SIGKILL`ed |
+
+## Graceful drain (`adjutant drain`)
+
+Lets a rolling update replace the runner without interrupting a turn. The command is the same in every image (`adjutant` links to `adjutant-openai`), talks to the running runner over a `0600` unix socket, and returns immediately. The drain itself lives in the runner.
+
+```sh
+adjutant drain            # finish the current turn, start no new ones
+adjutant drain --status   # prints exactly one word: running, draining or drained
+adjutant drain --cancel   # return to normal work
+```
+
+`--json` prints `{"state":"drained","since":"..."}` instead. Exit codes: `0` with the state on stdout; `1` with a message on stderr when the runner is unreachable (including while it is still booting) or refuses; `2` for usage errors.
+
+- **Current turn:** always finishes, including its `prompt_done` hook. An urgent human `@mention` is not injected into it.
+- **Drained:** the runner stays up but idle and keeps its Sharkfin role handle. It does not exit, because a restart policy of `always` would boot the old image.
+- **Not stopped in time:** after `ADJUTANT_DRAIN_IDLE_TIMEOUT` the runner cancels the drain and resumes work.
+- **`SIGTERM`/`SIGINT`:** still stop the runner immediately, cutting off an active turn. While drained it exits `0` within seconds.
+- **Workers:** With `FLOW_WORK_ITEM_ID` set, every form of the command is refused. One-shot `--prompt-file` runs have no control socket.
+
+**No lost messages.** `sharkfin watch` moves its cursor past a message before printing it, so Sharkfin never delivers it twice. The runner therefore writes every received message to `pending-messages.json` (and `pending-steers.json` for urgent messages waiting to be injected) in `ADJUTANT_STATE_DIR` as it arrives (atomically, mode `0600`), draining or not. It is removed once the model has answered a request containing it. Anything left is delivered on the next boot or after `--cancel`, and `drained` is only reported once it is on disk.
 
 ## Post-turn `prompt_done` hook
 

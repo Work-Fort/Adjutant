@@ -145,4 +145,5 @@ jobs:
             hive --version
             combine --version
             flow --help >/dev/null
+            adjutant drain --help
           '

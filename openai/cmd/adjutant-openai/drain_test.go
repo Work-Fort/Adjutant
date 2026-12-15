@@ -1,0 +1,445 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/Work-Fort/Adjutant/openai/internal/drain"
+)
+
+// fakeSharkfin delivers each file dropped into $FAKE_SPOOL once, like the real
+// cursor does. A *.hold message is printed and then held in the burst window
+// until SIGTERM.
+const fakeSharkfin = `#!/usr/bin/env bash
+if [ "$1" = handle ]; then echo "$2 $3" >> "$FAKE_HANDLE_LOG"; echo '{}'; exit 0; fi
+trap 'exit 0' TERM
+while :; do
+  for f in "$FAKE_SPOOL"/*.msg "$FAKE_SPOOL"/*.hold; do
+    [ -f "$f" ] || continue
+    cat "$f"; rm "$f"
+    case "$f" in *.msg) exit 0 ;; esac
+    touch "$FAKE_SPOOL/held"
+  done
+  sleep 0.02
+done
+`
+
+// daemonHarness runs the daemon loop against a fake model that answers at
+// once, or only after release() when hold() was called.
+type daemonHarness struct {
+	t                                *testing.T
+	state, spool, handleLog, hookLog string
+	exit                             chan int
+
+	mu   sync.Mutex
+	seen []string // last message of each request
+	gate chan struct{}
+}
+
+func startDaemon(t *testing.T, extraEnv map[string]string) *daemonHarness {
+	t.Helper()
+	root := t.TempDir()
+	h := &daemonHarness{
+		t:         t,
+		state:     filepath.Join(root, "state"),
+		spool:     filepath.Join(root, "spool"),
+		handleLog: filepath.Join(root, "handles.log"),
+		hookLog:   filepath.Join(root, "hook.log"),
+	}
+	if err := os.Mkdir(h.spool, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(h.complete))
+	t.Cleanup(srv.Close)
+	for name, body := range map[string]string{
+		"sharkfin": fakeSharkfin,
+		"hook":     "#!/usr/bin/env bash\necho \"$ADJUTANT_HOOK_EVENT $ADJUTANT_TURN_STATUS\" >> '" + h.hookLog + "'\n",
+	} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	env := map[string]string{
+		"FAKE_SPOOL":                  h.spool,
+		"FAKE_HANDLE_LOG":             h.handleLog,
+		"ADJUTANT_OPENAI_BASE_URL":    srv.URL,
+		"ADJUTANT_OPENAI_MODEL":       "m",
+		"ADJUTANT_STATE_DIR":          h.state,
+		"ADJUTANT_WORKSPACE":          filepath.Join(root, "workspace"),
+		"ADJUTANT_AGENT_NAME":         "tester",
+		"ADJUTANT_BOOTSTRAP_FILE":     filepath.Join(root, "none.md"),
+		"ADJUTANT_SHARKFIN_BIN":       filepath.Join(root, "sharkfin"),
+		"ADJUTANT_SHARKFIN_HANDLE":    "tester",
+		"ADJUTANT_PROMPT_DONE_HOOK":   filepath.Join(root, "hook"),
+		"ADJUTANT_LLM_MAX_RETRIES":    "0",
+		"ADJUTANT_DRAIN_SOCKET":       "",
+		"ADJUTANT_DRAIN_IDLE_TIMEOUT": "",
+		"ADJUTANT_GIT_REPO":           "",
+		"HIVE_URL":                    "",
+		"FLOW_WORK_ITEM_ID":           "",
+	}
+	for k, v := range extraEnv {
+		env[k] = v
+	}
+	for k, v := range env {
+		t.Setenv(k, v)
+	}
+	t.Cleanup(func() {
+		if h.exit != nil {
+			h.release()
+			_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
+			<-h.exit
+		}
+	})
+	h.start()
+	return h
+}
+
+func (h *daemonHarness) start() {
+	h.t.Helper()
+	exit := make(chan int, 1)
+	h.exit = exit
+	go func() { exit <- run(nil, strings.NewReader(""), &bytes.Buffer{}) }()
+	h.waitFor("runner socket", func() bool {
+		_, err := os.Stat(filepath.Join(h.state, "run", "adjutant-drain.sock"))
+		_, _, errOut := drainCLI("--status")
+		return err == nil && !strings.Contains(errOut, "unreachable")
+	})
+}
+
+func (h *daemonHarness) complete(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Messages []struct {
+			Content string `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	h.mu.Lock()
+	h.seen = append(h.seen, req.Messages[len(req.Messages)-1].Content)
+	gate := h.gate
+	h.mu.Unlock()
+	if gate != nil {
+		select {
+		case <-gate:
+		case <-r.Context().Done():
+			return
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"ok"}}]}`))
+}
+
+func (h *daemonHarness) hold() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.gate = make(chan struct{})
+}
+
+func (h *daemonHarness) release() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.gate != nil {
+		close(h.gate)
+		h.gate = nil
+	}
+}
+
+func (h *daemonHarness) prompts() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]string{}, h.seen...)
+}
+
+func (h *daemonHarness) turnsDone() int {
+	return strings.Count(readFile(h.t, h.hookLog), "prompt_done")
+}
+
+func (h *daemonHarness) newIn(i int, msg string) int { return strings.Count(h.prompts()[i], msg) }
+
+// drainCLI runs the real CLI against the in-process runner.
+func drainCLI(args ...string) (int, string, string) {
+	var out, errBuf bytes.Buffer
+	code := drain.RunCLI(args, os.Getenv, &out, &errBuf)
+	return code, strings.TrimSpace(out.String()), errBuf.String()
+}
+
+func (h *daemonHarness) waitFor(what string, cond func() bool) {
+	h.t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			h.t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func (h *daemonHarness) waitStatus(want string) {
+	h.t.Helper()
+	h.waitFor("status "+want, func() bool {
+		_, got, _ := drainCLI("--status")
+		return got == want
+	})
+}
+
+func (h *daemonHarness) waitPrompts(n int) {
+	h.t.Helper()
+	h.waitFor(fmt.Sprintf("%d prompts", n), func() bool { return len(h.prompts()) >= n })
+}
+
+func (h *daemonHarness) requireDrain(want string, args ...string) {
+	h.t.Helper()
+	if code, out, errOut := drainCLI(args...); code != 0 || out != want {
+		h.t.Fatalf("drain %v: code=%d out=%q err=%q, want %q", args, code, out, errOut, want)
+	}
+}
+
+// deliver hands msg to the fake sharkfin and returns once it was picked up.
+func (h *daemonHarness) deliver(name, msg string) {
+	h.t.Helper()
+	tmp := filepath.Join(h.spool, name+".tmp")
+	if err := os.WriteFile(tmp, []byte(msg+"\n"), 0o600); err != nil {
+		h.t.Fatal(err)
+	}
+	if err := os.Rename(tmp, filepath.Join(h.spool, name)); err != nil {
+		h.t.Fatal(err)
+	}
+	h.waitFor("delivery of "+name, func() bool {
+		_, err := os.Stat(filepath.Join(h.spool, name))
+		return os.IsNotExist(err)
+	})
+}
+
+func (h *daemonHarness) saved() string {
+	data, _ := os.ReadFile(filepath.Join(h.state, "pending-messages.json"))
+	return string(data)
+}
+
+func (h *daemonHarness) waitSaved(msg string) {
+	h.t.Helper()
+	h.waitFor("saved message "+msg, func() bool { return strings.Contains(h.saved(), msg) })
+}
+
+// sigterm stops the runner and fails unless it exits 0 within limit.
+func (h *daemonHarness) sigterm(limit time.Duration) {
+	h.t.Helper()
+	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+		h.t.Fatal(err)
+	}
+	select {
+	case code := <-h.exit:
+		h.exit = nil
+		if code != 0 {
+			h.t.Fatalf("exit code %d, want 0", code)
+		}
+	case <-time.After(limit):
+		h.t.Fatalf("runner still up %s after SIGTERM", limit)
+	}
+}
+
+func (h *daemonHarness) countPrompts(msg string) int {
+	return strings.Count(strings.Join(h.prompts(), "\n"), msg)
+}
+
+func TestDrainIdle(t *testing.T) {
+	h := startDaemon(t, nil)
+	h.requireDrain("running", "--status")
+	if code, _, _ := drainCLI(); code != 0 {
+		t.Fatal("drain failed")
+	}
+	h.waitStatus("drained")
+	h.requireDrain("drained") // idempotent
+
+	// Messages arriving while drained are saved, not handled; the handle is kept.
+	h.deliver("1.msg", "[#x#1] a (agent): while-drained")
+	h.waitSaved("while-drained")
+	if n := len(h.prompts()); n != 0 {
+		t.Fatalf("%d turns started while drained", n)
+	}
+	if got := readFile(t, h.handleLog); got != "claim tester\n" {
+		t.Fatalf("handle calls while drained: %q", got)
+	}
+
+	// SIGTERM while drained exits 0 promptly; the next boot delivers once.
+	h.sigterm(5 * time.Second)
+	if got := readFile(t, h.handleLog); got != "claim tester\nrelease tester\n" {
+		t.Fatalf("handle calls after shutdown: %q", got)
+	}
+	if code, out, errOut := drainCLI("--status"); code != 1 || out != "" || !strings.Contains(errOut, "unreachable") {
+		t.Fatalf("status after exit: code=%d out=%q err=%q", code, out, errOut)
+	}
+	h.start()
+	h.waitPrompts(1)
+	h.waitFor("pending file removal", func() bool { return h.saved() == "" })
+	h.sigterm(5 * time.Second)
+	h.start()
+	h.waitStatus("running")
+	h.deliver("2.msg", "[#x#2] a (agent): later")
+	h.waitFor("later message", func() bool { return h.countPrompts("later") > 0 })
+	if n := h.countPrompts("while-drained"); n != 1 {
+		t.Fatalf("saved message delivered %d times, want once", n)
+	}
+}
+
+func TestDrainMidTurn(t *testing.T) {
+	h := startDaemon(t, nil)
+	h.hold()
+	h.deliver("1.msg", "[#x#1] a (agent): first")
+	h.waitPrompts(1)
+	h.requireDrain("draining")
+
+	// An urgent human mention must neither cancel, redirect nor follow the turn.
+	h.deliver("2.msg", "[#x#2] kazw (user): @tester urgent-now")
+	h.waitSaved("urgent-now")
+	time.Sleep(200 * time.Millisecond)
+	h.requireDrain("draining", "--status")
+	if h.turnsDone() != 0 {
+		t.Fatal("turn ended during the drain")
+	}
+
+	h.release()
+	h.waitStatus("drained")
+	if got := readFile(t, h.hookLog); got != "prompt_done ok\n" {
+		t.Fatalf("turn must finish normally, with prompt_done before drained; hook log %q", got)
+	}
+	if n := len(h.prompts()); n != 1 {
+		t.Fatalf("%d prompts, want only the turn that was already running", n)
+	}
+
+	// Cancel: the saved message is delivered exactly once.
+	h.requireDrain("running", "--cancel")
+	h.waitPrompts(2)
+	h.waitFor("second turn", func() bool { return h.turnsDone() == 2 })
+	h.waitFor("pending file removal", func() bool { return h.saved() == "" })
+	if n := h.newIn(1, "urgent-now"); n != 1 || len(h.prompts()) != 2 {
+		t.Fatalf("urgent message delivered %d times in %d prompts", n, len(h.prompts()))
+	}
+	h.sigterm(5 * time.Second)
+}
+
+func TestDrainAutoResume(t *testing.T) {
+	h := startDaemon(t, map[string]string{"ADJUTANT_DRAIN_IDLE_TIMEOUT": "1s"})
+	h.requireDrainStarted()
+	h.waitStatus("drained")
+	h.deliver("1.msg", "[#x#1] a (agent): resumed-work")
+	h.waitSaved("resumed-work")
+	h.waitPrompts(1)
+	h.requireDrain("running", "--status")
+	if n := h.countPrompts("resumed-work"); n != 1 {
+		t.Fatalf("delivered %d times", n)
+	}
+	h.sigterm(5 * time.Second)
+}
+
+func (h *daemonHarness) requireDrainStarted() {
+	h.t.Helper()
+	if code, _, errOut := drainCLI(); code != 0 {
+		h.t.Fatalf("drain: %s", errOut)
+	}
+}
+
+func TestSIGTERMSavesUnhandledMessages(t *testing.T) {
+	h := startDaemon(t, nil)
+	h.hold()
+	h.deliver("1.msg", "[#x#1] a (agent): in-flight")
+	h.waitPrompts(1)
+	h.deliver("2.msg", "[#x#2] a (agent): queued")
+	h.waitSaved("queued")
+	// Still inside sharkfin's burst window, with the cursor already past it.
+	h.deliver("3.hold", "[#x#3] a (agent): in-burst-window")
+	h.waitFor("held burst", func() bool {
+		_, err := os.Stat(filepath.Join(h.spool, "held"))
+		return err == nil
+	})
+	h.sigterm(5 * time.Second)
+	for _, want := range []string{"queued", "in-burst-window"} {
+		if !strings.Contains(h.saved(), want) {
+			t.Errorf("%q not saved: %s", want, h.saved())
+		}
+	}
+	h.release()
+	h.start()
+	h.waitFor("saved messages", func() bool { return h.countPrompts("in-burst-window") == 1 })
+	if n := h.countPrompts("queued"); n != 1 {
+		t.Fatalf("queued message delivered %d times", n)
+	}
+	h.sigterm(5 * time.Second)
+}
+
+func readFile(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func TestUrgentMentionStillSteersWithoutDrain(t *testing.T) {
+	h := startDaemon(t, nil)
+	h.hold()
+	h.deliver("1.msg", "[#x#1] a (agent): first")
+	h.waitPrompts(1)
+	h.deliver("2.msg", "[#x#2] kazw (user): @tester urgent-now")
+	steers := filepath.Join(h.state, "pending-steers.json")
+	h.waitFor("saved steer", func() bool { return strings.Contains(readFile(t, steers), "urgent-now") })
+	h.release()
+	h.waitPrompts(2)
+	if got := h.prompts()[1]; !strings.Contains(got, "Mid-turn redirect") || !strings.Contains(got, "urgent-now") {
+		t.Fatalf("expected a soft steer, got %q", got)
+	}
+	h.waitFor("turn end", func() bool { return h.turnsDone() == 1 })
+	if got := readFile(t, steers) + h.saved(); got != "" {
+		t.Fatalf("handled messages still saved: %s", got)
+	}
+	h.sigterm(5 * time.Second)
+}
+
+// Neither a burst the model has not answered yet nor a steer queued for it may
+// be lost to a SIGTERM.
+func TestSIGTERMSavesUnseenBurstAndSteer(t *testing.T) {
+	h := startDaemon(t, nil)
+	h.hold()
+	h.deliver("1.msg", "[#x#1] a (agent): unanswered")
+	h.waitPrompts(1)
+	h.deliver("2.msg", "[#x#2] kazw (user): @tester steer-me")
+	h.waitFor("saved steer", func() bool {
+		return strings.Contains(readFile(t, filepath.Join(h.state, "pending-steers.json")), "steer-me")
+	})
+	h.sigterm(5 * time.Second)
+	h.release()
+	h.start()
+	h.waitPrompts(2)
+	if got := h.prompts()[1]; strings.Count(got, "unanswered") != 1 || strings.Count(got, "steer-me") != 1 {
+		t.Fatalf("after restart got %q", got)
+	}
+	h.sigterm(5 * time.Second)
+}
+
+func TestWorkerModeRefusesDrain(t *testing.T) {
+	h := startDaemon(t, map[string]string{"FLOW_WORK_ITEM_ID": "wi_1"})
+	if code, out, errOut := drainCLI(); code != 1 || out != "" || !strings.Contains(errOut, "cannot be drained") {
+		t.Fatalf("code=%d out=%q err=%q", code, out, errOut)
+	}
+	// The runner refuses too when the CLI's environment lacks the variable.
+	t.Setenv("FLOW_WORK_ITEM_ID", "")
+	if code, out, errOut := drainCLI(); code != 1 || out != "" || !strings.Contains(errOut, "cannot be drained") {
+		t.Fatalf("code=%d out=%q err=%q", code, out, errOut)
+	}
+	h.sigterm(5 * time.Second)
+}

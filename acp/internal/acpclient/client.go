@@ -162,6 +162,13 @@ func (c *Client) Prompt(ctx context.Context, sessionID, text string) error {
 // PromptWithIdle sends a text prompt turn to sessionID and enforces idleTimeout
 // across ACP stdout updates, sending session/cancel if stalled or cancelled.
 func (c *Client) PromptWithIdle(ctx context.Context, sessionID, text string, idleTimeout time.Duration) error {
+	return c.PromptWithSent(ctx, sessionID, text, idleTimeout, nil)
+}
+
+// PromptWithSent is PromptWithIdle plus onSent, called once the prompt was
+// written to the agent. If it returns an error without calling onSent, the
+// agent never received the prompt.
+func (c *Client) PromptWithSent(ctx context.Context, sessionID, text string, idleTimeout time.Duration, onSent func()) error {
 	params := map[string]any{
 		"sessionId": sessionID,
 		"prompt": []map[string]string{
@@ -171,7 +178,7 @@ func (c *Client) PromptWithIdle(ctx context.Context, sessionID, text string, idl
 			},
 		},
 	}
-	_, err := c.call(ctx, "session/prompt", params, sessionID, idleTimeout)
+	_, err := c.callSent(ctx, "session/prompt", params, sessionID, idleTimeout, onSent)
 	return err
 }
 
@@ -221,6 +228,10 @@ func signalProcessGroup(proc *os.Process, sig syscall.Signal) {
 }
 
 func (c *Client) call(ctx context.Context, method string, params any, sessionID string, idleTimeout time.Duration) (json.RawMessage, error) {
+	return c.callSent(ctx, method, params, sessionID, idleTimeout, nil)
+}
+
+func (c *Client) callSent(ctx context.Context, method string, params any, sessionID string, idleTimeout time.Duration, onSent func()) (json.RawMessage, error) {
 	id := c.nextID.Add(1)
 	req := map[string]any{
 		"jsonrpc": "2.0",
@@ -230,6 +241,9 @@ func (c *Client) call(ctx context.Context, method string, params any, sessionID 
 	}
 	if err := c.writeJSON(req); err != nil {
 		return nil, fmt.Errorf("send %s: %w", method, err)
+	}
+	if onSent != nil {
+		onSent()
 	}
 
 	var idleTimer *time.Timer

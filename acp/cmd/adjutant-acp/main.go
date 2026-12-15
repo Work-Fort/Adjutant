@@ -20,6 +20,7 @@ import (
 	"github.com/Work-Fort/Adjutant/acp/internal/acpclient"
 	"github.com/Work-Fort/Adjutant/acp/internal/auth"
 	"github.com/Work-Fort/Adjutant/acp/internal/config"
+	"github.com/Work-Fort/Adjutant/acp/internal/drain"
 	"github.com/Work-Fort/Adjutant/acp/internal/hive"
 	"github.com/Work-Fort/Adjutant/acp/internal/hook"
 	"github.com/Work-Fort/Adjutant/acp/internal/watch"
@@ -36,7 +37,14 @@ Use bash and installed CLI utilities (such as flow, combine, hive, git, mise, jq
 There is no Sharkfin chat loop: do not run sharkfin watch or wait for messages; execute the assigned work item below and finish by submitting it for review.
 Never print or commit secret keys, credentials, or internal deployment hostnames.`
 
+// sessionRetryInterval spaces retries of a burst that could not be handed to an
+// ACP session. A new message retries immediately.
+const sessionRetryInterval = 30 * time.Second
+
 func main() {
+	if code, handled := drain.Dispatch(os.Args, os.Getenv, os.Stdout, os.Stderr); handled {
+		os.Exit(code)
+	}
 	os.Exit(run())
 }
 
@@ -261,7 +269,13 @@ func run() int {
 	}
 
 	if cfg.WorkerMode() {
-		// Ephemeral worker: no Sharkfin handle claim and no watch loop.
+		// Ephemeral worker: no Sharkfin handle claim and no watch loop. The
+		// control socket only explains that workers cannot be drained.
+		if srv, err := drain.Serve(cfg.DrainSocket, nil, drain.WorkerRefusal); err != nil {
+			log.Printf("adjutant-acp: worker: %v", err)
+		} else {
+			defer srv.Close()
+		}
 		return runWorker(ctx, cfg, agentName, workerSession{
 			bootstrap: func() string { return bootstrap },
 			ensure:    ensureSession,
@@ -273,42 +287,68 @@ func run() int {
 	}
 
 	sharkfinHandle := watch.ResolveHandle(agentName, cfg.SharkfinHandle, cfg.SharkfinHandleSet)
-	if ctx.Err() == nil && watch.ClaimHandle(ctx, cfg.SharkfinBin, sharkfinHandle, log.Printf) {
-		defer watch.ReleaseHandle(cfg.SharkfinBin, sharkfinHandle, log.Printf)
-	}
+	claimed := ctx.Err() == nil && watch.ClaimHandle(ctx, cfg.SharkfinBin, sharkfinHandle, log.Printf)
 
-	inbox := watch.NewBurstInbox()
+	logf := func(format string, args ...any) { log.Printf("adjutant-acp: "+format, args...) }
+	inbox := watch.OpenBurstInbox(filepath.Join(cfg.StateDir, watch.PendingFile), logf)
+	ctl := drain.NewController(drain.Options{
+		IdleTimeout: cfg.DrainIdleTimeout,
+		// BeforeDrained: the handoff-note turn goes here.
+		Logf: logf,
+	})
+	srv, err := drain.Serve(cfg.DrainSocket, ctl, "")
+	if err != nil {
+		log.Printf("adjutant-acp: drain control unavailable: %v", err)
+	}
+	defer srv.Close()
+
 	var guard turnGuard
 	var watchWG sync.WaitGroup
 	watchWG.Add(1)
 	go func() {
 		defer watchWG.Done()
 		watch.StartWatchLoop(ctx, cfg.SharkfinBin, cfg.WatchBurst, cfg.StateDir, inbox, func(b string) {
+			if ctl.Active() {
+				return // never preempt the last turn before a restart
+			}
 			if guard.tryPreempt(cfg.PreemptGrace, watch.IsUrgentHumanMention(b, agentName, sharkfinHandle)) {
 				log.Printf("adjutant-acp: urgent user mention received mid-turn; cancelling stalled/active turn")
 			}
 		}, log.Printf)
 	}()
 	defer func() {
+		// Each step is bounded by a few seconds; run them together so the
+		// process exits well within the 10s a VM stop allows.
 		stop()
+		var wg sync.WaitGroup
+		wg.Go(closeSession)
+		if claimed {
+			wg.Go(func() { watch.ReleaseHandle(cfg.SharkfinBin, sharkfinHandle, log.Printf) })
+		}
 		watchWG.Wait()
+		_ = inbox.Flush() // saves retry here only if one failed earlier (logged)
+		wg.Wait()
 	}()
 
 	interruptedNotice := ""
 	for {
-		burst := inbox.Drain()
+		drainChanged := ctl.Changed()
+		if ctx.Err() != nil {
+			log.Printf("adjutant-acp: shutting down")
+			return 0
+		}
+		if ctl.Active() {
+			ctl.Hold(ctx, inbox.Flush)
+			continue
+		}
+		burst := inbox.Next()
 		if burst == "" {
-			if ctx.Err() != nil {
-				log.Printf("adjutant-acp: shutting down")
-				return 0
-			}
 			select {
 			case <-ctx.Done():
-				log.Printf("adjutant-acp: shutting down")
-				return 0
+			case <-drainChanged:
 			case <-inbox.Notify():
-				continue
 			}
+			continue
 		}
 
 		changed, syncErr := syncWorkerCredentials(cfg)
@@ -319,10 +359,12 @@ func run() int {
 			closeSession()
 		}
 
-		turnBurst := burst
-		if interruptedNotice != "" {
-			turnBurst = interruptedNotice + turnBurst
+		turnBurst := interruptedNotice + burst
+		handed := false
+		onSent := func() {
+			handed = true
 			interruptedNotice = ""
+			inbox.Commit()
 		}
 
 		for attempt := 0; attempt < 2; attempt++ {
@@ -345,7 +387,7 @@ func run() int {
 			activeSessionID := sessionID
 			guard.begin(cancel)
 			turnStarted := time.Now()
-			err = activeClient.PromptWithIdle(turnCtx, activeSessionID, promptText, cfg.IdleTurnTimeout)
+			err = activeClient.PromptWithSent(turnCtx, activeSessionID, promptText, cfg.IdleTurnTimeout, onSent)
 			guard.end()
 			cancel()
 			// Fail-open, bounded, and detached from ctx so usage still flushes
@@ -368,6 +410,11 @@ func run() int {
 			}
 			closeSession()
 
+			if !handed {
+				log.Printf("adjutant-acp: ACP session rejected the prompt (resetting session): %v", err)
+				_ = guard.takePreempted()
+				continue
+			}
 			if guard.takePreempted() {
 				log.Printf("adjutant-acp: turn redirect fell back to fresh session after cancel failure (%v); delivering queued urgent message", err)
 				interruptedNotice = "[Your previous turn was interrupted by an urgent user message; address it promptly and report current status.]\n\n"
@@ -396,6 +443,17 @@ func run() int {
 
 			log.Printf("adjutant-acp: prompt error (resetting ACP session): %v", err)
 			break
+		}
+
+		if !handed {
+			// No session ever received the burst: keep it and try again later.
+			inbox.Rollback()
+			select {
+			case <-ctx.Done():
+			case <-drainChanged:
+			case <-inbox.Notify():
+			case <-time.After(sessionRetryInterval):
+			}
 		}
 	}
 }

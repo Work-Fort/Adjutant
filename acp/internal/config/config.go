@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Work-Fort/Adjutant/acp/internal/drain"
 	"github.com/Work-Fort/Adjutant/acp/internal/hook"
 )
 
@@ -98,6 +99,11 @@ type Config struct {
 	BashDefaultTimeoutMS int
 	BashMaxTimeoutMS     int
 	PreemptGrace         time.Duration
+
+	// DrainSocket is the `adjutant drain` control socket; DrainIdleTimeout ends
+	// a drain that was not followed by a stop (<= 0 disables).
+	DrainSocket      string
+	DrainIdleTimeout time.Duration
 
 	GitRepo       string
 	GitBranch     string
@@ -287,6 +293,9 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		BashDefaultTimeoutMS: envInt(getenv, "ADJUTANT_BASH_DEFAULT_TIMEOUT_MS", 120000),
 		BashMaxTimeoutMS:     envInt(getenv, "ADJUTANT_BASH_MAX_TIMEOUT_MS", 300000),
 		PreemptGrace:         envDuration(getenv, "ADJUTANT_PREEMPT_GRACE", 15*time.Second),
+
+		DrainSocket:      drain.SocketPath(getenv),
+		DrainIdleTimeout: envDuration(getenv, "ADJUTANT_DRAIN_IDLE_TIMEOUT", drain.DefaultIdleTimeout),
 
 		GitRepo:       strings.TrimSpace(getenv("ADJUTANT_GIT_REPO")),
 		GitBranch:     strings.TrimSpace(getenv("ADJUTANT_GIT_BRANCH")),
