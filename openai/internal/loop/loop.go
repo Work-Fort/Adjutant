@@ -14,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Work-Fort/Adjutant/openai/internal/config"
 	"github.com/Work-Fort/Adjutant/openai/internal/guard"
@@ -24,6 +25,13 @@ const (
 	compactedToolPlaceholder = "result shown after the summary"
 	compactPrompt            = "Context is nearing capacity. Summarize the conversation so far by calling `record_summary` with a concise handoff covering: active task, key decisions, modified files, command results, and exact next steps."
 	compactRetryShorter      = "COMPACT_RETRY_SHORTER: Your previous summary exceeded the maximum byte limit. Return a strictly shorter `record_summary` under %d bytes preserving only essential facts and next steps."
+	compactSummaryOmitted    = "\n\n[... summary truncated: middle omitted to fit the byte limit ...]\n\n"
+	compactToolOmitted       = "\n\n[... tool output truncated for compaction: middle omitted ...]\n\n"
+	// compactRecentToolMaxBytes bounds each uninterpreted tool result kept in the
+	// compaction input; compactRecentToolsTotalBytes bounds all of them together.
+	compactRecentToolMaxBytes    = 8192
+	compactRecentToolsTotalBytes = 16384
+	compactSummaryTooLong        = "error: summary exceeded the %d-byte limit and was not recorded; a shorter summary is required."
 )
 
 // Completer executes a Chat Completions request.
@@ -218,21 +226,18 @@ func (r *Runner) Compact(ctx context.Context) error {
 		return nil
 	}
 
+	// The active trailing user message is excluded from the summarizer input and
+	// re-appended verbatim after the summary so it appears exactly once.
 	var trailingUser *llm.Message
+	toSummarize := r.history
 	last := r.history[len(r.history)-1]
 	if last.Role == "user" && len(r.history) > 2 {
 		copyLast := last
 		trailingUser = &copyLast
+		toSummarize = r.history[:len(r.history)-1]
 	}
 
-	compactMsgs := make([]llm.Message, 0, len(r.history)+1)
-	for _, msg := range r.history {
-		copied := msg
-		if copied.Role == "tool" {
-			copied.Content = compactedToolPlaceholder
-		}
-		compactMsgs = append(compactMsgs, copied)
-	}
+	compactMsgs := buildCompactInput(toSummarize)
 	compactMsgs = append(compactMsgs, llm.Message{
 		Role:    "user",
 		Content: compactPrompt,
@@ -250,12 +255,12 @@ func (r *Runner) Compact(ctx context.Context) error {
 	}
 	r.addUsage(resp.Usage)
 
-	summary := extractSummary(resp.Message)
+	summary, err := extractSummary(resp.Message)
+	if err != nil {
+		return fmt.Errorf("compaction summary: %w", err)
+	}
 	if r.cfg.CompactMaxBytes > 0 && len(summary) > r.cfg.CompactMaxBytes {
-		retryMsgs := append(compactMsgs, resp.Message, llm.Message{
-			Role:    "user",
-			Content: fmt.Sprintf(compactRetryShorter, r.cfg.CompactMaxBytes),
-		})
+		retryMsgs := buildCompactRetryMessages(compactMsgs, resp.Message, r.cfg.CompactMaxBytes)
 		retryResp, retryErr := r.client.Complete(ctx, llm.ChatRequest{
 			Model:                 r.model,
 			Messages:              retryMsgs,
@@ -263,19 +268,15 @@ func (r *Runner) Compact(ctx context.Context) error {
 			ToolChoice:            "auto",
 			ReasoningBudgetTokens: r.cfg.CompactReasoningBudgetTokens,
 		})
-		if retryErr == nil {
-			r.addUsage(retryResp.Usage)
-			if shorter := extractSummary(retryResp.Message); shorter != "" {
-				summary = shorter
-			}
+		if retryErr != nil {
+			return fmt.Errorf("compaction shorter-summary retry: %w", retryErr)
 		}
-		if len(summary) > r.cfg.CompactMaxBytes {
-			summary = summary[:r.cfg.CompactMaxBytes]
+		r.addUsage(retryResp.Usage)
+		shorter, shortErr := extractSummary(retryResp.Message)
+		if shortErr != nil {
+			return fmt.Errorf("compaction shorter-summary retry: %w", shortErr)
 		}
-	}
-
-	if strings.TrimSpace(summary) == "" {
-		summary = "(compacted prior context; no summary text returned)"
+		summary = truncateHeadTail(shorter, r.cfg.CompactMaxBytes, compactSummaryOmitted)
 	}
 
 	newHistory := []llm.Message{
@@ -301,18 +302,133 @@ func (r *Runner) Compact(ctx context.Context) error {
 	return nil
 }
 
-func extractSummary(msg llm.Message) string {
-	for _, tc := range msg.ToolCalls {
-		if tc.Function.Name == "record_summary" {
-			var args struct {
-				Summary string `json:"summary"`
-			}
-			if err := json.Unmarshal([]byte(tc.Function.Arguments), &args); err == nil && strings.TrimSpace(args.Summary) != "" {
-				return strings.TrimSpace(args.Summary)
-			}
+// buildCompactInput copies msgs for the summarizer. Tool results already followed
+// by a later assistant message were interpreted by the model and are replaced with
+// compactedToolPlaceholder; uninterpreted recent tool results (e.g. Bash output
+// produced right before compaction) are kept as bounded, UTF-8-safe excerpts so the
+// summary can record them.
+func buildCompactInput(msgs []llm.Message) []llm.Message {
+	lastAssistant := -1
+	recentTools := 0
+	for i, msg := range msgs {
+		switch msg.Role {
+		case "assistant":
+			lastAssistant = i
+			recentTools = 0
+		case "tool":
+			recentTools++
 		}
 	}
-	return strings.TrimSpace(msg.Content)
+	perTool := compactRecentToolMaxBytes
+	if recentTools > 0 && compactRecentToolsTotalBytes/recentTools < perTool {
+		perTool = compactRecentToolsTotalBytes / recentTools
+	}
+
+	out := make([]llm.Message, 0, len(msgs)+1)
+	for i, msg := range msgs {
+		copied := msg
+		if copied.Role == "tool" {
+			if i < lastAssistant {
+				copied.Content = compactedToolPlaceholder
+			} else {
+				copied.Content = truncateHeadTail(copied.Content, perTool, compactToolOmitted)
+			}
+		}
+		out = append(out, copied)
+	}
+	return out
+}
+
+// buildCompactRetryMessages returns a fresh, protocol-valid transcript asking the
+// model for a shorter summary: every assistant tool call is answered by a matching
+// tool message before the user retry prompt. compactMsgs is never mutated.
+func buildCompactRetryMessages(compactMsgs []llm.Message, assistant llm.Message, maxBytes int) []llm.Message {
+	retryMsgs := make([]llm.Message, 0, len(compactMsgs)+len(assistant.ToolCalls)+2)
+	retryMsgs = append(retryMsgs, compactMsgs...)
+	if assistant.Role == "" {
+		assistant.Role = "assistant"
+	}
+	retryMsgs = append(retryMsgs, assistant)
+	for _, tc := range assistant.ToolCalls {
+		retryMsgs = append(retryMsgs, llm.Message{
+			Role:       "tool",
+			ToolCallID: tc.ID,
+			Content:    fmt.Sprintf(compactSummaryTooLong, maxBytes),
+		})
+	}
+	return append(retryMsgs, llm.Message{
+		Role:    "user",
+		Content: fmt.Sprintf(compactRetryShorter, maxBytes),
+	})
+}
+
+// truncateHeadTail bounds s to at most maxBytes bytes without splitting UTF-8
+// runes, keeping both the beginning and the end of s around the omission marker.
+// When maxBytes cannot fit the marker plus some content, a rune-safe prefix of s
+// is returned instead.
+func truncateHeadTail(s string, maxBytes int, marker string) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	avail := maxBytes - len(marker)
+	if avail < 2 {
+		return s[:runeStartAtOrBefore(s, maxBytes)]
+	}
+	headBytes := avail - avail/2
+	tailBytes := avail / 2
+	head := s[:runeStartAtOrBefore(s, headBytes)]
+	tailStart := len(s) - tailBytes
+	for tailStart < len(s) && !utf8.RuneStart(s[tailStart]) {
+		tailStart++
+	}
+	return head + marker + s[tailStart:]
+}
+
+// runeStartAtOrBefore returns the largest index <= n (and <= len(s)) that does
+// not fall inside a multi-byte UTF-8 sequence.
+func runeStartAtOrBefore(s string, n int) int {
+	if n >= len(s) {
+		return len(s)
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return n
+}
+
+// extractSummary validates a compaction response and returns its summary text.
+// A valid record_summary tool call is preferred; non-empty prose is accepted only
+// when the response carries no tool calls (OpenAI-compatible endpoints that reply
+// in prose). Unrelated tool calls, malformed record_summary arguments, and empty
+// responses are rejected so a failed compaction never wipes history.
+func extractSummary(msg llm.Message) (string, error) {
+	if len(msg.ToolCalls) == 0 {
+		summary := strings.TrimSpace(msg.Content)
+		if summary == "" {
+			return "", errors.New("empty compaction response: no record_summary call and no content")
+		}
+		return summary, nil
+	}
+	summary := ""
+	for _, tc := range msg.ToolCalls {
+		if tc.Function.Name != "record_summary" {
+			return "", fmt.Errorf("unexpected tool call %q during compaction", tc.Function.Name)
+		}
+		var args struct {
+			Summary string `json:"summary"`
+		}
+		if err := json.Unmarshal([]byte(tc.Function.Arguments), &args); err != nil {
+			return "", fmt.Errorf("malformed record_summary arguments: %w", err)
+		}
+		trimmed := strings.TrimSpace(args.Summary)
+		if trimmed == "" {
+			return "", errors.New("record_summary called with empty summary")
+		}
+		if summary == "" {
+			summary = trimmed
+		}
+	}
+	return summary, nil
 }
 
 func (r *Runner) shouldCompact() bool {

@@ -111,14 +111,16 @@ func TestHandleBurstBashExecutionAndProactiveKVCompaction(t *testing.T) {
 	if len(compactReq.Tools) != len(requests[0].Tools) || compactReq.Messages[0].Content != "system prompt" {
 		t.Fatal("compaction must preserve exact system prompt and tools prefix")
 	}
-	foundPlaceholder := false
+	// Compaction ran right after the Bash call, before the model saw its output,
+	// so the latest tool result must be preserved rather than placeholdered.
+	foundOutput := false
 	for _, m := range compactReq.Messages {
-		if m.Role == "tool" && m.Content == compactedToolPlaceholder {
-			foundPlaceholder = true
+		if m.Role == "tool" && m.Content == "exit_code: 0\nok" {
+			foundOutput = true
 		}
 	}
-	if !foundPlaceholder {
-		t.Fatalf("expected tool placeholder %q in compaction prompt", compactedToolPlaceholder)
+	if !foundOutput {
+		t.Fatal("expected latest uninterpreted tool output in compaction prompt")
 	}
 	if !strings.Contains(requests[2].Messages[len(requests[2].Messages)-1].Content, "COMPACT_RETRY_SHORTER") {
 		t.Fatal("expected COMPACT_RETRY_SHORTER on oversized summary")
