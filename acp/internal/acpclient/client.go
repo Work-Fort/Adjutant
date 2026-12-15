@@ -38,15 +38,26 @@ type Client struct {
 	mu     sync.Mutex
 	nextID atomic.Int64
 
-	lines       chan lineResult
-	done        chan error
 	once        sync.Once
 	cancelGrace time.Duration
+
+	readDone chan struct{} // closed when the agent's output ended
+	readErr  error         // valid after readDone
+	exited   chan struct{} // closed when the process was reaped
+	exitErr  error         // valid after exited
+
+	stateMu sync.Mutex
+	calls   map[string]*pendingCall // by request id
+	turns   turnTracker
 }
 
-type lineResult struct {
-	line string
-	err  error
+// pendingCall is a request waiting for its response.
+type pendingCall struct {
+	prompt   bool
+	onNotify func(method string, params json.RawMessage) // runs on the reader goroutine
+	activity chan struct{}
+	response rpcEnvelope // valid after done
+	done     chan struct{}
 }
 
 type rpcError struct {
@@ -96,33 +107,87 @@ func Start(bin string, args []string, workDir string, extraEnv []string) (*Clien
 	c := &Client{
 		cmd:         cmd,
 		stdin:       stdin,
-		lines:       make(chan lineResult, 64),
-		done:        make(chan error, 1),
 		cancelGrace: defaultCancelGrace,
+		readDone:    make(chan struct{}),
+		exited:      make(chan struct{}),
+		calls:       map[string]*pendingCall{},
+		turns: turnTracker{
+			quiet:       DefaultSelfTurnQuiet,
+			cancelQuiet: defaultCancelQuiet,
+			started:     make(chan struct{}, 1),
+		},
 	}
-
-	go func() {
-		scanner := bufio.NewScanner(stdout)
-		scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
-		for scanner.Scan() {
-			c.lines <- lineResult{line: scanner.Text()}
-		}
-		if err := scanner.Err(); err != nil {
-			c.lines <- lineResult{err: err}
-		}
-		close(c.lines)
-		c.done <- cmd.Wait()
-		close(c.done)
-	}()
-
+	go c.readLoop(stdout)
 	return c, nil
 }
 
-// Initialize performs the ACP initialize handshake.
-func (c *Client) Initialize(ctx context.Context) error {
+// readLoop handles the agent's output for as long as the process lives, whether
+// or not a call is waiting, so that the agent never blocks on a full pipe or an
+// unanswered request.
+func (c *Client) readLoop(stdout io.Reader) {
+	scanner := bufio.NewScanner(stdout)
+	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	for scanner.Scan() {
+		var env rpcEnvelope
+		if json.Unmarshal(scanner.Bytes(), &env) == nil {
+			c.dispatch(env)
+		}
+	}
+	c.readErr = scanner.Err()
+	c.stateMu.Lock()
+	c.turns.outputEnded()
+	c.stateMu.Unlock()
+	close(c.readDone)
+	c.exitErr = c.cmd.Wait()
+	close(c.exited)
+}
+
+func (c *Client) dispatch(env rpcEnvelope) {
+	if env.Method != "" && hasNonNullID(env.ID) {
+		// Not on this goroutine: a write can block until the agent reads, and
+		// the agent may first need its output read.
+		go func() { _ = c.handleServerRequest(env) }()
+	}
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	for _, call := range c.calls {
+		signal(call.activity)
+		if call.onNotify != nil && env.Method != "" && !hasNonNullID(env.ID) {
+			call.onNotify(env.Method, env.Params)
+		}
+	}
+	if env.Method != "" {
+		c.turns.observe(c, env.Method, env.Params)
+		return
+	}
+	id := idKey(env.ID)
+	if call := c.calls[id]; call != nil {
+		c.forgetLocked(id)
+		call.response = env
+		close(call.done)
+	}
+}
+
+// forgetLocked removes a call that was answered or given up.
+func (c *Client) forgetLocked(id string) {
+	call := c.calls[id]
+	if call == nil {
+		return
+	}
+	delete(c.calls, id)
+	if call.prompt {
+		c.turns.promptEnded()
+	}
+}
+
+// Initialize performs the ACP initialize handshake. capabilities may be nil.
+func (c *Client) Initialize(ctx context.Context, capabilities map[string]any) error {
+	if capabilities == nil {
+		capabilities = map[string]any{}
+	}
 	params := map[string]any{
 		"protocolVersion":    1,
-		"clientCapabilities": map[string]any{},
+		"clientCapabilities": capabilities,
 		"clientInfo": map[string]string{
 			"name":    "adjutant-acp",
 			"version": "0.1.0",
@@ -252,17 +317,12 @@ func (c *Client) Close() error {
 		_ = c.stdin.Close()
 		signalProcessGroup(c.cmd.Process, syscall.SIGTERM)
 		select {
-		case err, ok := <-c.done:
-			if ok {
-				closeErr = err
-			}
+		case <-c.exited:
 		case <-time.After(5 * time.Second):
 			signalProcessGroup(c.cmd.Process, syscall.SIGKILL)
-			err, ok := <-c.done
-			if ok {
-				closeErr = err
-			}
+			<-c.exited
 		}
+		closeErr = c.exitErr
 	})
 	return closeErr
 }
@@ -281,10 +341,33 @@ func (c *Client) call(ctx context.Context, method string, params any, sessionID 
 }
 
 func (c *Client) callSent(ctx context.Context, method string, params any, sessionID string, idleTimeout time.Duration, onSent func(), onNotify func(method string, params json.RawMessage)) (json.RawMessage, error) {
-	id := c.nextID.Add(1)
+	select {
+	case <-c.readDone: // a request could still be written, but never answered
+		return nil, fmt.Errorf("send %s: %w", method, c.outputEnded(method))
+	default:
+	}
+	id := strconv.FormatInt(c.nextID.Add(1), 10)
+	call := &pendingCall{
+		prompt:   method == "session/prompt",
+		onNotify: onNotify,
+		activity: make(chan struct{}, 1),
+		done:     make(chan struct{}),
+	}
+	c.stateMu.Lock()
+	c.calls[id] = call
+	if call.prompt {
+		c.turns.promptStarted()
+	}
+	c.stateMu.Unlock()
+	defer func() {
+		c.stateMu.Lock()
+		defer c.stateMu.Unlock()
+		c.forgetLocked(id)
+	}()
+
 	req := map[string]any{
 		"jsonrpc": "2.0",
-		"id":      id,
+		"id":      json.RawMessage(id),
 		"method":  method,
 		"params":  params,
 	}
@@ -295,143 +378,120 @@ func (c *Client) callSent(ctx context.Context, method string, params any, sessio
 		onSent()
 	}
 
-	var idleTimer *time.Timer
-	var idleC <-chan time.Time
-	resetIdle := func() {
-		if idleTimer == nil {
-			return
-		}
-		if !idleTimer.Stop() {
-			select {
-			case <-idleTimer.C:
-			default:
-			}
-		}
-		idleTimer.Reset(idleTimeout)
+	var cancelTurn func()
+	if sessionID != "" {
+		cancelTurn = func() { _ = c.CancelSession(sessionID) }
 	}
+	end := c.await(ctx, idleTimeout, call.activity, call.done, cancelTurn)
+	switch rpcErr := call.responseError(end); {
+	case end.idle && rpcErr != nil:
+		return nil, fmt.Errorf("%w: %s", ErrIdleTimeout, rpcErr.Message)
+	case end.idle:
+		return nil, ErrIdleTimeout
+	case end.cancelled && end.finished:
+		return nil, ErrPromptCancelled
+	case end.cancelled:
+		return nil, ctx.Err()
+	case !end.finished:
+		return nil, c.outputEnded(method)
+	case rpcErr != nil:
+		return nil, fmt.Errorf("acp %s error %d: %s", method, rpcErr.Code, rpcErr.Message)
+	}
+	return call.response.Result, nil
+}
+
+func (p *pendingCall) responseError(end ending) *rpcError {
+	if !end.finished {
+		return nil
+	}
+	return p.response.Error
+}
+
+// outputEnded describes why the agent can no longer be read. Call it only
+// after its output ended.
+func (c *Client) outputEnded(during string) error {
+	if c.readErr != nil {
+		return fmt.Errorf("read acp stdout: %w", c.readErr)
+	}
+	select {
+	case <-c.exited:
+		if c.exitErr != nil {
+			return fmt.Errorf("acp process exited during %s: %w", during, c.exitErr)
+		}
+		return fmt.Errorf("acp process exited during %s", during)
+	case <-time.After(time.Second):
+		return fmt.Errorf("acp stdout closed during %s", during)
+	}
+}
+
+// ending tells how await returned.
+type ending struct {
+	finished  bool // done was closed; else the agent ignored the cancel or its output ended
+	cancelled bool // ctx ended first
+	idle      bool // there was no activity for idleTimeout first
+}
+
+// await waits for done. When ctx ends, or nothing signals activity for
+// idleTimeout (<= 0 disables), it calls cancelTurn once and allows cancelGrace
+// for done. Without cancelTurn it returns at once when ctx ends.
+func (c *Client) await(ctx context.Context, idleTimeout time.Duration, activity, done <-chan struct{}, cancelTurn func()) ending {
+	var end ending
+	finished := func() bool {
+		select {
+		case <-done:
+			return true
+		default:
+			return false
+		}
+	}
+	if finished() {
+		end.finished = true
+		return end
+	}
+
+	var idleTimer *time.Timer
+	var idleC, graceC <-chan time.Time
 	if idleTimeout > 0 {
 		idleTimer = time.NewTimer(idleTimeout)
 		idleC = idleTimer.C
 		defer idleTimer.Stop()
 	}
-
-	var cancelGraceC <-chan time.Time
-	var graceTimer *time.Timer
-	defer func() {
-		if graceTimer != nil {
-			graceTimer.Stop()
-		}
-	}()
-	startCancelGrace := func() {
-		if graceTimer != nil {
-			return
-		}
+	ctxDone := ctx.Done()
+	startCancel := func() {
+		ctxDone, idleC = nil, nil
+		cancelTurn()
 		grace := c.cancelGrace
 		if grace <= 0 {
 			grace = defaultCancelGrace
 		}
-		graceTimer = time.NewTimer(grace)
-		cancelGraceC = graceTimer.C
+		timer := time.NewTimer(grace)
+		graceC = timer.C
 	}
-	ctxDoneC := ctx.Done()
-	cancelledForIdle := false
-	cancelledByCtx := false
-
-	wantID := strconv.FormatInt(id, 10)
 	for {
 		select {
-		case <-ctxDoneC:
-			if sessionID == "" {
-				return nil, ctx.Err()
+		case <-done:
+			end.finished = true
+			return end
+		case <-c.readDone:
+			end.finished = finished() // the response may have been the last line
+			return end
+		case <-ctxDone:
+			end.cancelled = true
+			if cancelTurn == nil {
+				return end
 			}
-			ctxDoneC = nil
-			idleC = nil
-			if idleTimer != nil {
-				idleTimer.Stop()
-			}
-			if !cancelledForIdle {
-				cancelledByCtx = true
-				_ = c.CancelSession(sessionID)
-				startCancelGrace()
-			}
+			startCancel()
 		case <-idleC:
-			idleC = nil
-			if !cancelledByCtx {
-				cancelledForIdle = true
-				_ = c.CancelSession(sessionID)
-				startCancelGrace()
+			end.idle = true
+			if cancelTurn == nil {
+				return end
 			}
-		case <-cancelGraceC:
-			if cancelledByCtx {
-				return nil, ctx.Err()
-			}
-			return nil, ErrIdleTimeout
-		case err, ok := <-c.done:
-			if cancelledForIdle {
-				return nil, ErrIdleTimeout
-			}
-			if cancelledByCtx {
-				return nil, ctx.Err()
-			}
-			if !ok || err == nil {
-				return nil, fmt.Errorf("acp process exited while waiting for %s", method)
-			}
-			return nil, fmt.Errorf("acp process exited while waiting for %s: %w", method, err)
-		case item, ok := <-c.lines:
-			if !ok {
-				if cancelledForIdle {
-					return nil, ErrIdleTimeout
-				}
-				if cancelledByCtx {
-					return nil, ctx.Err()
-				}
-				err := <-c.done
-				if err == nil {
-					return nil, fmt.Errorf("acp stdout closed during %s", method)
-				}
-				return nil, fmt.Errorf("acp stdout closed during %s: %w", method, err)
-			}
-			if item.err != nil {
-				return nil, fmt.Errorf("read acp stdout: %w", item.err)
-			}
-			line := strings.TrimSpace(item.line)
-			if line == "" {
-				continue
-			}
-
-			var env rpcEnvelope
-			if err := json.Unmarshal([]byte(line), &env); err != nil {
-				continue
-			}
-			resetIdle()
-
-			if env.Method != "" && hasNonNullID(env.ID) {
-				if err := c.handleServerRequest(env); err != nil {
-					return nil, err
-				}
-				continue
-			}
-			if env.Method != "" {
-				if onNotify != nil {
-					onNotify(env.Method, env.Params)
-				}
-				continue
-			}
-
-			if matchID(env.ID, wantID) {
-				if cancelledForIdle {
-					if env.Error != nil {
-						return nil, fmt.Errorf("%w: %s", ErrIdleTimeout, env.Error.Message)
-					}
-					return nil, ErrIdleTimeout
-				}
-				if cancelledByCtx {
-					return nil, ErrPromptCancelled
-				}
-				if env.Error != nil {
-					return nil, fmt.Errorf("acp %s error %d: %s", method, env.Error.Code, env.Error.Message)
-				}
-				return env.Result, nil
+			startCancel()
+		case <-graceC:
+			return end
+		case <-activity:
+			if idleC != nil {
+				idleTimer.Reset(idleTimeout) // Go 1.23+: no stale tick remains
 			}
 		}
 	}
@@ -537,14 +597,11 @@ func hasNonNullID(id json.RawMessage) bool {
 	return s != "" && s != "null"
 }
 
-func matchID(id json.RawMessage, want string) bool {
-	s := strings.TrimSpace(string(id))
-	if s == want {
-		return true
-	}
+// idKey returns a response id as sent, also if the agent made it a string.
+func idKey(id json.RawMessage) string {
 	var str string
-	if json.Unmarshal(id, &str) == nil && str == want {
-		return true
+	if json.Unmarshal(id, &str) == nil && str != "" {
+		return str
 	}
-	return false
+	return strings.TrimSpace(string(id))
 }

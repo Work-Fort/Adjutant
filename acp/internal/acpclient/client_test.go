@@ -67,7 +67,7 @@ done
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	if err := c.Initialize(ctx); err != nil {
+	if err := c.Initialize(ctx, nil); err != nil {
 		t.Fatalf("Initialize: %v", err)
 	}
 	sid, err := c.NewSession(ctx, dir)
@@ -98,7 +98,7 @@ func TestClientPromptReturnsErrorOnSubprocessExit(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
-	if err := c.Initialize(ctx); err == nil {
+	if err := c.Initialize(ctx, nil); err == nil {
 		t.Fatal("expected Initialize to fail when subprocess exits")
 	}
 }
@@ -158,7 +158,7 @@ done
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	if err := c.Initialize(ctx); err != nil {
+	if err := c.Initialize(ctx, nil); err != nil {
 		t.Fatalf("Initialize: %v", err)
 	}
 	sid, err := c.NewSession(ctx, dir)
@@ -227,7 +227,7 @@ done
 
 	initCtx, initCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer initCancel()
-	if err := c.Initialize(initCtx); err != nil {
+	if err := c.Initialize(initCtx, nil); err != nil {
 		t.Fatalf("Initialize: %v", err)
 	}
 	sid, err := c.NewSession(initCtx, dir)
@@ -287,7 +287,7 @@ done
 
 	initCtx, initCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer initCancel()
-	if err := c.Initialize(initCtx); err != nil {
+	if err := c.Initialize(initCtx, nil); err != nil {
 		t.Fatalf("Initialize: %v", err)
 	}
 	sid, err := c.NewSession(initCtx, dir)
