@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	sdk "github.com/anthropics/anthropic-sdk-go"
 
@@ -288,5 +289,20 @@ func TestConvertMessagesFixups(t *testing.T) {
 	raw, _ := json.Marshal(msgs[1].Content[0])
 	if !strings.Contains(string(raw), `"input":{}`) {
 		t.Fatalf("invalid args not normalized: %s", raw)
+	}
+}
+
+func TestRateLimitCarriesRetryAfter(t *testing.T) {
+	srv := newServer(t, &captured{}, func(w http.ResponseWriter) {
+		w.Header().Set("Retry-After", "90")
+		errResp(http.StatusTooManyRequests, "rate_limit_error", "slow down")(w)
+	})
+	c, err := NewClient(Options{BaseURL: srv.URL, APIKey: "k", MaxRetries: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.Complete(context.Background(), llm.ChatRequest{Model: "claude-test", Messages: []llm.Message{{Role: "user", Content: "hi"}}})
+	if !errors.Is(err, llm.ErrRateLimited) || llm.RetryAfter(err) != 90*time.Second {
+		t.Fatalf("err %v, retry after %s", err, llm.RetryAfter(err))
 	}
 }

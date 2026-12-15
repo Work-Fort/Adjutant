@@ -30,6 +30,7 @@ import (
 	"github.com/Work-Fort/Adjutant/openai/internal/livez"
 	"github.com/Work-Fort/Adjutant/openai/internal/llm"
 	"github.com/Work-Fort/Adjutant/openai/internal/loop"
+	"github.com/Work-Fort/Adjutant/openai/internal/retry"
 	"github.com/Work-Fort/Adjutant/openai/internal/watch"
 	"github.com/Work-Fort/Adjutant/openai/internal/workspace"
 )
@@ -41,6 +42,9 @@ var (
 	cronNow     = time.Now
 	cronMaxWait = cron.DefaultMaxWait
 )
+
+// Waits between retries of kept messages, replaced by tests.
+var retryFirstWait, retryMaxWait = retry.FirstWait, retry.MaxWait
 
 const defaultBootstrapPrompt = `You are a WorkFort agent running inside a container environment.
 Use your bash tool and installed CLI utilities (such as sharkfin, git, mise, jq, and curl) to inspect context and carry out tasks.
@@ -313,11 +317,31 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 	// inbox, so that text in them is never searched for mentions or for a channel
 	// to reply to.
 	noticeInbox := watch.OpenBurstInbox(filepath.Join(cfg.StateDir, watch.PendingJobsFile), logf)
-	runner.SetSteerFunc(steerInbox.Next)
+	var kept *retry.Keeper // nil (does nothing) for Flow workers
+	if !flowWorker {
+		kept = retry.Open(retry.Options{
+			Path:      filepath.Join(cfg.StateDir, retry.File),
+			FirstWait: retryFirstWait,
+			MaxWait:   retryMaxWait,
+			Logf:      logf,
+		})
+	}
+	// Given to the active turn, but not yet seen by the model.
+	newSteers, newNotices := "", ""
+	runner.SetSteerFunc(func() string {
+		steer := steerInbox.Next()
+		if steer != "" {
+			newSteers = strings.TrimSpace(newSteers + "\n" + steer)
+		}
+		return steer
+	})
 	runner.SetProgressFunc(live.Progress)
 	answered := false // the conversation holds at least one model response
+	seen := false     // the same for the active turn
 	runner.SetAcceptedFunc(func() {
-		answered = true
+		answered, seen = true, true
+		kept.Seen(newSteers, newNotices)
+		newSteers, newNotices = "", ""
 		inbox.Commit()
 		steerInbox.Commit()
 		noticeInbox.Commit()
@@ -359,6 +383,10 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 	}
 	beforeDrained = func(ctx context.Context) {
 		if cfg.HandoffTimeout <= 0 {
+			return
+		}
+		if kept.Blocked() {
+			log.Printf("adjutant-openai: waiting to retry an interrupted turn; skipping the handoff turn, which would fail too")
 			return
 		}
 		note.Save(ctx, answered, func(ctx context.Context) (string, error) {
@@ -455,6 +483,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 		_ = inbox.Flush()
 		_ = steerInbox.Flush()
 		_ = noticeInbox.Flush()
+		_ = kept.Flush()
 		wg.Wait()
 	}()
 
@@ -470,7 +499,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 		if ctl.Active() {
 			ctl.Hold(ctx, func() error {
 				live.Progress()
-				err := errors.Join(inbox.Flush(), noticeInbox.Flush())
+				err := errors.Join(inbox.Flush(), noticeInbox.Flush(), kept.Flush())
 				if err == nil {
 					live.Idle() // drained
 				}
@@ -484,14 +513,26 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 		}
 		// The first turn after a restart resumes from the handoff note on its
 		// own; saved messages follow in the next turn.
+		resumeOnly := note.Due()
+		if wait := kept.Wait(); !resumeOnly && wait > 0 {
+			// Newer messages and notices stay in their inboxes until the retry.
+			live.Idle()
+			select {
+			case <-ctx.Done():
+			case <-drainChanged:
+			case <-time.After(wait):
+			}
+			continue
+		}
 		burst := ""
-		if !note.Due() {
+		if !resumeOnly {
 			burst = inbox.Next()
 		}
+		retrying := !resumeOnly && kept.Held()
 		// Includes interrupted jobs and missed reminders after a restart, which the
 		// resume turn needs.
 		notices := noticeInbox.Next()
-		if burst == "" && notices == "" && !note.Due() {
+		if burst == "" && notices == "" && !resumeOnly && !retrying {
 			live.Idle()
 			select {
 			case <-ctx.Done():
@@ -507,20 +548,27 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 		turnMu.Unlock()
 
 		turnText := notice + burst
+		if retrying {
+			turnText = notice + kept.Prompt(burst)
+		}
 		if notices != "" {
 			turnText = strings.TrimLeft(turnText+"\n\n"+notices, "\n")
 		}
-		notice = ""
-		// Added once: a failed turn stays in the conversation.
-		if list := recent.Text(inbox.Pending() + "\n" + steerInbox.Pending()); list != "" {
+		if list := recent.Text(kept.Messages() + "\n" + inbox.Pending() + "\n" + steerInbox.Pending()); list != "" {
 			turnText = strings.TrimSpace(list + "\n\n" + turnText)
 		}
-		recent = nil
 		resuming := note.Pending()
 		if resuming {
 			turnText = strings.TrimSpace(handoff.ResumePrompt + "\n\n" + turnText)
 			note.Begin()
 		}
+		if !resumeOnly {
+			kept.Begin(burst)
+			if kept.Saved() {
+				inbox.Commit() // burst is saved with the retry now
+			}
+		}
+		seen, newSteers, newNotices = false, "", notices
 
 		publishMetadata()
 		started := time.Now()
@@ -533,15 +581,30 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 		turnMu.Lock()
 		turnActive = false
 		turnMu.Unlock()
-		if ctx.Err() == nil {
+		reason := failureReason(err)
+		keep := kept != nil && err != nil && ctx.Err() == nil && retry.Retryable(reason)
+		if keep {
+			// What the model has not seen leaves the conversation and is sent
+			// again; the rest stays there and is not repeated.
+			runner.Withdraw()
+			kept.Fail(reason, llm.RetryAfter(err))
+			inbox.Commit()
+			noticeInbox.Rollback()
+		} else if ctx.Err() == nil {
 			// Normally already committed by the first completion; a turn that
 			// failed before it is reported below, not retried. On shutdown an
 			// unseen burst stays saved for the next boot instead.
 			inbox.Commit()
 			noticeInbox.Commit()
+			kept.Done(err == nil)
+		}
+		if seen || !keep { // added once: any other failed turn stays in the conversation
+			notice, recent = "", nil
 		}
 		requeueSteers()
-		if resuming && ctx.Err() == nil {
+		if resuming && keep {
+			note.Postpone()
+		} else if resuming && ctx.Err() == nil {
 			note.End(ctx, err == nil)
 			if err != nil && !note.Pending() {
 				runner.SetSystemPrompt(systemPrompt()) // given up: withdraw the note
@@ -555,10 +618,15 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 				log.Printf("adjutant-openai: shutting down during turn")
 				return 0
 			}
-			ctl.PromptFailed(failureReason(err), healthDetail(cfg, err))
+			ctl.PromptFailed(reason, healthDetail(cfg, err))
 			log.Printf("adjutant-openai: turn error: %v", err)
-			if errors.Is(err, llm.ErrRateLimited) {
-				surfaceQuotaError(ctx, notifier, burst, cfg.Provider, model, err)
+			if errors.Is(err, llm.ErrRateLimited) && !kept.Notified() {
+				if keep {
+					burst = kept.Messages()
+				}
+				if surfaceQuotaError(ctx, notifier, burst, cfg.Provider, model, err, keep) {
+					kept.SetNotified()
+				}
 			}
 		}
 	}
@@ -674,17 +742,21 @@ const handoffSummaryTimeout = time.Minute
 // quotaNoticeCooldown bounds quota notices to one per channel per window.
 const quotaNoticeCooldown = 15 * time.Minute
 
-// surfaceQuotaError tells the requesting channel that the turn was dropped
-// because the provider quota / rate limit is exhausted. The runner keeps
-// running (no crash-loop); the next message triggers a fresh attempt.
-func surfaceQuotaError(ctx context.Context, n *watch.Notifier, burst, provider, model string, turnErr error) {
+// surfaceQuotaError tells the requesting channel that the provider quota / rate
+// limit is exhausted, and whether the messages are kept for a retry. The runner
+// keeps running (no crash-loop). It reports whether the notice was posted.
+func surfaceQuotaError(ctx context.Context, n *watch.Notifier, burst, provider, model string, turnErr error, kept bool) bool {
 	channel := watch.ChannelFromBurst(burst)
 	if channel == "" {
 		log.Printf("adjutant-openai: quota exhausted; no channel found in burst to notify")
-		return
+		return false
 	}
-	text := fmt.Sprintf("⚠️ LLM provider quota / rate limit exhausted (provider=%s, model=%s); I could not process the last message after bounded retries. Please resend later or switch provider. Detail: %s",
-		provider, model, truncate(turnErr.Error(), 300))
+	outcome := "I could not process the last message after bounded retries. Please resend later or switch provider."
+	if kept {
+		outcome = "I keep the messages I have not finished and try again by myself until it works; there is no need to resend them."
+	}
+	text := fmt.Sprintf("⚠️ LLM provider quota / rate limit exhausted (provider=%s, model=%s). %s Detail: %s",
+		provider, model, outcome, truncate(turnErr.Error(), 300))
 	sent, err := n.Notify(ctx, channel, text)
 	switch {
 	case err != nil:
@@ -692,6 +764,7 @@ func surfaceQuotaError(ctx context.Context, n *watch.Notifier, burst, provider, 
 	case sent:
 		log.Printf("adjutant-openai: posted quota notice to #%s", channel)
 	}
+	return sent && err == nil
 }
 
 func truncate(s string, n int) string {

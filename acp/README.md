@@ -121,6 +121,18 @@ The reason and detail are those of the latest failure. A prompt that is retried 
 
 **No lost messages.** `sharkfin watch` moves its cursor past a message before printing it, so Sharkfin never delivers it twice. The runner therefore writes every received message to `pending-messages.json` in `ADJUTANT_STATE_DIR` as it arrives (atomically, mode `0600`), draining or not. It is removed once the prompt was written to the ACP agent. Anything left is delivered on the next boot or after `--cancel`, and `drained` is only reported once it is on disk. If no ACP session can be started, the messages stay saved and are retried every 30s.
 
+**Interrupted by the sign-in or a provider limit.** When a turn fails with the [reason](#graceful-drain-adjutant-drain) `sign_in` or `provider_limit`, the runner keeps its messages and tries again by itself until it works. No other failure is retried like this.
+
+- **Waits:** 30 seconds, doubling up to 5 minutes, until a turn completes. There is no limit on tries. ACP agents do not report how long the provider asked to wait.
+- **Newer messages** wait for the next try and come after the kept ones in the same prompt. They neither start it early nor reset the wait, also when they are urgent.
+- **The agent is told** that this is a retry and what interrupted the earlier turn, and to check what was done before it repeats anything, above all approvals, merges and posts.
+- **Restart:** the messages are in `retry-messages.json` in `ADJUTANT_STATE_DIR` from the first failure until a retry ends, so a restart during a wait or a retry loses nothing. The next boot tries at once. The restart may change the account, model or harness, and also switch between the `acp` and `openai` runners if they share the state directory.
+- **Drain:** waiting is not a turn. A drain completes at once, without a [handoff](#handoff-note) turn, which would fail too. `--cancel` goes back to waiting.
+- **Status:** each try counts as a prompt for `healthy`, and one that completes makes it `true`. Sharkfin shows `idle` during the wait.
+- **[Handoff note](#handoff-note):** a resume turn interrupted this way is retried too, and does not count as one of the note's 3 attempts.
+- **Shared credentials:** the immediate retry with refreshed credentials comes first; the waits start after it fails. Every later try copies the shared credentials again.
+- **Ephemeral Flow workers** keep nothing.
+
 ## Liveness endpoint (`/livez`)
 
 With `ADJUTANT_HEALTH_ADDR` set, for example to `:17990`, the runner answers `GET` and `HEAD /livez` over plain HTTP. It fails **only when a restart could help**, so a supervisor such as Nexus can restart the VM on it. For why an agent gets no work done, use `healthy` in [`adjutant drain --status --json`](#graceful-drain-adjutant-drain).
@@ -167,7 +179,7 @@ With `HIVE_URL` set and a Hive that supports it, a drain also carries the agent'
 2. The agent gets one turn (`ADJUTANT_HANDOFF_TIMEOUT`, with `prompt_done` as usual) to save its note with `hive handoff set --content-file -`. The prompt asks it to list the background tasks that are still running, and names those the agent reported to the runner.
 3. The runner checks that the note arrived. If not, it saves the agent's final message, if the turn ended normally.
 
-A failure is logged and never keeps the runner from reaching `drained`. The turn is skipped when the current ACP session has not completed a turn, or when the last note has not been resumed yet. If the drain is cancelled or times out, the note is removed again, and cancelling also stops a handoff turn in progress.
+A failure is logged and never keeps the runner from reaching `drained`. The turn is skipped when the current ACP session has not completed a turn, while an [interrupted turn](#graceful-drain-adjutant-drain) waits for its retry, or when the last note has not been resumed yet. If the drain is cancelled or times out, the note is removed again, and cancelling also stops a handoff turn in progress.
 
 **On boot**, a note is put in the session bootstrap prompt under "Handoff Note", marked as the agent's own notes, and a resume turn starts without waiting for a message. Saved messages follow in the next turn.
 

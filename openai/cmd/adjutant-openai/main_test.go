@@ -230,8 +230,8 @@ func TestSurfaceQuotaErrorPostsToBurstChannel(t *testing.T) {
 		return nil
 	}}
 	err := fmt.Errorf("wrap: %w", llm.ErrRateLimited)
-	surfaceQuotaError(context.Background(), n, "[#adjutant#210] kazw (user): @adjutant-lead go", "google", "gemini-2.5-pro", err)
-	surfaceQuotaError(context.Background(), n, "no channel", "google", "gemini-2.5-pro", err)
+	surfaceQuotaError(context.Background(), n, "[#adjutant#210] kazw (user): @adjutant-lead go", "google", "gemini-2.5-pro", err, true)
+	surfaceQuotaError(context.Background(), n, "no channel", "google", "gemini-2.5-pro", err, true)
 	if len(got) != 1 || !strings.HasPrefix(got[0], "adjutant|") || !strings.Contains(got[0], "provider=google") || !strings.Contains(got[0], "quota") {
 		t.Fatalf("unexpected notices: %v", got)
 	}

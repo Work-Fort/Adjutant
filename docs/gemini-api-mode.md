@@ -35,8 +35,8 @@ chunk), is retried with exponential backoff and jitter:
   quota is used up, the runner stops retrying straight away.
 
 Once retries are exhausted, the turn fails with a quota error. The runner then posts one notice to the channel the
-message came from, at most once per channel every 15 minutes, and **keeps running**. It does not crash-loop, and the
-next message triggers a fresh attempt. Tune the retries with `ADJUTANT_LLM_MAX_RETRIES` (`0` disables them) and
+message came from, once per outage and at most once per channel every 15 minutes, and **keeps running**. It does not
+crash-loop. It keeps the messages and tries again by itself, after waits of 30 seconds up to 5 minutes. Tune the retries with `ADJUTANT_LLM_MAX_RETRIES` (`0` disables them) and
 `ADJUTANT_LLM_RETRY_MAX_DELAY`. The same retry policy applies to every provider.
 
 ## Models

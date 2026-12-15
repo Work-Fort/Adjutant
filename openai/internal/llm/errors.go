@@ -5,6 +5,7 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"net/http"
@@ -53,6 +54,36 @@ func (e *providerError) Error() string {
 	}
 	b.WriteString(": " + e.message)
 	return b.String()
+}
+
+// retryAfterError adds how long the provider asked to wait.
+type retryAfterError struct {
+	error
+	after time.Duration
+}
+
+func (e *retryAfterError) Unwrap() error { return e.error }
+
+// WithRetryAfter returns err with the provider's wait, if it is known (> 0).
+func WithRetryAfter(err error, after time.Duration) error {
+	if after <= 0 {
+		return err
+	}
+	return &retryAfterError{err, after}
+}
+
+// RetryAfter returns how long the provider asked to wait before another
+// request, or 0 if it did not say.
+func RetryAfter(err error) time.Duration {
+	var hint *retryAfterError
+	if errors.As(err, &hint) {
+		return hint.after
+	}
+	var pe *providerError
+	if errors.As(err, &pe) {
+		return pe.retryAfter
+	}
+	return 0
 }
 
 // retryable reports whether the error is a rate-limit, quota, or overload error.
@@ -172,8 +203,8 @@ func classifyErrorMessage(status int, code, apiStatus, msg string, retryAfter ti
 	return &providerError{status: status, code: code, apiStatus: apiStatus, message: msg, retryAfter: retryAfter}
 }
 
-// parseRetryAfter parses a Retry-After header (delta-seconds or HTTP-date).
-func parseRetryAfter(v string, now time.Time) time.Duration {
+// ParseRetryAfter parses a Retry-After header (delta-seconds or HTTP-date).
+func ParseRetryAfter(v string, now time.Time) time.Duration {
 	v = strings.TrimSpace(v)
 	if v == "" {
 		return 0

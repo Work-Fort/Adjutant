@@ -59,16 +59,20 @@ func (h *daemonHarness) failWith(status int) {
 }
 
 func TestHealthSignIn(t *testing.T) {
+	retryEvery(t, 20*time.Millisecond)
 	h := startDaemon(t, nil)
 	h.requireHealth("")
 	h.failWith(http.StatusUnauthorized)
 	h.work()
 	first := h.waitHealth(drain.ReasonSignIn)
-	h.work()
-	h.failWith(0)
-	h.hold()
 	h.deliver("held.msg", "[#x#1] a (agent): held")
-	h.waitPrompts(3)
+	h.waitFor("a retry", func() bool { return h.countPrompts("held") > 0 })
+	h.hold()
+	h.failWith(0)
+	time.Sleep(300 * time.Millisecond) // the next retry starts and is held
+	if len(h.prompts()) != h.turnsDone()+1 {
+		t.Fatal("no retry in progress")
+	}
 	if s := h.requireHealth(drain.ReasonSignIn); !s.Since.Equal(first.Since) {
 		t.Errorf("since moved from %s to %s", first.Since, s.Since)
 	}
@@ -79,8 +83,7 @@ func TestHealthSignIn(t *testing.T) {
 
 func TestHealthAfterThreeFailedPrompts(t *testing.T) {
 	for reason, status := range map[drain.Reason]int{
-		drain.ReasonPromptFailed:  http.StatusInternalServerError,
-		drain.ReasonProviderLimit: http.StatusTooManyRequests,
+		drain.ReasonPromptFailed: http.StatusInternalServerError,
 	} {
 		t.Run(string(reason), func(t *testing.T) {
 			h := startDaemon(t, nil)

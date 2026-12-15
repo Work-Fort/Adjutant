@@ -26,6 +26,7 @@ import (
 	"github.com/Work-Fort/Adjutant/acp/internal/hook"
 	"github.com/Work-Fort/Adjutant/acp/internal/livez"
 	"github.com/Work-Fort/Adjutant/acp/internal/profileboot"
+	"github.com/Work-Fort/Adjutant/acp/internal/retry"
 	"github.com/Work-Fort/Adjutant/acp/internal/watch"
 	"github.com/Work-Fort/Adjutant/acp/internal/worker"
 	"github.com/Work-Fort/Adjutant/acp/internal/workspace"
@@ -43,6 +44,9 @@ Never print or commit secret keys, credentials, or internal deployment hostnames
 // sessionRetryInterval spaces retries of a burst that could not be handed to an
 // ACP session. A new message retries immediately.
 const sessionRetryInterval = 30 * time.Second
+
+// Waits between retries of kept messages, replaced by tests.
+var retryFirstWait, retryMaxWait = retry.FirstWait, retry.MaxWait
 
 // Notices put before the next prompt of a session whose turn was cut short.
 const (
@@ -448,6 +452,12 @@ func run() int {
 	claimed := ctx.Err() == nil && watch.ClaimHandle(ctx, cfg.SharkfinBin, sharkfinHandle, log.Printf)
 
 	inbox := watch.OpenBurstInbox(filepath.Join(cfg.StateDir, watch.PendingFile), logf)
+	kept := retry.Open(retry.Options{
+		Path:      filepath.Join(cfg.StateDir, retry.File),
+		FirstWait: retryFirstWait,
+		MaxWait:   retryMaxWait,
+		Logf:      logf,
+	})
 	credentialsSynced := false // by a handoff turn, which keeps its session
 
 	// handoffTurn asks the live session for its note. The fallback is the
@@ -494,6 +504,10 @@ func run() int {
 		if cfg.HandoffTimeout <= 0 {
 			return
 		}
+		if kept.Blocked() {
+			log.Printf("adjutant-acp: waiting to retry an interrupted turn; skipping the handoff turn, which would fail too")
+			return
+		}
 		// sentBootstrap: the live session has completed a turn.
 		note.Save(drainCtx, client != nil && sentBootstrap, func(ctx context.Context) (string, error) {
 			p, err := fetchProvisioning(ctx, base, 2)
@@ -527,7 +541,9 @@ func run() int {
 			wg.Go(func() { watch.ReleaseHandle(cfg.SharkfinBin, sharkfinHandle, log.Printf) })
 		}
 		watchWG.Wait()
-		_ = inbox.Flush() // saves retry here only if one failed earlier (logged)
+		// Saves retry here only if one failed earlier (logged).
+		_ = inbox.Flush()
+		_ = kept.Flush()
 		wg.Wait()
 	}()
 
@@ -601,7 +617,7 @@ func run() int {
 		if ctl.Active() {
 			ctl.Hold(ctx, func() error {
 				live.Progress()
-				err := inbox.Flush()
+				err := errors.Join(inbox.Flush(), kept.Flush())
 				if err == nil {
 					live.Idle() // drained
 				}
@@ -638,11 +654,30 @@ func run() int {
 		}
 		// The first turn after a restart resumes from the handoff note on its
 		// own; saved messages follow in the next turn.
+		resumeOnly := note.Due()
+		if wait := kept.Wait(); !resumeOnly && kept.Held() && (wait > 0 || startAgain != nil) {
+			// Newer messages stay in the inbox until the retry. Without an agent
+			// there is nothing to retry with.
+			var retryDue <-chan time.Time
+			if startAgain == nil {
+				retryDue = time.After(wait)
+			}
+			live.Idle()
+			select {
+			case <-ctx.Done():
+			case <-drainChanged:
+			case <-client.SelfTurnStarted():
+			case <-startAgain:
+			case <-retryDue:
+			}
+			continue
+		}
 		burst := ""
-		if !note.Due() {
+		if !resumeOnly {
 			burst = inbox.Next()
 		}
-		if burst == "" && !note.Due() {
+		retrying := !resumeOnly && kept.Held()
+		if burst == "" && !resumeOnly && !retrying {
 			live.Idle()
 			select {
 			case <-ctx.Done():
@@ -664,10 +699,16 @@ func run() int {
 		credentialsSynced = false
 
 		turnBurst := interruptedNotice + burst
+		if retrying {
+			turnBurst = interruptedNotice + kept.Prompt(burst)
+		}
 		handed, completed, redirected := false, false, false
 		onSent := func() {
 			if !handed && !sentBootstrap {
 				note.Begin()
+			}
+			if !handed && !resumeOnly {
+				kept.Begin(burst) // saves a retry before the inbox forgets burst
 			}
 			handed = true
 			interruptedNotice = ""
@@ -677,6 +718,9 @@ func run() int {
 		// failure is why the last attempt failed, unless it was cancelled. The
 		// health counts a message once, however many attempts it took.
 		var failure error
+		// keep is why the messages are kept for a retry, "" if they are not.
+		var keep drain.Reason
+		cutOff := false // an urgent mention ended the turn and its session
 		for attempt := 0; attempt < 2; attempt++ {
 			failure = nil
 			live.Progress()
@@ -685,7 +729,11 @@ func run() int {
 					return 0
 				}
 				log.Printf("adjutant-acp: session start failed: %v", err)
-				ctl.StartFailed(startFailureReason(err), healthDetail(cfg, fmt.Errorf("the agent session did not start: %w", err)))
+				reason := startFailureReason(err)
+				ctl.StartFailed(reason, healthDetail(cfg, fmt.Errorf("the agent session did not start: %w", err)))
+				if handed && retry.Retryable(reason) {
+					keep = reason
+				}
 				closeSession()
 				break
 			}
@@ -714,6 +762,7 @@ func run() int {
 				_ = guard.takePreempted()
 				sentBootstrap = true
 				completed = true
+				keep = ""
 				if activeClient.StopReason() != "cancelled" {
 					ctl.TurnCompleted()
 				}
@@ -726,6 +775,7 @@ func run() int {
 			if errors.Is(err, acpclient.ErrPromptCancelled) && guard.takePreempted() {
 				sentBootstrap = true
 				redirected = true
+				keep = ""
 				log.Printf("adjutant-acp: turn redirected cleanly (preserving sessionId=%s); delivering queued user message", activeSessionID)
 				interruptedNotice = redirectedNotice
 				break
@@ -742,9 +792,17 @@ func run() int {
 			if guard.takePreempted() {
 				log.Printf("adjutant-acp: turn redirect fell back to fresh session after cancel failure (%v); delivering queued urgent message", err)
 				interruptedNotice = interruptedTurnNotice
+				keep, cutOff = "", true
 				break
 			}
 			failure = turnFailure(turnCtx, err, cfg.PromptTimeout)
+			keep = ""
+			if failure != nil {
+				if reason := failureReason(failure, drain.ReasonPromptFailed); retry.Retryable(reason) {
+					keep = reason
+					kept.Save(reason) // the immediate retry below can be cut off
+				}
+			}
 			if errors.Is(err, acpclient.ErrIdleTimeout) {
 				log.Printf("adjutant-acp: turn idle timeout (%s); closed stalled ACP session", cfg.IdleTurnTimeout)
 				break
@@ -774,18 +832,31 @@ func run() int {
 			promptFailed(failure)
 		}
 
-		// A redirected turn goes on in the same session, so the next one decides.
-		if handed && !redirected {
-			note.End(ctx, completed)
-		}
-		if !handed {
+		switch {
+		case !handed:
 			// No session ever received the burst: keep it and try again later.
 			inbox.Rollback()
+			if retrying {
+				kept.Postpone()
+				continue
+			}
 			select {
 			case <-ctx.Done():
 			case <-drainChanged:
 			case <-inbox.Notify():
 			case <-time.After(sessionRetryInterval):
+			}
+		case keep != "":
+			note.Postpone()
+			kept.Fail(keep, 0) // agents do not say when to try again
+		case redirected:
+			// The turn goes on in the same session, so the next one decides.
+		default:
+			note.End(ctx, completed)
+			if cutOff && kept.Saved() && !resumeOnly {
+				kept.Hold() // the next session does not know the messages
+			} else {
+				kept.Done(completed)
 			}
 		}
 	}
