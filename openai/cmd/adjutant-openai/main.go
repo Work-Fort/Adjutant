@@ -150,6 +150,9 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 			Logf:        logf,
 		})
 	}
+	// Workers of a project share one Sharkfin identity and can run on different
+	// models, so each would put its own model on the messages of the others.
+	var metadata *watch.MetadataPublisher // nil (does nothing) for workers and one-shot runs
 	if *promptFile != "" {
 		cfg, prov, code = resolveConfig(ctx)
 		if code == 0 && flowWorker {
@@ -159,6 +162,9 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 		cfg, prov, code = loadConfig(ctx)
 		if code == 0 {
 			reportState() // idle, also while a profile cannot be used
+			if !flowWorker {
+				metadata = &watch.MetadataPublisher{SharkfinBin: cfg.SharkfinBin, Logf: logf}
+			}
 			ctl = drain.NewController(drain.Options{
 				IdleTimeout: cfg.DrainIdleTimeout,
 				BeforeDrained: func(ctx context.Context) {
@@ -168,7 +174,11 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 				},
 				Logf: logf,
 			})
-			cfg, prov, code = applyProfileOrWait(ctx, cfg, prov, ctl, openDrain, logf)
+			cfg, prov, code = applyProfileOrWait(ctx, cfg, prov, ctl, func() {
+				openDrain()
+				// Remove what an earlier run left there: no model is in use.
+				metadata.Publish(ctx, runnerMetadata())
+			}, logf)
 		}
 	}
 	if code != 0 {
@@ -304,12 +314,17 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 		noticeInbox.Commit()
 	})
 
+	// publishMetadata is called before each turn, but sends only after a failure:
+	// nothing changes while the runner runs.
+	publishMetadata := func() { metadata.Publish(ctx, modelMetadata(cfg, model)) }
+
 	var background *jobs.Manager // set below, before the first turn
 	// handoffTurn asks the agent for its note. The fallback is a summary of the
 	// conversation.
 	handoffTurn := func(ctx context.Context, prompt string) func(context.Context) (string, error) {
 		turnCtx, cancel := context.WithTimeout(ctx, cfg.HandoffTimeout)
 		defer cancel()
+		publishMetadata()
 		started := time.Now()
 		state.Begin()
 		_, err := runner.HandleBurst(turnCtx, prompt+background.HandoffNotice())
@@ -373,6 +388,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 	// A model the provider refuses only shows in the first one.
 	ctl.SetBoot(drain.Boot{ProfileRevision: cfg.ProfileRevision, Ready: true})
 	openDrain()
+	publishMetadata()
 
 	var turnMu sync.Mutex
 	var turnActive bool
@@ -460,6 +476,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 			note.Begin()
 		}
 
+		publishMetadata()
 		started := time.Now()
 		state.Begin()
 		_, err := runner.HandleBurst(ctx, turnText)
@@ -632,6 +649,19 @@ func truncate(s string, n int) string {
 		return s
 	}
 	return s[:n] + "…"
+}
+
+// runnerMetadata describes this runner without a usable configuration.
+func runnerMetadata() watch.Metadata {
+	return watch.Metadata{Runtime: config.RuntimeName, AdjutantVersion: adjutantVersion()}
+}
+
+// modelMetadata describes this runner on the resolved cfg and model. The
+// harness is part of the runner, so it has no version of its own.
+func modelMetadata(cfg config.Config, model string) watch.Metadata {
+	m := runnerMetadata()
+	m.Harness, m.Provider, m.Model = cfg.Harness, cfg.Provider, model
+	return m
 }
 
 // turnStatus maps a HandleBurst outcome to ADJUTANT_TURN_STATUS.

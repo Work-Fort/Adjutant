@@ -13,6 +13,7 @@ Because `agy` (`antigravity-cli`) and `claude-agent-acp` (via `@anthropic-ai/cla
 | `ADJUTANT_ACP_BIN` | no | `<ToolsDir>/bin/agy` (`agy`) or `<ToolsDir>/bin/claude-agent-acp` (`claude-agent-acp`), else `/usr/local/bin/...` | Path to mounted ACP CLI binary |
 | `ADJUTANT_TOOLS_DIR` | no | `/opt/workfort/tools` | Shared tools directory checked for `bin/<cli>` (`bin/` also on `PATH`) |
 | `ADJUTANT_ACP_MODE` | no | `agy` | `agy`, `claude-agent-acp` (or `claude`), or `generic` |
+| `ADJUTANT_PROVIDER` | no | provider of the mode | Only shown as `provider` in the [agent metadata](#agent-metadata-in-sharkfin): `anthropic`, `google`, `openai-compatible` or `github-copilot`. Other values are not published. A Hive profile overrides it |
 | `ADJUTANT_ACP_ARGS` | no | mode default | Explicit space-separated args passed to `ADJUTANT_ACP_BIN` |
 | `ADJUTANT_AGENT_NAME` | no | `adjutant-acp` | Identity name used in bootstrap prompt when `HIVE_URL` is unset (overridden by Hive `.Name` when set) |
 | `ADJUTANT_SHARKFIN_HANDLE` | no | auto (`agent-<project>-<runtime>`) | Override Sharkfin role handle claimed once at boot (`sharkfin handle claim <h>`) and released on `SIGTERM`; set to empty string (`""`) to skip |
@@ -144,6 +145,27 @@ The runner reports `working` when a turn starts and `idle` when it ends, with `s
 - **Best effort:** turns never wait for a report. One background sender makes the calls (at most 10 seconds each), one at a time and always for the latest state, so a late `working` cannot follow an `idle`. A failure is logged once and retried after 30 seconds, then up to every 5 minutes. A CLI or server without this feature is logged once and not tried again until the next start.
 - **Repeated `working`:** Sharkfin (checked with v0.67.1) forgets the state when the last connection of an identity closes, and `sharkfin watch --once` closes its connection after every burst. The runner therefore repeats `working` 1 second after each watch restart during a turn. If the connection drops inside a running `sharkfin watch`, the state can be missing until the next message or turn.
 - **Ephemeral Flow workers:** report `working --work-item <id>`, never `idle`. All workers of a project use the same Sharkfin identity (`<project>-dev`), so the `idle` of one would hide that another is working. With several workers, the work item shown is that of the last one to report. Sharkfin (checked with v0.68.1) shows no state for an identity without a connection, and one-shot workers have none, so `sharkfin who` does not show their reports. Use `flow workers list` for them.
+
+## Agent metadata in Sharkfin
+
+The runner publishes what it really runs on with `sharkfin metadata set`, so that Sharkfin can show it for the agent and on each message.
+
+| Key | Value |
+|---|---|
+| `runtime` | `adjutant-acp` |
+| `harness` | ACP agent: `claude-agent-acp`, `agy` or `generic` |
+| `harness_version` | Version the agent reports in its `initialize` response |
+| `model` | Model the agent confirmed for the session, under the agent's own name. Without a model in the Hive profile this can be an alias such as `default` |
+| `provider` | `provider` of the [Hive profile](#hive-profile), or `ADJUTANT_PROVIDER` without a profile; if unset, `anthropic` for Claude and `google` for `agy` |
+| `adjutant_version` | Release of the image, or the commit of a local build |
+| `label` | `<harness> · <model>` |
+
+- **When:** once a session has started, and before the next turn if a value changed, for example because the agent fell back to another model. Models of subagents do not count. Nothing is sent if Sharkfin already has the values.
+- **Unknown values are removed,** so an old model is never shown as current. While no session can be started, for example on an unusable profile, only `runtime` and `adjutant_version` are set. A stopped runner leaves its last values.
+- **Best effort:** a call can hold up the start or a turn for about 2 seconds at most, because Sharkfin copies the values onto each message as it is sent. A failure is logged once and tried again before the next turn. A CLI or server without this feature (older than v0.63.0) is logged once and not called again until the next start.
+- **Limits:** Sharkfin allows 128 bytes per value and 1 KB in total. Longer values are shortened and end in `…`.
+- **Private:** endpoints, host names, account names and `credential_ref` are never published. A value that contains a URL is left out.
+- **Ephemeral Flow workers publish nothing.** All workers of a project use the same Sharkfin identity (`<project>-dev`). With different models, each would put its own model on the messages of the others, and no model is better than a wrong one.
 
 ## Post-turn `prompt_done` hook
 

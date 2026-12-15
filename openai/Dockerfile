@@ -14,8 +14,10 @@ RUN go mod download
 COPY . .
 ARG TARGETOS
 ARG TARGETARCH
+# Release shown as adjutant_version in Sharkfin.
+ARG ADJUTANT_VERSION=
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
-    go build -trimpath -ldflags="-s -w" -o /out/adjutant-openai ./cmd/adjutant-openai
+    go build -trimpath -ldflags="-s -w -X main.version=${ADJUTANT_VERSION}" -o /out/adjutant-openai ./cmd/adjutant-openai
 
 FROM ${SHARKFIN_IMAGE} AS sharkfin
 FROM ${HIVE_IMAGE} AS hive

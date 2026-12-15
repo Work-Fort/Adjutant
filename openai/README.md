@@ -160,6 +160,27 @@ The runner reports `working` when a turn starts and `idle` when it ends, with `s
 - **Repeated `working`:** Sharkfin (checked with v0.67.1) forgets the state when the last connection of an identity closes, and `sharkfin watch --once` closes its connection after every burst. The runner therefore repeats `working` 1 second after each watch restart during a turn. If the connection drops inside a running `sharkfin watch`, the state can be missing until the next message or turn.
 - **Ephemeral Flow workers:** report `working --work-item <id>`, never `idle`. Other `--prompt-file` runs report nothing. All workers of a project use the same Sharkfin identity (`<project>-dev`), so the `idle` of one would hide that another is working. With several workers, the work item shown is that of the last one to report. Sharkfin (checked with v0.68.1) shows no state for an identity without a connection, and one-shot workers have none, so `sharkfin who` does not show their reports. Use `flow workers list` for them.
 
+## Agent metadata in Sharkfin
+
+The runner publishes what it really runs on with `sharkfin metadata set`, so that Sharkfin can show it for the agent and on each message.
+
+| Key | Value |
+|---|---|
+| `runtime` | `adjutant-openai` |
+| `harness` | `openai-loop` or `anthropic-loop` |
+| `harness_version` | Never set: the loop is part of the runner |
+| `model` | Model sent to the provider, from the Hive profile, `ADJUTANT_OPENAI_MODEL` or the Hive agent record |
+| `provider` | `openai-compatible`, `google` or `anthropic` |
+| `adjutant_version` | Release of the image, or the commit of a local build |
+| `label` | `<harness> · <model>` |
+
+- **When:** once at boot, because nothing changes while the runner runs.
+- **Unknown values are removed,** so an old model is never shown as current. While the [Hive profile](#hive-profile) cannot be used, only `runtime` and `adjutant_version` are set. A stopped runner leaves its last values.
+- **Best effort:** a call can hold up the start or a turn for about 2 seconds at most, because Sharkfin copies the values onto each message as it is sent. A failure is logged once and tried again before the next turn. A CLI or server without this feature (older than v0.63.0) is logged once and not called again until the next start.
+- **Limits:** Sharkfin allows 128 bytes per value and 1 KB in total. Longer values are shortened and end in `…`.
+- **Private:** endpoints, host names, account names and `credential_ref` are never published. A value that contains a URL is left out.
+- **Ephemeral Flow workers and other `--prompt-file` runs publish nothing.** All workers of a project use the same Sharkfin identity (`<project>-dev`). With different models, each would put its own model on the messages of the others, and no model is better than a wrong one.
+
 ## Post-turn `prompt_done` hook
 
 After every turn (success, redirect/cancel, idle or prompt timeout, error — and on `SIGTERM` shutdown mid-turn, so ephemeral workers still flush final usage) the runner synchronously runs the resolved `ADJUTANT_PROMPT_DONE_HOOK`, intended for `allot-push` (`KazW/allot` Slice 5, staged by `tools-updater` with `TOOLS_ENABLED=...,allot-push`).

@@ -219,6 +219,13 @@ func run() int {
 	})
 	defer state.Close()
 
+	// Workers of a project share one Sharkfin identity and can run on different
+	// models, so each would put its own model on the messages of the others.
+	var metadata *watch.MetadataPublisher // nil (does nothing) in worker mode
+	if !cfg.WorkerMode() {
+		metadata = &watch.MetadataPublisher{SharkfinBin: cfg.SharkfinBin, Logf: logf}
+	}
+
 	var beforeDrained func(context.Context) // set once the turn loop exists
 	ctl := drain.NewController(drain.Options{
 		IdleTimeout: cfg.DrainIdleTimeout,
@@ -245,7 +252,11 @@ func run() int {
 	}
 	defer closeSession()
 
-	ensureSession := func() error {
+	// publishMetadata tells Sharkfin what the live session runs on. Without one,
+	// it removes what an earlier session or run left there.
+	publishMetadata := func() { metadata.Publish(ctx, agentMetadata(cfg, client)) }
+
+	startSession := func() error {
 		if client != nil && sessionID != "" {
 			return nil
 		}
@@ -304,6 +315,14 @@ func run() int {
 		return nil
 	}
 
+	// ensureSession starts a session if there is none. Call it before each turn:
+	// it also publishes a changed model.
+	ensureSession := func() error {
+		err := startSession()
+		publishMetadata()
+		return err
+	}
+
 	// openDrain starts answering `adjutant drain`: once the runner can work, or
 	// earlier if its profile cannot be used.
 	var drainServer *drain.Server
@@ -360,6 +379,7 @@ func run() int {
 		}
 		if ctx.Err() == nil {
 			openDrain()
+			publishMetadata()
 			waiter.Failed(ctx, profile.ProfileRevision, applied, err, maxDelay)
 		}
 		if ctx.Err() != nil {
@@ -434,6 +454,7 @@ func run() int {
 		defer cancel()
 		started := time.Now()
 		prompt += backgroundTaskNotice(client.BackgroundTasks())
+		publishMetadata()
 		state.Begin()
 		text, err := client.PromptForText(turnCtx, sessionID, prompt, cfg.IdleTurnTimeout)
 		state.End()
@@ -501,6 +522,7 @@ func run() int {
 	// wait until it ends, because the agent would mix the two turns.
 	followSelfTurn := func() {
 		log.Printf("adjutant-acp: the agent started a turn by itself")
+		publishMetadata()
 		turnCtx, cancel := context.WithTimeout(ctx, cfg.PromptTimeout)
 		guard.begin(cancel)
 		state.Begin()
@@ -872,6 +894,19 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 			_, _ = syncWorkerCredentials(cfg)
 		}
 	}
+}
+
+// agentMetadata describes the live session of client, or only this runner if
+// client is nil.
+func agentMetadata(cfg config.Config, client *acpclient.Client) watch.Metadata {
+	m := watch.Metadata{Runtime: config.RuntimeName, AdjutantVersion: adjutantVersion()}
+	if client != nil {
+		m.Harness = cfg.Harness()
+		m.HarnessVersion = client.AgentVersion()
+		m.Model = client.Model()
+		m.Provider = cfg.Provider
+	}
+	return m
 }
 
 // acpTurnStatus maps a PromptWithIdle outcome to ADJUTANT_TURN_STATUS.

@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"strings"
+	"testing"
+	"time"
+)
+
+// metadata returns the metadata published to Sharkfin, as
+// "harness harness_version model provider" with "-" for removed keys.
+func (h *daemonHarness) metadata() []string {
+	h.t.Helper()
+	var out []string
+	for _, line := range strings.Split(strings.TrimSpace(readFile(h.t, h.stateLog+".metadata")), "\n") {
+		if line == "" {
+			continue
+		}
+		var m map[string]*string
+		if err := json.Unmarshal([]byte(line), &m); err != nil {
+			h.t.Fatalf("%v in %q", err, line)
+		}
+		if len(m) != 7 || m["runtime"] == nil || *m["runtime"] != "adjutant-acp" {
+			h.t.Fatalf("metadata %s", line)
+		}
+		var values []string
+		for _, key := range []string{"harness", "harness_version", "model", "provider"} {
+			if m[key] == nil {
+				values = append(values, "-")
+			} else {
+				values = append(values, *m[key])
+			}
+		}
+		out = append(out, strings.Join(values, " "))
+	}
+	return out
+}
+
+func (h *daemonHarness) waitMetadata(want ...string) {
+	h.t.Helper()
+	h.waitFor("metadata "+strings.Join(want, ", "), func() bool {
+		return strings.Join(h.metadata(), ", ") == strings.Join(want, ", ")
+	})
+}
+
+const noSession = "- - - -"
+
+// The profile names the model "Gemini X"; the agent calls it gemini-x.
+func TestMetadataIsWhatTheAgentConfirmed(t *testing.T) {
+	d := newProfileDaemon(t, agyProfile("gemini", 2), map[string]string{"ADJUTANT_PROVIDER": "anthropic"})
+	d.write("auth/gemini/antigravity-oauth-token", "SHARED-TOKEN-gemini")
+	d.start()
+	d.waitMetadata("agy 1.2.3 gemini-x google")
+	raw := readFile(t, d.stateLog+".metadata")
+	for _, private := range []string{"google-work", `"gemini"`, "SHARED"} {
+		if strings.Contains(raw, private) {
+			t.Errorf("published %s: %s", private, raw)
+		}
+	}
+}
+
+func TestMetadataWithoutProfile(t *testing.T) {
+	d := newProfileDaemon(t, "null", map[string]string{"ADJUTANT_ACP_MODE": "claude"})
+	d.start()
+	d.waitMetadata("claude-agent-acp 1.2.3 default anthropic")
+}
+
+// A model that the agent changed during a turn is published before the next
+// turn starts. Turns without a change publish nothing.
+func TestMetadataFollowsModelChange(t *testing.T) {
+	d := newProfileDaemon(t, claudeProfile("opus-y", "claude", 4), nil)
+	d.start()
+	d.waitMetadata("claude-agent-acp 1.2.3 opus-y anthropic")
+	turn := func(name string, n int) {
+		d.deliver(name, "hello")
+		d.waitFor("turn", func() bool { return d.turnsDone() == n })
+	}
+	turn("1.msg", 1)
+	d.write("update", `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"config_option_update","configOptions":[{"id":"model","currentValue":"fallback"}]}}}`+"\n")
+	turn("2.msg", 2)
+	turn("3.msg", 3)
+	turn("4.msg", 4)
+	d.waitMetadata("claude-agent-acp 1.2.3 opus-y anthropic", "claude-agent-acp 1.2.3 fallback anthropic")
+}
+
+// The model of a profile that cannot be used is never shown, and what an
+// earlier run published is removed.
+func TestMetadataWithUnusableProfile(t *testing.T) {
+	for _, model := range []string{"bad-model", "m"} {
+		ref := map[string]string{"bad-model": "claude", "m": "nope"}[model]
+		d := newProfileDaemon(t, claudeProfile(model, ref, 5), nil)
+		d.start()
+		d.waitFor("error", func() bool { return d.status().Error != "" })
+		d.waitMetadata(noSession)
+		d.hive.set(claudeProfile("opus-y", "claude", 6))
+		d.waitReady(6)
+		d.waitMetadata(noSession, "claude-agent-acp 1.2.3 opus-y anthropic")
+		d.sigterm(5 * time.Second)
+	}
+}
+
+func TestMetadataFailureIsRetriedBeforeTheNextTurn(t *testing.T) {
+	d := newProfileDaemon(t, claudeProfile("opus-y", "claude", 4), nil)
+	fail := d.stateLog + ".fail"
+	if err := os.WriteFile(fail, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const want = "claude-agent-acp 1.2.3 opus-y anthropic"
+	d.start()
+	d.waitMetadata(want)
+	d.waitFor("warning", func() bool { return strings.Contains(d.logs.String(), "publishing the agent metadata failed") })
+	if err := os.Remove(fail); err != nil {
+		t.Fatal(err)
+	}
+	d.deliver("1.msg", "hello")
+	d.waitPrompts(1)
+	d.waitMetadata(want, want)
+}

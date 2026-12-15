@@ -26,7 +26,7 @@ env > "$log.env"
 while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
   case "$line" in
-    *'"method":"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id" ;;
+    *'"method":"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentInfo":{"name":"fake","version":"1.2.3"}}}\n' "$id" ;;
     *'"method":"session/new"'*)
       printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"s","configOptions":[{"id":"fast","category":"model_config","currentValue":false},{"id":"model","category":"model","currentValue":"default","options":[{"value":"default","name":"Default"},{"value":"gemini-x","name":"Gemini X"}]}]}}\n' "$id" ;;
     *'"method":"session/set_config_option"'*)
@@ -39,6 +39,7 @@ while IFS= read -r line; do
       fi ;;
     *'"method":"session/prompt"'*)
       printf '%s\n' "$line" >> "$FAKE_DIR/prompts"
+      [ ! -e "$FAKE_DIR/update" ] || cat "$FAKE_DIR/update"
       printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id" ;;
   esac
 done

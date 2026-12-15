@@ -111,6 +111,7 @@ func (c *Config) ApplyProfile(p *Profile) error {
 	if m := strings.TrimSpace(p.Model); m != "" {
 		c.Model = m
 	}
+	c.Provider = agentProvider(p.Provider, harness)
 	c.Account = p.Account
 	c.ProfileRevision = p.ProfileRevision
 	c.FromProfile = true

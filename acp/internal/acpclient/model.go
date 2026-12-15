@@ -3,6 +3,7 @@
 package acpclient
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -43,6 +44,91 @@ func findModelOption(options []configOption) *configOption {
 		}
 	}
 	return nil
+}
+
+// currentModel returns the selected value of the model option, or "".
+func currentModel(options []configOption) string {
+	var current string
+	if o := findModelOption(options); o != nil {
+		_ = json.Unmarshal(o.CurrentValue, &current)
+	}
+	return current
+}
+
+// sessionModel follows the model of the session opened last, as the agent
+// reports it. It is updated on the reader goroutine, so in the agent's order.
+// All methods need Client.stateMu.
+type sessionModel struct {
+	id    string // of the session
+	model string // "" if the agent did not report one
+}
+
+func (s *sessionModel) observeResult(method string, result json.RawMessage) {
+	if method != "session/new" && method != "session/set_config_option" {
+		return
+	}
+	var r struct {
+		SessionID     string         `json:"sessionId"`
+		ConfigOptions []configOption `json:"configOptions"`
+	}
+	_ = json.Unmarshal(result, &r)
+	model := currentModel(r.ConfigOptions)
+	if method == "session/new" {
+		if model == "" { // agents with the older session/set_model
+			var legacy struct {
+				Models struct {
+					CurrentModelID string `json:"currentModelId"`
+				} `json:"models"`
+			}
+			_ = json.Unmarshal(result, &legacy)
+			model = legacy.Models.CurrentModelID
+		}
+		*s = sessionModel{id: r.SessionID, model: model}
+	} else if model != "" {
+		s.model = model
+	}
+}
+
+// observeUpdate notes a model that the agent changed by itself, for example a
+// fallback. claude-agent-acp also reports the models of subagents this way: in
+// the main session they are marked with the tool call that started them.
+func (s *sessionModel) observeUpdate(params json.RawMessage) {
+	if !bytes.Contains(params, []byte("config_option_update")) {
+		return
+	}
+	var p struct {
+		SessionID string `json:"sessionId"`
+		Update    struct {
+			SessionUpdate string         `json:"sessionUpdate"`
+			ConfigOptions []configOption `json:"configOptions"`
+			Meta          struct {
+				ClaudeCode struct {
+					ParentToolUseID string `json:"parentToolUseId"`
+				} `json:"claudeCode"`
+			} `json:"_meta"`
+		} `json:"update"`
+	}
+	if json.Unmarshal(params, &p) != nil || p.Update.SessionUpdate != "config_option_update" ||
+		p.SessionID != s.id || p.Update.Meta.ClaudeCode.ParentToolUseID != "" {
+		return
+	}
+	if model := currentModel(p.Update.ConfigOptions); model != "" {
+		s.model = model
+	}
+}
+
+// Model returns the agent's own name for the model of the session opened last,
+// or "" if the agent did not report one.
+func (c *Client) Model() string {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	return c.session.model
+}
+
+func (c *Client) setModel(model string) {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	c.session.model = model
 }
 
 func parseModelSetting(session json.RawMessage) modelSetting {
@@ -98,20 +184,18 @@ func (c *Client) SetModel(ctx context.Context, sessionID, model string) (string,
 		var out struct {
 			ConfigOptions []configOption `json:"configOptions"`
 		}
-		var current string
-		if json.Unmarshal(raw, &out) == nil {
-			if o := findModelOption(out.ConfigOptions); o != nil {
-				_ = json.Unmarshal(o.CurrentValue, &current)
-			}
-		}
+		_ = json.Unmarshal(raw, &out)
+		current := currentModel(out.ConfigOptions)
 		if current == "" {
 			current = value
+			c.setModel(current)
 		}
 		return current, nil
 	case c.model.legacy:
 		if _, err := c.call(ctx, "session/set_model", map[string]any{"sessionId": sessionID, "modelId": value}, "", 0); err != nil {
 			return "", fmt.Errorf("set model %q: %w", model, err)
 		}
+		c.setModel(value)
 		return value, nil
 	}
 	return "", fmt.Errorf("set model %q: %w", model, errors.New("the agent offers no model setting"))

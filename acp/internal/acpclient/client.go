@@ -47,15 +47,18 @@ type Client struct {
 	exited   chan struct{} // closed when the process was reaped
 	exitErr  error         // valid after exited
 
-	model modelSetting // of the session opened last
+	model        modelSetting // of the session opened last
+	agentVersion string       // from initialize; "" if not reported
 
 	stateMu sync.Mutex
 	calls   map[string]*pendingCall // by request id
 	turns   turnTracker
+	session sessionModel
 }
 
 // pendingCall is a request waiting for its response.
 type pendingCall struct {
+	method   string
 	prompt   bool
 	onNotify func(method string, params json.RawMessage) // runs on the reader goroutine
 	activity chan struct{}
@@ -186,12 +189,18 @@ func (c *Client) dispatch(env rpcEnvelope) {
 	}
 	if env.Method != "" {
 		c.turns.observe(c, env.Method, env.Params)
+		if env.Method == "session/update" {
+			c.session.observeUpdate(env.Params)
+		}
 		return
 	}
 	id := idKey(env.ID)
 	if call := c.calls[id]; call != nil {
 		c.forgetLocked(id)
 		call.response = env
+		if env.Error == nil {
+			c.session.observeResult(call.method, env.Result)
+		}
 		close(call.done)
 	}
 }
@@ -221,9 +230,22 @@ func (c *Client) Initialize(ctx context.Context, capabilities map[string]any) er
 			"version": "0.1.0",
 		},
 	}
-	_, err := c.call(ctx, "initialize", params, "", 0)
-	return err
+	raw, err := c.call(ctx, "initialize", params, "", 0)
+	if err != nil {
+		return err
+	}
+	var out struct {
+		AgentInfo struct {
+			Version string `json:"version"`
+		} `json:"agentInfo"`
+	}
+	_ = json.Unmarshal(raw, &out) // the version is optional
+	c.agentVersion = out.AgentInfo.Version
+	return nil
 }
+
+// AgentVersion returns the version the agent reported to Initialize, or "".
+func (c *Client) AgentVersion() string { return c.agentVersion }
 
 // NewSession opens a new ACP session rooted at cwd and returns its sessionId.
 func (c *Client) NewSession(ctx context.Context, cwd string) (string, error) {
@@ -377,6 +399,7 @@ func (c *Client) callSent(ctx context.Context, method string, params any, sessio
 	}
 	id := strconv.FormatInt(c.nextID.Add(1), 10)
 	call := &pendingCall{
+		method:   method,
 		prompt:   method == "session/prompt",
 		onNotify: onNotify,
 		activity: make(chan struct{}, 1),
