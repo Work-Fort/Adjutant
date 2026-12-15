@@ -12,6 +12,7 @@ package drain
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -62,6 +63,11 @@ type Controller struct {
 
 	health         Health
 	promptFailures int // in a row
+
+	startFailing bool // the last attempt to start the agent failed
+	// startFailingSince is nil unless startFailing while Running. It is read
+	// without mu.
+	startFailingSince atomic.Pointer[time.Time]
 }
 
 // Boot describes the configuration this process runs on. It is reported by
@@ -75,6 +81,9 @@ type Boot struct {
 	Error string
 	// Reason is the health reason for Error (default ReasonStartFailed).
 	Reason Reason
+	// AwaitingSignIn is true if Error is that the sign-in files are missing
+	// (ErrNoSignIn). A restart would not bring them.
+	AwaitingSignIn bool
 }
 
 // NewController returns a Controller in the Running state.
@@ -163,6 +172,7 @@ func (c *Controller) setLocked(s State, reason string) {
 	}
 	close(c.changed)
 	c.changed = make(chan struct{})
+	c.trackStartLocked(c.startFailing)
 	c.opts.Logf("drain: %s -> %s (%s)", prev, s, reason)
 }
 

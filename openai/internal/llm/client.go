@@ -180,7 +180,7 @@ func NewClient(baseURL, apiKey string, tlsCfg config.TLSConfig) (*Client, error)
 		apiKey:  apiKey,
 		httpClient: &http.Client{
 			Transport: transport,
-			Timeout:   10 * time.Minute,
+			Timeout:   RequestTimeout,
 		},
 		provider: ProviderOpenAICompatible,
 		retry:    DefaultRetryPolicy(),
@@ -188,6 +188,9 @@ func NewClient(baseURL, apiKey string, tlsCfg config.TLSConfig) (*Client, error)
 	c.useMaxCompletionTokens.Store(requiresMaxCompletionTokens(c.baseURL))
 	return c, nil
 }
+
+// RequestTimeout bounds one HTTP request to the provider, with its response.
+const RequestTimeout = 10 * time.Minute
 
 // SetProvider selects provider-specific request shaping ("google" enables the
 // Gemini OpenAI-compatibility adjustments). Empty means openai-compatible.

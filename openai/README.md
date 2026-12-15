@@ -53,6 +53,7 @@ Minimal, container-native Go runtime (`CGO_ENABLED=0`) built on `registry.fedora
 | `ADJUTANT_NOTICE_CHANNEL` | no | project of the Hive agent id (`<project>-lead`, `-dev`, `-worker`), else the role handle | Sharkfin channel for the notice about an unusable profile; `none` disables it |
 | `ADJUTANT_DRAIN_IDLE_TIMEOUT` | no | `15m` | How long a [drained](#graceful-drain-adjutant-drain) runner waits to be stopped before it cancels the drain and resumes work (`<= 0` disables) |
 | `ADJUTANT_DRAIN_SOCKET` | no | `<state-dir>/run/adjutant-drain.sock` | Control socket used by `adjutant drain`. Keep it out of `ADJUTANT_WORKSPACE`; Unix limits the path to 107 bytes |
+| `ADJUTANT_HEALTH_ADDR` | no | — (off) | Listen address of the [`/livez` endpoint](#liveness-endpoint-livez), for example `:17990` |
 | `ADJUTANT_HANDOFF_TIMEOUT` | no | `2m` | Time limit for the turn that saves a [handoff note](#handoff-note) during a drain (`<= 0` disables that turn). Needs `HIVE_URL` |
 | `ADJUTANT_RECENT_MESSAGES_MAX` | no | `20` | Most messages in the list of [recent messages](#recent-messages-after-a-restart) (`<= 0` switches the list off) |
 | `ADJUTANT_RECENT_MESSAGES_MAX_BYTES` | no | `4096` | Highest size of that list, including its introduction (`<= 0` switches it off) |
@@ -151,6 +152,26 @@ The reason and detail are those of the latest failure. Retries of one request (`
 - **Workers:** With `FLOW_WORK_ITEM_ID` set, every form of the command is refused. Other one-shot `--prompt-file` runs have no control socket.
 
 **No lost messages.** `sharkfin watch` moves its cursor past a message before printing it, so Sharkfin never delivers it twice. The runner therefore writes every received message to `pending-messages.json` (and `pending-steers.json` for urgent messages waiting to be injected) in `ADJUTANT_STATE_DIR` as it arrives (atomically, mode `0600`), draining or not. It is removed once the model has answered a request containing it. Anything left is delivered on the next boot or after `--cancel`, and `drained` is only reported once it is on disk.
+
+## Liveness endpoint (`/livez`)
+
+With `ADJUTANT_HEALTH_ADDR` set, for example to `:17990`, the runner answers `GET` and `HEAD /livez` over plain HTTP. It fails **only when a restart could help**, so a supervisor such as Nexus can restart the VM on it. For why an agent gets no work done, use `healthy` in [`adjutant drain --status --json`](#graceful-drain-adjutant-drain).
+
+| Status | Body | When |
+| --- | --- | --- |
+| `503` | `start_failed` | The runner could not start on its [Hive profile](#hive-profile) for 5 minutes. It retries by itself after growing delays of at most 30 seconds |
+| `503` | `stuck` | The main loop has made no progress for 85 minutes by default, see below |
+| `200` | `ok` | Everything else, including `starting`, `sign_in`, `provider_limit`, `prompt_failed`, a long turn, draining and drained |
+
+- **During boot:** it listens from process start and answers `200` while the runner waits for Hive or for sign-in files. With a Hive profile that means a missing or empty `credential_ref` file; `adjutant drain --status --json` shows this as `start_failed` too.
+- **Drain:** attempts to start the agent pause during a drain, so the 5 minutes begin again when it is cancelled. A last turn that is stuck is still reported, because that drain would never finish.
+- **Access:** there is no authentication, so the body is only ever one of these words. `:17990` listens on all interfaces, which a check from the VM host needs. Do not expose the port any further.
+- **Address not usable:** logged once; the runner works without the endpoint.
+- **Not served:** by Flow workers and other one-shot `--prompt-file` runs.
+
+**When the loop counts as stuck.** A turn has no time limit of its own, but each of its steps has. Progress is recorded before and after each step. A step is a model request with its retries (`ADJUTANT_LLM_MAX_RETRIES` + 1 attempts of at most 10 minutes, each with a wait of at most `ADJUTANT_LLM_RETRY_MAX_DELAY`, so 55 minutes by default), a tool call (`ADJUTANT_BASH_TIMEOUT`) or the `prompt_done` hook (`ADJUTANT_PROMPT_DONE_TIMEOUT`). The limit is the longest of these plus 30 minutes. The time limits run on the clock, so they end a step on time however slow the VM is. What is left between them (saving files, starting processes, reading answers) normally takes seconds, and 30 minutes leaves room for builds that take most of the CPU and memory for a long time. Raising one of the settings raises the limit with it. Waiting for messages, or drained for a stop, is never stuck. The check starts with the main loop, so a long `git clone` at boot does not count.
+
+An answer comes from memory: it runs no command, calls no service and takes no lock, so it does not depend on what the agent is doing.
 
 ## Handoff note
 

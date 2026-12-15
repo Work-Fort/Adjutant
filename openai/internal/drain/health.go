@@ -2,7 +2,10 @@
 
 package drain
 
-import "time"
+import (
+	"errors"
+	"time"
+)
 
 // Reason says why an agent is unhealthy.
 type Reason string
@@ -19,6 +22,10 @@ const (
 	// ReasonPromptFailed means prompts fail for any other reason.
 	ReasonPromptFailed Reason = "prompt_failed"
 )
+
+// ErrNoSignIn marks an agent that cannot start because its sign-in files are
+// not there yet.
+var ErrNoSignIn = errors.New("no credentials")
 
 // maxPromptFailures is how many prompts in a row must fail before the agent is
 // unhealthy. A sign-in failure counts at once.
@@ -47,6 +54,29 @@ func (c *Controller) StartFailed(reason Reason, detail string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.unhealthyLocked(reason, detail)
+	c.trackStartLocked(reason == ReasonStartFailed)
+}
+
+// StartFailingSince returns since when every attempt to start the agent has
+// failed with ReasonStartFailed. Missing sign-in files do not count, and a
+// drain, which pauses the attempts, starts the time again. It never blocks.
+func (c *Controller) StartFailingSince() (time.Time, bool) {
+	if since := c.startFailingSince.Load(); since != nil {
+		return *since, true
+	}
+	return time.Time{}, false
+}
+
+// trackStartLocked records whether the last attempt to start the agent failed.
+func (c *Controller) trackStartLocked(failing bool) {
+	c.startFailing = failing
+	switch {
+	case !failing || c.state != Running:
+		c.startFailingSince.Store(nil)
+	case c.startFailingSince.Load() == nil:
+		now := time.Now()
+		c.startFailingSince.Store(&now)
+	}
 }
 
 // PromptFailed records a failed prompt. Do not call it for a turn that was
@@ -72,6 +102,7 @@ func (c *Controller) TurnCompleted() {
 // bootChangedLocked updates the health after a new boot result. The first
 // successful start makes the agent healthy; that of a later session does not.
 func (c *Controller) bootChangedLocked(wasReady bool) {
+	failing := false
 	switch b := c.boot; {
 	case b.Ready && !wasReady:
 		c.healthyLocked()
@@ -82,9 +113,11 @@ func (c *Controller) bootChangedLocked(wasReady bool) {
 			reason = ReasonStartFailed
 		}
 		c.unhealthyLocked(reason, b.Error)
+		failing = reason == ReasonStartFailed && !b.AwaitingSignIn
 	case c.health.Healthy:
 		c.unhealthyLocked(ReasonStarting, "")
 	}
+	c.trackStartLocked(failing)
 }
 
 func (c *Controller) healthyLocked() {

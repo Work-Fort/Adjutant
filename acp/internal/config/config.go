@@ -16,6 +16,7 @@ import (
 	"github.com/Work-Fort/Adjutant/acp/internal/acpclient"
 	"github.com/Work-Fort/Adjutant/acp/internal/drain"
 	"github.com/Work-Fort/Adjutant/acp/internal/hook"
+	"github.com/Work-Fort/Adjutant/acp/internal/livez"
 )
 
 // TLSConfig holds optional PEM paths for TLS server verification and mTLS client auth.
@@ -129,6 +130,8 @@ type Config struct {
 	// a drain that was not followed by a stop (<= 0 disables).
 	DrainSocket      string
 	DrainIdleTimeout time.Duration
+	// HealthAddr is the listen address of the /livez endpoint ("" = none).
+	HealthAddr string
 	// HandoffTimeout bounds the turn that saves a handoff note during a drain
 	// (<= 0 disables the turn).
 	HandoffTimeout time.Duration
@@ -289,6 +292,7 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		PreemptGrace:         envDuration(getenv, "ADJUTANT_PREEMPT_GRACE", 15*time.Second),
 
 		DrainSocket:      drain.SocketPath(getenv),
+		HealthAddr:       strings.TrimSpace(getenv(livez.AddrEnv)),
 		SelfTurnQuiet:    envDuration(getenv, "ADJUTANT_SELF_TURN_QUIET", acpclient.DefaultSelfTurnQuiet),
 		DrainIdleTimeout: envDuration(getenv, "ADJUTANT_DRAIN_IDLE_TIMEOUT", drain.DefaultIdleTimeout),
 		HandoffTimeout:   envDuration(getenv, "ADJUTANT_HANDOFF_TIMEOUT", 2*time.Minute),

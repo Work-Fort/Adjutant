@@ -12,6 +12,7 @@ import (
 	"github.com/Work-Fort/Adjutant/acp/internal/acpclient"
 	"github.com/Work-Fort/Adjutant/acp/internal/config"
 	"github.com/Work-Fort/Adjutant/acp/internal/drain"
+	"github.com/Work-Fort/Adjutant/acp/internal/livez"
 	"github.com/Work-Fort/Adjutant/acp/internal/profileboot"
 )
 
@@ -77,4 +78,10 @@ func turnFailure(turnCtx context.Context, err error, promptTimeout time.Duration
 // healthDetail returns err for the health report, without secrets.
 func healthDetail(cfg config.Config, err error) string {
 	return profileboot.SanitizeDetail(err, cfg.AnthropicAPIKey, cfg.HiveToken)
+}
+
+// stuckAfter returns how long the main loop may take for one step before
+// /livez reports it as stuck. Replaced by tests.
+var stuckAfter = func(cfg config.Config) time.Duration {
+	return max(cfg.PromptTimeout, cfg.HandoffTimeout, cfg.PromptDoneTimeout) + livez.StuckMargin
 }

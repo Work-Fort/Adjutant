@@ -14,7 +14,6 @@ import (
 	"net/http"
 	"strings"
 	"sync"
-	"time"
 
 	sdk "github.com/anthropics/anthropic-sdk-go"
 	"github.com/anthropics/anthropic-sdk-go/option"
@@ -73,7 +72,7 @@ func NewClient(o Options) (*Client, error) {
 			}
 			transport.TLSClientConfig = tc
 		}
-		httpClient = &http.Client{Transport: transport, Timeout: 10 * time.Minute}
+		httpClient = &http.Client{Transport: transport, Timeout: llm.RequestTimeout}
 	}
 	if o.BaseURL == "" {
 		o.BaseURL = config.AnthropicBaseURL

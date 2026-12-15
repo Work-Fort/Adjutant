@@ -56,6 +56,7 @@ type Runner struct {
 	SystemPromptRefresher func(ctx context.Context) (string, error)
 	steerFn               func() string
 	acceptedFn            func()
+	progressFn            func()
 }
 
 // SetSystemPromptRefresher registers a callback run after compaction to update
@@ -74,6 +75,23 @@ func (r *Runner) SetSteerFunc(fn func() string) {
 // completion: the model has now seen the burst and all steers injected so far.
 func (r *Runner) SetAcceptedFunc(fn func()) {
 	r.acceptedFn = fn
+}
+
+// SetProgressFunc registers a callback run before every model request and tool
+// call, each of which has its own time limit.
+func (r *Runner) SetProgressFunc(fn func()) {
+	r.progressFn = fn
+}
+
+func (r *Runner) progress() {
+	if r.progressFn != nil {
+		r.progressFn()
+	}
+}
+
+func (r *Runner) complete(ctx context.Context, req llm.ChatRequest) (llm.ChatResponse, error) {
+	r.progress()
+	return r.client.Complete(ctx, req)
 }
 
 func (r *Runner) appendPendingSteer() bool {
@@ -184,6 +202,7 @@ func (r *Runner) HandleBurst(ctx context.Context, burstText string) (string, err
 		}
 
 		for _, tc := range assistantMsg.ToolCalls {
+			r.progress()
 			result := r.runToolCall(ctx, tc)
 			r.history = append(r.history, llm.Message{
 				Role:       "tool",
@@ -197,7 +216,7 @@ func (r *Runner) HandleBurst(ctx context.Context, burstText string) (string, err
 }
 
 func (r *Runner) completeTurn(ctx context.Context) (llm.ChatResponse, error) {
-	resp, err := r.client.Complete(ctx, llm.ChatRequest{
+	resp, err := r.complete(ctx, llm.ChatRequest{
 		Model:                 r.model,
 		Messages:              r.history,
 		Tools:                 r.tools,
@@ -305,7 +324,7 @@ func (r *Runner) summarize(ctx context.Context, msgs []llm.Message, prompt strin
 		Content: prompt,
 	})
 
-	resp, err := r.client.Complete(ctx, llm.ChatRequest{
+	resp, err := r.complete(ctx, llm.ChatRequest{
 		Model:                 r.model,
 		Messages:              compactMsgs,
 		Tools:                 r.tools,
@@ -324,7 +343,7 @@ func (r *Runner) summarize(ctx context.Context, msgs []llm.Message, prompt strin
 	}
 	if maxBytes > 0 && len(summary) > maxBytes {
 		retryMsgs := buildCompactRetryMessages(compactMsgs, resp.Message, maxBytes)
-		retryResp, retryErr := r.client.Complete(ctx, llm.ChatRequest{
+		retryResp, retryErr := r.complete(ctx, llm.ChatRequest{
 			Model:                 r.model,
 			Messages:              retryMsgs,
 			Tools:                 r.tools,

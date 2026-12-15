@@ -13,6 +13,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/Work-Fort/Adjutant/openai/internal/drain"
 )
 
 // ErrProfile marks a Hive profile this runtime cannot serve (wrong runtime,
@@ -151,7 +153,7 @@ func (c *Config) useCredentialRef(ref string) error {
 	}
 	key, err := ReadSecretFile(filepath.Join(c.SecretsDir, ref))
 	if err != nil {
-		return fmt.Errorf("credential_ref %q: %w", ref, err)
+		return fmt.Errorf("credential_ref %q: %w: %w", ref, drain.ErrNoSignIn, err)
 	}
 	c.CredentialRef = ref
 	c.OpenAIAPIKey = key

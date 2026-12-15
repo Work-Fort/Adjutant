@@ -24,6 +24,7 @@ import (
 	"github.com/Work-Fort/Adjutant/acp/internal/handoff"
 	"github.com/Work-Fort/Adjutant/acp/internal/hive"
 	"github.com/Work-Fort/Adjutant/acp/internal/hook"
+	"github.com/Work-Fort/Adjutant/acp/internal/livez"
 	"github.com/Work-Fort/Adjutant/acp/internal/profileboot"
 	"github.com/Work-Fort/Adjutant/acp/internal/watch"
 	"github.com/Work-Fort/Adjutant/acp/internal/worker"
@@ -140,6 +141,12 @@ func run() int {
 		return runAuthKeeper(ctx, cfg)
 	}
 
+	logf := func(format string, args ...any) { log.Printf("adjutant-acp: "+format, args...) }
+	var live livez.Monitor
+	if !cfg.WorkerMode() {
+		defer livez.Serve(cfg.HealthAddr, &live, logf).Close()
+	}
+
 	base := cfg // env config, before any profile
 	agentName := cfg.AgentName
 	var prov hive.ProvisioningResponse
@@ -208,7 +215,6 @@ func run() int {
 		}
 		return composeBootstrapPrompt(cfg.BootstrapFile, name, p, memoryBudget)
 	}
-	logf := func(format string, args ...any) { log.Printf("adjutant-acp: "+format, args...) }
 	bootstrap := compose(agentName, prov)
 
 	// Until the first turn, also while a profile cannot be used, this is idle.
@@ -237,6 +243,7 @@ func run() int {
 		},
 		Logf: logf,
 	})
+	live.SetController(ctl)
 
 	var client *acpclient.Client
 	var sessionID string
@@ -457,7 +464,9 @@ func run() int {
 		prompt += backgroundTaskNotice(client.BackgroundTasks())
 		publishMetadata()
 		state.Begin()
+		live.Progress()
 		text, err := client.PromptForText(turnCtx, sessionID, prompt, cfg.IdleTurnTimeout)
+		live.Progress()
 		state.End()
 		runPromptDone(ctx, cfg, agentName, time.Since(started), acpTurnStatus(ctx, err, false))
 		if err == nil {
@@ -538,7 +547,9 @@ func run() int {
 		turnCtx, cancel := context.WithTimeout(ctx, cfg.PromptTimeout)
 		guard.begin(cancel)
 		state.Begin()
+		live.Progress()
 		turn, err := client.FollowSelfTurn(turnCtx, sessionID, cfg.IdleTurnTimeout)
+		live.Progress()
 		state.End()
 		guard.end()
 		cancel()
@@ -575,7 +586,9 @@ func run() int {
 	// The agent is started before the first message, so that `adjutant drain
 	// --status --json` can report it as ready. With a profile it already runs.
 	nextStart := time.Now()
+	live.SetStuckAfter(stuckAfter(cfg))
 	for {
+		live.Progress()
 		drainChanged := ctl.Changed()
 		if ctx.Err() != nil {
 			log.Printf("adjutant-acp: shutting down")
@@ -586,7 +599,15 @@ func run() int {
 			continue
 		}
 		if ctl.Active() {
-			ctl.Hold(ctx, inbox.Flush)
+			ctl.Hold(ctx, func() error {
+				live.Progress()
+				err := inbox.Flush()
+				if err == nil {
+					live.Idle() // drained
+				}
+				return err
+			})
+			live.Progress()
 			stopped, usable := selfTurns.finish(ctx)
 			selfTurns = nil
 			if !usable {
@@ -622,6 +643,7 @@ func run() int {
 			burst = inbox.Next()
 		}
 		if burst == "" && !note.Due() {
+			live.Idle()
 			select {
 			case <-ctx.Done():
 			case <-drainChanged:
@@ -657,6 +679,7 @@ func run() int {
 		var failure error
 		for attempt := 0; attempt < 2; attempt++ {
 			failure = nil
+			live.Progress()
 			if err := ensureSession(); err != nil {
 				if ctx.Err() != nil {
 					return 0
@@ -678,7 +701,9 @@ func run() int {
 			guard.begin(cancel)
 			turnStarted := time.Now()
 			state.Begin()
+			live.Progress()
 			err = activeClient.PromptWithSent(turnCtx, activeSessionID, promptText, cfg.IdleTurnTimeout, onSent)
+			live.Progress()
 			state.End()
 			guard.end()
 			cancel()
