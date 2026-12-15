@@ -201,11 +201,12 @@ func run() int {
 		return 0, true
 	}
 
+	memoryBudget := hive.MemoryBudget{Agent: cfg.HiveMemoryMaxBytes, Team: cfg.HiveTeamMemoryMaxBytes}
 	compose := func(name string, p hive.ProvisioningResponse) string {
 		if cfg.WorkerMode() {
-			return composeWorkerBootstrapPrompt(name, p, cfg.HiveMemoryMaxBytes)
+			return composeWorkerBootstrapPrompt(name, p, memoryBudget)
 		}
-		return composeBootstrapPrompt(cfg.BootstrapFile, name, p, cfg.HiveMemoryMaxBytes)
+		return composeBootstrapPrompt(cfg.BootstrapFile, name, p, memoryBudget)
 	}
 	logf := func(format string, args ...any) { log.Printf("adjutant-acp: "+format, args...) }
 	bootstrap := compose(agentName, prov)
@@ -1024,18 +1025,18 @@ func syncWorkerCredentials(cfg config.Config) (bool, error) {
 	return changed, nil
 }
 
-func composeBootstrapPrompt(path, agentName string, prov hive.ProvisioningResponse, maxMemoryBytes int) string {
+func composeBootstrapPrompt(path, agentName string, prov hive.ProvisioningResponse, budget hive.MemoryBudget) string {
 	base := loadBootstrapPrompt(path, agentName)
-	formatted := hive.FormatProvisioning(prov, maxMemoryBytes)
+	formatted := hive.FormatProvisioning(prov, budget)
 	if formatted == "" {
 		return base
 	}
 	return base + "\n\n---\n\n" + formatted
 }
 
-func composeWorkerBootstrapPrompt(agentName string, prov hive.ProvisioningResponse, maxMemoryBytes int) string {
+func composeWorkerBootstrapPrompt(agentName string, prov hive.ProvisioningResponse, budget hive.MemoryBudget) string {
 	base := fmt.Sprintf("Agent identity: %s\n\n%s", agentName, defaultWorkerBootstrapPrompt)
-	if formatted := hive.FormatProvisioning(prov, maxMemoryBytes); formatted != "" {
+	if formatted := hive.FormatProvisioning(prov, budget); formatted != "" {
 		return base + "\n\n---\n\n" + formatted
 	}
 	return base

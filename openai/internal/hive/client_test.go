@@ -188,7 +188,7 @@ func TestFetchProvisioningFallbackOn403And404AndNoRetryOn401(t *testing.T) {
 }
 
 func TestFormatProvisioningOrderingAndMemoryCap(t *testing.T) {
-	if got := FormatProvisioning(ProvisioningResponse{}, 16384); got != "" {
+	if got := FormatProvisioning(ProvisioningResponse{}, MemoryBudget{Agent: 16384}); got != "" {
 		t.Fatalf("expected empty string for empty provisioning, got %q", got)
 	}
 
@@ -220,7 +220,7 @@ func TestFormatProvisioningOrderingAndMemoryCap(t *testing.T) {
 		},
 	}
 
-	formatted := FormatProvisioning(resp, 80)
+	formatted := FormatProvisioning(resp, MemoryBudget{Agent: 80})
 	rootIdx := strings.Index(formatted, "### Role: root")
 	leafIdx := strings.Index(formatted, "### Role: leaf")
 	secIdx := strings.Index(formatted, "### Role: secondary")

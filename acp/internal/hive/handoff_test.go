@@ -105,7 +105,7 @@ func TestProvisioningHandoffFields(t *testing.T) {
 	if p.Handoff == nil || p.Handoff.Content != "n" || p.Handoff.UpdatedAt != "t" || p.ShutdownHandoffPrompt != "s" {
 		t.Fatalf("%+v", p)
 	}
-	if got := FormatProvisioning(p, 0); got != "" {
+	if got := FormatProvisioning(p, MemoryBudget{}); got != "" {
 		t.Fatalf("the note must not be part of the regular prompt: %q", got)
 	}
 }

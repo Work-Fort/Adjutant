@@ -66,6 +66,11 @@ type Document struct {
 	AgentID   string    `json:"AgentID"`
 	CreatedAt time.Time `json:"CreatedAt"`
 	UpdatedAt time.Time `json:"UpdatedAt"`
+	// TeamID, AuthorID and UpdatedBy are only set on team memory documents.
+	// The latter two are agent IDs, not names.
+	TeamID    string `json:"TeamID,omitempty"`
+	AuthorID  string `json:"AuthorID,omitempty"`
+	UpdatedBy string `json:"UpdatedBy,omitempty"`
 }
 
 // ProvisioningChainEntry is one link in a role inheritance chain (leaf to root).
@@ -82,11 +87,14 @@ type ProvisioningRoleGroup struct {
 
 // ProvisioningResponse is returned by GET /v1/agents/me/provisioning.
 type ProvisioningResponse struct {
-	Agent             AgentIdentity            `json:"agent"`
-	CurrentAssignment *CurrentAssignment       `json:"current_assignment,omitempty"`
-	Roles             []ProvisioningRoleGroup  `json:"roles"`
-	Memory            []Document               `json:"memory"`
-	BasePrompts       []ProvisioningBasePrompt `json:"base_prompts"`
+	Agent             AgentIdentity           `json:"agent"`
+	CurrentAssignment *CurrentAssignment      `json:"current_assignment,omitempty"`
+	Roles             []ProvisioningRoleGroup `json:"roles"`
+	Memory            []Document              `json:"memory"`
+	// TeamMemory is shared by the agent's team, most recently updated first.
+	// It is nil with Hive servers older than v0.19.0.
+	TeamMemory  []Document               `json:"team_memory,omitempty"`
+	BasePrompts []ProvisioningBasePrompt `json:"base_prompts"`
 	// Handoff is the agent's note from before its last restart. It is not part
 	// of FormatProvisioning: it may only be shown until it was resumed once.
 	Handoff *HandoffNote `json:"handoff,omitempty"`
