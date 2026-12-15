@@ -1,0 +1,169 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+
+	"github.com/Work-Fort/Adjutant/acp/internal/auth"
+	"github.com/Work-Fort/Adjutant/acp/internal/config"
+	"github.com/Work-Fort/Adjutant/acp/internal/drain"
+	"github.com/Work-Fort/Adjutant/acp/internal/hive"
+	"github.com/Work-Fort/Adjutant/acp/internal/profileboot"
+	"github.com/Work-Fort/Adjutant/acp/internal/watch"
+)
+
+// fetchProvisioning gets the agent's provisioning. With a profile, the
+// profile's runtime decides instead of the agent record's, unless
+// ADJUTANT_EXPECTED_RUNTIME is set.
+func fetchProvisioning(ctx context.Context, cfg config.Config, attempts int) (hive.ProvisioningResponse, error) {
+	prov, err := hive.FetchProvisioning(ctx, cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, attempts, cfg.HiveRetryInterval, cfg.ExpectedRuntimes...)
+	if errors.Is(err, hive.ErrRuntimeMismatch) && prov.Profile != nil && !cfg.ExpectedRuntimeSet {
+		err = nil
+	}
+	return prov, err
+}
+
+// profileConfig applies profile over base and puts its credentials in place.
+func profileConfig(base config.Config, profile *config.Profile) (config.Config, error) {
+	cfg := base
+	if err := cfg.ApplyProfile(profile); err != nil {
+		return cfg, err
+	}
+	if cfg.ACPMode == config.HarnessClaude {
+		if err := checkClaudeSettingsAccount(cfg); err != nil {
+			return cfg, err
+		}
+	}
+	if cfg.ACPMode == config.HarnessAgy && cfg.GeminiTokenFile == "" {
+		if err := dropSharedAgyToken(cfg.AgyTokenPath(), base.GeminiTokenFile); err != nil {
+			return cfg, err
+		}
+		if info, err := os.Stat(cfg.AgyTokenPath()); err != nil || info.Size() == 0 {
+			return cfg, fmt.Errorf("the profile has no credential_ref and agy has no login of its own in %s (run: %s acp --login --gemini-dir %s)", cfg.GeminiDir, cfg.ACPBin, cfg.GeminiDir)
+		}
+	}
+	_, err := syncWorkerCredentials(cfg)
+	return cfg, err
+}
+
+// checkClaudeSettingsAccount refuses a settings.json that would make Claude
+// Code use another account than the profile's.
+func checkClaudeSettingsAccount(cfg config.Config) error {
+	path := filepath.Join(cfg.ClaudeConfigDir, "settings.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil // usually not there yet
+	}
+	var settings struct {
+		APIKeyHelper string         `json:"apiKeyHelper"`
+		Env          map[string]any `json:"env"`
+	}
+	if json.Unmarshal(raw, &settings) != nil {
+		return nil // reported by ensureClaudeSettings
+	}
+	if settings.APIKeyHelper != "" {
+		return fmt.Errorf("apiKeyHelper in %s selects another account than the profile; remove it", path)
+	}
+	for _, name := range cfg.AccountEnv() {
+		if v, ok := settings.Env[name]; ok && v != "" {
+			return fmt.Errorf("env.%s in %s selects another account than the profile; remove it", name, path)
+		}
+	}
+	return nil
+}
+
+// agyMarker is next to an agy token that was copied from a shared folder, to
+// tell it from the agent's own login.
+const agyMarker = ".adjutant-shared-token"
+
+func markSharedAgyToken(token string) error {
+	marker := filepath.Join(filepath.Dir(token), agyMarker)
+	if _, err := os.Stat(marker); err == nil {
+		return nil
+	}
+	return auth.WriteFileAtomic(marker, []byte("The token here is a copy of a shared one.\n"), 0o600)
+}
+
+// dropSharedAgyToken removes a token left by an earlier shared account.
+// envShared is the env-configured shared token, which older runners copied
+// without a marker.
+func dropSharedAgyToken(token, envShared string) error {
+	marker := filepath.Join(filepath.Dir(token), agyMarker)
+	_, err := os.Stat(marker)
+	shared := err == nil
+	if !shared && envShared != "" {
+		a, errA := os.ReadFile(token)
+		b, errB := os.ReadFile(envShared)
+		shared = errA == nil && errB == nil && bytes.Equal(a, b)
+	}
+	if !shared {
+		return nil
+	}
+	for _, path := range []string{token, marker} {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("remove the token of another account: %w", err)
+		}
+	}
+	return nil
+}
+
+// waitForEnvAgent checks the env-configured agent and waits for its login.
+// When ok is false, the runner exits with code.
+func waitForEnvAgent(ctx context.Context, cfg config.Config) (code int, ok bool) {
+	if info, err := os.Stat(cfg.ACPBin); err != nil || info.IsDir() {
+		log.Printf("adjutant-acp: ACP binary %q missing or not a file (mount it or set ADJUTANT_ACP_BIN): %v", cfg.ACPBin, err)
+		return 1, false
+	}
+	if err := auth.WaitForReady(ctx, cfg.AuthSentinel, cfg.AuthPollInterval, func() {
+		if cfg.ACPMode == "claude" || cfg.ACPMode == "claude-agent-acp" {
+			if cfg.ClaudeCredentialsFile != "" {
+				log.Printf("adjutant-acp: pending-auth — waiting for shared Claude credentials at %s", cfg.AuthSentinel)
+			} else {
+				log.Printf("adjutant-acp: pending-auth — waiting for %s (run: CLAUDE_CONFIG_DIR=%s claude /login, or set ANTHROPIC_API_KEY_FILE)", cfg.AuthSentinel, cfg.ClaudeConfigDir)
+			}
+		} else if cfg.GeminiTokenFile != "" {
+			log.Printf("adjutant-acp: pending-auth — waiting for shared Antigravity credentials at %s", cfg.AuthSentinel)
+		} else {
+			log.Printf("adjutant-acp: pending-auth — waiting for %s (run: DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent %s acp --login --gemini-dir %s)", cfg.AuthSentinel, cfg.ACPBin, cfg.GeminiDir)
+		}
+	}); err != nil {
+		log.Printf("adjutant-acp: auth gate interrupted: %v", err)
+		return 0, false
+	}
+	return 0, true
+}
+
+// newProfileWaiter handles profiles that cannot be used. prov points to the
+// provisioning of the current attempt.
+func newProfileWaiter(cfg config.Config, ctl *drain.Controller, prov *hive.ProvisioningResponse, agentName string, logf func(string, ...any)) *profileboot.Waiter {
+	w := &profileboot.Waiter{
+		Ctl:      ctl,
+		StateDir: cfg.StateDir,
+		Interval: cfg.ProfileRetryInterval,
+		Logf:     logf,
+		Poll: func(ctx context.Context) (int64, error) {
+			p, err := fetchProvisioning(ctx, cfg, 1)
+			if err != nil || p.Profile == nil {
+				return 0, err
+			}
+			return p.Profile.ProfileRevision, nil
+		},
+	}
+	handle := watch.ResolveHandle(agentName, cfg.SharkfinHandle, cfg.SharkfinHandleSet)
+	if channel := profileboot.NoticeChannel(cfg.NoticeChannel, prov.Agent.ID, handle); channel != "" {
+		w.Notify = func(ctx context.Context) error {
+			p := prov.Profile
+			return watch.SendMessage(ctx, cfg.SharkfinBin, channel,
+				profileboot.NoticeText(agentName, p.Account, p.Harness, p.Model, p.ProfileRevision))
+		}
+	}
+	return w
+}

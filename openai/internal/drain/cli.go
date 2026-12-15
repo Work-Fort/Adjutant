@@ -10,6 +10,7 @@ import (
 	"io"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // MultiCallName is the runtime-independent name every image links to its runner binary.
@@ -23,8 +24,20 @@ replaced. Every form returns immediately and prints the resulting state
 
   --status   print the current state without changing it
   --cancel   cancel the drain and return to normal work
-  --json     print {"state":"...","since":"..."} instead of one word
+  --json     print a JSON object instead of one word: state, since,
+             profile_revision (applied Hive profile, 0 = none), ready (the
+             agent started with that configuration) and, if it could not
+             start, error
 `
+
+// statusJSON is the output of --json.
+type statusJSON struct {
+	State           State     `json:"state"`
+	Since           time.Time `json:"since,omitzero"`
+	ProfileRevision int64     `json:"profile_revision"`
+	Ready           bool      `json:"ready"`
+	Error           string    `json:"error,omitempty"`
+}
 
 // Dispatch handles `drain` for argv. handled is false when argv should start
 // the runner instead. Invoked as `adjutant`, anything but a known subcommand is
@@ -81,7 +94,7 @@ func RunCLI(args []string, getenv func(string) string, stdout, stderr io.Writer)
 		return 1
 	}
 	if *asJSON {
-		_ = json.NewEncoder(stdout).Encode(resp)
+		_ = json.NewEncoder(stdout).Encode(statusJSON{resp.State, resp.Since, resp.ProfileRevision, resp.Ready, resp.BootError})
 	} else {
 		fmt.Fprintln(stdout, resp.State)
 	}

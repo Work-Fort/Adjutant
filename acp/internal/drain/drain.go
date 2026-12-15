@@ -58,6 +58,18 @@ type Controller struct {
 	gen     uint64 // incremented per drain so stale timers and holds are ignored
 	changed chan struct{}
 	timer   *time.Timer
+	boot    Boot
+}
+
+// Boot describes the configuration this process runs on. It is reported by
+// `adjutant drain --status --json` so that a replacement can be verified.
+type Boot struct {
+	// ProfileRevision is the applied Hive profile revision, 0 when none is.
+	ProfileRevision int64
+	// Ready is true once the agent started with the configuration.
+	Ready bool
+	// Error says why the agent could not be started. It holds no secrets.
+	Error string
 }
 
 // NewController returns a Controller in the Running state.
@@ -79,6 +91,20 @@ func (c *Controller) Status() (State, time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.state, c.since
+}
+
+// SetBoot replaces the reported boot result. It does not affect the drain state.
+func (c *Controller) SetBoot(b Boot) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.boot = b
+}
+
+// Boot returns the last boot result.
+func (c *Controller) Boot() Boot {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.boot
 }
 
 // Active reports whether a drain is in progress or complete, in which case no

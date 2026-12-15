@@ -217,12 +217,32 @@ func TestSocketAndCLI(t *testing.T) {
 	}
 
 	code, out, _ := c.run("--status", "--json")
-	var got map[string]string
+	var got map[string]any
 	if err := json.Unmarshal([]byte(out), &got); code != 0 || err != nil || got["state"] != "running" {
 		t.Fatalf("--json: code=%d out=%q err=%v", code, out, err)
 	}
-	if _, err := time.Parse(time.RFC3339, got["since"]); err != nil {
+	since, _ := got["since"].(string)
+	if _, err := time.Parse(time.RFC3339, since); err != nil {
 		t.Fatalf("--json since: %v", err)
+	}
+	// Hive checks that ready and profile_revision are there at all.
+	if got["ready"] != false || got["profile_revision"] != 0.0 {
+		t.Fatalf("--json before the agent started: %v", got)
+	}
+	for _, step := range []struct {
+		boot Boot
+		want string
+	}{
+		{Boot{ProfileRevision: 7, Ready: true}, `"profile_revision":7,"ready":true}`},
+		{Boot{Error: "no folder"}, `"profile_revision":0,"ready":false,"error":"no folder"}`},
+	} {
+		ctl.SetBoot(step.boot)
+		if code, out, _ := c.run("--status", "--json"); code != 0 || !strings.HasSuffix(strings.TrimSpace(out), step.want) {
+			t.Fatalf("--json: code=%d out=%q, want ...%s", code, out, step.want)
+		}
+		if code, out, _ := c.run("--status"); code != 0 || out != "running\n" {
+			t.Fatalf("plain status with %+v: code=%d out=%q", step.boot, code, out)
+		}
 	}
 
 	for _, args := range [][]string{{"--status", "--cancel"}, {"now"}, {"--wait"}} {

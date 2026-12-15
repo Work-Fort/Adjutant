@@ -24,6 +24,7 @@ import (
 	"github.com/Work-Fort/Adjutant/acp/internal/handoff"
 	"github.com/Work-Fort/Adjutant/acp/internal/hive"
 	"github.com/Work-Fort/Adjutant/acp/internal/hook"
+	"github.com/Work-Fort/Adjutant/acp/internal/profileboot"
 	"github.com/Work-Fort/Adjutant/acp/internal/watch"
 	"github.com/Work-Fort/Adjutant/acp/internal/worker"
 	"github.com/Work-Fort/Adjutant/acp/internal/workspace"
@@ -139,10 +140,11 @@ func run() int {
 		return runAuthKeeper(ctx, cfg)
 	}
 
+	base := cfg // env config, before any profile
 	agentName := cfg.AgentName
 	var prov hive.ProvisioningResponse
 	if cfg.HiveURL != "" {
-		prov, err = hive.FetchProvisioning(ctx, cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, cfg.HiveRetryAttempts, cfg.HiveRetryInterval, cfg.ExpectedRuntimes...)
+		prov, err = fetchProvisioning(ctx, base, cfg.HiveRetryAttempts)
 		if err != nil {
 			log.Printf("adjutant-acp: hive bootstrap failed: %v", err)
 			if errors.Is(err, hive.ErrRuntimeMismatch) {
@@ -155,60 +157,48 @@ func run() int {
 		}
 	}
 
-	if info, err := os.Stat(cfg.ACPBin); err != nil || info.IsDir() {
-		log.Printf("adjutant-acp: ACP binary %q missing or not a file (mount it or set ADJUTANT_ACP_BIN): %v", cfg.ACPBin, err)
-		return 1
-	}
-
-	if err := auth.WaitForReady(ctx, cfg.AuthSentinel, cfg.AuthPollInterval, func() {
-		if cfg.ACPMode == "claude" || cfg.ACPMode == "claude-agent-acp" {
-			if cfg.ClaudeCredentialsFile != "" {
-				log.Printf("adjutant-acp: pending-auth — waiting for shared Claude credentials at %s", cfg.AuthSentinel)
-			} else {
-				log.Printf("adjutant-acp: pending-auth — waiting for %s (run: CLAUDE_CONFIG_DIR=%s claude /login, or set ANTHROPIC_API_KEY_FILE)", cfg.AuthSentinel, cfg.ClaudeConfigDir)
+	var procEnv []string
+	// setup does everything before the first session for the current cfg.
+	setup := func() (code int, ok bool) {
+		if !cfg.FromProfile { // otherwise checked by ApplyProfile
+			if code, ok := waitForEnvAgent(ctx, cfg); !ok {
+				return code, false
 			}
-		} else if cfg.GeminiTokenFile != "" {
-			log.Printf("adjutant-acp: pending-auth — waiting for shared Antigravity credentials at %s", cfg.AuthSentinel)
-		} else {
-			log.Printf("adjutant-acp: pending-auth — waiting for %s (run: DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent %s acp --login --gemini-dir %s)", cfg.AuthSentinel, cfg.ACPBin, cfg.GeminiDir)
+			if _, err := syncWorkerCredentials(cfg); err != nil {
+				log.Printf("adjutant-acp: shared credential sync failed: %v", err)
+				return 1, false
+			}
 		}
-	}); err != nil {
-		log.Printf("adjutant-acp: auth gate interrupted: %v", err)
-		return 0
-	}
 
-	if _, err := syncWorkerCredentials(cfg); err != nil {
-		log.Printf("adjutant-acp: shared credential sync failed: %v", err)
-		return 1
-	}
+		if err := workspace.Sync(ctx, cfg.Workspace, cfg.GitRepo, cfg.GitBranch, cfg.StateDir, cfg.GitSSHKeyFile, cfg.GitTokenFile); err != nil {
+			log.Printf("adjutant-acp: workspace sync failed: %v", err)
+			return 1, false
+		}
 
-	if err := workspace.Sync(ctx, cfg.Workspace, cfg.GitRepo, cfg.GitBranch, cfg.StateDir, cfg.GitSSHKeyFile, cfg.GitTokenFile); err != nil {
-		log.Printf("adjutant-acp: workspace sync failed: %v", err)
-		return 1
-	}
+		gitEnv, err := workspace.GitEnv(cfg.StateDir, cfg.GitSSHKeyFile, cfg.GitTokenFile)
+		if err != nil {
+			log.Printf("adjutant-acp: git env setup failed: %v", err)
+			return 1, false
+		}
 
-	gitEnv, err := workspace.GitEnv(cfg.StateDir, cfg.GitSSHKeyFile, cfg.GitTokenFile)
-	if err != nil {
-		log.Printf("adjutant-acp: git env setup failed: %v", err)
-		return 1
-	}
-
-	procEnv := append([]string{}, gitEnv...)
-	if cfg.ACPMode == "claude" || cfg.ACPMode == "claude-agent-acp" {
-		if err := os.MkdirAll(cfg.ClaudeConfigDir, 0o700); err != nil {
-			log.Printf("adjutant-acp: claude config dir error: %v", err)
-			return 1
+		procEnv = append([]string{}, gitEnv...)
+		if cfg.ACPMode == "claude" || cfg.ACPMode == "claude-agent-acp" {
+			if err := os.MkdirAll(cfg.ClaudeConfigDir, 0o700); err != nil {
+				log.Printf("adjutant-acp: claude config dir error: %v", err)
+				return 1, false
+			}
+			if err := ensureClaudeSettings(cfg.ClaudeConfigDir, "", cfg.BashDefaultTimeoutMS, cfg.BashMaxTimeoutMS); err != nil {
+				log.Printf("adjutant-acp: claude settings update warning: %v", err)
+			}
+			procEnv = append(procEnv, "CLAUDE_CONFIG_DIR="+cfg.ClaudeConfigDir)
+			if cfg.ClaudeCodeExecutable != "" {
+				procEnv = append(procEnv, "CLAUDE_CODE_EXECUTABLE="+cfg.ClaudeCodeExecutable)
+			}
+			if cfg.AnthropicAPIKey != "" {
+				procEnv = append(procEnv, "ANTHROPIC_API_KEY="+cfg.AnthropicAPIKey)
+			}
 		}
-		if err := ensureClaudeSettings(cfg.ClaudeConfigDir, "", cfg.BashDefaultTimeoutMS, cfg.BashMaxTimeoutMS); err != nil {
-			log.Printf("adjutant-acp: claude settings update warning: %v", err)
-		}
-		procEnv = append(procEnv, "CLAUDE_CONFIG_DIR="+cfg.ClaudeConfigDir)
-		if cfg.ClaudeCodeExecutable != "" {
-			procEnv = append(procEnv, "CLAUDE_CODE_EXECUTABLE="+cfg.ClaudeCodeExecutable)
-		}
-		if cfg.AnthropicAPIKey != "" {
-			procEnv = append(procEnv, "ANTHROPIC_API_KEY="+cfg.AnthropicAPIKey)
-		}
+		return 0, true
 	}
 
 	compose := func(name string, p hive.ProvisioningResponse) string {
@@ -218,18 +208,18 @@ func run() int {
 		return composeBootstrapPrompt(cfg.BootstrapFile, name, p, cfg.HiveMemoryMaxBytes)
 	}
 	logf := func(format string, args ...any) { log.Printf("adjutant-acp: "+format, args...) }
-	var note *handoff.Keeper // nil (does nothing) without Hive and in worker mode
-	if cfg.HiveURL != "" && !cfg.WorkerMode() {
-		store, err := hive.NewHandoffClient(cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, cfg.HiveRetryInterval)
-		if err != nil {
-			log.Printf("adjutant-acp: handoff notes unavailable: %v", err)
-		} else {
-			note = handoff.Open(ctx, store, prov.Handoff, cfg.StateDir, logf)
-		}
-	}
-
 	bootstrap := compose(agentName, prov)
-	log.Printf("adjutant-acp: bootstrapped as %s (bin=%s, mode=%s, workspace=%s)", agentName, cfg.ACPBin, cfg.ACPMode, cfg.Workspace)
+
+	var beforeDrained func(context.Context) // set once the turn loop exists
+	ctl := drain.NewController(drain.Options{
+		IdleTimeout: cfg.DrainIdleTimeout,
+		BeforeDrained: func(ctx context.Context) {
+			if beforeDrained != nil {
+				beforeDrained(ctx)
+			}
+		},
+		Logf: logf,
+	})
 
 	var client *acpclient.Client
 	var sessionID string
@@ -251,7 +241,7 @@ func run() int {
 			return nil
 		}
 		if sessionStarts > 0 && cfg.HiveURL != "" {
-			refreshed, refErr := hive.FetchProvisioning(ctx, cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, 2, cfg.HiveRetryInterval, cfg.ExpectedRuntimes...)
+			refreshed, refErr := fetchProvisioning(ctx, base, 2)
 			if refErr != nil {
 				log.Printf("adjutant-acp: provisioning refresh failed on session restart: %v", refErr)
 			} else {
@@ -265,7 +255,7 @@ func run() int {
 		if _, err := syncWorkerCredentials(cfg); err != nil {
 			return fmt.Errorf("sync shared credentials: %w", err)
 		}
-		c, err := acpclient.Start(cfg.ACPBin, cfg.ACPArgs, cfg.Workspace, procEnv)
+		c, err := acpclient.Start(cfg.ACPBin, cfg.ACPArgs, cfg.Workspace, procEnv, append(cfg.AccountEnv(), cfg.ModelEnv()...)...)
 		if err != nil {
 			return err
 		}
@@ -285,21 +275,119 @@ func run() int {
 			_ = c.Close()
 			return err
 		}
+		if cfg.Model != "" {
+			modelCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			selected, err := c.SetModel(modelCtx, sid, cfg.Model)
+			cancel()
+			if err != nil {
+				_ = c.Close()
+				return err
+			}
+			if sessionStarts == 0 {
+				log.Printf("adjutant-acp: the agent selected model %q for %q", selected, cfg.Model)
+			}
+		}
 		client = c
 		sessionID = sid
 		sentBootstrap = false
 		sessionStarts++
+		ctl.SetBoot(drain.Boot{ProfileRevision: cfg.ProfileRevision, Ready: true})
 		return nil
+	}
+
+	// openDrain starts answering `adjutant drain`: once the runner can work, or
+	// earlier if its profile cannot be used.
+	var drainServer *drain.Server
+	defer func() { drainServer.Close() }()
+	openDrain := func() {
+		if drainServer != nil {
+			return
+		}
+		refusal := ""
+		if cfg.WorkerMode() {
+			refusal = drain.WorkerRefusal
+		}
+		srv, err := drain.Serve(cfg.DrainSocket, ctl, refusal)
+		if err != nil {
+			log.Printf("adjutant-acp: drain control unavailable: %v", err)
+			return
+		}
+		drainServer = srv
+	}
+
+	waiter := newProfileWaiter(base, ctl, &prov, agentName, logf)
+	ignoredLogged := ""
+	for {
+		profile := prov.Profile
+		if profile == nil {
+			cfg = base
+			ctl.SetBoot(drain.Boot{})
+			if code, ok := setup(); !ok {
+				return code
+			}
+			break
+		}
+		if ignored := strings.Join(profile.IgnoredKeys(), ", "); ignored != "" && ignored != ignoredLogged {
+			ignoredLogged = ignored
+			log.Printf("adjutant-acp: the Hive profile has API-only settings, ignored by ACP agents: %s", ignored)
+		}
+
+		// An unusable profile never falls back to the env config, which can be
+		// another account.
+		maxDelay, applied := profileboot.MaxCheckDelay, int64(0)
+		next, err := profileConfig(base, profile)
+		if err == nil {
+			cfg = next
+			if code, ok := setup(); !ok {
+				return code
+			}
+			maxDelay, applied = profileboot.MaxDelay, cfg.ProfileRevision
+			if err = ensureSession(); err == nil {
+				log.Printf("adjutant-acp: applied Hive profile (account=%s, harness=%s, model=%s, profile_revision=%d)",
+					cfg.Account, cfg.ACPMode, cfg.Model, cfg.ProfileRevision)
+				break
+			}
+			err = fmt.Errorf("the agent did not start: %w", err)
+		}
+		if ctx.Err() == nil {
+			openDrain()
+			waiter.Failed(ctx, profile.ProfileRevision, applied, err, maxDelay)
+		}
+		if ctx.Err() != nil {
+			log.Printf("adjutant-acp: shutting down")
+			return 0
+		}
+		latest, err := fetchProvisioning(ctx, base, 2)
+		switch {
+		case errors.Is(err, hive.ErrRuntimeMismatch):
+			log.Printf("adjutant-acp: hive bootstrap failed: %v", err)
+			return 2
+		case err != nil:
+			log.Printf("adjutant-acp: provisioning refresh failed: %v", err)
+		default:
+			prov = latest
+			if prov.Agent.Name != "" {
+				agentName = prov.Agent.Name
+			}
+			bootstrap = compose(agentName, prov)
+		}
+	}
+	log.Printf("adjutant-acp: bootstrapped as %s (bin=%s, mode=%s, workspace=%s)", agentName, cfg.ACPBin, cfg.ACPMode, cfg.Workspace)
+
+	var note *handoff.Keeper // nil (does nothing) without Hive and in worker mode
+	if cfg.HiveURL != "" && !cfg.WorkerMode() {
+		store, err := hive.NewHandoffClient(cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, cfg.HiveRetryInterval)
+		if err != nil {
+			log.Printf("adjutant-acp: handoff notes unavailable: %v", err)
+		} else {
+			note = handoff.Open(ctx, store, prov.Handoff, cfg.StateDir, logf)
+		}
 	}
 
 	if cfg.WorkerMode() {
 		// Ephemeral worker: no Sharkfin handle claim and no watch loop. The
 		// control socket only explains that workers cannot be drained.
-		if srv, err := drain.Serve(cfg.DrainSocket, nil, drain.WorkerRefusal); err != nil {
-			log.Printf("adjutant-acp: worker: %v", err)
-		} else {
-			defer srv.Close()
-		}
+		openDrain()
 		return runWorker(ctx, cfg, agentName, workerSession{
 			bootstrap: func() string { return bootstrap },
 			ensure:    ensureSession,
@@ -343,31 +431,23 @@ func run() int {
 		return func(context.Context) (string, error) { return text, err }
 	}
 	var selfTurns *selfTurnStopper // during a drain, once the last turn ended
-	ctl := drain.NewController(drain.Options{
-		IdleTimeout: cfg.DrainIdleTimeout,
-		BeforeDrained: func(drainCtx context.Context) {
-			defer func() {
-				selfTurns = stopSelfTurns(ctx, client, sessionID, func(d time.Duration, status string) {
-					log.Printf("adjutant-acp: the agent started a turn by itself during a drain; ended it (%s)", status)
-					runPromptDone(ctx, cfg, agentName, d, status)
-				})
-			}()
-			if cfg.HandoffTimeout <= 0 {
-				return
-			}
-			// sentBootstrap: the live session has completed a turn.
-			note.Save(drainCtx, client != nil && sentBootstrap, func(ctx context.Context) (string, error) {
-				p, err := hive.FetchProvisioning(ctx, cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, 2, cfg.HiveRetryInterval, cfg.ExpectedRuntimes...)
-				return p.ShutdownHandoffPrompt, err
-			}, handoffTurn)
-		},
-		Logf: logf,
-	})
-	srv, err := drain.Serve(cfg.DrainSocket, ctl, "")
-	if err != nil {
-		log.Printf("adjutant-acp: drain control unavailable: %v", err)
+	beforeDrained = func(drainCtx context.Context) {
+		defer func() {
+			selfTurns = stopSelfTurns(ctx, client, sessionID, func(d time.Duration, status string) {
+				log.Printf("adjutant-acp: the agent started a turn by itself during a drain; ended it (%s)", status)
+				runPromptDone(ctx, cfg, agentName, d, status)
+			})
+		}()
+		if cfg.HandoffTimeout <= 0 {
+			return
+		}
+		// sentBootstrap: the live session has completed a turn.
+		note.Save(drainCtx, client != nil && sentBootstrap, func(ctx context.Context) (string, error) {
+			p, err := fetchProvisioning(ctx, base, 2)
+			return p.ShutdownHandoffPrompt, err
+		}, handoffTurn)
 	}
-	defer srv.Close()
+	openDrain()
 
 	var guard turnGuard
 	var watchWG sync.WaitGroup
@@ -430,6 +510,9 @@ func run() int {
 		}
 	}
 
+	// The agent is started before the first message, so that `adjutant drain
+	// --status --json` can report it as ready. With a profile it already runs.
+	nextStart := time.Now()
 	for {
 		drainChanged := ctl.Changed()
 		if ctx.Err() != nil {
@@ -455,6 +538,18 @@ func run() int {
 			}
 			continue
 		}
+		var startAgain <-chan time.Time
+		if boot := ctl.Boot(); !boot.Ready {
+			if !time.Now().Before(nextStart) {
+				if err := ensureSession(); err != nil && ctx.Err() == nil {
+					log.Printf("adjutant-acp: session start failed (next attempt in %s): %v", sessionRetryInterval, err)
+					ctl.SetBoot(drain.Boot{Error: profileboot.Sanitize(fmt.Errorf("the agent did not start: %w", err))})
+				}
+				nextStart = time.Now().Add(sessionRetryInterval)
+				continue
+			}
+			startAgain = time.After(time.Until(nextStart))
+		}
 		// The first turn after a restart resumes from the handoff note on its
 		// own; saved messages follow in the next turn.
 		burst := ""
@@ -467,6 +562,7 @@ func run() int {
 			case <-drainChanged:
 			case <-client.SelfTurnStarted():
 			case <-inbox.Notify():
+			case <-startAgain:
 			}
 			continue
 		}
@@ -859,7 +955,10 @@ func syncWorkerCredentials(cfg config.Config) (bool, error) {
 		changed = changed || updated
 	}
 	if cfg.ACPMode == "agy" && cfg.GeminiTokenFile != "" {
-		dst := filepath.Join(cfg.GeminiDir, "antigravity-cli", "antigravity-oauth-token")
+		dst := cfg.AgyTokenPath()
+		if err := markSharedAgyToken(dst); err != nil {
+			return false, err
+		}
 		updated, err := auth.SyncFileAtomic(cfg.GeminiTokenFile, dst, 0o600)
 		if err != nil {
 			return false, err

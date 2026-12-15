@@ -136,7 +136,7 @@ func FetchProvisioning(ctx context.Context, baseURL, token string, tlsCfg config
 	statusCode, body, err := fetchWithRetry(ctx, httpClient, endpoint, token, attempts, interval)
 	if err != nil {
 		if statusCode == http.StatusForbidden || statusCode == http.StatusNotFound {
-			log.Printf("hive: %s returned HTTP %d; falling back to /v1/agents/me", endpoint, statusCode)
+			log.Printf("hive: %s returned HTTP %d; falling back to /v1/agents/me. No profile: this identity lacks the provisioning scope, so the profile set in Hive is NOT applied and env config is used", endpoint, statusCode)
 			info, meErr := FetchMe(ctx, baseURL, token, tlsCfg, attempts, interval, expectedRuntime)
 			if meErr != nil {
 				return ProvisioningResponse{}, meErr
