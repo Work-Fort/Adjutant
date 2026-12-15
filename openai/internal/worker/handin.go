@@ -79,7 +79,8 @@ func ContinuePrompt(itemID, step string, reminder, reminders int, running []stri
 	b.WriteString("- Finish the work, commit it and push the branch to Combine `origin`.\n")
 	fmt.Fprintf(&b, "- Then hand the item in: `flow items transition %s --transition trn_df_review`.\n", itemID)
 	b.WriteString("- Run commands in the foreground and wait for them; do not end your turn while one is still running.\n")
-	b.WriteString("- If you are blocked, push what you have and report the blocker in the project's Sharkfin channel (once). Do not hand the item in.\n")
+	b.WriteString("- Do not wait for an answer: chat replies never reach this worker. Use your best judgement, and note open questions with `--reason` when you hand the item in.\n")
+	b.WriteString("- Only if you cannot finish without an answer: push what you have and report the blocker in the project's Sharkfin channel (once). Do not hand the item in.\n")
 	if len(running) > 0 {
 		b.WriteString("\nThese background commands are still running. Wait for their result, or stop them if you do not need them:\n")
 		for _, r := range running {
