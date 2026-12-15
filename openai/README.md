@@ -42,6 +42,11 @@ Minimal, container-native Go runtime (`CGO_ENABLED=0`) built on `registry.fedora
 | `ADJUTANT_REASONING_BUDGET_TOKENS` | no | `4096` | Normal-turn thinking budget (`0` omits field); with `google` mapped to `reasoning_effort` (`≤1024` low, `≤8192` medium, else high) |
 | `ADJUTANT_COMPACT_REASONING_BUDGET_TOKENS` | no | `512` | Compaction-turn thinking budget (keeps KV prefix cache active) |
 | `ADJUTANT_COMPACT_MAX_BYTES` | no | `8192` | Max summary size before issuing a shorter-summary retry |
+| `FLOW_WORK_ITEM_ID` | no | — | Flow work item of an ephemeral worker. With `--prompt-file` the runner exits `0` only once it was [handed in](#flow-work-items) |
+| `ADJUTANT_WORKER_TIMEOUT` | no | `45m` | Hard cap on all turns of a `--prompt-file` Flow worker together |
+| `ADJUTANT_WORKER_TASK_WAIT` | no | `10m` | How long such a worker whose turn ended waits for background jobs before it reminds the agent to continue |
+| `ADJUTANT_FLOW_BIN` | no | `flow` | Flow CLI used to read the work item (inherits `FLOW_*` mTLS/token env) |
+| `ADJUTANT_FLOW_RETRY_ATTEMPTS` / `ADJUTANT_FLOW_RETRY_INTERVAL` | no | `5` / `2s` | Bounded retry for reading the work item |
 | `ADJUTANT_TOOLS_DIR` | no | `/opt/workfort/tools` | Shared tools volume used to locate `bin/allot-push` |
 | `ADJUTANT_DRAIN_IDLE_TIMEOUT` | no | `15m` | How long a [drained](#graceful-drain-adjutant-drain) runner waits to be stopped before it cancels the drain and resumes work (`<= 0` disables) |
 | `ADJUTANT_DRAIN_SOCKET` | no | `<state-dir>/run/adjutant-drain.sock` | Control socket used by `adjutant drain`. Keep it out of `ADJUTANT_WORKSPACE`; Unix limits the path to 107 bytes |
@@ -74,7 +79,7 @@ Exit codes: `0` on success, `1` with a message on stderr when the runner is unre
 - **Guard:** the bash guard also checks the command, but allows long `sleep`s and `until`/`while` loops that have an exit condition, because a job does not block the agent and always has a timeout. Endless loops (`while true`), `watch` and `sharkfin watch` stay blocked.
 - **Files:** logs and the job list are in `ADJUTANT_STATE_DIR/jobs` (directory `0700`, files `0600`). The last 20 ended jobs are kept.
 - **Restart:** a drain does not wait for jobs and refuses new ones. Running jobs are listed in the [handoff](#handoff-note) turn and killed at shutdown. After the next boot the agent is told which jobs were interrupted; they are never started again automatically.
-- **Workers:** works with `FLOW_WORK_ITEM_ID` set, but not in one-shot `--prompt-file` runs, which have no control socket.
+- **Workers:** works with `FLOW_WORK_ITEM_ID` set, also in [one-shot runs](#flow-work-items). Other `--prompt-file` runs have no control socket.
 
 ## Graceful drain (`adjutant drain`)
 
@@ -92,7 +97,7 @@ adjutant drain --cancel   # return to normal work
 - **Drained:** the runner stays up but idle and keeps its Sharkfin role handle. It does not exit, because a restart policy of `always` would boot the old image.
 - **Not stopped in time:** after `ADJUTANT_DRAIN_IDLE_TIMEOUT` the runner cancels the drain and resumes work.
 - **`SIGTERM`/`SIGINT`:** still stop the runner immediately, cutting off an active turn. While drained it exits `0` within seconds.
-- **Workers:** With `FLOW_WORK_ITEM_ID` set, every form of the command is refused. One-shot `--prompt-file` runs have no control socket.
+- **Workers:** With `FLOW_WORK_ITEM_ID` set, every form of the command is refused. Other one-shot `--prompt-file` runs have no control socket.
 
 **No lost messages.** `sharkfin watch` moves its cursor past a message before printing it, so Sharkfin never delivers it twice. The runner therefore writes every received message to `pending-messages.json` (and `pending-steers.json` for urgent messages waiting to be injected) in `ADJUTANT_STATE_DIR` as it arrives (atomically, mode `0600`), draining or not. It is removed once the model has answered a request containing it. Anything left is delivered on the next boot or after `--cancel`, and `drained` is only reported once it is on disk.
 
@@ -197,6 +202,13 @@ docker run --rm -i \
 ```
 
 When `ADJUTANT_BOOTSTRAP_FILE` is unset in `--prompt-file` mode, `adjutant-openai` automatically uses a Sharkfin-free headless bootstrap prompt (set `ADJUTANT_BOOTSTRAP_FILE` explicitly to override).
+
+### Flow work items
+
+With `FLOW_WORK_ITEM_ID` set, a `--prompt-file` run reads the item's current step after every turn. If the item is still In Progress, the runner prompts the agent to continue in the same conversation, at most 5 times and within `ADJUTANT_WORKER_TIMEOUT`. If [background jobs](#background-jobs-adjutant-bg) are running, it first waits for them (at most `ADJUTANT_WORKER_TASK_WAIT`) and gives the agent their result, which does not count as a reminder.
+
+- Exit code `0`: the item was handed in (log: `handed in (step ... -> ...); exiting`), or `SIGTERM`/`SIGINT` (log: `shutdown signal received`).
+- Exit code `1`: not handed in, a failed turn, the time limit, or the step could not be read. The last log line says which.
 
 ## Building & Testing
 

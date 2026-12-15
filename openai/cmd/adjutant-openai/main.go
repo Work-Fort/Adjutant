@@ -157,9 +157,21 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 
 	if *promptFile != "" {
 		log.Printf("adjutant-openai: running one-shot prompt as %s (provider=%s, harness=%s, model=%s, workspace=%s, bytes=%d)", agentName, cfg.Provider, cfg.Harness, model, cfg.Workspace, len(oneShotPrompt))
-		started := time.Now()
-		reply, err := runner.HandleBurst(ctx, oneShotPrompt)
-		runPromptDone(ctx, cfg, agentName, model, runner.LastTurnUsage(), time.Since(started), err)
+		turn := func(turnCtx context.Context, prompt string) (string, error) {
+			started := time.Now()
+			reply, err := runner.HandleBurst(turnCtx, prompt)
+			if err != nil && ctx.Err() == nil && turnCtx.Err() != nil && !errors.Is(err, turnCtx.Err()) {
+				err = fmt.Errorf("%w: %v", turnCtx.Err(), err) // reported as a timeout
+			}
+			runPromptDone(ctx, cfg, agentName, model, runner.LastTurnUsage(), time.Since(started), err)
+			return reply, err
+		}
+		if flowWorker {
+			background := openWorkerJobs(cfg, bashEnv, logf)
+			defer background.Close()
+			return runFlowWorker(ctx, cfg, strings.TrimSpace(os.Getenv("FLOW_WORK_ITEM_ID")), oneShotPrompt, background, stdout, turn)
+		}
+		reply, err := turn(ctx, oneShotPrompt)
 		if err != nil {
 			log.Printf("adjutant-openai: one-shot turn failed: %v", err)
 			return 1

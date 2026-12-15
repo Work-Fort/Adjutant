@@ -51,6 +51,17 @@ func describe(list []Job) string {
 	return b.String()
 }
 
+// Running describes the running jobs, one per entry.
+func (m *Manager) Running() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []string
+	for _, j := range m.runningLocked() {
+		out = append(out, j.label()+": "+oneLine(j.Command))
+	}
+	return out
+}
+
 func (j Job) label() string {
 	if j.Name == "" {
 		return j.ID

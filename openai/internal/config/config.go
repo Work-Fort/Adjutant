@@ -250,6 +250,14 @@ type Config struct {
 	BgMaxTimeout  time.Duration
 	BgLogMaxBytes int
 
+	// Flow CLI used to check the work item of a one-shot worker, and the time
+	// limit for all turns of that worker together.
+	FlowBin           string
+	FlowRetryAttempts int
+	FlowRetryInterval time.Duration
+	WorkerTimeout     time.Duration
+	WorkerTaskWait    time.Duration // for background jobs after a turn
+
 	// ToolsDir is the shared tools volume (ADJUTANT_TOOLS_DIR).
 	ToolsDir string
 	// PromptDoneHook is the resolved post-turn hook executable ("" = disabled);
@@ -458,6 +466,12 @@ func parse(lookup func(string) (string, bool)) (Config, error) {
 		BgTimeout:     envPositiveDuration(getenv, "ADJUTANT_BG_TIMEOUT", 30*time.Minute),
 		BgMaxTimeout:  envPositiveDuration(getenv, "ADJUTANT_BG_MAX_TIMEOUT", 2*time.Hour),
 		BgLogMaxBytes: envInt(getenv, "ADJUTANT_BG_LOG_MAX_BYTES", 10<<20),
+
+		FlowBin:           envString(getenv, "ADJUTANT_FLOW_BIN", "flow"),
+		FlowRetryAttempts: envInt(getenv, "ADJUTANT_FLOW_RETRY_ATTEMPTS", 5),
+		FlowRetryInterval: envDuration(getenv, "ADJUTANT_FLOW_RETRY_INTERVAL", 2*time.Second),
+		WorkerTimeout:     envDuration(getenv, "ADJUTANT_WORKER_TIMEOUT", 45*time.Minute),
+		WorkerTaskWait:    envDuration(getenv, "ADJUTANT_WORKER_TASK_WAIT", 10*time.Minute),
 
 		ToolsDir:          toolsDir,
 		PromptDoneHook:    hook.ResolvePromptDoneHook(getenv("ADJUTANT_PROMPT_DONE_HOOK"), getenv("ALLOT_HUB_URL"), toolsDir),

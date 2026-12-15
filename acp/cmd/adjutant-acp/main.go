@@ -307,6 +307,10 @@ func run() int {
 			prompt: func(turnCtx context.Context, text string, idle time.Duration) error {
 				return client.PromptWithIdle(turnCtx, sessionID, text, idle)
 			},
+			client: func() *acpclient.Client { return client },
+			follow: func(turnCtx context.Context, idle time.Duration) (acpclient.SelfTurn, error) {
+				return client.FollowSelfTurn(turnCtx, sessionID, idle)
+			},
 		})
 	}
 
@@ -603,13 +607,19 @@ type workerSession struct {
 	ensure    func() error
 	close     func()
 	prompt    func(ctx context.Context, text string, idle time.Duration) error
+	// client returns the live client, or nil without a session.
+	client func() *acpclient.Client
+	// follow waits for the end of a turn the agent started by itself.
+	follow func(ctx context.Context, idle time.Duration) (acpclient.SelfTurn, error)
 }
 
 // runWorker executes the single assigned Flow work item and returns the
-// process exit code: 0 on completion or SIGTERM/SIGINT teardown (Flow's
-// teardown_worker stops the VM right after trn_df_review), 1 on failure.
+// process exit code: 0 once the item was handed in, or on SIGTERM/SIGINT
+// teardown (Flow's teardown_worker stops the VM right after trn_df_review),
+// and 1 on failure. An agent that ends its turn before that is told to go on,
+// in the same session, up to maxWorkerReprompts times.
 func runWorker(ctx context.Context, cfg config.Config, agentName string, s workerSession) int {
-	wc, err := worker.FetchContext(ctx, worker.Options{
+	flowOpts := worker.Options{
 		FlowBin:    cfg.FlowBin,
 		WorkItemID: cfg.FlowWorkItemID,
 		InstanceID: cfg.FlowInstanceID,
@@ -618,76 +628,133 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 		Logf: func(format string, args ...any) {
 			log.Printf("adjutant-acp: worker: "+format, args...)
 		},
-	})
+	}
+	wc, err := worker.FetchContext(ctx, flowOpts)
 	if err != nil {
 		if ctx.Err() != nil {
-			log.Printf("adjutant-acp: worker: teardown signal received before start; exiting")
+			log.Printf("adjutant-acp: worker: shutdown signal received before start; exiting")
 			return 0
 		}
 		log.Printf("adjutant-acp: worker: fetch work item %s failed: %v", cfg.FlowWorkItemID, err)
 		return 1
 	}
+	itemID, startStep := wc.Item.ID, wc.Item.CurrentStepID
+	flowOpts.WorkItemID = itemID
 	itemPrompt := worker.FormatPrompt(wc)
-	log.Printf("adjutant-acp: worker: executing work item %s (instance=%s, timeout=%s)", wc.Item.ID, wc.Item.InstanceID, cfg.WorkerTimeout)
+	log.Printf("adjutant-acp: worker: executing work item %s (instance=%s, step=%s, timeout=%s)", itemID, wc.Item.InstanceID, startStep, cfg.WorkerTimeout)
 
-	for attempt := 0; attempt < 2; attempt++ {
+	shutdown := func() int {
+		log.Printf("adjutant-acp: worker: shutdown signal received; stopping without having seen work item %s handed in", itemID)
+		return 0
+	}
+
+	// One time limit for the whole worker, however many turns it takes.
+	workCtx, cancel := context.WithTimeout(ctx, cfg.WorkerTimeout)
+	defer cancel()
+
+	reminder := ""       // why the agent is prompted again
+	reprompts := 0       // reminders sent
+	newSession := true   // the session does not know the work item yet
+	credRetried := false // since the last reminder
+	for {
 		if err := s.ensure(); err != nil {
 			if ctx.Err() != nil {
-				log.Printf("adjutant-acp: worker: teardown signal received; exiting cleanly")
-				return 0
+				return shutdown()
 			}
 			log.Printf("adjutant-acp: worker: session start failed: %v", err)
 			return 1
 		}
 
-		promptText := s.bootstrap() + "\n\n---\n\n" + itemPrompt
-		turnCtx, cancel := context.WithTimeout(ctx, cfg.WorkerTimeout)
-		started := time.Now()
-		err := s.prompt(turnCtx, promptText, cfg.IdleTurnTimeout)
-		workerTimedOut := err != nil && ctx.Err() == nil && errors.Is(turnCtx.Err(), context.DeadlineExceeded)
-		cancel()
-		status := acpTurnStatus(ctx, err, false)
-		if workerTimedOut {
-			status = hook.StatusTimeout
+		promptText := reminder
+		if newSession {
+			promptText = strings.TrimSpace(s.bootstrap() + "\n\n---\n\n" + itemPrompt + "\n\n" + reminder)
 		}
-		// Flush usage before exit, including on SIGTERM (hook is detached from ctx).
-		runPromptDone(ctx, cfg, agentName, time.Since(started), status)
-		if err == nil {
-			log.Printf("adjutant-acp: worker: work item %s turn completed; exiting", wc.Item.ID)
-			return 0
+		started := time.Now()
+		err := s.prompt(workCtx, promptText, cfg.IdleTurnTimeout)
+		// Flush usage after every turn, including on SIGTERM (hook is detached from ctx).
+		runPromptDone(ctx, cfg, agentName, time.Since(started), workerTurnStatus(ctx, workCtx, err))
+		newSession = false
+
+		step := ""
+		for {
+			if ctx.Err() != nil {
+				return shutdown()
+			}
+			var stepErr error
+			step, stepErr = worker.CurrentStep(ctx, flowOpts)
+			if ctx.Err() != nil {
+				return shutdown()
+			}
+			if stepErr == nil && worker.HandedIn(startStep, step) {
+				log.Printf("adjutant-acp: worker: work item %s handed in (step %s -> %s); exiting", itemID, startStep, step)
+				return 0
+			}
+			if err != nil {
+				break
+			}
+			if stepErr != nil {
+				log.Printf("adjutant-acp: worker: cannot tell whether work item %s was handed in; exiting with an error: %v", itemID, stepErr)
+				return 1
+			}
+			if n := len(s.client().BackgroundTasks()); n > 0 {
+				log.Printf("adjutant-acp: worker: turn ended with %d background task(s) running; waiting for them (at most %s)", n, cfg.WorkerTaskWait)
+			}
+			if !awaitSelfTurn(workCtx, s.client(), cfg.WorkerTaskWait) {
+				err = workCtx.Err()
+				break
+			}
+			var turn acpclient.SelfTurn
+			turn, err = s.follow(workCtx, cfg.IdleTurnTimeout)
+			status := workerTurnStatus(ctx, workCtx, err)
+			if err == nil && turn.Failed {
+				status = hook.StatusError
+			}
+			runPromptDone(ctx, cfg, agentName, turn.Ended.Sub(turn.Started), status)
 		}
 		if ctx.Err() != nil {
-			log.Printf("adjutant-acp: worker: teardown signal received mid-turn; exiting cleanly")
-			return 0
+			return shutdown()
 		}
-		s.close()
-		if errors.Is(err, acpclient.ErrIdleTimeout) {
-			log.Printf("adjutant-acp: worker: turn idle timeout (%s): %v", cfg.IdleTurnTimeout, err)
-			return 1
-		}
-		if workerTimedOut {
-			log.Printf("adjutant-acp: worker: worker timeout (%s) exceeded", cfg.WorkerTimeout)
-			return 1
-		}
-		if attempt == 0 && hasSharedCredentials(cfg) {
-			log.Printf("adjutant-acp: worker: prompt error with shared credentials (re-syncing and retrying once): %v", err)
-			reSynced, syncErr := syncWorkerCredentials(cfg)
-			if syncErr != nil {
-				log.Printf("adjutant-acp: worker: retry credential sync failed: %v", syncErr)
-			} else if !reSynced {
-				select {
-				case <-ctx.Done():
-					return 0
-				case <-time.After(2 * time.Second):
-				}
-				_, _ = syncWorkerCredentials(cfg)
+
+		if err == nil {
+			if reprompts == maxWorkerReprompts {
+				log.Printf("adjutant-acp: worker: work item %s was NOT handed in: still at step %s after %d reminders; exiting with an error", itemID, step, reprompts)
+				return 1
 			}
+			reprompts++
+			credRetried = false
+			reminder = worker.ContinuePrompt(itemID, step, reprompts, maxWorkerReprompts, runningTasks(s.client()))
+			log.Printf("adjutant-acp: worker: turn ended but work item %s is still at step %s; prompting the agent to continue (%d/%d)", itemID, step, reprompts, maxWorkerReprompts)
 			continue
 		}
-		log.Printf("adjutant-acp: worker: prompt failed: %v", err)
-		return 1
+
+		s.close()
+		newSession = true
+		if errors.Is(err, acpclient.ErrIdleTimeout) {
+			log.Printf("adjutant-acp: worker: turn idle timeout (%s); work item %s was NOT handed in: %v", cfg.IdleTurnTimeout, itemID, err)
+			return 1
+		}
+		if workCtx.Err() != nil {
+			log.Printf("adjutant-acp: worker: worker timeout (%s) exceeded; work item %s was NOT handed in", cfg.WorkerTimeout, itemID)
+			return 1
+		}
+		if credRetried || !hasSharedCredentials(cfg) {
+			log.Printf("adjutant-acp: worker: prompt failed; work item %s was NOT handed in: %v", itemID, err)
+			return 1
+		}
+		credRetried = true
+		log.Printf("adjutant-acp: worker: prompt error with shared credentials (re-syncing and retrying once): %v", err)
+		reSynced, syncErr := syncWorkerCredentials(cfg)
+		if syncErr != nil {
+			log.Printf("adjutant-acp: worker: retry credential sync failed: %v", syncErr)
+		} else if !reSynced {
+			select {
+			case <-ctx.Done():
+				return shutdown()
+			case <-time.After(2 * time.Second):
+			}
+			_, _ = syncWorkerCredentials(cfg)
+		}
 	}
-	return 1
 }
 
 // acpTurnStatus maps a PromptWithIdle outcome to ADJUTANT_TURN_STATUS.

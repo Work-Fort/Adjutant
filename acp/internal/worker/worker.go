@@ -119,7 +119,7 @@ func FetchContext(ctx context.Context, opts Options) (Context, error) {
 		}
 		raw, err := runFlow(ctx, bin, "items", "get", opts.WorkItemID, "--json")
 		if err == nil {
-			if jerr := json.Unmarshal(raw, &out.Item); jerr != nil || out.Item.ID == "" {
+			if jerr := json.Unmarshal(raw, &out.Item); jerr != nil || out.Item.ID == "" || out.Item.CurrentStepID == "" {
 				return Context{}, fmt.Errorf("%w: items get %s: %v", ErrInvalidResponse, opts.WorkItemID, jerr)
 			}
 			lastErr = nil

@@ -143,6 +143,7 @@ type Config struct {
 	FlowInstanceID    string
 	FlowBin           string
 	WorkerTimeout     time.Duration
+	WorkerTaskWait    time.Duration
 	FlowRetryAttempts int
 	FlowRetryInterval time.Duration
 }
@@ -332,6 +333,7 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		FlowInstanceID:    strings.TrimSpace(getenv("FLOW_INSTANCE_ID")),
 		FlowBin:           envString(getenv, "ADJUTANT_FLOW_BIN", "flow"),
 		WorkerTimeout:     envDuration(getenv, "ADJUTANT_WORKER_TIMEOUT", 45*time.Minute),
+		WorkerTaskWait:    envDuration(getenv, "ADJUTANT_WORKER_TASK_WAIT", 10*time.Minute),
 		FlowRetryAttempts: envInt(getenv, "ADJUTANT_FLOW_RETRY_ATTEMPTS", 5),
 		FlowRetryInterval: envDuration(getenv, "ADJUTANT_FLOW_RETRY_INTERVAL", 2*time.Second),
 	}
