@@ -13,6 +13,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/Work-Fort/Adjutant/openai/internal/cron"
 	"github.com/Work-Fort/Adjutant/openai/internal/jobs"
 )
 
@@ -85,6 +86,10 @@ func TestUnusableProfileRecovers(t *testing.T) {
 			if code := jobs.RunCLI([]string{"--", "true"}, os.Getenv, &out, &errOut); code == 0 || !strings.Contains(errOut.String(), "still starting") {
 				t.Fatalf("job before the profile works: code=%d out=%q err=%q", code, out.String(), errOut.String())
 			}
+			errOut.Reset()
+			if code := cron.RunCLI([]string{"list"}, os.Getenv, &out, &errOut); code == 0 || !strings.Contains(errOut.String(), "still starting") {
+				t.Fatalf("schedules before the profile works: code=%d err=%q", code, errOut.String())
+			}
 			h.requireDrain("draining")
 			h.waitStatus("drained")
 			h.requireDrain("running", "--cancel")
@@ -97,6 +102,9 @@ func TestUnusableProfileRecovers(t *testing.T) {
 				t.Fatalf("status %+v", s)
 			}
 			errOut.Reset()
+			if code := cron.RunCLI([]string{"list"}, os.Getenv, &out, &errOut); code != 0 {
+				t.Fatalf("schedules after recovery: code=%d err=%q", code, errOut.String())
+			}
 			if code := jobs.RunCLI([]string{"--", "true"}, os.Getenv, &out, &errOut); code != 0 {
 				t.Fatalf("job after recovery: code=%d err=%q", code, errOut.String())
 			}
