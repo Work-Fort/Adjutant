@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -126,7 +127,7 @@ func TestListOpenAIContextWindow(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(models) != 2 || models[0] != (Model{ID: "m", ContextWindow: tc.want}) || models[1].ContextWindow != 1000 {
+			if len(models) != 2 || !reflect.DeepEqual(models[0], Model{ID: "m", ContextWindow: tc.want}) || models[1].ContextWindow != 1000 {
 				t.Fatalf("models=%+v, want window %d", models, tc.want)
 			}
 		})

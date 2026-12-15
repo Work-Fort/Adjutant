@@ -14,6 +14,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Work-Fort/Adjutant/openai/internal/config"
@@ -96,6 +97,11 @@ type ChatRequest struct {
 	ReasoningEffort       string         `json:"reasoning_effort,omitempty"`
 	Temperature           *float64       `json:"temperature,omitempty"`
 	TopP                  *float64       `json:"top_p,omitempty"`
+	// MaxOutputTokens limits generated tokens (0 = provider default). Each
+	// client sends it in the field its endpoint supports.
+	MaxOutputTokens     int `json:"-"`
+	MaxTokens           int `json:"max_tokens,omitempty"`
+	MaxCompletionTokens int `json:"max_completion_tokens,omitempty"`
 }
 
 // Usage captures token counts reported by the inference endpoint.
@@ -128,6 +134,9 @@ type Client struct {
 	extraBody   map[string]json.RawMessage
 	temperature *float64
 	topP        *float64
+	// useMaxCompletionTokens selects max_completion_tokens over max_tokens for
+	// the output limit; also set once an endpoint rejects max_tokens.
+	useMaxCompletionTokens atomic.Bool
 }
 
 // reservedBodyKeys are never overridden by extra_body: model/messages/tools
@@ -159,7 +168,7 @@ func NewClient(baseURL, apiKey string, tlsCfg config.TLSConfig) (*Client, error)
 		}
 		transport.TLSClientConfig = tc
 	}
-	return &Client{
+	c := &Client{
 		baseURL: strings.TrimRight(baseURL, "/"),
 		apiKey:  apiKey,
 		httpClient: &http.Client{
@@ -168,7 +177,9 @@ func NewClient(baseURL, apiKey string, tlsCfg config.TLSConfig) (*Client, error)
 		},
 		provider: ProviderOpenAICompatible,
 		retry:    DefaultRetryPolicy(),
-	}, nil
+	}
+	c.useMaxCompletionTokens.Store(requiresMaxCompletionTokens(c.baseURL))
+	return c, nil
 }
 
 // SetProvider selects provider-specific request shaping ("google" enables the
@@ -212,6 +223,7 @@ func (c *Client) Complete(ctx context.Context, req ChatRequest) (ChatResponse, e
 		req.TopP = c.topP
 	}
 
+	c.setOutputLimit(&req)
 	payload, err := MergeExtraBody(req, c.extraBody)
 	if err != nil {
 		return ChatResponse{}, fmt.Errorf("marshal chat request: %w", err)
@@ -224,7 +236,16 @@ func (c *Client) Complete(ctx context.Context, req ChatRequest) (ChatResponse, e
 			return resp, nil
 		}
 		var pe *providerError
-		if !errors.As(err, &pe) || !pe.retryable() {
+		if errors.As(err, &pe) && req.MaxTokens > 0 && pe.wantsMaxCompletionTokens() {
+			c.useMaxCompletionTokens.Store(true)
+			c.setOutputLimit(&req)
+			if payload, err = MergeExtraBody(req, c.extraBody); err != nil {
+				return ChatResponse{}, fmt.Errorf("marshal chat request: %w", err)
+			}
+			attempt-- // resending with the other field is not a rate-limit retry
+			continue
+		}
+		if pe == nil || !pe.retryable() {
 			return ChatResponse{}, err
 		}
 		if attempt >= c.retry.MaxRetries {

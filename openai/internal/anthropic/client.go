@@ -13,6 +13,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	sdk "github.com/anthropics/anthropic-sdk-go"
@@ -21,6 +22,10 @@ import (
 	"github.com/Work-Fort/Adjutant/openai/internal/config"
 	"github.com/Work-Fort/Adjutant/openai/internal/llm"
 )
+
+// minThinkingTopP is the lowest top_p the Messages API accepts with thinking on
+// (https://platform.claude.com/docs/en/build-with-claude/thinking).
+const minThinkingTopP = 0.95
 
 // reservedBodyKeys are never overridden by extra_body.
 var reservedBodyKeys = map[string]bool{
@@ -49,6 +54,8 @@ type Options struct {
 type Client struct {
 	api  sdk.Client
 	opts Options
+	// samplingWarning logs dropped temperature / top_p once per process.
+	samplingWarning sync.Once
 }
 
 // NewClient builds a Messages API client. SDK environment defaults
@@ -137,9 +144,13 @@ func escapePath(k string) string {
 }
 
 func (c *Client) buildParams(req llm.ChatRequest) (sdk.MessageNewParams, error) {
+	maxTokens := c.opts.MaxTokens
+	if req.MaxOutputTokens > 0 {
+		maxTokens = req.MaxOutputTokens
+	}
 	params := sdk.MessageNewParams{
 		Model:     sdk.Model(req.Model),
-		MaxTokens: int64(c.opts.MaxTokens),
+		MaxTokens: int64(maxTokens),
 	}
 	cache := sdk.NewCacheControlEphemeralParam()
 
@@ -175,7 +186,7 @@ func (c *Client) buildParams(req llm.ChatRequest) (sdk.MessageNewParams, error) 
 	case "off":
 	case "enabled":
 		budget := req.ReasoningBudgetTokens
-		if budget >= 1024 && budget < c.opts.MaxTokens {
+		if budget >= 1024 && budget < maxTokens {
 			params.Thinking = sdk.ThinkingConfigParamOfEnabled(int64(budget))
 		}
 	default:
@@ -190,6 +201,21 @@ func (c *Client) buildParams(req llm.ChatRequest) (sdk.MessageNewParams, error) 
 	}
 	if topP == nil {
 		topP = c.opts.TopP
+	}
+	if params.Thinking.OfAdaptive != nil || params.Thinking.OfEnabled != nil {
+		// With thinking on, temperature must be unset or 1 (the default, so
+		// omitting it is equivalent) and top_p at least minThinkingTopP.
+		dropTemp := temp != nil && *temp != 1
+		dropTopP := topP != nil && *topP < minThinkingTopP
+		if dropTemp || dropTopP {
+			c.samplingWarning.Do(func() {
+				log.Printf("adjutant-openai: ignoring temperature/top_p values that Anthropic rejects while thinking is on")
+			})
+		}
+		temp = nil
+		if dropTopP {
+			topP = nil
+		}
 	}
 	if temp != nil {
 		params.Temperature = sdk.Float(*temp)
@@ -465,7 +491,9 @@ func classifyError(err error) error {
 	lower := strings.ToLower(msg)
 	switch {
 	case apiErr.StatusCode == http.StatusBadRequest && (strings.Contains(lower, "prompt is too long") ||
-		strings.Contains(lower, "context window") || strings.Contains(lower, "context length")):
+		strings.Contains(lower, "context window") || strings.Contains(lower, "context length") ||
+		// Older models: "input length and `max_tokens` exceed context limit: N + M > W".
+		strings.Contains(lower, "context limit")):
 		return fmt.Errorf("%w: %s", llm.ErrContextOverflow, msg)
 	case apiErr.StatusCode == http.StatusTooManyRequests || apiErr.StatusCode == http.StatusServiceUnavailable ||
 		apiErr.StatusCode == 529 || env.Error.Type == "rate_limit_error" || env.Error.Type == "overloaded_error":

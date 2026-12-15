@@ -278,3 +278,38 @@ func TestApplyProfileCompactThreshold(t *testing.T) {
 }
 
 func boolPtr(b bool) *bool { return &b }
+
+func TestApplyProfileMaxOutputTokens(t *testing.T) {
+	apply := func(t *testing.T, settings string) (Config, error) {
+		t.Helper()
+		cfg, err := envLoader(map[string]string{
+			"ADJUTANT_OPENAI_BASE_URL":      "http://x/v1",
+			"ADJUTANT_OPENAI_MODEL":         "m",
+			"ADJUTANT_ANTHROPIC_MAX_TOKENS": "32000",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var p Profile
+		if err := json.Unmarshal([]byte(`{"settings":`+settings+`}`), &p); err != nil {
+			t.Fatal(err)
+		}
+		err = cfg.ApplyProfile(&p)
+		return cfg, err
+	}
+	for settings, want := range map[string][2]int{
+		`{"max_output_tokens":65536}`: {65536, 65536},
+		`{"max_output_tokens":null}`:  {0, 32000},
+		`{}`:                          {0, 32000},
+	} {
+		cfg, err := apply(t, settings)
+		if err != nil || cfg.MaxOutputTokens != want[0] || cfg.AnthropicMaxTokens != want[1] {
+			t.Errorf("%s: max=%d anthropic=%d err=%v, want %v", settings, cfg.MaxOutputTokens, cfg.AnthropicMaxTokens, err, want)
+		}
+	}
+	for _, v := range []string{"0", "-1", "10.5", `"8192"`, "true", "{}", "99999999999999999999"} {
+		if _, err := apply(t, `{"max_output_tokens":`+v+`}`); !errors.Is(err, ErrProfile) || !strings.Contains(err.Error(), "settings.max_output_tokens") {
+			t.Errorf("%s: expected ErrProfile naming settings.max_output_tokens, got %v", v, err)
+		}
+	}
+}

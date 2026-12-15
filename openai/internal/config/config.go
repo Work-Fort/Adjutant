@@ -177,6 +177,9 @@ type Config struct {
 	ExtraBody   map[string]json.RawMessage
 	Temperature *float64
 	TopP        *float64
+	// MaxOutputTokens is Hive settings.max_output_tokens (0 = unset). The loop
+	// lowers it per request so prompt and output fit ContextWindow together.
+	MaxOutputTokens int
 	// LocalMode (ADJUTANT_LOCAL_MODE) enables the loopback base-URL rewrite to
 	// the container host gateway (host.docker.internal / host.containers.internal).
 	LocalMode string
