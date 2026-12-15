@@ -31,6 +31,10 @@ Because `agy` (`antigravity-cli`) and `claude-agent-acp` (via `@anthropic-ai/cla
 | `CLAUDE_CODE_EXECUTABLE` | no | `<ToolsDir>/bin/claude` if present | Explicit `claude` binary path passed to `claude-agent-acp` |
 | `ADJUTANT_AUTH_SENTINEL` | no | `<gemini-dir>/antigravity-cli/antigravity-oauth-token` (`agy`) or `<claude-config-dir>/.credentials.json` (`claude-agent-acp` without API key) | File polled before starting ACP session (`pending-auth` gate) |
 | `ADJUTANT_WORKSPACE` | no | `/workspace` | Working directory for ACP session and Git repo |
+| `ADJUTANT_AUTH_SHARE_DIR` | no | `/run/workfort-auth` | Parent of the credential folders that a [Hive profile](#hive-profile) selects with `credential_ref` |
+| `ADJUTANT_PROFILE_RETRY_INTERVAL` | no | `5s` | First delay between attempts to run on an unusable profile; Hive is polled for a new revision at least every 6 intervals |
+| `ADJUTANT_NOTICE_CHANNEL` | no | project of the Hive agent id (`<project>-lead`, `-dev`, `-worker`), else the role handle | Sharkfin channel for the notice about an unusable profile; `none` disables it |
+| `ADJUTANT_EXPECTED_RUNTIME` | no | `acp` and the names of the `ADJUTANT_ACP_MODE` agent | Pins the runtime of the Hive agent record; a mismatch exits `2`. When unset, a Hive profile decides instead |
 | `ADJUTANT_GIT_REPO` | no | — | Git repository URL cloned into `ADJUTANT_WORKSPACE` |
 | `ADJUTANT_GIT_SSH_KEY_FILE` | no | — | Mounted single-repo SSH deploy key (`BatchMode=yes`) |
 | `ADJUTANT_GIT_TOKEN_FILE` | no | — | Mode `0600` token file wired via `GIT_ASKPASS` (never in URL/`argv`) |
@@ -50,6 +54,25 @@ Because `agy` (`antigravity-cli`) and `claude-agent-acp` (via `@anthropic-ai/cla
 | `ADJUTANT_FLOW_BIN` | no | `flow` | Flow CLI used to fetch the work item (inherits `FLOW_*` mTLS/token env; nothing secret in argv) |
 | `ADJUTANT_FLOW_RETRY_ATTEMPTS` / `ADJUTANT_FLOW_RETRY_INTERVAL` | no | `5` / `2s` | Bounded retry for `flow items get`: at the start on transport/5xx errors (4xx fails fast), after a turn on every error |
 
+## Hive profile
+
+When Hive provisioning returns a `profile`, the runner applies it over the environment, **once, at boot**. A later change applies at the next restart. Without a profile the environment variables above apply unchanged. If Hive answers provisioning with `403` or `404`, the runner cannot see a profile, says so in the log and uses the environment.
+
+| Profile field | Effect |
+|---|---|
+| `runtime` | Must be `adjutant-acp` |
+| `harness` | `claude-agent-acp` or `agy`; replaces `ADJUTANT_ACP_MODE`. If that changes the agent, `ADJUTANT_ACP_BIN` and `ADJUTANT_ACP_ARGS` are ignored |
+| `model` | Set in every ACP session, see below |
+| `credential_ref` | Folder name below `ADJUTANT_AUTH_SHARE_DIR`, for example `claude` for `/run/workfort-auth/claude/.credentials.json` (Claude) or `gemini` for `.../gemini/antigravity-oauth-token` (`agy`). This is not the account name. Required for Claude; without it `agy` uses its own login in `ADJUTANT_GEMINI_DIR` |
+| `account`, `profile_revision` | Logged and reported |
+| `base_url`, `settings` | For API runtimes only. Ignored; the names of the ignored keys are logged once |
+
+**Account.** Credentials from the environment (`ANTHROPIC_API_KEY`, `ADJUTANT_CLAUDE_CREDENTIALS_FILE`, `ADJUTANT_GEMINI_TOKEN_FILE`, `ADJUTANT_AUTH_SENTINEL`, and variables such as `ANTHROPIC_AUTH_TOKEN` or `GEMINI_API_KEY`) are not used and not passed to the agent. A Claude `settings.json` in `ADJUTANT_CLAUDE_CONFIG_DIR` with an `apiKeyHelper` or such a variable in `env` is an error. A token that `agy` got from a shared folder earlier is removed when the profile has no `credential_ref`.
+
+**Model.** The runner selects the model with ACP `session/set_config_option` after `session/new`, and logs what the agent selected. Variables are not reliable: in `claude-agent-acp` (checked live with 0.117.1) `env.ANTHROPIC_MODEL` in `settings.json` wins over the process environment, and a name that matches nothing silently gives the default model. The ACP option wins over both, and the agent refuses a model it cannot use. `ANTHROPIC_MODEL` is therefore not passed on when the profile has a model. `agy acp` (1.5.31) has no model flag; the option may be given by value or by display name. Setting it is not tested live with a logged-in `agy`.
+
+**Unusable profile.** Another runtime, a missing agent binary, an invalid `credential_ref`, a folder that is not mounted, or an agent that does not start or refuses the model: the runner logs the missing part and starts no agent, so it never works on another account. It stays up, retries with a delay that doubles up to 5 minutes (30 seconds while only files are missing), and retries at once when Hive has another `profile_revision`. It posts one Sharkfin notice per revision, without the reason, which can name the credential. Messages stay in Sharkfin until the runner works. Ephemeral workers do the same.
+
 ## Graceful drain (`adjutant drain`)
 
 Lets a rolling update replace the runner without interrupting a turn. The command is the same in every image (`adjutant` links to `adjutant-acp`), talks to the running runner over a `0600` unix socket, and returns immediately. The drain itself lives in the runner.
@@ -60,7 +83,13 @@ adjutant drain --status   # prints exactly one word: running, draining or draine
 adjutant drain --cancel   # return to normal work
 ```
 
-`--json` prints `{"state":"drained","since":"..."}` instead. Exit codes: `0` with the state on stdout; `1` with a message on stderr when the runner is unreachable (including while it is still booting) or refuses; `2` for usage errors.
+Exit codes: `0` with the state on stdout; `1` with a message on stderr when the runner is unreachable (including while it is still booting) or refuses; `2` for usage errors.
+
+`--json` prints an object instead, for example `{"state":"running","since":"...","profile_revision":7,"ready":true}`:
+
+- `profile_revision`: the [Hive profile](#hive-profile) revision this process applied at boot; `0` when there is no profile and the environment is used.
+- `ready`: `true` once the agent session started with that configuration. The runner starts it at boot, without waiting for a message. It stays `true` if a later session fails.
+- `error`: only while the runner cannot start on its configuration: a short reason without secrets. `ready` is then `false`. The runner also answers, and can be drained, in this state.
 
 - **Current turn:** always finishes, including its `prompt_done` hook. An urgent human `@mention` does not cancel it.
 - **[Self-started turns](#self-started-turns):** a drain also waits for a turn the agent started by itself. It does not wait for background tasks. If one ends after the last turn and wakes the agent, the runner cancels that turn right away, so `drained` stays true.
