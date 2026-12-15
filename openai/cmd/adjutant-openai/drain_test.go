@@ -23,6 +23,10 @@ import (
 // cursor does. A *.hold message is printed and then held in the burst window
 // until SIGTERM.
 const fakeSharkfin = `#!/usr/bin/env bash
+case "$1 $2" in
+  "watch list" | "handle list") cat "$FAKE_RECENT/$1-list.json" 2>/dev/null || echo '[]'; exit 0 ;;
+  "history "*) echo "$*" >> "$FAKE_RECENT/calls"; cat "$FAKE_RECENT/$2.json"; exit ;;
+esac
 if [ "$1" = handle ]; then echo "$2 $3" >> "$FAKE_HANDLE_LOG"; echo '{}'; exit 0; fi
 if [ "$1" = set-state ]; then shift; echo "$*" >> "$FAKE_STATE_LOG"; exit 0; fi
 if [ "$1" = metadata ]; then echo "$4" >> "$FAKE_STATE_LOG.metadata"; [ ! -e "$FAKE_STATE_LOG.fail" ]; exit; fi
@@ -43,6 +47,7 @@ done
 type daemonHarness struct {
 	t                                          *testing.T
 	state, spool, handleLog, hookLog, stateLog string
+	recent                                     string // what the fake sharkfin lists
 	exit                                       chan int
 
 	mu        sync.Mutex
@@ -72,9 +77,12 @@ func newDaemon(t *testing.T, extraEnv map[string]string) *daemonHarness {
 		handleLog: filepath.Join(root, "handles.log"),
 		hookLog:   filepath.Join(root, "hook.log"),
 		stateLog:  filepath.Join(root, "states.log"),
+		recent:    filepath.Join(root, "recent"),
 	}
-	if err := os.Mkdir(h.spool, 0o700); err != nil {
-		t.Fatal(err)
+	for _, dir := range []string{h.spool, h.recent} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
 	srv := httptest.NewServer(http.HandlerFunc(h.complete))
 	t.Cleanup(srv.Close)
@@ -88,6 +96,7 @@ func newDaemon(t *testing.T, extraEnv map[string]string) *daemonHarness {
 	}
 	env := map[string]string{
 		"FAKE_SPOOL":                  h.spool,
+		"FAKE_RECENT":                 h.recent,
 		"FAKE_HANDLE_LOG":             h.handleLog,
 		"FAKE_STATE_LOG":              h.stateLog,
 		"ADJUTANT_OPENAI_BASE_URL":    srv.URL,

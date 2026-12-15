@@ -1,0 +1,274 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package watch
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+	"unicode/utf8"
+)
+
+// recentFixture is a fake sharkfin that answers from files: <channel>.json for
+// history, watch.json and handle.json for the two lists.
+type recentFixture struct {
+	t    *testing.T
+	dir  string
+	opts RecentOptions
+	mu   sync.Mutex
+	logs []string
+}
+
+func newRecentFixture(t *testing.T) *recentFixture {
+	f := &recentFixture{t: t, dir: t.TempDir()}
+	f.write("sharkfin", `#!/bin/sh
+cd "`+f.dir+`"
+echo "$*" >> calls
+case "$1 $2" in
+  "watch list" | "handle list") cat "$1.json" ;;
+  history*) [ ! -e "$2.hang" ] || exec sleep 30; cat "$2.json" ;;
+  *) exit 9 ;;
+esac
+`)
+	if err := os.Chmod(filepath.Join(f.dir, "sharkfin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f.write("watch.json", `[{"channel":"dev","notify_level":"all"}]`)
+	f.write("handle.json", `[]`)
+	f.opts = RecentOptions{
+		SharkfinBin: filepath.Join(f.dir, "sharkfin"),
+		StateDir:    f.dir,
+		Names:       []string{"dev-lead", ""},
+		MaxMessages: 20,
+		MaxBytes:    4096,
+		Timeout:     10 * time.Second,
+		Logf: func(format string, args ...any) {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			f.logs = append(f.logs, fmt.Sprintf(format, args...))
+		},
+	}
+	return f
+}
+
+func (f *recentFixture) write(name, content string) {
+	f.t.Helper()
+	if err := os.WriteFile(filepath.Join(f.dir, name), []byte(content), 0o600); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *recentFixture) history(channel string, msgs ...recentMessage) {
+	f.t.Helper()
+	for i := range msgs {
+		msgs[i].Channel = channel
+		if msgs[i].Seq == 0 {
+			msgs[i].Seq = msgs[i].ID
+		}
+		if msgs[i].SentAt == "" {
+			msgs[i].SentAt = "2026-12-01T10:00:00Z"
+		}
+		msgs[i].FromType = cmp.Or(msgs[i].FromType, "agent")
+	}
+	data, err := json.Marshal(msgs)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.write(channel+".json", string(data))
+}
+
+// lines returns the message lines of the list.
+func (f *recentFixture) lines(pending string) []string {
+	f.t.Helper()
+	text := StartRecent(context.Background(), f.opts).Text(pending)
+	if text == "" {
+		return nil
+	}
+	lines := strings.Split(text, "\n")
+	if lines[0] != recentHeader || lines[len(lines)-1] != recentFooter {
+		f.t.Fatalf("unexpected frame:\n%s", text)
+	}
+	return lines[1 : len(lines)-1]
+}
+
+func (f *recentFixture) requireLines(pending string, want ...string) {
+	f.t.Helper()
+	got := f.lines(pending)
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		f.t.Fatalf("got\n%s\nwant\n%s\nlogs %q", strings.Join(got, "\n"), strings.Join(want, "\n"), f.logs)
+	}
+}
+
+func TestRecentFilterAndOrder(t *testing.T) {
+	f := newRecentFixture(t)
+	f.opts.Handle = "dev"
+	f.write("watch.json", `[{"channel":"dev","notify_level":"all"},{"channel":"ops","notify_level":"mentions"},{"channel":"muted","notify_level":"none"}]`)
+	f.write("handle.json", `[{"slug":"dev","holder":"agent-dev"},{"slug":"release","holder":"dev-lead"},{"slug":"ops","holder":"ops-lead"},{"slug":"free"}]`)
+	f.history("dev",
+		recentMessage{ID: 10, Seq: 1, From: "kaz", Body: "@dev-lead old\n\n  but\tgold", SentAt: "2026-11-01T10:00:00Z"},
+		recentMessage{ID: 12, Seq: 2, From: "kaz", Body: "nobody in particular"},
+		recentMessage{ID: 14, Seq: 3, From: "kaz", Body: "@dev-leader and @ops and @free"},
+		recentMessage{ID: 16, Seq: 4, From: "dev-lead", Body: "my answer"},
+		recentMessage{ID: 18, Seq: 5, From: "agent-dev", Body: ""},
+		recentMessage{ID: 19, Seq: 6, From: "service-flow", FromType: "service", Body: "@dev-lead CI passed"},
+	)
+	f.history("ops",
+		recentMessage{ID: 11, Seq: 71, From: "kaz", Body: "for @dev, please"},
+		recentMessage{ID: 17, Seq: 72, From: "kaz", Body: "who does @release?"},
+	)
+	f.history("muted", recentMessage{ID: 13, From: "kaz", Body: "@dev-lead muted"})
+	f.requireLines("",
+		"#dev#1 kaz (agent) 2026-11-01T10:00:00Z: @dev-lead old but gold",
+		"#ops#71 kaz (agent) 2026-12-01T10:00:00Z: for @dev, please",
+		"#dev#4 dev-lead (agent) 2026-12-01T10:00:00Z: my answer",
+		"#ops#72 kaz (agent) 2026-12-01T10:00:00Z: who does @release?",
+		"#dev#5 agent-dev (agent) 2026-12-01T10:00:00Z: (no text)",
+	)
+	calls, _ := os.ReadFile(filepath.Join(f.dir, "calls"))
+	if s := string(calls); strings.Contains(s, "muted") || !strings.Contains(s, "history dev --limit 200 --format json\n") {
+		t.Fatalf("calls:\n%s", s)
+	}
+}
+
+func TestRecentLimits(t *testing.T) {
+	f := newRecentFixture(t)
+	var msgs []recentMessage
+	for i := int64(1); i <= 30; i++ {
+		msgs = append(msgs, recentMessage{ID: i, From: "dev-lead", Body: fmt.Sprintf("%d %s", i, strings.Repeat("é€", 300))})
+	}
+	f.history("dev", msgs...)
+
+	got := f.lines("")
+	size := len(recentHeader) + len(recentFooter) + 1
+	for _, line := range got {
+		size += len(line) + 1
+		if _, text, _ := strings.Cut(line, "Z: "); !utf8.ValidString(line) || utf8.RuneCountInString(text) != recentTextRunes || !strings.HasSuffix(text, "…") {
+			t.Fatalf("bad line %q", line)
+		}
+	}
+	next := len(got[0]) + 1
+	if size > 4096 || size+next <= 4096 || !strings.HasPrefix(got[len(got)-1], "#dev#30 ") {
+		t.Fatalf("%d bytes in %d lines, last %q", size, len(got), got[len(got)-1])
+	}
+
+	f.opts.MaxBytes = 1 << 20
+	if got = f.lines(""); len(got) != 20 || !strings.HasPrefix(got[0], "#dev#11 ") || !strings.HasPrefix(got[19], "#dev#30 ") {
+		t.Fatalf("%d lines, first %q", len(got), got[0])
+	}
+	// Omitted messages do not use up the limit.
+	if got = f.lines("[#dev#30] a (agent): x\n[#dev/29] a (agent): y"); len(got) != 20 || !strings.HasPrefix(got[19], "#dev#28 ") {
+		t.Fatalf("%d lines, last %q", len(got), got[len(got)-1])
+	}
+	f.opts.MaxBytes = 100
+	f.requireLines("")
+}
+
+func TestRecentLeavesOutPendingMessages(t *testing.T) {
+	f := newRecentFixture(t)
+	f.history("dev",
+		recentMessage{ID: 101, Seq: 1, From: "kaz", Body: "@dev-lead handled"},
+		recentMessage{ID: 102, Seq: 2, From: "kaz", Body: "@dev-lead saved"},
+		recentMessage{ID: 103, Seq: 3, From: "kaz", Body: "@dev-lead not delivered yet"},
+		recentMessage{ID: 104, Seq: 4, From: "dev-lead", Body: "never delivered"},
+	)
+	f.write(watchStateFile, "102\n")
+	// Only the reference of a message counts, not one in its text.
+	f.requireLines("[#dev#2] kaz (user): @dev-lead saved, see [#dev#1] ",
+		"#dev#1 kaz (agent) 2026-12-01T10:00:00Z: @dev-lead handled",
+		"#dev#4 dev-lead (agent) 2026-12-01T10:00:00Z: never delivered",
+	)
+	if got := readCursorFile(t, f.dir); got != "102\n" {
+		t.Fatalf("cursor moved to %q", got)
+	}
+	// Without a cursor the watch loop starts at the present.
+	if err := os.Remove(filepath.Join(f.dir, watchStateFile)); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.lines(""); len(got) != 4 {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func readCursorFile(t *testing.T, dir string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(dir, watchStateFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func TestRecentFailures(t *testing.T) {
+	const line = "#dev#1 dev-lead (agent) 2026-12-01T10:00:00Z: fine"
+	setup := func(t *testing.T) *recentFixture {
+		f := newRecentFixture(t)
+		f.write("watch.json", `[{"channel":"dev","notify_level":"all"},{"channel":"bad","notify_level":"all"}]`)
+		f.history("dev", recentMessage{ID: 1, From: "dev-lead", Body: "fine"})
+		f.history("bad", recentMessage{ID: 2, From: "dev-lead", Body: "fine"})
+		return f
+	}
+	requireLog := func(t *testing.T, f *recentFixture, want string) {
+		t.Helper()
+		if len(f.logs) != 1 || !strings.Contains(f.logs[0], want) || strings.Contains(f.logs[0], "SECRET") {
+			t.Fatalf("logs %q, want one with %q", f.logs, want)
+		}
+	}
+	t.Run("one channel", func(t *testing.T) {
+		f := setup(t)
+		f.write("bad.json", `SECRET`)
+		f.requireLines("", line)
+		requireLog(t, f, "lacks 1 channel(s)")
+	})
+	t.Run("timeout", func(t *testing.T) {
+		f := setup(t)
+		f.write("bad.hang", "")
+		f.opts.Timeout = time.Second
+		started := time.Now()
+		f.requireLines("", line)
+		if d := time.Since(started); d > 5*time.Second {
+			t.Fatalf("took %s", d)
+		}
+		requireLog(t, f, "deadline exceeded")
+	})
+	t.Run("no watch list", func(t *testing.T) {
+		f := setup(t)
+		f.write("watch.json", `{"error":"SECRET"}`)
+		f.requireLines("")
+		requireLog(t, f, "no list of recent messages")
+	})
+	t.Run("no handles", func(t *testing.T) {
+		f := setup(t)
+		f.write("handle.json", "")
+		if got := f.lines(""); len(got) != 2 {
+			t.Fatalf("got %q", got)
+		}
+		requireLog(t, f, "cannot look up role handles")
+	})
+	t.Run("no CLI", func(t *testing.T) {
+		f := setup(t)
+		f.opts.SharkfinBin = filepath.Join(f.dir, "missing")
+		f.requireLines("")
+	})
+}
+
+func TestRecentSwitchedOff(t *testing.T) {
+	for _, change := range []func(*RecentOptions){
+		func(o *RecentOptions) { o.MaxMessages = 0 },
+		func(o *RecentOptions) { o.MaxBytes = 0 },
+	} {
+		f := newRecentFixture(t)
+		f.history("dev", recentMessage{ID: 1, From: "dev-lead", Body: "fine"})
+		change(&f.opts)
+		f.requireLines("")
+		if _, err := os.Stat(filepath.Join(f.dir, "calls")); err == nil {
+			t.Fatal("sharkfin was called")
+		}
+	}
+}

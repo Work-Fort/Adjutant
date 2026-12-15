@@ -123,6 +123,14 @@ func (b *BurstInbox) Next() string {
 	return out
 }
 
+// Pending returns all bursts not yet committed, joined by newlines, and leaves
+// them where they are.
+func (b *BurstInbox) Pending() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return strings.Join(slices.Concat(b.offered, b.bursts), "\n")
+}
+
 // Commit drops the bursts returned by Next: they were handed to a turn.
 func (b *BurstInbox) Commit() {
 	b.mu.Lock()

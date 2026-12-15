@@ -394,6 +394,23 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 	var turnMu sync.Mutex
 	var turnActive bool
 
+	var recent *watch.Recent // nil (empty) for Flow workers and after the first turn
+	if !flowWorker {
+		heldHandle := ""
+		if claimed {
+			heldHandle = sharkfinHandle
+		}
+		recent = watch.StartRecent(ctx, watch.RecentOptions{
+			SharkfinBin: cfg.SharkfinBin,
+			StateDir:    cfg.StateDir,
+			Names:       []string{agentName, prov.Agent.ID},
+			Handle:      heldHandle,
+			MaxMessages: cfg.RecentMessagesMax,
+			MaxBytes:    cfg.RecentMessagesMaxBytes,
+			Logf:        logf,
+		})
+	}
+
 	var watchWG sync.WaitGroup
 	watchWG.Add(1)
 	go func() {
@@ -471,6 +488,11 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 			turnText = strings.TrimLeft(turnText+"\n\n"+notices, "\n")
 		}
 		notice = ""
+		// Added once: a failed turn stays in the conversation.
+		if list := recent.Text(inbox.Pending() + "\n" + steerInbox.Pending()); list != "" {
+			turnText = strings.TrimSpace(list + "\n\n" + turnText)
+		}
+		recent = nil
 		resuming := note.Pending()
 		if resuming {
 			turnText = strings.TrimSpace(handoff.ResumePrompt + "\n\n" + turnText)
