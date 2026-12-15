@@ -153,7 +153,7 @@ func (c *Client) SetSampling(temperature, topP *float64) {
 func NewClient(baseURL, apiKey string, tlsCfg config.TLSConfig) (*Client, error) {
 	transport := &http.Transport{}
 	if tlsCfg.Enabled() {
-		tc, err := config.BuildTLSConfig(tlsCfg)
+		tc, err := config.BuildLLMTLSConfig(tlsCfg)
 		if err != nil {
 			return nil, err
 		}
