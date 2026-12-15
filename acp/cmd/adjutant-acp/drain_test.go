@@ -20,6 +20,7 @@ import (
 // until SIGTERM.
 const fakeSharkfin = `#!/usr/bin/env bash
 if [ "$1" = handle ]; then echo "$2 $3" >> "$FAKE_HANDLE_LOG"; echo '{}'; exit 0; fi
+if [ "$1" = set-state ]; then shift; echo "$*" >> "$FAKE_STATE_LOG"; exit 0; fi
 trap 'exit 0' TERM
 while :; do
   for f in "$FAKE_SPOOL"/*.msg "$FAKE_SPOOL"/*.hold; do
@@ -72,9 +73,9 @@ done
 `
 
 type daemonHarness struct {
-	t                                      *testing.T
-	root, state, spool, handleLog, hookLog string
-	exit                                   chan int
+	t                                                *testing.T
+	root, state, spool, handleLog, hookLog, stateLog string
+	exit                                             chan int
 }
 
 func newDaemon(t *testing.T, extraEnv map[string]string) *daemonHarness {
@@ -86,6 +87,7 @@ func newDaemon(t *testing.T, extraEnv map[string]string) *daemonHarness {
 		spool:     filepath.Join(w.root, "spool"),
 		handleLog: filepath.Join(w.root, "handles.log"),
 		hookLog:   filepath.Join(w.root, "daemon-hook.log"),
+		stateLog:  filepath.Join(w.root, "states.log"),
 	}
 	if err := os.Mkdir(h.spool, 0o700); err != nil {
 		t.Fatal(err)
@@ -102,6 +104,7 @@ func newDaemon(t *testing.T, extraEnv map[string]string) *daemonHarness {
 	t.Setenv("FAKE_DIR", w.root)
 	t.Setenv("FAKE_SPOOL", h.spool)
 	t.Setenv("FAKE_HANDLE_LOG", h.handleLog)
+	t.Setenv("FAKE_STATE_LOG", h.stateLog)
 	t.Setenv("ADJUTANT_SHARKFIN_HANDLE", "tester")
 	t.Setenv("ADJUTANT_PREEMPT_GRACE", "0s")
 	t.Setenv("ADJUTANT_DRAIN_SOCKET", "")

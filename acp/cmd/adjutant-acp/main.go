@@ -210,6 +210,15 @@ func run() int {
 	logf := func(format string, args ...any) { log.Printf("adjutant-acp: "+format, args...) }
 	bootstrap := compose(agentName, prov)
 
+	// Until the first turn, also while a profile cannot be used, this is idle.
+	state := watch.StartStateReporter(watch.StateOptions{
+		SharkfinBin: cfg.SharkfinBin,
+		WorkItem:    cfg.FlowWorkItemID,
+		WorkingOnly: cfg.WorkerMode(),
+		Logf:        logf,
+	})
+	defer state.Close()
+
 	var beforeDrained func(context.Context) // set once the turn loop exists
 	ctl := drain.NewController(drain.Options{
 		IdleTimeout: cfg.DrainIdleTimeout,
@@ -385,7 +394,8 @@ func run() int {
 	}
 
 	if cfg.WorkerMode() {
-		// Ephemeral worker: no Sharkfin handle claim and no watch loop. The
+		// Ephemeral worker: no Sharkfin handle claim and no watch loop, only
+		// the working state. The
 		// control socket only explains that workers cannot be drained.
 		openDrain()
 		return runWorker(ctx, cfg, agentName, workerSession{
@@ -393,10 +403,14 @@ func run() int {
 			ensure:    ensureSession,
 			close:     closeSession,
 			prompt: func(turnCtx context.Context, text string, idle time.Duration) error {
+				state.Begin()
+				defer state.End()
 				return client.PromptWithIdle(turnCtx, sessionID, text, idle)
 			},
 			client: func() *acpclient.Client { return client },
 			follow: func(turnCtx context.Context, idle time.Duration) (acpclient.SelfTurn, error) {
+				state.Begin()
+				defer state.End()
 				return client.FollowSelfTurn(turnCtx, sessionID, idle)
 			},
 		})
@@ -420,7 +434,9 @@ func run() int {
 		defer cancel()
 		started := time.Now()
 		prompt += backgroundTaskNotice(client.BackgroundTasks())
+		state.Begin()
 		text, err := client.PromptForText(turnCtx, sessionID, prompt, cfg.IdleTurnTimeout)
+		state.End()
 		runPromptDone(ctx, cfg, agentName, time.Since(started), acpTurnStatus(ctx, err, false))
 		if err != nil {
 			log.Printf("adjutant-acp: handoff turn failed: %v", err)
@@ -461,7 +477,7 @@ func run() int {
 			if guard.tryPreempt(cfg.PreemptGrace, watch.IsUrgentHumanMention(b, agentName, sharkfinHandle)) {
 				log.Printf("adjutant-acp: urgent user mention received mid-turn; cancelling stalled/active turn")
 			}
-		}, log.Printf)
+		}, state.WatchRestarted, log.Printf)
 	}()
 	defer func() {
 		// Each step is bounded by a few seconds; run them together so the
@@ -469,6 +485,7 @@ func run() int {
 		stop()
 		var wg sync.WaitGroup
 		wg.Go(closeSession)
+		wg.Go(state.Close)
 		if claimed {
 			wg.Go(func() { watch.ReleaseHandle(cfg.SharkfinBin, sharkfinHandle, log.Printf) })
 		}
@@ -486,7 +503,9 @@ func run() int {
 		log.Printf("adjutant-acp: the agent started a turn by itself")
 		turnCtx, cancel := context.WithTimeout(ctx, cfg.PromptTimeout)
 		guard.begin(cancel)
+		state.Begin()
 		turn, err := client.FollowSelfTurn(turnCtx, sessionID, cfg.IdleTurnTimeout)
+		state.End()
 		guard.end()
 		cancel()
 		preempted := guard.takePreempted()
@@ -607,7 +626,9 @@ func run() int {
 			activeSessionID := sessionID
 			guard.begin(cancel)
 			turnStarted := time.Now()
+			state.Begin()
 			err = activeClient.PromptWithSent(turnCtx, activeSessionID, promptText, cfg.IdleTurnTimeout, onSent)
+			state.End()
 			guard.end()
 			cancel()
 			// Fail-open, bounded, and detached from ctx so usage still flushes
