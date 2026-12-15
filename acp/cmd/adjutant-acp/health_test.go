@@ -80,6 +80,7 @@ const (
 )
 
 func TestHealthSignIn(t *testing.T) {
+	retryEvery(t, 20*time.Millisecond)
 	h := startDaemon(t, nil)
 	h.waitHealth("")
 	h.setFake("fail", authError)
@@ -90,10 +91,12 @@ func TestHealthSignIn(t *testing.T) {
 	}
 
 	// The next session starts, but only the completed turn counts.
-	h.setFake("fail", "")
 	h.hold()
-	h.deliver("held.msg", "[#x#1] a (agent): held")
-	h.waitPrompts(2)
+	h.setFake("fail", "")
+	time.Sleep(300 * time.Millisecond) // the next retry starts and is held
+	if len(h.prompts()) != h.turnsDone()+1 {
+		t.Fatal("no retry in progress")
+	}
 	if s := h.requireHealth(drain.ReasonSignIn); !s.Since.Equal(first.Since) {
 		t.Errorf("since moved from %s to %s", first.Since, s.Since)
 	}
@@ -104,8 +107,7 @@ func TestHealthSignIn(t *testing.T) {
 
 func TestHealthAfterThreeFailedPrompts(t *testing.T) {
 	for reason, rpcErr := range map[drain.Reason]string{
-		drain.ReasonPromptFailed:  promptError,
-		drain.ReasonProviderLimit: quotaError,
+		drain.ReasonPromptFailed: promptError,
 	} {
 		t.Run(string(reason), func(t *testing.T) {
 			h := startDaemon(t, map[string]string{"ADJUTANT_PREEMPT_GRACE": "0s"})
@@ -214,16 +216,17 @@ func TestHealthCountsARetriedPromptOnce(t *testing.T) {
 
 // A turn that something else cancelled neither counts nor makes the agent healthy.
 func TestHealthTurnCancelledByTheAgent(t *testing.T) {
+	retryEvery(t, 20*time.Millisecond)
 	h := startDaemon(t, nil)
 	h.setFake("fail", authError)
 	h.work()
 	h.waitHealth(drain.ReasonSignIn)
-	h.setFake("fail", "")
 	h.setFake("stop-reason", "cancelled")
-	h.work()
+	h.setFake("fail", "")
+	h.waitFor("the cancelled retry", func() bool { return strings.Contains(readFile(t, h.hookLog), "ok") })
 	h.hold()
 	h.deliver("held.msg", "[#x#1] a (agent): held")
-	h.waitPrompts(3) // the cancelled turn was dealt with
+	h.waitFor("held prompt", func() bool { return h.countPrompts("held") > 0 }) // the cancelled turn was dealt with
 	h.requireHealth(drain.ReasonSignIn)
 	h.setFake("stop-reason", "")
 	h.release()

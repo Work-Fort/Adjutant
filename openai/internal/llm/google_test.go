@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -308,6 +309,9 @@ func TestRetryAfterAboveCapFailsFast(t *testing.T) {
 	if !errors.Is(err, ErrRateLimited) || calls != 1 || len(sleeps.d) != 0 {
 		t.Fatalf("expected immediate ErrRateLimited; err=%v calls=%d sleeps=%v", err, calls, sleeps.d)
 	}
+	if got := RetryAfter(fmt.Errorf("wrapped: %w", err)); got != time.Hour {
+		t.Fatalf("RetryAfter = %s, want what the server asked for", got)
+	}
 }
 
 func TestRetryStopsOnContextCancel(t *testing.T) {
@@ -442,13 +446,13 @@ func TestSanitizeGoogleSchema(t *testing.T) {
 
 func TestParseRetryAfter(t *testing.T) {
 	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
-	if d := parseRetryAfter("5", now); d != 5*time.Second {
+	if d := ParseRetryAfter("5", now); d != 5*time.Second {
 		t.Fatalf("seconds: %v", d)
 	}
-	if d := parseRetryAfter(now.Add(30*time.Second).Format(http.TimeFormat), now); d != 30*time.Second {
+	if d := ParseRetryAfter(now.Add(30*time.Second).Format(http.TimeFormat), now); d != 30*time.Second {
 		t.Fatalf("http-date: %v", d)
 	}
-	if d := parseRetryAfter("garbage", now); d != 0 {
+	if d := ParseRetryAfter("garbage", now); d != 0 {
 		t.Fatalf("garbage: %v", d)
 	}
 }

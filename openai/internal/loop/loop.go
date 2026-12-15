@@ -51,6 +51,7 @@ type Runner struct {
 	tools                 []llm.Tool
 	history               []llm.Message
 	lastPromptTokens      int
+	unseen                int // trailing user messages of this turn that no completion answered
 	measured              measuredPrompt
 	turnUsage             llm.Usage
 	SystemPromptRefresher func(ctx context.Context) (string, error)
@@ -106,6 +107,7 @@ func (r *Runner) appendPendingSteer() bool {
 		Role:    "user",
 		Content: "[Mid-turn redirect from user; adjust your next step immediately while preserving context]\n\n" + steer,
 	})
+	r.unseen++
 	return true
 }
 
@@ -156,6 +158,7 @@ func (r *Runner) HandleBurst(ctx context.Context, burstText string) (string, err
 		Role:    "user",
 		Content: burstText,
 	})
+	r.unseen = 1
 
 	for turn := 0; turn < r.cfg.MaxTurns; turn++ {
 		if turn > 0 {
@@ -177,6 +180,7 @@ func (r *Runner) HandleBurst(ctx context.Context, burstText string) (string, err
 		if err != nil {
 			return "", err
 		}
+		r.unseen = 0
 		if r.acceptedFn != nil {
 			r.acceptedFn()
 		}
@@ -253,6 +257,13 @@ func (r *Runner) runToolCall(ctx context.Context, tc llm.ToolCall) string {
 	}
 }
 
+// Withdraw removes the messages of the last, failed HandleBurst that no
+// completion answered, so that the caller can send them again.
+func (r *Runner) Withdraw() {
+	r.history = r.history[:len(r.history)-r.unseen]
+	r.unseen = 0
+}
+
 // Compact performs KV-cache-preserving client-side self-compaction using the same
 // model, system prompt, and tools prefix with CompactReasoningBudgetTokens.
 func (r *Runner) Compact(ctx context.Context) error {
@@ -295,6 +306,10 @@ func (r *Runner) Compact(ctx context.Context) error {
 		}
 	}
 	r.history = newHistory
+	if trailingUser == nil {
+		r.unseen = 0
+	}
+	r.unseen = min(r.unseen, 1) // older ones went into the summary
 	r.lastPromptTokens = 0
 	r.measured = measuredPrompt{}
 	return nil

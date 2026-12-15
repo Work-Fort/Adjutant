@@ -95,4 +95,5 @@ a model that loses its reasoning between steps tends to repeat the first call.
 
 HTTP `429`/`503` responses are retried with the shared backoff policy (`ADJUTANT_LLM_MAX_RETRIES`,
 `ADJUTANT_LLM_RETRY_MAX_DELAY`). Once retries are exhausted, the runner posts one quota notice to the requesting
-channel or DM (at most once per channel every 15 minutes) and keeps running.
+channel or DM (once per outage, and at most once per channel every 15 minutes). It keeps the messages and tries again by
+itself, after waits of 30 seconds up to 5 minutes.

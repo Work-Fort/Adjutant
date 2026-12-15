@@ -259,11 +259,11 @@ func (c *Client) Complete(ctx context.Context, req ChatRequest) (ChatResponse, e
 			return ChatResponse{}, err
 		}
 		if attempt >= c.retry.MaxRetries {
-			return ChatResponse{}, fmt.Errorf("%w after %d attempts: %v", ErrRateLimited, attempt+1, err)
+			return ChatResponse{}, WithRetryAfter(fmt.Errorf("%w after %d attempts: %v", ErrRateLimited, attempt+1, err), pe.retryAfter)
 		}
 		delay := c.retry.delay(attempt, pe.retryAfter)
 		if delay < 0 {
-			return ChatResponse{}, fmt.Errorf("%w (server asked to retry after %s, above the %s cap): %v", ErrRateLimited, pe.retryAfter, c.retry.MaxDelay, err)
+			return ChatResponse{}, WithRetryAfter(fmt.Errorf("%w (server asked to retry after %s, above the %s cap): %v", ErrRateLimited, pe.retryAfter, c.retry.MaxDelay, err), pe.retryAfter)
 		}
 		if err := c.retry.sleep(ctx, delay); err != nil {
 			return ChatResponse{}, err
@@ -290,7 +290,7 @@ func (c *Client) completeOnce(ctx context.Context, payload []byte) (ChatResponse
 
 	if resp.StatusCode >= 400 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		return ChatResponse{}, classifyHTTPError(resp.StatusCode, string(body), parseRetryAfter(resp.Header.Get("Retry-After"), time.Now()))
+		return ChatResponse{}, classifyHTTPError(resp.StatusCode, string(body), ParseRetryAfter(resp.Header.Get("Retry-After"), time.Now()))
 	}
 
 	ct := strings.ToLower(resp.Header.Get("Content-Type"))

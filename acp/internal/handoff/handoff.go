@@ -152,6 +152,18 @@ func (k *Keeper) End(ctx context.Context, ok bool) {
 	}
 }
 
+// Postpone takes back the attempt of a turn that failed on the sign-in or a
+// provider limit, which says nothing about the note. The note stays pending.
+func (k *Keeper) Postpone() {
+	if !k.Pending() || k.state.Attempts == 0 {
+		return
+	}
+	k.state.Attempts--
+	if err := k.save(); err != nil {
+		k.logf("handoff: saving the attempt counter failed: %v", err)
+	}
+}
+
 // Save runs at the end of a drain and gets a note into Hive: preferably written
 // by the agent in one turn, else the turn's fallback. hasContext tells whether
 // the session has anything to hand over. ctx ends when the drain is cancelled.

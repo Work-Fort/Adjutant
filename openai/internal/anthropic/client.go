@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	sdk "github.com/anthropics/anthropic-sdk-go"
 	"github.com/anthropics/anthropic-sdk-go/option"
@@ -497,7 +498,11 @@ func classifyError(err error) error {
 		return fmt.Errorf("%w: %s", llm.ErrContextOverflow, msg)
 	case apiErr.StatusCode == http.StatusTooManyRequests || apiErr.StatusCode == http.StatusServiceUnavailable ||
 		apiErr.StatusCode == 529 || env.Error.Type == "rate_limit_error" || env.Error.Type == "overloaded_error":
-		return fmt.Errorf("%w: anthropic HTTP %d (%s): %s", llm.ErrRateLimited, apiErr.StatusCode, env.Error.Type, msg)
+		var after time.Duration
+		if apiErr.Response != nil {
+			after = llm.ParseRetryAfter(apiErr.Response.Header.Get("Retry-After"), time.Now())
+		}
+		return llm.WithRetryAfter(fmt.Errorf("%w: anthropic HTTP %d (%s): %s", llm.ErrRateLimited, apiErr.StatusCode, env.Error.Type, msg), after)
 	case apiErr.StatusCode == http.StatusUnauthorized || env.Error.Type == "authentication_error" || env.Error.Type == "permission_error":
 		return fmt.Errorf("%w: anthropic HTTP %d (%s): %s", llm.ErrUnauthorized, apiErr.StatusCode, env.Error.Type, msg)
 	case apiErr.StatusCode == http.StatusPaymentRequired || env.Error.Type == "billing_error" || strings.Contains(lower, "credit balance is too low"):

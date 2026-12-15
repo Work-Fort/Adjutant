@@ -153,6 +153,19 @@ The reason and detail are those of the latest failure. Retries of one request (`
 
 **No lost messages.** `sharkfin watch` moves its cursor past a message before printing it, so Sharkfin never delivers it twice. The runner therefore writes every received message to `pending-messages.json` (and `pending-steers.json` for urgent messages waiting to be injected) in `ADJUTANT_STATE_DIR` as it arrives (atomically, mode `0600`), draining or not. It is removed once the model has answered a request containing it. Anything left is delivered on the next boot or after `--cancel`, and `drained` is only reported once it is on disk.
 
+**Interrupted by the sign-in or a provider limit.** When a turn fails with the [reason](#graceful-drain-adjutant-drain) `sign_in` or `provider_limit`, the runner keeps its messages and tries again by itself until it works. No other failure is retried like this.
+
+- **Waits:** 30 seconds, doubling up to 5 minutes, until a turn completes. There is no limit on tries. If the provider asks for a longer wait (`Retry-After` or `RetryInfo`), the runner follows it up to those 5 minutes.
+- **Newer messages** wait for the next try and come after the kept ones in the same prompt. They neither start it early nor reset the wait, also when they are urgent.
+- **The agent is told** that this is a retry and what interrupted the earlier turn, and to check what was done before it repeats anything, above all approvals, merges and posts.
+- **Restart:** the messages are in `retry-messages.json` in `ADJUTANT_STATE_DIR` from the first failure until a retry ends, so a restart during a wait or a retry loses nothing. The next boot tries at once. The restart may change the account, model or harness, and also switch between the `acp` and `openai` runners if they share the state directory.
+- **Drain:** waiting is not a turn. A drain completes at once, without a [handoff](#handoff-note) turn, which would fail too. `--cancel` goes back to waiting.
+- **Status:** each try counts as a prompt for `healthy`, and one that completes makes it `true`. Sharkfin shows `idle` during the wait.
+- **[Handoff note](#handoff-note):** a resume turn interrupted this way is retried too, and does not count as one of the note's 3 attempts.
+- **Conversation:** what the model has seen stays there and is not repeated; the retry only refers to it. What it has not seen is sent again, and failed tries leave nothing behind. After a restart everything is sent again.
+- **Quota notice:** posted once per outage to the channel of the latest message, not for every try, and at most once per channel every 15 minutes.
+- **Ephemeral Flow workers** keep nothing.
+
 ## Liveness endpoint (`/livez`)
 
 With `ADJUTANT_HEALTH_ADDR` set, for example to `:17990`, the runner answers `GET` and `HEAD /livez` over plain HTTP. It fails **only when a restart could help**, so a supervisor such as Nexus can restart the VM on it. For why an agent gets no work done, use `healthy` in [`adjutant drain --status --json`](#graceful-drain-adjutant-drain).
@@ -183,7 +196,7 @@ With `HIVE_URL` set and a Hive that supports it, a drain also carries the agent'
 2. The agent gets one turn (`ADJUTANT_HANDOFF_TIMEOUT`, with `prompt_done` as usual) to save its note with `hive handoff set --content-file -`.
 3. The runner checks that the note arrived. If not, it saves a summary of the conversation, made like a compaction summary (at most 1 minute).
 
-A failure is logged and never keeps the runner from reaching `drained`. The turn is skipped when the model has not answered anything since boot, or when the last note has not been resumed yet. If the drain is cancelled or times out, the note is removed again, and cancelling also stops a handoff turn in progress.
+A failure is logged and never keeps the runner from reaching `drained`. The turn is skipped when the model has not answered anything since boot, while an [interrupted turn](#graceful-drain-adjutant-drain) waits for its retry, or when the last note has not been resumed yet. If the drain is cancelled or times out, the note is removed again, and cancelling also stops a handoff turn in progress.
 
 **On boot**, a note is put in the system prompt under "Handoff Note", marked as the agent's own notes, and a resume turn starts without waiting for a message. Saved messages follow in the next turn.
 
@@ -303,7 +316,7 @@ adjutant-openai models --push --account novita --interval 6h   # periodic refres
 
 ## Gemini API (`ADJUTANT_PROVIDER=google`)
 
-Runs on Google AI Studio's OpenAI-compatible endpoint with a paid API key (Antigravity quota fallback). The preset keeps Gemini thought signatures through history and compaction, maps the reasoning budget to `reasoning_effort`, sanitizes tool schemas, synthesizes missing tool-call IDs, parses list-wrapped errors, and retries `429`/`RESOURCE_EXHAUSTED`/`503` with bounded backoff. When retries are exhausted it posts a rate-limited quota notice to the requesting Sharkfin channel and keeps running. The full env block, secret contract, and rollback steps are in [docs/gemini-api-mode.md](../docs/gemini-api-mode.md).
+Runs on Google AI Studio's OpenAI-compatible endpoint with a paid API key (Antigravity quota fallback). The preset keeps Gemini thought signatures through history and compaction, maps the reasoning budget to `reasoning_effort`, sanitizes tool schemas, synthesizes missing tool-call IDs, parses list-wrapped errors, and retries `429`/`RESOURCE_EXHAUSTED`/`503` with bounded backoff. When retries are exhausted it posts a rate-limited quota notice to the requesting Sharkfin channel, keeps the messages and [tries again later](#graceful-drain-adjutant-drain). The full env block, secret contract, and rollback steps are in [docs/gemini-api-mode.md](../docs/gemini-api-mode.md).
 
 ## Headless One-Shot Mode
 

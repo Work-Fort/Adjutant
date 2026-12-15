@@ -28,7 +28,7 @@ case "$1 $2" in
   "history "*) echo "$*" >> "$FAKE_RECENT/calls"; cat "$FAKE_RECENT/$2.json"; exit ;;
 esac
 if [ "$1" = handle ]; then echo "$2 $3" >> "$FAKE_HANDLE_LOG"; echo '{}'; exit 0; fi
-if [ "$1" = send ]; then cat > /dev/null; exit 0; fi
+if [ "$1" = send ]; then echo "$2: $(cat)" >> "$FAKE_STATE_LOG.sent"; exit 0; fi
 if [ "$1" = set-state ]; then shift; echo "$*" >> "$FAKE_STATE_LOG"; exit 0; fi
 if [ "$1" = metadata ]; then echo "$4" >> "$FAKE_STATE_LOG.metadata"; [ ! -e "$FAKE_STATE_LOG.fail" ]; exit; fi
 trap 'exit 0' TERM
@@ -54,11 +54,13 @@ type daemonHarness struct {
 	mu        sync.Mutex
 	seen      []string // last message of each request
 	systems   []string // system prompt of each request
+	convs     []string // all messages of each request
 	gate      chan struct{}
 	agentNote string // saved to Hive when asked for a handoff note
 	summary   string // answer to summary requests
 	fail      bool   // every request fails
 	failCode  int    // with this status instead of 400
+	failTool  bool   // requests with a tool result as last message get a 429
 }
 
 func startDaemon(t *testing.T, extraEnv map[string]string) *daemonHarness {
@@ -164,6 +166,16 @@ func (h *daemonHarness) complete(w http.ResponseWriter, r *http.Request) {
 	last := req.Messages[len(req.Messages)-1].Content
 	h.seen = append(h.seen, last)
 	h.systems = append(h.systems, req.Messages[0].Content)
+	var conv strings.Builder
+	for _, m := range req.Messages {
+		conv.WriteString(m.Content + "\n")
+	}
+	h.convs = append(h.convs, conv.String())
+	if h.failTool && strings.HasPrefix(last, "exit_code:") {
+		h.mu.Unlock()
+		http.Error(w, "failed", http.StatusTooManyRequests)
+		return
+	}
 	gate, fail, failCode, agentNote, reply := h.gate, h.fail, h.failCode, h.agentNote, "ok"
 	if strings.Contains(last, "record_summary") {
 		reply = h.summary
@@ -192,6 +204,10 @@ func (h *daemonHarness) complete(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if strings.Contains(last, "USE-TOOL") {
+		_, _ = fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"c1","type":"function","function":{"name":"bash","arguments":"{\"command\":\"true\"}"}}]}}]}`)
+		return
+	}
 	_, _ = fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q}}]}`, reply)
 }
 

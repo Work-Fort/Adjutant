@@ -186,6 +186,21 @@ func TestFailedResumeStaysPending(t *testing.T) {
 	f.wantOps("")
 }
 
+func TestPostponedAttemptDoesNotCount(t *testing.T) {
+	f := newFixture(t, "note")
+	for range MaxAttempts + 1 {
+		k := f.open()
+		if !k.Due() {
+			t.Fatal("the note is not resumed any more")
+		}
+		k.Begin()
+		k.Postpone()
+		if !k.Pending() || k.Due() {
+			t.Fatal("a postponed note must stay pending without starting another turn by itself")
+		}
+	}
+}
+
 func TestNoResumeWithoutWorkingCounter(t *testing.T) {
 	f := newFixture(t, "note")
 	if err := os.WriteFile(f.dir, nil, 0o600); err != nil { // a file, not a directory
