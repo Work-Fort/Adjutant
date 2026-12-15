@@ -104,6 +104,7 @@ func TestStateFollowsTurns(t *testing.T) {
 	h.wait("calls", "idle,working --work-item wi_1")
 	h.r.End()
 	h.wait("calls", "idle,working --work-item wi_1,idle")
+	time.Sleep(500 * time.Millisecond) // the fake logs the call before it exits
 	h.r.Close()
 	h.wait("calls", "idle,working --work-item wi_1,idle") // already idle
 	if logs := h.logged(); len(logs) != 0 {
