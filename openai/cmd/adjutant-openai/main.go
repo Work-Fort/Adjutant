@@ -19,6 +19,7 @@ import (
 
 	"github.com/Work-Fort/Adjutant/openai/internal/anthropic"
 	"github.com/Work-Fort/Adjutant/openai/internal/config"
+	"github.com/Work-Fort/Adjutant/openai/internal/cron"
 	"github.com/Work-Fort/Adjutant/openai/internal/drain"
 	"github.com/Work-Fort/Adjutant/openai/internal/handoff"
 	"github.com/Work-Fort/Adjutant/openai/internal/hive"
@@ -32,6 +33,12 @@ import (
 
 const maxPromptFileBytes = 4 << 20
 
+// Clock of the schedules, replaced by tests.
+var (
+	cronNow     = time.Now
+	cronMaxWait = cron.DefaultMaxWait
+)
+
 const defaultBootstrapPrompt = `You are a WorkFort agent running inside a container environment.
 Use your bash tool and installed CLI utilities (such as sharkfin, git, mise, jq, and curl) to inspect context and carry out tasks.
 Always reply to Sharkfin messages before starting work, and never print or commit secret keys or credentials.`
@@ -43,6 +50,9 @@ Never print or commit secret keys or credentials.`
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == jobs.Action {
 		os.Exit(jobs.RunCLI(os.Args[2:], os.Getenv, os.Stdout, os.Stderr))
+	}
+	if len(os.Args) > 1 && os.Args[1] == cron.Action {
+		os.Exit(cron.RunCLI(os.Args[2:], os.Getenv, os.Stdout, os.Stderr))
 	}
 	if code, handled := drain.Dispatch(os.Args, os.Getenv, os.Stdout, os.Stderr); handled {
 		os.Exit(code)
@@ -200,16 +210,17 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 		}
 	}
 	requeueSteers() // left by a previous run
-	// Notices about background jobs have their own inbox, so that output in them
-	// is never searched for mentions or for a channel to reply to.
-	jobInbox := watch.OpenBurstInbox(filepath.Join(cfg.StateDir, watch.PendingJobsFile), logf)
+	// The runner's own notices (background jobs and schedules) have their own
+	// inbox, so that text in them is never searched for mentions or for a channel
+	// to reply to.
+	noticeInbox := watch.OpenBurstInbox(filepath.Join(cfg.StateDir, watch.PendingJobsFile), logf)
 	runner.SetSteerFunc(steerInbox.Next)
 	answered := false // the conversation holds at least one model response
 	runner.SetAcceptedFunc(func() {
 		answered = true
 		inbox.Commit()
 		steerInbox.Commit()
-		jobInbox.Commit()
+		noticeInbox.Commit()
 	})
 
 	var background *jobs.Manager // set below, before the first turn
@@ -258,7 +269,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 		Timeout:     cfg.BgTimeout,
 		MaxTimeout:  cfg.BgMaxTimeout,
 		LogMaxBytes: int64(cfg.BgLogMaxBytes),
-		Notify:      jobInbox.Push,
+		Notify:      noticeInbox.Push,
 		Refuse: func() string {
 			if ctl.Active() {
 				return "the runner is about to be restarted, which would stop the job; start it after the restart"
@@ -269,9 +280,22 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 	})
 	// Stop jobs as soon as a shutdown begins, not only after the active turn.
 	context.AfterFunc(ctx, background.Close)
-	srv, err := drain.Serve(cfg.DrainSocket, ctl, refusal, map[string]drain.Handler{jobs.Action: background.Handle})
+	schedules := cron.Open(cron.Options{
+		StateDir:       cfg.StateDir,
+		MaxSchedules:   cfg.CronMaxSchedules,
+		MinInterval:    cfg.CronMinInterval,
+		MaxPromptBytes: cfg.CronMaxPromptBytes,
+		Notices:        noticeInbox,
+		Now:            cronNow,
+		MaxWait:        cronMaxWait,
+		Logf:           logf,
+	})
+	srv, err := drain.Serve(cfg.DrainSocket, ctl, refusal, map[string]drain.Handler{
+		jobs.Action: background.Handle,
+		cron.Action: schedules.Handle,
+	})
 	if err != nil {
-		log.Printf("adjutant-openai: drain control and background jobs unavailable: %v", err)
+		log.Printf("adjutant-openai: drain control, background jobs and schedule changes unavailable: %v", err)
 	}
 	defer srv.Close()
 
@@ -304,10 +328,11 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 		}
 		watchWG.Wait()
 		background.Close()
+		schedules.Close()
 		// Saves retry here only if one failed earlier (logged).
 		_ = inbox.Flush()
 		_ = steerInbox.Flush()
-		_ = jobInbox.Flush()
+		_ = noticeInbox.Flush()
 		wg.Wait()
 	}()
 
@@ -319,7 +344,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 			return 0
 		}
 		if ctl.Active() {
-			ctl.Hold(ctx, func() error { return errors.Join(inbox.Flush(), jobInbox.Flush()) })
+			ctl.Hold(ctx, func() error { return errors.Join(inbox.Flush(), noticeInbox.Flush()) })
 			if note.DrainEnded(ctx) {
 				notice = handoff.CancelledNotice
 			}
@@ -331,14 +356,15 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 		if !note.Due() {
 			burst = inbox.Next()
 		}
-		// Includes the jobs the restart interrupted, which the resume turn needs.
-		jobNotices := jobInbox.Next()
-		if burst == "" && jobNotices == "" && !note.Due() {
+		// Includes interrupted jobs and missed reminders after a restart, which the
+		// resume turn needs.
+		notices := noticeInbox.Next()
+		if burst == "" && notices == "" && !note.Due() {
 			select {
 			case <-ctx.Done():
 			case <-drainChanged:
 			case <-inbox.Notify():
-			case <-jobInbox.Notify():
+			case <-noticeInbox.Notify():
 			}
 			continue
 		}
@@ -348,8 +374,8 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 		turnMu.Unlock()
 
 		turnText := notice + burst
-		if jobNotices != "" {
-			turnText = strings.TrimLeft(turnText+"\n\n"+jobNotices, "\n")
+		if notices != "" {
+			turnText = strings.TrimLeft(turnText+"\n\n"+notices, "\n")
 		}
 		notice = ""
 		resuming := note.Pending()
@@ -370,7 +396,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 			// failed before it is reported below, not retried. On shutdown an
 			// unseen burst stays saved for the next boot instead.
 			inbox.Commit()
-			jobInbox.Commit()
+			noticeInbox.Commit()
 		}
 		requeueSteers()
 		if resuming && ctx.Err() == nil {

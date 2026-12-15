@@ -8,10 +8,12 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Work-Fort/Adjutant/openai/internal/statefile"
 )
 
 // PendingFile is the file under ADJUTANT_STATE_DIR holding messages that were
@@ -22,7 +24,8 @@ const PendingFile = "pending-messages.json"
 // the active turn.
 const PendingSteerFile = "pending-steers.json"
 
-// PendingJobsFile is the same for notices about background jobs.
+// PendingJobsFile is the same for the runner's own notices: results of
+// background jobs and reminders of schedules.
 const PendingJobsFile = "pending-jobs.json"
 
 // BurstInbox buffers non-empty Sharkfin message bursts produced by the single
@@ -140,6 +143,27 @@ func (b *BurstInbox) Rollback() {
 	b.offered = nil
 }
 
+// Has reports whether a burst starting with prefix still waits for delivery,
+// including one returned by Next but not yet committed.
+func (b *BurstInbox) Has(prefix string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	match := func(burst string) bool { return strings.HasPrefix(burst, prefix) }
+	return slices.ContainsFunc(b.offered, match) || slices.ContainsFunc(b.bursts, match)
+}
+
+// Drop removes the queued bursts starting with prefix. Bursts already returned
+// by Next are kept.
+func (b *BurstInbox) Drop(prefix string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	n := len(b.bursts)
+	b.bursts = slices.DeleteFunc(b.bursts, func(burst string) bool { return strings.HasPrefix(burst, prefix) })
+	if len(b.bursts) != n {
+		b.saveLocked()
+	}
+}
+
 // Drain removes and returns all queued bursts joined by newlines, or "".
 func (b *BurstInbox) Drain() string {
 	out := b.Next()
@@ -186,31 +210,5 @@ func (b *BurstInbox) writeLocked() error {
 	if err != nil {
 		return err
 	}
-	dir := filepath.Dir(b.path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(dir, ".pending-*") // mode 0600
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name()) // no-op after the rename
-	_, err = tmp.Write(data)
-	if err == nil {
-		err = tmp.Sync()
-	}
-	if closeErr := tmp.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return err
-	}
-	if err := os.Rename(tmp.Name(), b.path); err != nil {
-		return err
-	}
-	if d, err := os.Open(dir); err == nil { // best effort: make the rename durable
-		_ = d.Sync()
-		_ = d.Close()
-	}
-	return nil
+	return statefile.Write(b.path, data)
 }

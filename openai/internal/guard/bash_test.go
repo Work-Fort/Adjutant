@@ -130,6 +130,8 @@ func TestCheckBashCommandWithBackgroundJob(t *testing.T) {
 		`cd /workspace && adjutant bg --name ci --timeout 20m -- 'until gh run view 1 --exit-status; do sleep 30; done' && echo started`,
 		"adjutant bg -- bash -c 'until test -f x\ndo sleep 30\ndone'",
 		`id=$(adjutant bg -- sleep 600); echo "$id"`,
+		`adjutant cron add --every 1h -- 'Never run while true; do sleep 600; done. Check CI once.'`,
+		"adjutant cron add --name ci \\\n  --schedule '0 * * * *' -- \"until it is green, sleep 600\"",
 	} {
 		if err := CheckBashCommand(cmd); err != nil {
 			t.Errorf("blocked %q: %v", cmd, err)
@@ -144,6 +146,8 @@ func TestCheckBashCommandWithBackgroundJob(t *testing.T) {
 		"adjutant bg -- `until test -f x; do sleep 5; done`",
 		`adjutant bg -- it's; sleep 600`,
 		`sleep 600; adjutant bg list`,
+		`adjutant cron add --every 1h -- 'check CI'; sleep 600`,
+		`adjutant cron add --every 1h -- "$(sleep 600)"`,
 	} {
 		if err := CheckBashCommand(cmd); err == nil {
 			t.Errorf("expected %q to be blocked", cmd)
