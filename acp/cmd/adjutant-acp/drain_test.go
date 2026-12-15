@@ -35,17 +35,27 @@ done
 // fakeDaemonACP logs prompts and answers them at once, or only when
 // $FAKE_DIR/hold disappears. session/cancel is answered and logged. A handoff
 // prompt saves $FAKE_DIR/agent-note to Hive and answers $FAKE_DIR/final-text;
-// with $FAKE_DIR/fail every prompt fails.
+// with $FAKE_DIR/fail every prompt fails. Files dropped as $FAKE_DIR/*.emit are
+// printed at any time; a cancel ends the self-started turn in
+// $FAKE_DIR/self-turn, if any. $FAKE_DIR/replies logs answers to the agent.
 const fakeDaemonACP = `#!/usr/bin/env bash
+(while :; do
+   for f in "$FAKE_DIR"/*.emit; do [ -f "$f" ] && { cat "$f"; rm "$f"; }; done
+   sleep 0.02
+ done) &
 while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
   case "$line" in
-    *'"method":"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id" ;;
+    *'"outcome"'*) printf '%s\n' "$line" >> "$FAKE_DIR/replies" ;;
+    *'"method":"initialize"'*) printf '%s\n' "$line" >> "$FAKE_DIR/inits"; printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id" ;;
     *'"method":"session/new"'*)
       if [ -e "$FAKE_DIR/broken" ]; then printf '{"jsonrpc":"2.0","id":%s,"error":{"code":1,"message":"broken"}}\n' "$id"
       else printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"s"}}\n' "$id"; fi ;;
     *'"method":"session/cancel"'*)
       echo cancel >> "$FAKE_DIR/cancels"
+      if [ -e "$FAKE_DIR/self-turn" ]; then
+        cat "$FAKE_DIR/self-turn"; rm "$FAKE_DIR/self-turn"; continue
+      fi
       printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"cancelled"}}\n' "$pending" ;;
     *'"method":"session/prompt"'*)
       pending="$id"

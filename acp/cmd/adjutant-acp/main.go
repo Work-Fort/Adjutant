@@ -42,6 +42,13 @@ Never print or commit secret keys, credentials, or internal deployment hostnames
 // ACP session. A new message retries immediately.
 const sessionRetryInterval = 30 * time.Second
 
+// Notices put before the next prompt of a session whose turn was cut short.
+const (
+	redirectedNotice      = "[Your previous turn was redirected mid-turn by an urgent user message (earlier session context preserved); address it promptly and report current status.]\n\n"
+	interruptedTurnNotice = "[Your previous turn was interrupted by an urgent user message; address it promptly and report current status.]\n\n"
+	stoppedSelfTurnNotice = "[A turn you started by yourself, for example because a background task ended, was stopped because of a restart that did not happen; check your background tasks and carry on.]\n\n"
+)
+
 func main() {
 	if code, handled := drain.Dispatch(os.Args, os.Getenv, os.Stdout, os.Stderr); handled {
 		os.Exit(code)
@@ -262,9 +269,14 @@ func run() int {
 		if err != nil {
 			return err
 		}
+		c.SetSelfTurnQuiet(cfg.SelfTurnQuiet)
+		var capabilities map[string]any
+		if cfg.ACPMode == "claude" || cfg.ACPMode == "claude-agent-acp" {
+			capabilities = acpclient.AsyncTaskCapabilities()
+		}
 		initCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
-		if err := c.Initialize(initCtx); err != nil {
+		if err := c.Initialize(initCtx, capabilities); err != nil {
 			_ = c.Close()
 			return err
 		}
@@ -315,6 +327,7 @@ func run() int {
 		turnCtx, cancel := context.WithTimeout(ctx, cfg.HandoffTimeout)
 		defer cancel()
 		started := time.Now()
+		prompt += backgroundTaskNotice(client.BackgroundTasks())
 		text, err := client.PromptForText(turnCtx, sessionID, prompt, cfg.IdleTurnTimeout)
 		runPromptDone(ctx, cfg, agentName, time.Since(started), acpTurnStatus(ctx, err, false))
 		if err != nil {
@@ -325,14 +338,21 @@ func run() int {
 		}
 		return func(context.Context) (string, error) { return text, err }
 	}
+	var selfTurns *selfTurnStopper // during a drain, once the last turn ended
 	ctl := drain.NewController(drain.Options{
 		IdleTimeout: cfg.DrainIdleTimeout,
-		BeforeDrained: func(ctx context.Context) {
+		BeforeDrained: func(drainCtx context.Context) {
+			defer func() {
+				selfTurns = stopSelfTurns(ctx, client, sessionID, func(d time.Duration, status string) {
+					log.Printf("adjutant-acp: the agent started a turn by itself during a drain; ended it (%s)", status)
+					runPromptDone(ctx, cfg, agentName, d, status)
+				})
+			}()
 			if cfg.HandoffTimeout <= 0 {
 				return
 			}
 			// sentBootstrap: the live session has completed a turn.
-			note.Save(ctx, client != nil && sentBootstrap, func(ctx context.Context) (string, error) {
+			note.Save(drainCtx, client != nil && sentBootstrap, func(ctx context.Context) (string, error) {
 				p, err := hive.FetchProvisioning(ctx, cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, 2, cfg.HiveRetryInterval, cfg.ExpectedRuntimes...)
 				return p.ShutdownHandoffPrompt, err
 			}, handoffTurn)
@@ -374,16 +394,60 @@ func run() int {
 	}()
 
 	interruptedNotice := ""
+
+	// followSelfTurn treats a turn that the agent started by itself like a
+	// prompted one: same limits, urgent mentions and prompt_done. Messages
+	// wait until it ends, because the agent would mix the two turns.
+	followSelfTurn := func() {
+		log.Printf("adjutant-acp: the agent started a turn by itself")
+		turnCtx, cancel := context.WithTimeout(ctx, cfg.PromptTimeout)
+		guard.begin(cancel)
+		turn, err := client.FollowSelfTurn(turnCtx, sessionID, cfg.IdleTurnTimeout)
+		guard.end()
+		cancel()
+		preempted := guard.takePreempted()
+		status := acpTurnStatus(ctx, err, preempted)
+		if err == nil && turn.Failed {
+			status = hook.StatusError
+		}
+		runPromptDone(ctx, cfg, agentName, turn.Ended.Sub(turn.Started), status)
+		log.Printf("adjutant-acp: self-started turn ended (%s)", status)
+		switch {
+		case err == nil || ctx.Err() != nil:
+		case preempted && errors.Is(err, acpclient.ErrPromptCancelled):
+			interruptedNotice = redirectedNotice
+		case preempted:
+			log.Printf("adjutant-acp: cancelling the self-started turn failed (resetting ACP session): %v", err)
+			closeSession()
+			interruptedNotice = interruptedTurnNotice
+		default:
+			log.Printf("adjutant-acp: self-started turn error (resetting ACP session): %v", err)
+			closeSession()
+		}
+	}
+
 	for {
 		drainChanged := ctl.Changed()
 		if ctx.Err() != nil {
 			log.Printf("adjutant-acp: shutting down")
 			return 0
 		}
+		if client.SelfTurnPending() {
+			followSelfTurn()
+			continue
+		}
 		if ctl.Active() {
 			ctl.Hold(ctx, inbox.Flush)
+			stopped, usable := selfTurns.finish(ctx)
+			selfTurns = nil
+			if !usable {
+				closeSession()
+			}
 			if note.DrainEnded(ctx) && sentBootstrap {
 				interruptedNotice += handoff.CancelledNotice
+			}
+			if stopped && sentBootstrap {
+				interruptedNotice += stoppedSelfTurnNotice
 			}
 			continue
 		}
@@ -397,6 +461,7 @@ func run() int {
 			select {
 			case <-ctx.Done():
 			case <-drainChanged:
+			case <-client.SelfTurnStarted():
 			case <-inbox.Notify():
 			}
 			continue
@@ -462,7 +527,7 @@ func run() int {
 				sentBootstrap = true
 				redirected = true
 				log.Printf("adjutant-acp: turn redirected cleanly (preserving sessionId=%s); delivering queued user message", activeSessionID)
-				interruptedNotice = "[Your previous turn was redirected mid-turn by an urgent user message (earlier session context preserved); address it promptly and report current status.]\n\n"
+				interruptedNotice = redirectedNotice
 				break
 			}
 			closeSession()
@@ -474,7 +539,7 @@ func run() int {
 			}
 			if guard.takePreempted() {
 				log.Printf("adjutant-acp: turn redirect fell back to fresh session after cancel failure (%v); delivering queued urgent message", err)
-				interruptedNotice = "[Your previous turn was interrupted by an urgent user message; address it promptly and report current status.]\n\n"
+				interruptedNotice = interruptedTurnNotice
 				break
 			}
 			if errors.Is(err, acpclient.ErrIdleTimeout) {

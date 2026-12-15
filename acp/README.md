@@ -18,6 +18,7 @@ Because `agy` (`antigravity-cli`) and `claude-agent-acp` (via `@anthropic-ai/cla
 | `ADJUTANT_SHARKFIN_HANDLE` | no | auto (`agent-<project>-<runtime>`) | Override Sharkfin role handle claimed once at boot (`sharkfin handle claim <h>`) and released on `SIGTERM`; set to empty string (`""`) to skip |
 | `ADJUTANT_PROMPT_TIMEOUT` | no | `15m` | Hard wall-clock cap per ACP turn |
 | `ADJUTANT_IDLE_TURN_TIMEOUT` | no | `5m` | Inactivity cap with zero ACP stdout updates before sending `session/cancel` (`<= 0` disables) |
+| `ADJUTANT_SELF_TURN_QUIET` | no | `30s` | Silence that ends a [self-started turn](#self-started-turns) of an agent that does not report the end itself (not used for Claude) |
 | `ADJUTANT_BASH_DEFAULT_TIMEOUT_MS` | no | `120000` | `BASH_DEFAULT_TIMEOUT_MS` merged into `$CLAUDE_CONFIG_DIR/settings.json` for Claude ACP modes |
 | `ADJUTANT_BASH_MAX_TIMEOUT_MS` | no | `300000` | `BASH_MAX_TIMEOUT_MS` merged into `$CLAUDE_CONFIG_DIR/settings.json` for Claude ACP modes |
 | `ADJUTANT_PREEMPT_GRACE` | no | `15s` | Minimum active turn age before direct human `@mention` bursts issue `session/cancel` for a clean medium redirect (preserves the live `sessionId` when the cancel reply lands within grace, resetting the session only on timeout or exit) |
@@ -61,12 +62,29 @@ adjutant drain --cancel   # return to normal work
 `--json` prints `{"state":"drained","since":"..."}` instead. Exit codes: `0` with the state on stdout; `1` with a message on stderr when the runner is unreachable (including while it is still booting) or refuses; `2` for usage errors.
 
 - **Current turn:** always finishes, including its `prompt_done` hook. An urgent human `@mention` does not cancel it.
+- **[Self-started turns](#self-started-turns):** a drain also waits for a turn the agent started by itself. It does not wait for background tasks. If one ends after the last turn and wakes the agent, the runner cancels that turn right away, so `drained` stays true.
 - **Drained:** the runner stays up but idle and keeps its Sharkfin role handle. It does not exit, because a restart policy of `always` would boot the old image.
 - **Not stopped in time:** after `ADJUTANT_DRAIN_IDLE_TIMEOUT` the runner cancels the drain and resumes work.
 - **`SIGTERM`/`SIGINT`:** still stop the runner immediately, cutting off an active turn. While drained it exits `0` within seconds.
 - **Workers:** Ephemeral Flow workers (`FLOW_WORK_ITEM_ID` or `--work-item`) refuse every form of the command.
 
 **No lost messages.** `sharkfin watch` moves its cursor past a message before printing it, so Sharkfin never delivers it twice. The runner therefore writes every received message to `pending-messages.json` in `ADJUTANT_STATE_DIR` as it arrives (atomically, mode `0600`), draining or not. It is removed once the prompt was written to the ACP agent. Anything left is delivered on the next boot or after `--cancel`, and `drained` is only reported once it is on disk. If no ACP session can be started, the messages stay saved and are retried every 30s.
+
+## Self-started turns
+
+An idle agent can start a turn without a prompt, usually because a background task ended. The runner reads the agent's output and answers its requests all the time, and treats such a turn like a prompted one: `ADJUTANT_PROMPT_TIMEOUT`, `ADJUTANT_IDLE_TURN_TIMEOUT`, urgent mentions, `prompt_done` and drain all apply. Messages wait until the turn ends. A turn that starts just as a prompt is sent becomes part of that prompt.
+
+How the runner finds the start and end depends on the agent:
+
+- **Claude** (`claude-agent-acp`, checked live with 0.117.1): the runner declares the adapter's `asyncTasks` extension (`clientCapabilities._meta.jetbrains.air`). The adapter then sends `async_task_spawned` with `taskType: "turn"` at the start and `async_task_state_update` at the end, and reports background tasks the same way. Without the extension it marks neither.
+- **Other agents, including `agy`:** a message, thought, tool call or permission request outside of a prompt starts the turn. It ends once no tool call is open and there was no output for `ADJUTANT_SELF_TURN_QUIET`. Usage, title and command list updates do not start a turn. Two limits follow: a model that is silent for longer is taken for finished, and messages and drains wait for the quiet period.
+
+What the agents do:
+
+- **Claude, prompt during such a turn:** Claude Code takes the prompt into the running turn and gives one mixed answer, or drops the rest of the turn's own answer. This is why messages wait. `session/cancel` ends the turn and keeps the session.
+- **`agy`** (from the 1.5.31 changelog, not tested live): a background task or subagent that ends does wake an idle agent, and its output and permission requests are sent at once. A prompt stays open until its background tasks are done, except for daemon tasks such as dev servers, so wake-ups between prompts are rarer. `session/cancel` also stops the session's background tasks.
+
+**Usage:** ACP gives no token counts for a self-started turn. Claude's `usage_update` only has the context size and the total cost of the session. `prompt_done` therefore gets the status and duration as usual, and a hook must read tokens from the agent's own files, as it does for prompted turns. Without an end marker, the duration ends at the last output.
 
 ## Handoff note
 
@@ -75,7 +93,7 @@ With `HIVE_URL` set and a Hive that supports it, a drain also carries the agent'
 **On drain**, between the last turn and `drained`:
 
 1. The runner removes any used note from Hive and fetches the current `shutdown_handoff_prompt`, or uses a short built-in prompt.
-2. The agent gets one turn (`ADJUTANT_HANDOFF_TIMEOUT`, with `prompt_done` as usual) to save its note with `hive handoff set --content-file -`.
+2. The agent gets one turn (`ADJUTANT_HANDOFF_TIMEOUT`, with `prompt_done` as usual) to save its note with `hive handoff set --content-file -`. The prompt asks it to list the background tasks that are still running, and names those the agent reported to the runner.
 3. The runner checks that the note arrived. If not, it saves the agent's final message, if the turn ended normally.
 
 A failure is logged and never keeps the runner from reaching `drained`. The turn is skipped when the current ACP session has not completed a turn, or when the last note has not been resumed yet. If the drain is cancelled or times out, the note is removed again, and cancelling also stops a handoff turn in progress.
@@ -89,7 +107,7 @@ An older Hive without these endpoints is logged once and the runner restarts wit
 
 ## Post-turn `prompt_done` hook
 
-After every turn (success, redirect/cancel, idle or prompt timeout, error — and on `SIGTERM` shutdown mid-turn, so ephemeral workers still flush final usage) the runner synchronously runs the resolved `ADJUTANT_PROMPT_DONE_HOOK`, intended for `allot-push` (`KazW/allot` Slice 5, staged by `tools-updater` with `TOOLS_ENABLED=...,allot-push`).
+After every turn, prompted or [self-started](#self-started-turns) (success, redirect/cancel, idle or prompt timeout, error — and on `SIGTERM` shutdown mid-turn, so ephemeral workers still flush final usage) the runner synchronously runs the resolved `ADJUTANT_PROMPT_DONE_HOOK`, intended for `allot-push` (`KazW/allot` Slice 5, staged by `tools-updater` with `TOOLS_ENABLED=...,allot-push`).
 
 - **Strictly fail-open:** a missing binary, non-zero exit, or timeout only logs a one-line warning; the turn and runner are never failed.
 - **Bounded:** runs in its own process group with `cwd=ADJUTANT_WORKSPACE`, detached from shutdown cancellation but capped by `ADJUTANT_PROMPT_DONE_TIMEOUT`.

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Work-Fort/Adjutant/acp/internal/acpclient"
 	"github.com/Work-Fort/Adjutant/acp/internal/drain"
 	"github.com/Work-Fort/Adjutant/acp/internal/hook"
 )
@@ -100,6 +101,9 @@ type Config struct {
 	BashMaxTimeoutMS     int
 	PreemptGrace         time.Duration
 
+	// SelfTurnQuiet ends a turn the agent started by itself after this much
+	// silence, if the agent does not report its end.
+	SelfTurnQuiet time.Duration
 	// DrainSocket is the `adjutant drain` control socket; DrainIdleTimeout ends
 	// a drain that was not followed by a stop (<= 0 disables).
 	DrainSocket      string
@@ -298,6 +302,7 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		PreemptGrace:         envDuration(getenv, "ADJUTANT_PREEMPT_GRACE", 15*time.Second),
 
 		DrainSocket:      drain.SocketPath(getenv),
+		SelfTurnQuiet:    envDuration(getenv, "ADJUTANT_SELF_TURN_QUIET", acpclient.DefaultSelfTurnQuiet),
 		DrainIdleTimeout: envDuration(getenv, "ADJUTANT_DRAIN_IDLE_TIMEOUT", drain.DefaultIdleTimeout),
 		HandoffTimeout:   envDuration(getenv, "ADJUTANT_HANDOFF_TIMEOUT", 2*time.Minute),
 
