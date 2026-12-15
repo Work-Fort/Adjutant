@@ -318,3 +318,22 @@ func TestScheduleLimits(t *testing.T) {
 		t.Errorf("overrides: %v", got)
 	}
 }
+
+func TestRecentMessageLimits(t *testing.T) {
+	env := map[string]string{"ADJUTANT_OPENAI_BASE_URL": "http://localhost:11434/v1", "ADJUTANT_OPENAI_MODEL": "m"}
+	load := func() Config {
+		t.Helper()
+		cfg, err := LoadFromEnv(func(k string) string { return env[k] })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cfg
+	}
+	if cfg := load(); cfg.RecentMessagesMax != 20 || cfg.RecentMessagesMaxBytes != 4096 {
+		t.Fatalf("defaults: %d messages, %d bytes", cfg.RecentMessagesMax, cfg.RecentMessagesMaxBytes)
+	}
+	env["ADJUTANT_RECENT_MESSAGES_MAX"], env["ADJUTANT_RECENT_MESSAGES_MAX_BYTES"] = "0", "100"
+	if cfg := load(); cfg.RecentMessagesMax != 0 || cfg.RecentMessagesMaxBytes != 100 {
+		t.Fatalf("overrides: %d messages, %d bytes", cfg.RecentMessagesMax, cfg.RecentMessagesMaxBytes)
+	}
+}

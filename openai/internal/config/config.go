@@ -229,7 +229,11 @@ type Config struct {
 	// HandoffTimeout bounds the turn that saves a handoff note during a drain
 	// (<= 0 disables the turn).
 	HandoffTimeout time.Duration
-	AgentName      string
+	// RecentMessagesMax and RecentMessagesMaxBytes limit the list of recent
+	// Sharkfin messages in the first turn (<= 0 disables it).
+	RecentMessagesMax      int
+	RecentMessagesMaxBytes int
+	AgentName              string
 
 	StateDir         string
 	Workspace        string
@@ -457,10 +461,12 @@ func parse(lookup func(string) (string, bool)) (Config, error) {
 		WatchBurst:        envDuration(getenv, "ADJUTANT_WATCH_BURST", 3*time.Second),
 		PreemptGrace:      envDuration(getenv, "ADJUTANT_PREEMPT_GRACE", 15*time.Second),
 
-		DrainSocket:      drain.SocketPath(getenv),
-		DrainIdleTimeout: envDuration(getenv, "ADJUTANT_DRAIN_IDLE_TIMEOUT", drain.DefaultIdleTimeout),
-		HandoffTimeout:   envDuration(getenv, "ADJUTANT_HANDOFF_TIMEOUT", 2*time.Minute),
-		AgentName:        envString(getenv, "ADJUTANT_AGENT_NAME", "adjutant-openai"),
+		DrainSocket:            drain.SocketPath(getenv),
+		DrainIdleTimeout:       envDuration(getenv, "ADJUTANT_DRAIN_IDLE_TIMEOUT", drain.DefaultIdleTimeout),
+		HandoffTimeout:         envDuration(getenv, "ADJUTANT_HANDOFF_TIMEOUT", 2*time.Minute),
+		RecentMessagesMax:      envInt(getenv, "ADJUTANT_RECENT_MESSAGES_MAX", 20),
+		RecentMessagesMaxBytes: envInt(getenv, "ADJUTANT_RECENT_MESSAGES_MAX_BYTES", 4096),
+		AgentName:              envString(getenv, "ADJUTANT_AGENT_NAME", "adjutant-openai"),
 
 		StateDir:         envString(getenv, "ADJUTANT_STATE_DIR", "/state"),
 		Workspace:        envString(getenv, "ADJUTANT_WORKSPACE", "/workspace"),

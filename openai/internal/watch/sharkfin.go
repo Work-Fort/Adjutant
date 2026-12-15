@@ -14,6 +14,10 @@ import (
 	"time"
 )
 
+// watchStateFile is the file under ADJUTANT_STATE_DIR with the cursor of the
+// watch loop: the ID of the last message it delivered.
+const watchStateFile = "sharkfin-watch.state"
+
 // watchStopGrace bounds how long a cancelled watch may take to exit after SIGTERM.
 const watchStopGrace = 2 * time.Second
 
@@ -36,7 +40,7 @@ func WaitOnce(ctx context.Context, sharkfinBin string, burst time.Duration, stat
 		if err := os.MkdirAll(stateDir, 0o700); err != nil {
 			return "", fmt.Errorf("create watch state dir: %w", err)
 		}
-		args = append(args, "--state-file", filepath.Join(stateDir, "sharkfin-watch.state"))
+		args = append(args, "--state-file", filepath.Join(stateDir, watchStateFile))
 	}
 
 	cmd := exec.CommandContext(ctx, sharkfinBin, args...)

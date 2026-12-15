@@ -54,6 +54,8 @@ Minimal, container-native Go runtime (`CGO_ENABLED=0`) built on `registry.fedora
 | `ADJUTANT_DRAIN_IDLE_TIMEOUT` | no | `15m` | How long a [drained](#graceful-drain-adjutant-drain) runner waits to be stopped before it cancels the drain and resumes work (`<= 0` disables) |
 | `ADJUTANT_DRAIN_SOCKET` | no | `<state-dir>/run/adjutant-drain.sock` | Control socket used by `adjutant drain`. Keep it out of `ADJUTANT_WORKSPACE`; Unix limits the path to 107 bytes |
 | `ADJUTANT_HANDOFF_TIMEOUT` | no | `2m` | Time limit for the turn that saves a [handoff note](#handoff-note) during a drain (`<= 0` disables that turn). Needs `HIVE_URL` |
+| `ADJUTANT_RECENT_MESSAGES_MAX` | no | `20` | Most messages in the list of [recent messages](#recent-messages-after-a-restart) (`<= 0` switches the list off) |
+| `ADJUTANT_RECENT_MESSAGES_MAX_BYTES` | no | `4096` | Highest size of that list, including its introduction (`<= 0` switches it off) |
 | `ADJUTANT_BG_MAX_JOBS` | no | `4` | [Background jobs](#background-jobs-adjutant-bg) running at the same time (`<= 0` disables them) |
 | `ADJUTANT_BG_TIMEOUT` | no | `30m` | Timeout of a background job that does not set `--timeout` |
 | `ADJUTANT_BG_MAX_TIMEOUT` | no | `2h` | Highest timeout a background job may have |
@@ -150,6 +152,20 @@ A failure is logged and never keeps the runner from reaching `drained`. The turn
 - **Failure:** the note is kept, and the next turn or boot tries again. `handoff-resume.json` in `ADJUTANT_STATE_DIR` counts the attempts; after 3 the note is ignored, but it stays in Hive until the next handoff.
 
 An older Hive without these endpoints is logged once and the runner restarts without a note. Ephemeral Flow workers and one-shot `--prompt-file` runs never use handoff notes.
+
+## Recent messages after a restart
+
+The first turn after boot starts with a short list of earlier Sharkfin messages, so that the agent knows which conversations it was in. With a [handoff note](#handoff-note) it is added to the resume turn. Without one, for example after a crash, it waits for the first message, job result or reminder: the list never starts a turn.
+
+Each line has the message's `#channel#seq`, sender, timestamp and first 120 characters, never the full text. The list says that these are not new requests, and ends with the `sharkfin history` command for reading more. It goes in the user message, not in the system prompt.
+
+- **Which messages:** the agent's own, and those that mention it or a role handle it holds, from the channels in `sharkfin watch list` except those at level `none`. The last 200 messages of each channel are searched. There is no maximum age.
+- **Limits:** the newest `ADJUTANT_RECENT_MESSAGES_MAX` messages that fit in `ADJUTANT_RECENT_MESSAGES_MAX_BYTES`, oldest first.
+- **New messages are not listed:** neither those saved for a turn nor those Sharkfin has yet to deliver. The runner recognises the latter by the cursor in `sharkfin-watch.state`. Reading the history moves no cursor.
+- **Direct messages** are left out, because the `sharkfin` CLI (checked with v0.67.1) has no command that lists them.
+- **Failures:** all calls together may take 5 seconds. Channels that fail are left out and logged, without message contents, and the runner starts as usual.
+
+Ephemeral Flow workers and one-shot `--prompt-file` runs get no list. The runner does not save the list or the conversation.
 
 ## Turn state in Sharkfin
 

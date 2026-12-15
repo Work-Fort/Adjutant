@@ -55,7 +55,7 @@ For each VM:
    nexus vm exec <vm> -- adjutant drain --cancel
    ```
 3. Once `drained`, stop the VM, update its image and start it. Do this within 15 minutes (`ADJUTANT_DRAIN_IDLE_TIMEOUT`), or the agent goes back to work. A drained runner exits well within the 10 seconds Nexus allows.
-4. Wait until `adjutant drain --status` prints `running` and the agent is online in Sharkfin. The agent resumes from its handoff note and then gets its saved messages. Stop the rollout if this fails.
+4. Wait until `adjutant drain --status` prints `running` and the agent is online in Sharkfin. The agent resumes from its handoff note and then gets its saved messages. An `openai` agent also gets a [list of recent messages](../openai/README.md#recent-messages-after-a-restart). Stop the rollout if this fails.
 
 - **Handoff notes:** need a Hive with `/v1/agents/me/handoff`; update Hive first. The agent saves its note with `hive handoff`, so the `hive` CLI in the shared tools volume must have that command too. Without either, updates still work: see [acp/README.md](../acp/README.md#handoff-note) and [openai/README.md](../openai/README.md#handoff-note).
 - **First update to a version with `drain`:** the old image does not have the command, so do that update while the agent is idle.
