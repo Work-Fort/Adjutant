@@ -429,6 +429,9 @@ func TestWorkerModeRefusesDrain(t *testing.T) {
 	if code, out, errOut := drainCLI(); code != 1 || out != "" || !strings.Contains(errOut, "cannot be drained") {
 		t.Fatalf("code=%d out=%q err=%q", code, out, errOut)
 	}
+	if err := os.WriteFile(os.Getenv("FAKE_STEP_FILE"), []byte("stp_df_local_review\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	h.release()
 	if code := <-exit; code != 0 {
 		t.Fatalf("worker exit %d", code)

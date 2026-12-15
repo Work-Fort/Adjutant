@@ -64,6 +64,7 @@ func (h *daemonHarness) forceRefresh() int {
 
 func (h *daemonHarness) runWorkerTurn() {
 	h.t.Setenv("FLOW_WORK_ITEM_ID", "wi_e2e")
+	h.t.Setenv("FAKE_FLOW_HANDS_IN", "1") // this fake agent cannot
 	exit := make(chan int, 1)
 	go func() { exit <- runWithArgs(h.t) }()
 	select {

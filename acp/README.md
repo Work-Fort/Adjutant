@@ -45,9 +45,10 @@ Because `agy` (`antigravity-cli`) and `claude-agent-acp` (via `@anthropic-ai/cla
 | `ADJUTANT_PROMPT_DONE_TIMEOUT` | no | `15s` | Hard cap per hook run; on expiry the hook's whole process group is `SIGKILL`ed |
 | `FLOW_WORK_ITEM_ID` | no | — | Enables one-shot [ephemeral worker mode](#ephemeral-flow-worker-mode---work-item) for this Flow work item (overridden by `--work-item`) |
 | `FLOW_INSTANCE_ID` | no | item's `instance_id` | Flow instance for worker mode (overridden by `--flow-instance`) |
-| `ADJUTANT_WORKER_TIMEOUT` | no | `45m` | Hard cap on the single worker-mode turn (replaces `ADJUTANT_PROMPT_TIMEOUT`; `ADJUTANT_IDLE_TURN_TIMEOUT` still applies) |
+| `ADJUTANT_WORKER_TIMEOUT` | no | `45m` | Hard cap on all turns of a worker together (replaces `ADJUTANT_PROMPT_TIMEOUT`; `ADJUTANT_IDLE_TURN_TIMEOUT` still applies to each turn) |
+| `ADJUTANT_WORKER_TASK_WAIT` | no | `10m` | How long a worker whose turn ended waits for the agent's background tasks before it reminds the agent to continue |
 | `ADJUTANT_FLOW_BIN` | no | `flow` | Flow CLI used to fetch the work item (inherits `FLOW_*` mTLS/token env; nothing secret in argv) |
-| `ADJUTANT_FLOW_RETRY_ATTEMPTS` / `ADJUTANT_FLOW_RETRY_INTERVAL` | no | `5` / `2s` | Bounded cold-start retry for `flow items get` on transport/5xx errors (4xx fails fast) |
+| `ADJUTANT_FLOW_RETRY_ATTEMPTS` / `ADJUTANT_FLOW_RETRY_INTERVAL` | no | `5` / `2s` | Bounded retry for `flow items get`: at the start on transport/5xx errors (4xx fails fast), after a turn on every error |
 
 ## Graceful drain (`adjutant drain`)
 
@@ -123,9 +124,19 @@ When `FLOW_WORK_ITEM_ID` (or `--work-item <id>`) is set, as Flow `v0.13.0`'s `sp
 1. Fetches the item with `flow items get <id> --json` (required; bounded retry), plus best-effort `flow items history` (rework/rejection reasons) and `flow instances get` (name, template, Combine repo).
 2. Never claims a Sharkfin handle or starts `sharkfin watch`.
 3. Sends one ACP prompt: a worker-specific bootstrap preamble, Hive provisioning, and the formatted work item with instructions to branch, implement, run CI, push to Combine and finish with `flow items transition <id> --transition trn_df_review`.
-4. Runs the `prompt_done` hook after the turn, including when `SIGTERM` (Flow `teardown_worker`) interrupts it, then exits.
+4. Runs the `prompt_done` hook after every turn, including when `SIGTERM` (Flow `teardown_worker`) interrupts it.
+5. Reads the item's current step after every turn. Once it left In Progress, the item is handed in and the worker exits.
+6. Otherwise waits for background tasks the agent reported (at most `ADJUTANT_WORKER_TASK_WAIT`) and follows the turn their end starts. If the item is still not handed in, it prompts the same session to continue, at most 5 times.
 
-Exit codes: `0` on turn completion or `SIGTERM`/`SIGINT` teardown; `1` on fetch failure, session/prompt error, idle timeout or `ADJUTANT_WORKER_TIMEOUT`. With shared credentials, a failed turn is re-synced and retried once, as in daemon mode.
+| Exit code | Meaning | Last log line contains |
+|---|---|---|
+| `0` | The item was handed in | `handed in (step ... -> ...); exiting` |
+| `0` | `SIGTERM`/`SIGINT` teardown | `shutdown signal received` |
+| `1` | Not handed in after 5 reminders, idle timeout, `ADJUTANT_WORKER_TIMEOUT` or a failed prompt | `NOT handed in` |
+| `1` | The step could not be read after a turn | `cannot tell whether work item` |
+| `1` | The item could not be fetched, or no session could be started | `fetch work item ... failed`, `session start failed` |
+
+With shared credentials, a failed turn is re-synced and retried once, as in daemon mode.
 
 ## Interactive Headless Auth (`agy`)
 

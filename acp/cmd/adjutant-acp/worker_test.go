@@ -10,11 +10,19 @@ import (
 )
 
 // fakeWorkerACP answers initialize/session/new and handles session/prompt per
-// FAKE_ACP_MODE: ok, error, errfirst (error then ok on the next process),
-// idle (silent until session/cancel), sigterm (SIGTERM the runner mid-turn).
+// FAKE_ACP_MODE: ok (hand the item in), error, errfirst (error then ok on the
+// next process), idle (silent until session/cancel), sigterm (SIGTERM the
+// runner mid-turn), never (end the turn without handing in), slow (the same
+// after 400ms), second (hand in on the second prompt), errlate (hand in, then
+// fail), flowdown (end the turn, after which flow fails), bgtask (end the turn
+// with a background task; its end starts a turn that hands in) and bghang (the
+// same with a task that never ends; hand in on the second prompt).
 const fakeWorkerACP = `#!/usr/bin/env bash
 set -uo pipefail
 pending=""
+update() { printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess_w","update":%s}}\n' "$1"; }
+end_turn() { printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"; }
+hand_in() { echo stp_df_local_review > "$FAKE_STEP_FILE"; }
 reply_cancelled() {
   if [ -n "$pending" ]; then
     printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"cancelled"}}\n' "$pending"
@@ -36,8 +44,28 @@ while IFS= read -r line; do
       if [ "$mode" = errfirst ]; then
         if [ -f "$FAKE_PROMPT_LOG.first" ]; then mode=ok; else touch "$FAKE_PROMPT_LOG.first"; mode=error; fi
       fi
+      count=$(wc -l < "$FAKE_PROMPT_LOG")
       case "$mode" in
-        ok) printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id" ;;
+        ok) hand_in; end_turn ;;
+        never) end_turn ;;
+        slow) sleep 0.4; end_turn ;;
+        second) if [ "$count" -ge 2 ]; then hand_in; fi; end_turn ;;
+        errlate) hand_in; printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"late"}}\n' "$id" ;;
+        flowdown) echo down > "$FAKE_STEP_FILE"; end_turn ;;
+        bgtask)
+          update '{"sessionUpdate":"async_task_spawned","asyncTaskId":"t1","taskType":"shell","name":"run the tests"}'
+          end_turn
+          ( sleep 0.6
+            update '{"sessionUpdate":"async_task_state_update","asyncTaskId":"t1","state":"completed"}'
+            sleep 0.4
+            update '{"sessionUpdate":"async_task_spawned","asyncTaskId":"turn-1","taskType":"turn","name":"Claude is working"}'
+            hand_in
+            update '{"sessionUpdate":"async_task_state_update","asyncTaskId":"turn-1","state":"completed"}' ) & ;;
+        bghang)
+          if [ "$count" -ge 2 ]; then hand_in; else
+            update '{"sessionUpdate":"async_task_spawned","asyncTaskId":"t1","taskType":"shell","name":"dev server"}'
+          fi
+          end_turn ;;
         error) printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"auth expired"}}\n' "$id" ;;
         idle) pending="$id" ;;
         sigterm) pending="$id"; kill -TERM "$PPID" ;;
@@ -53,7 +81,14 @@ shift 2
 case "$1 $2" in
   "items get")
     if [ -n "${FAKE_FLOW_FAIL:-}" ]; then echo 'Error: API 404: not found' >&2; exit 1; fi
-    echo '{"id":"wi_e2e","instance_id":"ins_e2e","title":"E2E item","description":"Build the widget.","current_step_id":"stp_df_in_progress","priority":"high","fields":{"base_branch":"master","combine_branch":"feat/widget"}}' ;;
+    step=$(cat "$FAKE_STEP_FILE" 2>/dev/null || echo stp_df_in_progress)
+    if [ "$step" = down ]; then
+      echo x >> "$FAKE_STEP_FILE.failed"
+      if [ "$(wc -l < "$FAKE_STEP_FILE.failed")" -ge "${FAKE_FLOW_RECOVERS_AFTER:-999}" ]; then echo stp_df_local_review > "$FAKE_STEP_FILE"; fi
+      echo 'Error: API 403: forbidden' >&2; exit 1
+    fi
+    echo '{"id":"wi_e2e","instance_id":"ins_e2e","title":"E2E item","description":"Build the widget.","current_step_id":"'"$step"'","priority":"high","fields":{"base_branch":"master","combine_branch":"feat/widget"}}'
+    if [ -n "${FAKE_FLOW_HANDS_IN:-}" ]; then echo stp_df_local_review > "$FAKE_STEP_FILE"; fi ;;
   "items history") echo '[]' ;;
   "instances get") echo '{"id":"ins_e2e","name":"widget-sdlc"}' ;;
 esac
@@ -90,6 +125,8 @@ func newWorkerHarness(t *testing.T, mode string, extraEnv map[string]string) wor
 		"FAKE_PROMPT_LOG":                  h.promptLog,
 		"FAKE_FLOW_LOG":                    h.flowLog,
 		"FAKE_FLOW_FAIL":                   "",
+		"FAKE_FLOW_RECOVERS_AFTER":         "",
+		"FAKE_STEP_FILE":                   filepath.Join(root, "step"),
 		"ADJUTANT_ACP_MODE":                "claude-agent-acp",
 		"ADJUTANT_ACP_BIN":                 acp,
 		"ADJUTANT_ACP_ARGS":                "",
@@ -105,6 +142,8 @@ func newWorkerHarness(t *testing.T, mode string, extraEnv map[string]string) wor
 		"ADJUTANT_SHARKFIN_HANDLE":         "",
 		"ADJUTANT_FLOW_BIN":                flowBin,
 		"ADJUTANT_FLOW_RETRY_ATTEMPTS":     "1",
+		"ADJUTANT_FLOW_RETRY_INTERVAL":     "10ms",
+		"ADJUTANT_WORKER_TASK_WAIT":        "20s",
 		"ADJUTANT_PROMPT_DONE_HOOK":        hookBin,
 		"ADJUTANT_IDLE_TURN_TIMEOUT":       "10s",
 		"ADJUTANT_WORKER_TIMEOUT":          "30s",
