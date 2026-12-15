@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/Work-Fort/Adjutant/acp/internal/drain"
 )
 
 // ErrProfile marks a Hive profile this runner cannot use as it is.
@@ -147,11 +149,11 @@ func (c *Config) sharedCredential(ref, name string) (string, error) {
 	path := filepath.Join(dir, name)
 	f, err := os.Open(path)
 	if err != nil {
-		return "", fmt.Errorf("credential_ref %q: %w", ref, err)
+		return "", fmt.Errorf("credential_ref %q: %w: %w", ref, drain.ErrNoSignIn, err)
 	}
 	defer f.Close()
 	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
-		return "", fmt.Errorf("credential_ref %q: %s is empty or not a file", ref, path)
+		return "", fmt.Errorf("credential_ref %q: %w: %s is empty or not a file", ref, drain.ErrNoSignIn, path)
 	}
 	return path, nil
 }

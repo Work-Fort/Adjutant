@@ -27,6 +27,7 @@ import (
 	"github.com/Work-Fort/Adjutant/openai/internal/hive"
 	"github.com/Work-Fort/Adjutant/openai/internal/hook"
 	"github.com/Work-Fort/Adjutant/openai/internal/jobs"
+	"github.com/Work-Fort/Adjutant/openai/internal/livez"
 	"github.com/Work-Fort/Adjutant/openai/internal/llm"
 	"github.com/Work-Fort/Adjutant/openai/internal/loop"
 	"github.com/Work-Fort/Adjutant/openai/internal/watch"
@@ -97,6 +98,11 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 
 	logf := func(format string, args ...any) { log.Printf("adjutant-openai: "+format, args...) }
 	flowWorker := strings.TrimSpace(os.Getenv("FLOW_WORK_ITEM_ID")) != ""
+
+	var live livez.Monitor
+	if *promptFile == "" && !flowWorker {
+		defer livez.Serve(strings.TrimSpace(os.Getenv(livez.AddrEnv)), &live, logf).Close()
+	}
 
 	var (
 		cfg  config.Config
@@ -174,6 +180,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 				},
 				Logf: logf,
 			})
+			live.SetController(ctl)
 			cfg, prov, code = applyProfileOrWait(ctx, cfg, prov, ctl, func() {
 				openDrain()
 				// Remove what an earlier run left there: no model is in use.
@@ -307,6 +314,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 	// to reply to.
 	noticeInbox := watch.OpenBurstInbox(filepath.Join(cfg.StateDir, watch.PendingJobsFile), logf)
 	runner.SetSteerFunc(steerInbox.Next)
+	runner.SetProgressFunc(live.Progress)
 	answered := false // the conversation holds at least one model response
 	runner.SetAcceptedFunc(func() {
 		answered = true
@@ -329,6 +337,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 		started := time.Now()
 		state.Begin()
 		_, err := runner.HandleBurst(turnCtx, prompt+background.HandoffNotice())
+		live.Progress()
 		state.End()
 		runPromptDone(ctx, cfg, agentName, model, runner.LastTurnUsage(), time.Since(started), err)
 		if err != nil {
@@ -342,6 +351,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 			started := time.Now()
 			state.Begin()
 			summary, err := runner.SummarizeForHandoff(sumCtx, hive.MaxHandoffBytes)
+			live.Progress()
 			state.End()
 			runPromptDone(ctx, cfg, agentName, model, runner.LastTurnUsage(), time.Since(started), err)
 			return summary, err
@@ -449,14 +459,24 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 	}()
 
 	notice := ""
+	live.SetStuckAfter(stuckAfter(cfg))
 	for {
+		live.Progress()
 		drainChanged := ctl.Changed()
 		if ctx.Err() != nil {
 			log.Printf("adjutant-openai: shutting down")
 			return 0
 		}
 		if ctl.Active() {
-			ctl.Hold(ctx, func() error { return errors.Join(inbox.Flush(), noticeInbox.Flush()) })
+			ctl.Hold(ctx, func() error {
+				live.Progress()
+				err := errors.Join(inbox.Flush(), noticeInbox.Flush())
+				if err == nil {
+					live.Idle() // drained
+				}
+				return err
+			})
+			live.Progress()
 			if note.DrainEnded(ctx) {
 				notice = handoff.CancelledNotice
 			}
@@ -472,6 +492,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 		// resume turn needs.
 		notices := noticeInbox.Next()
 		if burst == "" && notices == "" && !note.Due() {
+			live.Idle()
 			select {
 			case <-ctx.Done():
 			case <-drainChanged:
@@ -505,6 +526,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 		started := time.Now()
 		state.Begin()
 		_, err := runner.HandleBurst(ctx, turnText)
+		live.Progress()
 		state.End()
 		runPromptDone(ctx, cfg, agentName, model, runner.LastTurnUsage(), time.Since(started), err)
 

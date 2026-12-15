@@ -69,7 +69,7 @@ func (w *Waiter) Failed(ctx context.Context, revision, applied int64, cause erro
 	w.revision = revision
 
 	reason := Sanitize(cause)
-	boot := drain.Boot{ProfileRevision: applied, Error: reason}
+	boot := drain.Boot{ProfileRevision: applied, Error: reason, AwaitingSignIn: errors.Is(cause, drain.ErrNoSignIn)}
 	if w.Reason != nil {
 		boot.Reason = w.Reason(cause)
 	}

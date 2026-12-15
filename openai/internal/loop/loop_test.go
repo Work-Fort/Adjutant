@@ -380,3 +380,36 @@ func TestHandleBurstAccumulatesTurnUsage(t *testing.T) {
 		t.Fatalf("errored burst with no completions should report zero usage, got %+v", got)
 	}
 }
+
+// Every model request and every tool call is reported before it starts, so
+// that a long turn of many steps never looks stuck.
+func TestProgressBeforeEachStep(t *testing.T) {
+	var steps []string
+	call := func(id string) llm.ToolCall {
+		return llm.ToolCall{ID: id, Type: "function", Function: llm.FunctionCall{Name: "bash", Arguments: `{"command":"true"}`}}
+	}
+	requests := 0
+	client := fakeCompleter{fn: func(context.Context, llm.ChatRequest) (llm.ChatResponse, error) {
+		steps = append(steps, "request")
+		requests++
+		if requests == 1 {
+			return llm.ChatResponse{Message: llm.Message{Role: "assistant", ToolCalls: []llm.ToolCall{call("1"), call("2")}}}, nil
+		}
+		return llm.ChatResponse{Message: llm.Message{Role: "assistant", Content: "done"}}, nil
+	}}
+	runner := NewRunner(client, "m", "system", testConfig(), nil, func(context.Context, string) string {
+		steps = append(steps, "tool")
+		return "ok"
+	})
+	runner.SetProgressFunc(func() { steps = append(steps, "progress") })
+	if _, err := runner.HandleBurst(context.Background(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runner.SummarizeForHandoff(context.Background(), 100); err != nil {
+		t.Fatal(err)
+	}
+	want := "progress request progress tool progress tool progress request progress request"
+	if got := strings.Join(steps, " "); got != want {
+		t.Fatalf("steps %q, want %q", got, want)
+	}
+}

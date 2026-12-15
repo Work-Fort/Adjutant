@@ -13,7 +13,7 @@ This guide defines the runtime authentication, secret-handling, and container mo
 ## Variant Summary
 
 ### 1. `openai/` (`ghcr.io/work-fort/adjutant-openai`)
-- **Inbound ports:** None.
+- **Inbound ports:** None by default. `ADJUTANT_HEALTH_ADDR` opens one for the [liveness endpoint](#liveness-endpoint-livez).
 - **Required env:** `ADJUTANT_OPENAI_BASE_URL`, `ADJUTANT_OPENAI_MODEL` (unless provided by `HIVE_URL`); optionally set `ADJUTANT_AGENT_NAME` when running standalone without Hive and `ADJUTANT_HIVE_MEMORY_MAX_BYTES` (default `16384`) and `ADJUTANT_HIVE_TEAM_MEMORY_MAX_BYTES` (default `8192`) to bound inline Hive agent and team memory hydration. When `HIVE_URL` is set, `adjutant-openai` fetches `/v1/agents/me/provisioning` (falling back to `/v1/agents/me` on HTTP `403`/`404`) and refreshes after context compaction without disturbing the compaction prefix cache.
 - **Lifecycle & guardrails:** Runs under `catatonit` (`PID 1` zombie reaper), bundles `sharkfin:v0.49.0`, claims its Sharkfin role handle once at boot (`ADJUTANT_SHARKFIN_HANDLE` override) and releases on `SIGTERM`, blocks unbounded polling loops (`guard.CheckBashCommand`) before `bash` execution, kills child process groups on timeout, and injects urgent human `@mentions` directly into conversation history between tool steps without cancelling the active turn.
 - **Mounts:** Writable `/state` (Sharkfin watch cursor and file-backed `git-askpass.sh`) and `/workspace`; read-only `0600` key/cert files.
@@ -22,6 +22,7 @@ This guide defines the runtime authentication, secret-handling, and container mo
 - **Git:** `GIT_TERMINAL_PROMPT=0` and `GIT_CONFIG_NOSYSTEM=1` are baked in; set `ADJUTANT_GIT_REPO` plus mounted `ADJUTANT_GIT_SSH_KEY_FILE` or `ADJUTANT_GIT_TOKEN_FILE`.
 
 ### 2. `acp/` (`ghcr.io/work-fort/adjutant-acp`)
+- **Inbound ports:** None by default. `ADJUTANT_HEALTH_ADDR` opens one for the [liveness endpoint](#liveness-endpoint-livez).
 - **Binary mount & presets:** Proprietary CLIs are not baked in; mount shared tools read-only at `/opt/workfort/tools:ro` (`$ADJUTANT_TOOLS_DIR/bin/agy` or `$ADJUTANT_TOOLS_DIR/bin/claude-agent-acp` checked automatically based on `ADJUTANT_ACP_MODE`) or set `ADJUTANT_ACP_BIN`. Set `ADJUTANT_AGENT_NAME` when running without Hive. When `HIVE_URL` is set, `adjutant-acp` fetches `/v1/agents/me/provisioning` (falling back to `/v1/agents/me` on HTTP `403`/`404`, bounded by `ADJUTANT_HIVE_MEMORY_MAX_BYTES` and `ADJUTANT_HIVE_TEAM_MEMORY_MAX_BYTES`) and refreshes on fresh ACP session restarts.
 - **Lifecycle & guardrails:** Runs under `catatonit` (`PID 1` zombie reaper), bundles `sharkfin:v0.49.0`, claims/releases its Sharkfin role handle fail-open, merges `BASH_DEFAULT_TIMEOUT_MS` (`120000`), `BASH_MAX_TIMEOUT_MS` (`300000`), and the `adjutant-acp --guard-bash` `PreToolUse` hook into `$CLAUDE_CONFIG_DIR/settings.json` (plus `session/request_permission` command filtering), sends `session/cancel` when ACP stdout stays idle past `ADJUTANT_IDLE_TURN_TIMEOUT` (`5m`), kills subprocess groups on `Close()`, and keeps `sharkfin watch` running concurrently so direct human `@mentions` after `ADJUTANT_PREEMPT_GRACE` (`15s`) trigger a medium redirect (`session/cancel` that keeps the live `sessionId` open when the ACP server settles cleanly within grace, resetting the session only on cancel timeout or subprocess exit).
 - **Ephemeral Flow workers:** When `FLOW_WORK_ITEM_ID` (or `--work-item`) is set (Flow `v0.13.0` `spawn_worker` sets it together with `FLOW_INSTANCE_ID` and `ADJUTANT_SHARKFIN_HANDLE=""`), the runner uses Sharkfin only to report `working` with the work item, fetches the work item via the bundled `flow` CLI (inheriting `FLOW_*` mTLS/token file env), prompts the agent until the item has left In Progress (at most 5 reminders, all turns together capped by `ADJUTANT_WORKER_TIMEOUT` (`45m`)), runs the `prompt_done` hook after every turn, and exits `0` once the item is handed in or on `SIGTERM` teardown and `1` otherwise. See `acp/README.md`.
@@ -33,6 +34,22 @@ This guide defines the runtime authentication, secret-handling, and container mo
 
 ### 3. `tools-updater/` (`ghcr.io/work-fort/adjutant-tools-updater`)
 - **Role:** Runs as a one-shot (`UPDATE_INTERVAL=0`) or periodic container writing external CLIs (`claude`, `agy`, `claude-agent-acp`) into a shared tools volume (`ADJUTANT_TOOLS_DIR=/opt/workfort/tools`) with `umask 0022` and `0755`/`0644` permissions suitable for NFSv4.2 `root_squash` read-only cluster mounts (`:ro`).
+
+## Liveness Endpoint (`/livez`)
+
+Set `ADJUTANT_HEALTH_ADDR=:17990` on persistent agents to let Nexus check them from the host, over the VM's network address:
+
+```sh
+curl -i http://<vm-address>:17990/livez
+```
+
+- **`503`:** a restart of the VM could help. The body is `start_failed` (the agent has not started for 5 minutes) or `stuck` (the runner's main loop makes no progress).
+- **`200`:** everything else. A restart does not fix a missing sign-in, a provider limit or failing prompts, and it would reset the failure count. Use `adjutant drain --status --json` to see those.
+- **Check settings:** allow a few seconds per request and require several failures in a row, because a busy VM can answer late. A refused connection is normal while the VM boots.
+- **Network:** plain HTTP without authentication. Keep the port inside the VM network.
+- **Default:** off. Ephemeral Flow workers never serve it, even if the variable is set.
+
+See [acp/README.md](../acp/README.md#liveness-endpoint-livez) and [openai/README.md](../openai/README.md#liveness-endpoint-livez) for the exact rules.
 
 ## Rolling Updates (`adjutant drain`)
 

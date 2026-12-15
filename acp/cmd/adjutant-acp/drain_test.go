@@ -136,13 +136,19 @@ func startDaemon(t *testing.T, extraEnv map[string]string) *daemonHarness {
 
 func (h *daemonHarness) start() {
 	h.t.Helper()
+	h.launch()
+	h.waitFor("runner socket", func() bool { code, _, _ := drainCLI("--status"); return code == 0 })
+}
+
+// launch starts the runner without waiting for it.
+func (h *daemonHarness) launch() {
+	h.t.Helper()
 	exit := make(chan int, 1)
 	h.exit = exit
 	saved := os.Args
 	os.Args = []string{"adjutant-acp"}
 	h.t.Cleanup(func() { os.Args = saved })
 	go func() { exit <- run() }()
-	h.waitFor("runner socket", func() bool { code, _, _ := drainCLI("--status"); return code == 0 })
 }
 
 func (h *daemonHarness) hold() {

@@ -134,14 +134,20 @@ func newDaemon(t *testing.T, extraEnv map[string]string) *daemonHarness {
 
 func (h *daemonHarness) start() {
 	h.t.Helper()
-	exit := make(chan int, 1)
-	h.exit = exit
-	go func() { exit <- run(nil, strings.NewReader(""), &bytes.Buffer{}) }()
+	h.launch()
 	h.waitFor("runner socket", func() bool {
 		_, err := os.Stat(filepath.Join(h.state, "run", "adjutant-drain.sock"))
 		_, _, errOut := drainCLI("--status")
 		return err == nil && !strings.Contains(errOut, "unreachable")
 	})
+}
+
+// launch starts the runner without waiting for it.
+func (h *daemonHarness) launch() {
+	h.t.Helper()
+	exit := make(chan int, 1)
+	h.exit = exit
+	go func() { exit <- run(nil, strings.NewReader(""), &bytes.Buffer{}) }()
 }
 
 func (h *daemonHarness) complete(w http.ResponseWriter, r *http.Request) {

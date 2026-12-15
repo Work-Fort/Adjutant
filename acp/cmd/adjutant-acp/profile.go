@@ -47,7 +47,7 @@ func profileConfig(base config.Config, profile *config.Profile) (config.Config, 
 			return cfg, err
 		}
 		if info, err := os.Stat(cfg.AgyTokenPath()); err != nil || info.Size() == 0 {
-			return cfg, fmt.Errorf("the profile has no credential_ref and agy has no login of its own in %s (run: %s acp --login --gemini-dir %s)", cfg.GeminiDir, cfg.ACPBin, cfg.GeminiDir)
+			return cfg, fmt.Errorf("%w: the profile has no credential_ref and agy has no login of its own in %s (run: %s acp --login --gemini-dir %s)", drain.ErrNoSignIn, cfg.GeminiDir, cfg.ACPBin, cfg.GeminiDir)
 		}
 	}
 	_, err := syncWorkerCredentials(cfg)

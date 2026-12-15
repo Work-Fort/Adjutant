@@ -45,6 +45,7 @@ Because `agy` (`antigravity-cli`) and `claude-agent-acp` (via `@anthropic-ai/cla
 | `ADJUTANT_HIVE_TEAM_MEMORY_MAX_BYTES` | no | `8192` | Max bytes of Hive team memory documents hydrated inline on session start, separate from agent memory (`<= 0` for unlimited) |
 | `ADJUTANT_DRAIN_IDLE_TIMEOUT` | no | `15m` | How long a [drained](#graceful-drain-adjutant-drain) runner waits to be stopped before it cancels the drain and resumes work (`<= 0` disables) |
 | `ADJUTANT_DRAIN_SOCKET` | no | `<state-dir>/run/adjutant-drain.sock` | Control socket used by `adjutant drain`. Keep it out of `ADJUTANT_WORKSPACE`; Unix limits the path to 107 bytes |
+| `ADJUTANT_HEALTH_ADDR` | no | — (off) | Listen address of the [`/livez` endpoint](#liveness-endpoint-livez), for example `:17990` |
 | `ADJUTANT_HANDOFF_TIMEOUT` | no | `2m` | Time limit for the turn that saves a [handoff note](#handoff-note) during a drain (`<= 0` disables that turn). Needs `HIVE_URL` |
 | `ADJUTANT_PROMPT_DONE_HOOK` | no | `""` (disabled) | Post-turn `prompt_done` hook executable; `auto` = `<ToolsDir>/bin/allot-push`; `off`/`none` force-disable. When unset, enabled only if `ALLOT_HUB_URL` is set **and** `<ToolsDir>/bin/allot-push` exists. See [Post-turn `prompt_done` hook](#post-turn-prompt_done-hook) |
 | `ADJUTANT_PROMPT_DONE_ARGS` | no | — | Whitespace-split argv passed to the hook (never put secrets here) |
@@ -119,6 +120,26 @@ The reason and detail are those of the latest failure. A prompt that is retried 
 - **Workers:** Ephemeral Flow workers (`FLOW_WORK_ITEM_ID` or `--work-item`) refuse every form of the command.
 
 **No lost messages.** `sharkfin watch` moves its cursor past a message before printing it, so Sharkfin never delivers it twice. The runner therefore writes every received message to `pending-messages.json` in `ADJUTANT_STATE_DIR` as it arrives (atomically, mode `0600`), draining or not. It is removed once the prompt was written to the ACP agent. Anything left is delivered on the next boot or after `--cancel`, and `drained` is only reported once it is on disk. If no ACP session can be started, the messages stay saved and are retried every 30s.
+
+## Liveness endpoint (`/livez`)
+
+With `ADJUTANT_HEALTH_ADDR` set, for example to `:17990`, the runner answers `GET` and `HEAD /livez` over plain HTTP. It fails **only when a restart could help**, so a supervisor such as Nexus can restart the VM on it. For why an agent gets no work done, use `healthy` in [`adjutant drain --status --json`](#graceful-drain-adjutant-drain).
+
+| Status | Body | When |
+| --- | --- | --- |
+| `503` | `start_failed` | Every attempt to start the agent has failed for 5 minutes. The runner retries by itself every 30 seconds (with a [Hive profile](#hive-profile), after growing delays) |
+| `503` | `stuck` | The main loop has made no progress for 45 minutes by default, see below |
+| `200` | `ok` | Everything else, including `starting`, `sign_in`, `provider_limit`, `prompt_failed`, a long turn, draining and drained |
+
+- **During boot:** it listens from process start and answers `200` while the runner waits for Hive or for sign-in files. With a Hive profile that means a credential file that is missing or empty in its mounted folder; `adjutant drain --status --json` shows this as `start_failed` too. A folder that is not mounted does count as a failed start.
+- **Drain:** attempts to start the agent pause during a drain, so the 5 minutes begin again when it is cancelled. A last turn that is stuck is still reported, because that drain would never finish.
+- **Access:** there is no authentication, so the body is only ever one of these words. `:17990` listens on all interfaces, which a check from the VM host needs. Do not expose the port any further.
+- **Address not usable:** logged once; the runner works without the endpoint.
+- **Not served:** by ephemeral Flow workers and by `--auth-keeper`.
+
+**When the loop counts as stuck.** Every turn has a time limit. Progress is recorded before and after each step. The limits are `ADJUTANT_PROMPT_TIMEOUT` (`15m`), `ADJUTANT_HANDOFF_TIMEOUT` and `ADJUTANT_PROMPT_DONE_TIMEOUT`. The limit is the longest of these plus 30 minutes. The time limits run on the clock, so they end a step on time however slow the VM is. What is left between them (saving files, starting processes, reading answers) normally takes seconds, and 30 minutes leaves room for builds that take most of the CPU and memory for a long time. Raising one of the settings raises the limit with it. Waiting for messages, or drained for a stop, is never stuck. The check starts with the main loop, so a long `git clone` at boot does not count.
+
+An answer comes from memory: it runs no command, calls no service and takes no lock, so it does not depend on what the agent is doing.
 
 ## Self-started turns
 
