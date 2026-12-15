@@ -35,7 +35,11 @@ type request struct {
 type response struct {
 	State State     `json:"state,omitempty"`
 	Since time.Time `json:"since,omitzero"`
-	Error string    `json:"error,omitempty"`
+	Error string    `json:"error,omitempty"` // the request was refused
+
+	ProfileRevision int64  `json:"profile_revision"`
+	Ready           bool   `json:"ready"`
+	BootError       string `json:"boot_error,omitempty"`
 }
 
 // SocketPath returns the control socket path: ADJUTANT_DRAIN_SOCKET, or
@@ -130,6 +134,8 @@ func handle(conn net.Conn, ctl *Controller, refusal string) {
 	if resp.Error == "" {
 		resp.State, resp.Since = ctl.Status()
 		resp.Since = resp.Since.UTC().Truncate(time.Second)
+		boot := ctl.Boot()
+		resp.ProfileRevision, resp.Ready, resp.BootError = boot.ProfileRevision, boot.Ready, boot.Error
 	}
 	_ = json.NewEncoder(conn).Encode(resp)
 }

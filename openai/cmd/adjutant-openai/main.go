@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -93,9 +95,74 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 
-	cfg, prov, code := resolveConfig(ctx)
+	logf := func(format string, args ...any) { log.Printf("adjutant-openai: "+format, args...) }
+	flowWorker := strings.TrimSpace(os.Getenv("FLOW_WORK_ITEM_ID")) != ""
+
+	var (
+		cfg  config.Config
+		prov hive.ProvisioningResponse
+		code int
+
+		ctl           *drain.Controller
+		beforeDrained func(context.Context) // set once the turn loop exists
+		drainServer   *drain.Server
+		jobManager    atomic.Pointer[jobs.Manager] // nil until jobs can be started
+		cronManager   atomic.Pointer[cron.Manager] // nil until schedules run
+	)
+	defer func() { drainServer.Close() }()
+	// openDrain starts answering `adjutant drain`: once the runner can work, or
+	// earlier if its profile cannot be used.
+	openDrain := func() {
+		if drainServer != nil {
+			return
+		}
+		refusal := ""
+		if flowWorker {
+			refusal = drain.WorkerRefusal
+		}
+		srv, err := drain.Serve(cfg.DrainSocket, ctl, refusal, map[string]drain.Handler{
+			jobs.Action: func(payload json.RawMessage) (any, error) {
+				if m := jobManager.Load(); m != nil {
+					return m.Handle(payload)
+				}
+				return nil, errors.New("the runner is still starting and cannot run background jobs yet")
+			},
+			cron.Action: func(payload json.RawMessage) (any, error) {
+				if m := cronManager.Load(); m != nil {
+					return m.Handle(payload)
+				}
+				return nil, errors.New("the runner is still starting and cannot change schedules yet")
+			},
+		})
+		if err != nil {
+			log.Printf("adjutant-openai: drain control, background jobs and schedule changes unavailable: %v", err)
+			return
+		}
+		drainServer = srv
+	}
+	if *promptFile != "" {
+		cfg, prov, code = resolveConfig(ctx)
+	} else {
+		cfg, prov, code = loadConfig(ctx)
+		if code == 0 {
+			ctl = drain.NewController(drain.Options{
+				IdleTimeout: cfg.DrainIdleTimeout,
+				BeforeDrained: func(ctx context.Context) {
+					if beforeDrained != nil {
+						beforeDrained(ctx)
+					}
+				},
+				Logf: logf,
+			})
+			cfg, prov, code = applyProfileOrWait(ctx, cfg, prov, ctl, openDrain, logf)
+		}
+	}
 	if code != 0 {
 		return code
+	}
+	if ctx.Err() != nil {
+		log.Printf("adjutant-openai: shutting down")
+		return 0
 	}
 
 	model := cfg.OpenAIModel
@@ -126,8 +193,6 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 	bashEnv = append(bashEnv, "ADJUTANT_PROVIDER="+cfg.Provider)
 
 	headlessDefault := *promptFile != "" && !cfg.BootstrapFileSet
-	logf := func(format string, args ...any) { log.Printf("adjutant-openai: "+format, args...) }
-	flowWorker := strings.TrimSpace(os.Getenv("FLOW_WORK_ITEM_ID")) != ""
 	var note *handoff.Keeper // nil (does nothing) without Hive and for one-shot runs
 	if cfg.HiveURL != "" && *promptFile == "" && !flowWorker {
 		store, err := hive.NewHandoffClient(cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, cfg.HiveRetryInterval)
@@ -151,7 +216,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 	runner := loop.NewRunner(llmClient, model, systemPrompt(), cfg, bashEnv, nil)
 	if cfg.HiveURL != "" {
 		runner.SetSystemPromptRefresher(func(refreshCtx context.Context) (string, error) {
-			refreshed, refErr := hive.FetchProvisioning(refreshCtx, cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, 2, cfg.HiveRetryInterval, cfg.ExpectedRuntime)
+			refreshed, refErr := fetchProvisioning(refreshCtx, cfg, 2)
 			if refErr != nil {
 				// Rebuild from the last known state, which drops a used handoff note.
 				log.Printf("adjutant-openai: provisioning refresh failed during compaction: %v", refErr)
@@ -244,22 +309,14 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 			return summary, err
 		}
 	}
-	ctl := drain.NewController(drain.Options{
-		IdleTimeout: cfg.DrainIdleTimeout,
-		BeforeDrained: func(ctx context.Context) {
-			if cfg.HandoffTimeout <= 0 {
-				return
-			}
-			note.Save(ctx, answered, func(ctx context.Context) (string, error) {
-				p, err := hive.FetchProvisioning(ctx, cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, 2, cfg.HiveRetryInterval, cfg.ExpectedRuntime)
-				return p.ShutdownHandoffPrompt, err
-			}, handoffTurn)
-		},
-		Logf: logf,
-	})
-	refusal := ""
-	if flowWorker {
-		refusal = drain.WorkerRefusal
+	beforeDrained = func(ctx context.Context) {
+		if cfg.HandoffTimeout <= 0 {
+			return
+		}
+		note.Save(ctx, answered, func(ctx context.Context) (string, error) {
+			p, err := fetchProvisioning(ctx, cfg, 2)
+			return p.ShutdownHandoffPrompt, err
+		}, handoffTurn)
 	}
 	background = jobs.Open(jobs.Options{
 		StateDir:    cfg.StateDir,
@@ -290,14 +347,12 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 		MaxWait:        cronMaxWait,
 		Logf:           logf,
 	})
-	srv, err := drain.Serve(cfg.DrainSocket, ctl, refusal, map[string]drain.Handler{
-		jobs.Action: background.Handle,
-		cron.Action: schedules.Handle,
-	})
-	if err != nil {
-		log.Printf("adjutant-openai: drain control, background jobs and schedule changes unavailable: %v", err)
-	}
-	defer srv.Close()
+	jobManager.Store(background)
+	cronManager.Store(schedules)
+	// There is no agent process: the runner is ready once it can take a turn.
+	// A model the provider refuses only shows in the first one.
+	ctl.SetBoot(drain.Boot{ProfileRevision: cfg.ProfileRevision, Ready: true})
+	openDrain()
 
 	var turnMu sync.Mutex
 	var turnActive bool
@@ -423,17 +478,28 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 // set and Hive returns one) and finalizes it. A non-zero code is the process
 // exit status (2 = configuration error, do not restart-loop).
 func resolveConfig(ctx context.Context) (config.Config, hive.ProvisioningResponse, int) {
+	base, prov, code := loadConfig(ctx)
+	if code != 0 {
+		return base, prov, code
+	}
+	cfg, err := applyConfig(base, prov.Profile)
+	if err != nil {
+		log.Printf("adjutant-openai: %v", err)
+		return cfg, prov, configExitCode(err)
+	}
+	return cfg, prov, 0
+}
+
+// loadConfig loads the unresolved env config and the Hive provisioning.
+func loadConfig(ctx context.Context) (config.Config, hive.ProvisioningResponse, int) {
 	var prov hive.ProvisioningResponse
 	cfg, err := config.LoadUnresolved()
 	if err != nil {
 		log.Printf("adjutant-openai: config error: %v", err)
-		if errors.Is(err, config.ErrInvalidProvider) || errors.Is(err, config.ErrProfile) {
-			return cfg, prov, 2
-		}
-		return cfg, prov, 1
+		return cfg, prov, configExitCode(err)
 	}
 	if cfg.HiveURL != "" {
-		prov, err = hive.FetchProvisioning(ctx, cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, cfg.HiveRetryAttempts, cfg.HiveRetryInterval, cfg.ExpectedRuntime)
+		prov, err = fetchProvisioning(ctx, cfg, cfg.HiveRetryAttempts)
 		if err != nil {
 			log.Printf("adjutant-openai: hive bootstrap failed: %v", err)
 			if errors.Is(err, hive.ErrRuntimeMismatch) {
@@ -441,30 +507,37 @@ func resolveConfig(ctx context.Context) (config.Config, hive.ProvisioningRespons
 			}
 			return cfg, prov, 1
 		}
-		if prov.Profile != nil {
-			if err := cfg.ApplyProfile(prov.Profile); err != nil {
-				log.Printf("adjutant-openai: hive profile error: %v", err)
-				if errors.Is(err, config.ErrProfile) || errors.Is(err, config.ErrInvalidProvider) {
-					return cfg, prov, 2
-				}
-				return cfg, prov, 1
-			}
-			log.Printf("adjutant-openai: applied hive profile (account=%s, provider=%s, harness=%s, revision=%d, keyed=%t)",
-				prov.Profile.Account, cfg.Provider, cfg.Harness, cfg.ProfileRevision, cfg.OpenAIAPIKey != "")
+	}
+	return cfg, prov, 0
+}
+
+func configExitCode(err error) int {
+	if errors.Is(err, config.ErrInvalidProvider) || errors.Is(err, config.ErrProfile) {
+		return 2
+	}
+	return 1
+}
+
+// applyConfig overlays profile (may be nil) on base and finalizes the result.
+func applyConfig(base config.Config, profile *config.Profile) (config.Config, error) {
+	cfg := base
+	if profile != nil {
+		if err := cfg.ApplyProfile(profile); err != nil {
+			return cfg, fmt.Errorf("hive profile error: %w", err)
 		}
 	}
 	before := cfg.OpenAIBaseURL
 	if err := cfg.Finalize(); err != nil {
-		log.Printf("adjutant-openai: config error: %v", err)
-		if errors.Is(err, config.ErrInvalidProvider) {
-			return cfg, prov, 2
-		}
-		return cfg, prov, 1
+		return cfg, fmt.Errorf("config error: %w", err)
+	}
+	if profile != nil {
+		log.Printf("adjutant-openai: applied hive profile (account=%s, provider=%s, harness=%s, model=%s, profile_revision=%d, keyed=%t)",
+			profile.Account, cfg.Provider, cfg.Harness, cfg.OpenAIModel, cfg.ProfileRevision, cfg.OpenAIAPIKey != "")
 	}
 	if cfg.LocalMode != "" && before != "" && before != cfg.OpenAIBaseURL {
 		log.Printf("adjutant-openai: local mode: rewrote loopback base URL to %s", config.HostGateway(cfg.LocalMode))
 	}
-	return cfg, prov, 0
+	return cfg, nil
 }
 
 // newCompleter builds the inference client for cfg.Harness: the Chat

@@ -87,6 +87,10 @@ type ProvisioningResponse struct {
 	Roles             []ProvisioningRoleGroup  `json:"roles"`
 	Memory            []Document               `json:"memory"`
 	BasePrompts       []ProvisioningBasePrompt `json:"base_prompts"`
+	// Profile is the resolved effective profile, nil when none resolves (env
+	// config applies). It may carry base_url and credential_ref and must never
+	// reach Sharkfin or the system prompt.
+	Profile *config.Profile `json:"profile,omitempty"`
 	// Handoff is the agent's note from before its last restart. It is not part
 	// of FormatProvisioning: it may only be shown until it was resumed once.
 	Handoff *HandoffNote `json:"handoff,omitempty"`
@@ -131,7 +135,7 @@ func FetchProvisioning(ctx context.Context, baseURL, token string, tlsCfg config
 	statusCode, body, err := fetchWithRetry(ctx, httpClient, endpoint, token, attempts, interval)
 	if err != nil {
 		if statusCode == http.StatusForbidden || statusCode == http.StatusNotFound {
-			log.Printf("hive: %s returned HTTP %d; falling back to /v1/agents/me", endpoint, statusCode)
+			log.Printf("hive: %s returned HTTP %d; falling back to /v1/agents/me. No profile: this identity lacks the provisioning scope, so the profile set in Hive is NOT applied and env config is used", endpoint, statusCode)
 			info, meErr := FetchMe(ctx, baseURL, token, tlsCfg, attempts, interval, expectedRuntimes...)
 			if meErr != nil {
 				return ProvisioningResponse{}, meErr

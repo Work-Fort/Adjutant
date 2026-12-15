@@ -48,6 +48,8 @@ Minimal, container-native Go runtime (`CGO_ENABLED=0`) built on `registry.fedora
 | `ADJUTANT_FLOW_BIN` | no | `flow` | Flow CLI used to read the work item (inherits `FLOW_*` mTLS/token env) |
 | `ADJUTANT_FLOW_RETRY_ATTEMPTS` / `ADJUTANT_FLOW_RETRY_INTERVAL` | no | `5` / `2s` | Bounded retry for reading the work item |
 | `ADJUTANT_TOOLS_DIR` | no | `/opt/workfort/tools` | Shared tools volume used to locate `bin/allot-push` |
+| `ADJUTANT_PROFILE_RETRY_INTERVAL` | no | `5s` | First delay between attempts to run on an unusable [Hive profile](#hive-profile) |
+| `ADJUTANT_NOTICE_CHANNEL` | no | project of the Hive agent id (`<project>-lead`, `-dev`, `-worker`), else the role handle | Sharkfin channel for the notice about an unusable profile; `none` disables it |
 | `ADJUTANT_DRAIN_IDLE_TIMEOUT` | no | `15m` | How long a [drained](#graceful-drain-adjutant-drain) runner waits to be stopped before it cancels the drain and resumes work (`<= 0` disables) |
 | `ADJUTANT_DRAIN_SOCKET` | no | `<state-dir>/run/adjutant-drain.sock` | Control socket used by `adjutant drain`. Keep it out of `ADJUTANT_WORKSPACE`; Unix limits the path to 107 bytes |
 | `ADJUTANT_HANDOFF_TIMEOUT` | no | `2m` | Time limit for the turn that saves a [handoff note](#handoff-note) during a drain (`<= 0` disables that turn). Needs `HIVE_URL` |
@@ -113,7 +115,13 @@ adjutant drain --status   # prints exactly one word: running, draining or draine
 adjutant drain --cancel   # return to normal work
 ```
 
-`--json` prints `{"state":"drained","since":"..."}` instead. Exit codes: `0` with the state on stdout; `1` with a message on stderr when the runner is unreachable (including while it is still booting) or refuses; `2` for usage errors.
+Exit codes: `0` with the state on stdout; `1` with a message on stderr when the runner is unreachable (including while it is still booting) or refuses; `2` for usage errors.
+
+`--json` prints an object instead, for example `{"state":"running","since":"...","profile_revision":7,"ready":true}`:
+
+- `profile_revision`: the [Hive profile](#hive-profile) revision this process applied at boot; `0` when there is no profile and the environment is used.
+- `ready`: `true` once the runner can take turns with that configuration. A model that the provider refuses only shows in the first turn.
+- `error`: only while the runner cannot start on its configuration: a short reason without secrets. `ready` is then `false`. The runner also answers, and can be drained, in this state.
 
 - **Current turn:** always finishes, including its `prompt_done` hook. An urgent human `@mention` is not injected into it.
 - **Drained:** the runner stays up but idle and keeps its Sharkfin role handle. It does not exit, because a restart policy of `always` would boot the old image.
@@ -156,7 +164,7 @@ After every turn (success, redirect/cancel, idle or prompt timeout, error — an
 
 ## Hive profile
 
-When `HIVE_URL` is set and provisioning returns a `profile` object (Hive `wi_f750ab27`), it is authoritative over env: `provider`, `harness`, `model`, `base_url`, `credential_ref` (read from `ADJUTANT_SECRETS_DIR/<ref>`) and `settings` (`context_window`, `compact_threshold`, `max_output_tokens`, `temperature`, `top_p`, `echo_reasoning_content`, `extra_body`) replace their env counterparts. For `openai-compatible`, a profile without `credential_ref` is keyless (no `Authorization` header). A profile whose `runtime` is not `adjutant-openai`, or with an invalid provider/harness/`base_url`/`credential_ref`/`extra_body`/`compact_threshold`/`max_output_tokens`, exits `2`; a missing secret file exits `1`. `base_url` and `credential_ref` are never logged, put in the system prompt, or published to Sharkfin. Live switching on `profile_revision` / `restart_requested_revision` is handled by the supervisor (`wi_35d4a65b`).
+When `HIVE_URL` is set and provisioning returns a `profile` object (Hive `wi_f750ab27`), it is authoritative over env: `provider`, `harness`, `model`, `base_url`, `credential_ref` (read from `ADJUTANT_SECRETS_DIR/<ref>`) and `settings` (`context_window`, `compact_threshold`, `max_output_tokens`, `temperature`, `top_p`, `echo_reasoning_content`, `extra_body`) replace their env counterparts. For `openai-compatible`, a profile without `credential_ref` is keyless (no `Authorization` header). A profile whose `runtime` is not `adjutant-openai`, or with an invalid provider/harness/`base_url`/`credential_ref`/`extra_body`/`compact_threshold`/`max_output_tokens`, cannot be used, and neither can one whose secret file is missing. The runner then stays up without working: it logs the reason, posts one Sharkfin notice per `profile_revision`, reports the reason in `adjutant drain --status --json`, and retries every 5 to 30 seconds until the profile or the mount is corrected. With `--prompt-file`, and for `models`, it exits instead: `2` for an invalid profile, `1` for a missing secret. Without `ADJUTANT_EXPECTED_RUNTIME`, the profile's `runtime` decides, not the runtime of the Hive agent record. `base_url` and `credential_ref` are never logged, put in the system prompt, or published to Sharkfin. Live switching on `profile_revision` / `restart_requested_revision` is handled by the supervisor (`wi_35d4a65b`).
 
 ### Output limit (`settings.max_output_tokens`)
 

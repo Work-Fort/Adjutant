@@ -1,0 +1,179 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package config
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+)
+
+// ErrProfile marks a Hive profile this runner cannot use as it is.
+var ErrProfile = errors.New("invalid hive profile")
+
+// RuntimeName is the Hive profile `runtime` served by this binary.
+const RuntimeName = "adjutant-acp"
+
+// Harnesses served by this binary. They are also ADJUTANT_ACP_MODE values.
+const (
+	HarnessClaude = "claude-agent-acp"
+	HarnessAgy    = "agy"
+)
+
+// Profile is the resolved effective profile from Hive provisioning.
+type Profile struct {
+	Account       string `json:"account,omitempty"`
+	AccountKind   string `json:"account_kind,omitempty"`
+	Runtime       string `json:"runtime,omitempty"`
+	Harness       string `json:"harness,omitempty"`
+	Provider      string `json:"provider,omitempty"`
+	Model         string `json:"model,omitempty"`
+	BaseURL       string `json:"base_url,omitempty"`
+	CredentialRef string `json:"credential_ref,omitempty"`
+	// Settings only apply to API runtimes. They stay raw so that no value can
+	// fail the provisioning decode.
+	Settings        json.RawMessage `json:"settings,omitempty"`
+	ProfileRevision int64           `json:"profile_revision,omitempty"`
+}
+
+// credentialRefPattern is Hive's credential_ref contract: a bare name.
+var credentialRefPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
+
+// IgnoredKeys names the API-only parts of the profile, which ACP agents ignore.
+func (p *Profile) IgnoredKeys() []string {
+	if p == nil {
+		return nil
+	}
+	var keys []string
+	if p.BaseURL != "" {
+		keys = append(keys, "base_url")
+	}
+	var settings map[string]json.RawMessage
+	if len(p.Settings) > 0 && json.Unmarshal(p.Settings, &settings) != nil {
+		return append(keys, "settings")
+	}
+	for k := range settings {
+		keys = append(keys, "settings."+k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// ApplyProfile overlays a Hive profile onto env config. The harness, model and
+// credentials of the profile replace their env counterparts; settings for a
+// different agent are dropped. It also checks that the agent and its
+// credentials are present, so an error can be temporary. On error c must not be
+// used.
+func (c *Config) ApplyProfile(p *Profile) error {
+	if p == nil {
+		return nil
+	}
+	if p.Runtime != "" && p.Runtime != RuntimeName {
+		return fmt.Errorf("%w: this image does not contain runtime %q, only %s", ErrProfile, p.Runtime, RuntimeName)
+	}
+	harness, err := profileHarness(p, c.ACPMode)
+	if err != nil {
+		return err
+	}
+	if harness != c.ACPMode && !(harness == HarnessClaude && isClaudeACPMode(c.ACPMode)) {
+		c.explicit.bin, c.explicit.args = "", nil
+	}
+	c.explicit.sentinel = "" // the profile decides the credentials
+	c.ACPMode = harness
+
+	ref := strings.TrimSpace(p.CredentialRef)
+	c.AnthropicAPIKey, c.ClaudeCredentialsFile, c.GeminiTokenFile = "", "", ""
+	switch harness {
+	case HarnessClaude:
+		if ref == "" {
+			return fmt.Errorf("%w: harness %s needs a credential_ref", ErrProfile, harness)
+		}
+		if c.ClaudeCredentialsFile, err = c.sharedCredential(ref, ".credentials.json"); err != nil {
+			return err
+		}
+	case HarnessAgy:
+		if ref != "" {
+			if c.GeminiTokenFile, err = c.sharedCredential(ref, "antigravity-oauth-token"); err != nil {
+				return err
+			}
+		}
+	}
+	c.resolveAgent()
+	if info, err := os.Stat(c.ACPBin); err != nil || info.IsDir() {
+		return fmt.Errorf("harness %q is not available: no binary at %s", harness, c.ACPBin)
+	}
+
+	if m := strings.TrimSpace(p.Model); m != "" {
+		c.Model = m
+	}
+	c.Account = p.Account
+	c.ProfileRevision = p.ProfileRevision
+	c.FromProfile = true
+	return nil
+}
+
+func profileHarness(p *Profile, envMode string) (string, error) {
+	switch h := strings.ToLower(strings.TrimSpace(p.Harness)); h {
+	case HarnessClaude, HarnessAgy:
+		return h, nil
+	case "":
+		switch {
+		case p.Provider == "anthropic", p.Provider == "" && isClaudeACPMode(envMode):
+			return HarnessClaude, nil
+		case p.Provider == "google", p.Provider == "" && envMode == HarnessAgy:
+			return HarnessAgy, nil
+		}
+		return "", fmt.Errorf("%w: it names no harness", ErrProfile)
+	default:
+		return "", fmt.Errorf("%w: unknown harness %q (valid: %s, %s)", ErrProfile, p.Harness, HarnessClaude, HarnessAgy)
+	}
+}
+
+// sharedCredential returns <AuthShareDir>/<ref>/<name> if it can be used.
+func (c *Config) sharedCredential(ref, name string) (string, error) {
+	if !credentialRefPattern.MatchString(ref) {
+		return "", fmt.Errorf("%w: credential_ref %q must match %s", ErrProfile, ref, credentialRefPattern)
+	}
+	dir := filepath.Join(c.AuthShareDir, ref)
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+		return "", fmt.Errorf("credential_ref %q: folder %s is not mounted", ref, dir)
+	}
+	path := filepath.Join(dir, name)
+	f, err := os.Open(path)
+	if err != nil {
+		return "", fmt.Errorf("credential_ref %q: %w", ref, err)
+	}
+	defer f.Close()
+	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+		return "", fmt.Errorf("credential_ref %q: %s is empty or not a file", ref, path)
+	}
+	return path, nil
+}
+
+// AccountEnv lists the environment variables that would make the agent use
+// another account than the profile's. Empty without a profile.
+func (c Config) AccountEnv() []string {
+	switch {
+	case !c.FromProfile:
+		return nil
+	case c.ACPMode == HarnessAgy:
+		return []string{"GEMINI_API_KEY", "GOOGLE_API_KEY", "AGY_CLI_TOKEN", "AGY_ADC_AUTH", "AGY_LLM_GATEWAY_API_KEY"}
+	default:
+		return []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"}
+	}
+}
+
+// ModelEnv lists the environment variables that select a model. They are
+// removed when the profile sets one: the agent would list an unknown name from
+// there as valid, and a wrong model would only fail in the first turn.
+func (c Config) ModelEnv() []string {
+	if c.Model == "" {
+		return nil
+	}
+	return []string{"ANTHROPIC_MODEL", "AGY_CLI_MODEL"}
+}

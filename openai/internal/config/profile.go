@@ -187,6 +187,11 @@ func checkExtraBody(m map[string]json.RawMessage) error {
 func ValidateBaseURL(raw string) error {
 	u, err := url.Parse(raw)
 	if err != nil {
+		// url.Error quotes the whole URL, which may hold credentials.
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err
+		}
 		return fmt.Errorf("base URL is not a valid URL: %v", err)
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {

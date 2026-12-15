@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -46,6 +47,8 @@ type Client struct {
 	exited   chan struct{} // closed when the process was reaped
 	exitErr  error         // valid after exited
 
+	model modelSetting // of the session opened last
+
 	stateMu sync.Mutex
 	calls   map[string]*pendingCall // by request id
 	turns   turnTracker
@@ -65,6 +68,27 @@ type rpcError struct {
 	Message string `json:"message"`
 }
 
+// UnmarshalJSON also reads data.details, where agents put the cause of an
+// "Internal error". Data of any other shape is ignored.
+func (e *rpcError) UnmarshalJSON(raw []byte) error {
+	var v struct {
+		Code    int             `json:"code"`
+		Message string          `json:"message"`
+		Data    json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return err
+	}
+	e.Code, e.Message = v.Code, v.Message
+	var data struct {
+		Details string `json:"details"`
+	}
+	if json.Unmarshal(v.Data, &data) == nil && data.Details != "" {
+		e.Message += ": " + data.Details
+	}
+	return nil
+}
+
 type rpcEnvelope struct {
 	JSONRPC string          `json:"jsonrpc"`
 	ID      json.RawMessage `json:"id,omitempty"`
@@ -75,13 +99,17 @@ type rpcEnvelope struct {
 }
 
 // Start spawns bin with args in workDir, forcing DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent
-// and GIT_TERMINAL_PROMPT=0 so headless ACP agents never block on keyring or terminal prompts.
-func Start(bin string, args []string, workDir string, extraEnv []string) (*Client, error) {
+// and GIT_TERMINAL_PROMPT=0 so headless ACP agents never block on keyring or terminal prompts. Variables
+// named in dropEnv are not inherited.
+func Start(bin string, args []string, workDir string, extraEnv []string, dropEnv ...string) (*Client, error) {
 	cmd := exec.Command(bin, args...)
 	if workDir != "" {
 		cmd.Dir = workDir
 	}
-	env := append(os.Environ(), extraEnv...)
+	env := slices.DeleteFunc(append(os.Environ(), extraEnv...), func(kv string) bool {
+		name, _, _ := strings.Cut(kv, "=")
+		return slices.Contains(dropEnv, name)
+	})
 	env = append(env,
 		"DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent",
 		"GIT_TERMINAL_PROMPT=0",
@@ -216,6 +244,7 @@ func (c *Client) NewSession(ctx context.Context, cwd string) (string, error) {
 	if out.SessionID == "" {
 		return "", errors.New("session/new returned empty sessionId")
 	}
+	c.model = parseModelSetting(raw)
 	return out.SessionID, nil
 }
 

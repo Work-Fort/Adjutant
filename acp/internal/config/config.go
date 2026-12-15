@@ -71,6 +71,25 @@ type Config struct {
 	ToolsDir  string
 	AgentName string
 
+	// Account, Model and ProfileRevision come from the Hive profile applied by
+	// ApplyProfile. Without a profile they are empty and the agent takes its
+	// model from its own environment and settings.
+	Account         string
+	Model           string
+	ProfileRevision int64
+	// FromProfile reports that ApplyProfile applied a profile.
+	FromProfile bool
+	// AuthShareDir holds one credential folder per Hive credential_ref.
+	AuthShareDir string
+	// ProfileRetryInterval is the first delay between attempts to apply a
+	// profile that cannot be used.
+	ProfileRetryInterval time.Duration
+	// NoticeChannel is the Sharkfin channel for such failures ("" = derived
+	// from the agent's identity, "none" = no notices).
+	NoticeChannel string
+
+	explicit explicitAgent
+
 	StateDir                 string
 	GeminiDir                string
 	GeminiTokenFile          string
@@ -130,6 +149,9 @@ type Config struct {
 	// explicit ADJUTANT_EXPECTED_RUNTIME yields exactly that runtime; otherwise
 	// "acp" plus the runtimes native to ACPMode (see DefaultExpectedRuntimes).
 	ExpectedRuntimes []string
+	// ExpectedRuntimeSet reports an explicit ADJUTANT_EXPECTED_RUNTIME. Without
+	// one, a Hive profile decides the runtime.
+	ExpectedRuntimeSet bool
 
 	// PromptDoneHook is the resolved post-turn hook executable ("" = disabled);
 	// see hook.ResolvePromptDoneHook for ADJUTANT_PROMPT_DONE_HOOK precedence.
@@ -211,53 +233,6 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 	claudeConfigDir := envString(getenv, "ADJUTANT_CLAUDE_CONFIG_DIR", filepath.Join(stateDir, "claude"))
 	claudeCredentialsFile := strings.TrimSpace(getenv("ADJUTANT_CLAUDE_CREDENTIALS_FILE"))
 
-	claudeExec := strings.TrimSpace(getenv("CLAUDE_CODE_EXECUTABLE"))
-	if claudeExec == "" && (isClaudeACPMode(acpMode) || authKeeper) {
-		fallback := ""
-		if authKeeper {
-			fallback = "claude"
-		}
-		claudeExec = resolveToolsBinary(toolsDir, "claude", fallback)
-	}
-
-	acpBin := strings.TrimSpace(getenv("ADJUTANT_ACP_BIN"))
-	if acpBin == "" {
-		if isClaudeACPMode(acpMode) {
-			acpBin = resolveToolsBinary(toolsDir, "claude-agent-acp", "/usr/local/bin/claude-agent-acp")
-		} else {
-			acpBin = resolveToolsBinary(toolsDir, "agy", "/usr/local/bin/agy")
-		}
-	}
-
-	rawArgs := strings.Fields(strings.TrimSpace(getenv("ADJUTANT_ACP_ARGS")))
-	if len(rawArgs) == 0 && acpMode == "agy" {
-		rawArgs = []string{
-			"acp",
-			"--stdio",
-			"--gemini-dir", geminiDir,
-			"--dangerously-skip-permissions",
-			"--disable-telemetry",
-		}
-	}
-
-	authSentinel := strings.TrimSpace(getenv("ADJUTANT_AUTH_SENTINEL"))
-	if authSentinel == "" {
-		switch {
-		case acpMode == "agy":
-			if geminiTokenFile != "" {
-				authSentinel = geminiTokenFile
-			} else {
-				authSentinel = filepath.Join(geminiDir, "antigravity-cli", "antigravity-oauth-token")
-			}
-		case isClaudeACPMode(acpMode) && anthropicAPIKey == "":
-			if claudeCredentialsFile != "" {
-				authSentinel = claudeCredentialsFile
-			} else {
-				authSentinel = filepath.Join(claudeConfigDir, ".credentials.json")
-			}
-		}
-	}
-
 	authKeeperClaudeOut := strings.TrimSpace(getenv("ADJUTANT_AUTH_KEEPER_CLAUDE_OUT"))
 	if authKeeperClaudeOut == "" {
 		authKeeperClaudeOut = claudeCredentialsFile
@@ -266,20 +241,26 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 
 	rawHandle, handleSet := lookup("ADJUTANT_SHARKFIN_HANDLE")
 	cfg := Config{
-		ACPBin:    acpBin,
-		ACPArgs:   rawArgs,
+		explicit: explicitAgent{
+			bin:        strings.TrimSpace(getenv("ADJUTANT_ACP_BIN")),
+			args:       strings.Fields(getenv("ADJUTANT_ACP_ARGS")),
+			sentinel:   strings.TrimSpace(getenv("ADJUTANT_AUTH_SENTINEL")),
+			claudeExec: strings.TrimSpace(getenv("CLAUDE_CODE_EXECUTABLE")),
+		},
 		ACPMode:   acpMode,
 		ToolsDir:  toolsDir,
 		AgentName: agentName,
+
+		AuthShareDir:         envString(getenv, "ADJUTANT_AUTH_SHARE_DIR", "/run/workfort-auth"),
+		ProfileRetryInterval: envDuration(getenv, "ADJUTANT_PROFILE_RETRY_INTERVAL", 5*time.Second),
+		NoticeChannel:        strings.TrimSpace(getenv("ADJUTANT_NOTICE_CHANNEL")),
 
 		StateDir:                 stateDir,
 		GeminiDir:                geminiDir,
 		GeminiTokenFile:          geminiTokenFile,
 		ClaudeConfigDir:          claudeConfigDir,
 		ClaudeCredentialsFile:    claudeCredentialsFile,
-		ClaudeCodeExecutable:     claudeExec,
 		AnthropicAPIKey:          anthropicAPIKey,
-		AuthSentinel:             authSentinel,
 		AuthPollInterval:         envDuration(getenv, "ADJUTANT_AUTH_POLL_INTERVAL", 5*time.Second),
 		AuthKeeper:               authKeeper,
 		AuthKeeperInterval:       envDuration(getenv, "ADJUTANT_AUTH_KEEPER_INTERVAL", 15*time.Second),
@@ -324,6 +305,7 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		HiveMemoryMaxBytes: envInt(getenv, "ADJUTANT_HIVE_MEMORY_MAX_BYTES", 16384),
 		ExpectedRuntime:    envString(getenv, "ADJUTANT_EXPECTED_RUNTIME", "acp"),
 		ExpectedRuntimes:   expectedRuntimes(getenv("ADJUTANT_EXPECTED_RUNTIME"), acpMode),
+		ExpectedRuntimeSet: strings.TrimSpace(getenv("ADJUTANT_EXPECTED_RUNTIME")) != "",
 
 		PromptDoneHook:    hook.ResolvePromptDoneHook(getenv("ADJUTANT_PROMPT_DONE_HOOK"), getenv("ALLOT_HUB_URL"), toolsDir),
 		PromptDoneArgs:    strings.Fields(strings.TrimSpace(getenv("ADJUTANT_PROMPT_DONE_ARGS"))),
@@ -337,8 +319,71 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		FlowRetryAttempts: envInt(getenv, "ADJUTANT_FLOW_RETRY_ATTEMPTS", 5),
 		FlowRetryInterval: envDuration(getenv, "ADJUTANT_FLOW_RETRY_INTERVAL", 2*time.Second),
 	}
+	cfg.resolveAgent()
 
 	return cfg, nil
+}
+
+// explicitAgent holds env settings that replace the defaults of one ACP agent.
+type explicitAgent struct {
+	bin        string
+	args       []string
+	sentinel   string
+	claudeExec string
+}
+
+// resolveAgent sets the fields that follow from ACPMode and the credentials.
+func (c *Config) resolveAgent() {
+	claude := isClaudeACPMode(c.ACPMode)
+
+	c.ClaudeCodeExecutable = c.explicit.claudeExec
+	if c.ClaudeCodeExecutable == "" && (claude || c.AuthKeeper) {
+		fallback := ""
+		if c.AuthKeeper {
+			fallback = "claude"
+		}
+		c.ClaudeCodeExecutable = resolveToolsBinary(c.ToolsDir, "claude", fallback)
+	}
+
+	c.ACPBin = c.explicit.bin
+	if c.ACPBin == "" {
+		name := HarnessAgy
+		if claude {
+			name = HarnessClaude
+		}
+		c.ACPBin = resolveToolsBinary(c.ToolsDir, name, "/usr/local/bin/"+name)
+	}
+
+	c.ACPArgs = c.explicit.args
+	if len(c.ACPArgs) == 0 && c.ACPMode == HarnessAgy {
+		c.ACPArgs = []string{
+			"acp",
+			"--stdio",
+			"--gemini-dir", c.GeminiDir,
+			"--dangerously-skip-permissions",
+			"--disable-telemetry",
+		}
+	}
+
+	c.AuthSentinel = c.explicit.sentinel
+	if c.AuthSentinel == "" {
+		switch {
+		case c.ACPMode == HarnessAgy && c.GeminiTokenFile != "":
+			c.AuthSentinel = c.GeminiTokenFile
+		case c.ACPMode == HarnessAgy:
+			c.AuthSentinel = c.AgyTokenPath()
+		case claude && c.AnthropicAPIKey != "":
+		case claude && c.ClaudeCredentialsFile != "":
+			c.AuthSentinel = c.ClaudeCredentialsFile
+		case claude:
+			c.AuthSentinel = filepath.Join(c.ClaudeConfigDir, ".credentials.json")
+		}
+	}
+}
+
+// AgyTokenPath is where agy reads its OAuth token.
+func (c Config) AgyTokenPath() string {
+	return filepath.Join(c.GeminiDir, "antigravity-cli", "antigravity-oauth-token")
 }
 
 // ReadSecretFile reads a secret from disk and trims surrounding whitespace.
