@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode"
 )
@@ -28,6 +29,9 @@ const (
 	recentScan = 200
 	// recentParallel bounds the history calls running at the same time.
 	recentParallel = 4
+	// recentReplays is how many replays of recentScan message IDs each are made
+	// to find channels that are not in the watch list.
+	recentReplays = 5
 	// recentTextRunes is how much of a message is shown.
 	recentTextRunes = 120
 
@@ -77,7 +81,8 @@ type recentMessage struct {
 }
 
 // StartRecent starts reading the messages in the background. Call it before the
-// watch loop starts, which moves the cursor. It moves no cursor itself.
+// watch loop starts, which moves the cursor. It moves no cursor itself and takes
+// no messages away from the watch loop.
 // Failures are logged, without message contents, and shorten the list.
 func StartRecent(ctx context.Context, opts RecentOptions) *Recent {
 	if opts.MaxMessages <= 0 || opts.MaxBytes <= 0 {
@@ -182,15 +187,12 @@ func (r *Recent) load(ctx context.Context, cursor int64, hasCursor bool) {
 		firstErr error
 		slots    = make(chan struct{}, recentParallel)
 	)
-	for _, w := range watched {
-		if w.Level == "none" || w.Channel == "" {
-			continue
-		}
+	read := func(channel string, dm bool) {
 		wg.Go(func() {
 			slots <- struct{}{}
 			defer func() { <-slots }()
 			var page []recentMessage
-			err := r.call(ctx, &page, "history", w.Channel, "--limit", strconv.Itoa(recentScan), "--format", "json")
+			err := r.call(ctx, &page, "history", channel, "--limit", strconv.Itoa(recentScan), "--format", "json")
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
@@ -205,7 +207,7 @@ func (r *Recent) load(ctx context.Context, cursor int64, hasCursor bool) {
 					continue // cannot be referred to
 				}
 				if m.Channel == "" {
-					m.Channel = w.Channel
+					m.Channel = channel
 				}
 				if !slices.Contains(own, m.From) {
 					// Notices of CI, releases and the like mention the agent
@@ -218,7 +220,7 @@ func (r *Recent) load(ctx context.Context, cursor int64, hasCursor bool) {
 					if hasCursor && m.ID > cursor {
 						continue
 					}
-					if !slices.ContainsFunc(mentions, func(name string) bool { return hasMention(m.Body, name) }) {
+					if !dm && !slices.ContainsFunc(mentions, func(name string) bool { return hasMention(m.Body, name) }) {
 						continue
 					}
 				}
@@ -226,10 +228,116 @@ func (r *Recent) load(ctx context.Context, cursor int64, hasCursor bool) {
 			}
 		})
 	}
+	known := make(map[string]bool)
+	for _, w := range watched {
+		known[w.Channel] = true
+		if w.Level != "none" && w.Channel != "" {
+			read(w.Channel, false)
+		}
+	}
+	if hasCursor {
+		// Runs next to the history calls, so waiting here costs them no time.
+		found, err := r.replay(ctx, cursor)
+		if err != nil {
+			r.opts.Logf("sharkfin: the list of recent messages may lack direct messages and channels that are not watched: %v", err)
+		}
+		for _, m := range found {
+			if !known[m.Channel] {
+				known[m.Channel] = true
+				read(m.Channel, m.ChannelType == "dm")
+			}
+		}
+	}
 	wg.Wait()
 	slices.SortFunc(r.msgs, func(a, b recentMessage) int { return cmp.Compare(a.ID, b.ID) })
 	if failed > 0 {
 		r.opts.Logf("sharkfin: the list of recent messages lacks %d channel(s): %v", failed, firstErr)
+	}
+}
+
+// replay returns messages that Sharkfin delivered up to the cursor. Unlike
+// the watch list, they include direct messages and mentions in channels the
+// agent does not watch. It takes at most half of the time for all calls.
+//
+// One replay returns the oldest 200 messages after its start. Each one
+// therefore covers only 200 message IDs, which cannot hold more, and the newest
+// IDs come first: if the time runs out, the oldest are missing.
+func (r *Recent) replay(ctx context.Context, cursor int64) ([]recentMessage, error) {
+	ctx, cancel := context.WithTimeout(ctx, r.opts.Timeout/2)
+	defer cancel()
+	var found []recentMessage
+	for end := cursor; end > 0 && end > cursor-recentReplays*recentScan && ctx.Err() == nil; end -= recentScan {
+		msgs, err := r.replayRange(ctx, max(end-recentScan, 0), end)
+		found = append(found, msgs...)
+		if err != nil {
+			return found, err
+		}
+	}
+	return found, nil
+}
+
+// replayRange returns the delivered messages with an ID above since, up to end.
+// Having none is no error.
+func (r *Recent) replayRange(ctx context.Context, since, end int64) ([]recentMessage, error) {
+	// With nothing to replay, `sharkfin watch` waits for a new message.
+	ctx, cancel := context.WithTimeout(ctx, r.opts.Timeout/5)
+	defer cancel()
+	var (
+		msgs   []recentMessage
+		bad    bool
+		stderr bytes.Buffer
+	)
+	cmd := exec.CommandContext(ctx, r.opts.SharkfinBin, "watch", "--once", "--no-state",
+		"--since", strconv.FormatInt(since, 10), "--burst", "500ms", "--format", "json")
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = 500 * time.Millisecond
+	cmd.Stderr = &stderr
+	cmd.Stdout = &lineWriter{line: func(line []byte) {
+		var m recentMessage
+		if bad || json.Unmarshal(line, &m) != nil || m.Channel == "" {
+			bad = true
+			cancel()
+			return
+		}
+		if m.ID <= end {
+			msgs = append(msgs, m)
+		}
+		if m.ID >= end {
+			cancel() // complete: do not wait for the rest of the burst
+		}
+	}}
+	err := cmd.Run()
+	switch {
+	case bad:
+		err = errors.New("unexpected output")
+	case ctx.Err() == nil:
+		// The command ended by itself.
+	case len(msgs) == 0 && bytes.Contains(stderr.Bytes(), []byte("; retrying in ")):
+		err = errors.New("no connection")
+	default:
+		err = nil
+	}
+	if err != nil {
+		return msgs, fmt.Errorf("sharkfin watch --since: %w", err)
+	}
+	return msgs, nil
+}
+
+// lineWriter calls line for every complete line written to it.
+type lineWriter struct {
+	rest []byte
+	line func([]byte)
+}
+
+func (w *lineWriter) Write(p []byte) (int, error) {
+	w.rest = append(w.rest, p...)
+	for {
+		line, rest, ok := bytes.Cut(w.rest, []byte("\n"))
+		if !ok {
+			return len(p), nil
+		}
+		w.line(line)
+		w.rest = rest
 	}
 }
 

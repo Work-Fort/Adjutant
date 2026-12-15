@@ -17,7 +17,9 @@ import (
 )
 
 // recentFixture is a fake sharkfin that answers from files: <channel>.json for
-// history, watch.json and handle.json for the two lists.
+// history, watch.json and handle.json for the two lists, and delivered.jsonl for
+// replays. Like the real one, a replay returns the oldest 200 messages after
+// --since, and waits if there are none.
 type recentFixture struct {
 	t    *testing.T
 	dir  string
@@ -34,6 +36,11 @@ echo "$*" >> calls
 case "$1 $2" in
   "watch list" | "handle list") cat "$1.json" ;;
   history*) [ ! -e "$2.hang" ] || exec sleep 30; cat "$2.json" ;;
+  "watch --once")
+    [ "$3 $4 $6 $8 $9" = "--no-state --since --burst --format json" ] || exit 9
+    [ ! -e replay.sh ] || . ./replay.sh
+    awk -F'[:,]' -v since="$5" '$2 > since && n < 200 { n++; print } END { exit n == 0 }' delivered.jsonl || exec sleep 30
+    exec sleep 0.5 ;;
   *) exit 9 ;;
 esac
 `)
@@ -42,6 +49,7 @@ esac
 	}
 	f.write("watch.json", `[{"channel":"dev","notify_level":"all"}]`)
 	f.write("handle.json", `[]`)
+	f.write("delivered.jsonl", "")
 	f.opts = RecentOptions{
 		SharkfinBin: filepath.Join(f.dir, "sharkfin"),
 		StateDir:    f.dir,
@@ -82,6 +90,26 @@ func (f *recentFixture) history(channel string, msgs ...recentMessage) {
 		f.t.Fatal(err)
 	}
 	f.write(channel+".json", string(data))
+}
+
+// delivered sets what replays return, in order of ID.
+func (f *recentFixture) delivered(msgs ...recentMessage) {
+	f.t.Helper()
+	var out strings.Builder
+	for _, m := range msgs {
+		m.ChannelType = cmp.Or(m.ChannelType, "channel")
+		data, err := json.Marshal(m)
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		out.Write(append(data, '\n'))
+	}
+	f.write("delivered.jsonl", out.String())
+}
+
+func (f *recentFixture) calls() string {
+	data, _ := os.ReadFile(filepath.Join(f.dir, "calls"))
+	return string(data)
 }
 
 // lines returns the message lines of the list.
@@ -203,6 +231,134 @@ func readCursorFile(t *testing.T, dir string) string {
 		t.Fatal(err)
 	}
 	return string(data)
+}
+
+func TestRecentUnwatchedChannelsAndDMs(t *testing.T) {
+	f := newRecentFixture(t)
+	f.write("watch.json", `[{"channel":"dev","notify_level":"all"},{"channel":"muted","notify_level":"none"}]`)
+	f.history("dev", recentMessage{ID: 301, Seq: 1, From: "kaz", Body: "@dev-lead watched"})
+	f.history("infra",
+		recentMessage{ID: 302, Seq: 5, From: "kaz", Body: "@dev-lead unwatched"},
+		recentMessage{ID: 303, Seq: 6, From: "kaz", Body: "for somebody else"},
+		recentMessage{ID: 304, Seq: 7, From: "dev-lead", Body: "my answer"},
+		recentMessage{ID: 305, Seq: 8, From: "ci", FromType: "service", Body: "@dev-lead passed"},
+		recentMessage{ID: 320, Seq: 9, From: "kaz", Body: "@dev-lead not delivered yet"},
+	)
+	f.history("dm-kaz",
+		recentMessage{ID: 306, Seq: 1, ChannelType: "dm", From: "kaz", Body: "no mention needed"},
+		recentMessage{ID: 307, Seq: 2, ChannelType: "dm", From: "dev-lead", Body: "sure"},
+		recentMessage{ID: 308, Seq: 3, ChannelType: "dm", From: "bot", FromType: "service", Body: "notice"},
+		recentMessage{ID: 321, Seq: 4, ChannelType: "dm", From: "kaz", Body: "not delivered yet"},
+	)
+	f.delivered(
+		recentMessage{ID: 301, Channel: "dev"},
+		recentMessage{ID: 302, Channel: "infra"},
+		recentMessage{ID: 306, Channel: "dm-kaz", ChannelType: "dm"},
+		recentMessage{ID: 309, Channel: "muted"},
+		recentMessage{ID: 310, Channel: "dev"},
+		recentMessage{ID: 320, Channel: "infra"},
+		recentMessage{ID: 322, Channel: "later"},
+	)
+	// The message at the cursor need not be replayed.
+	for _, cursor := range []string{"310\n", "311\n"} {
+		f.write(watchStateFile, cursor)
+		f.requireLines("",
+			"#dev#1 kaz (agent) 2026-12-01T10:00:00Z: @dev-lead watched",
+			"#infra#5 kaz (agent) 2026-12-01T10:00:00Z: @dev-lead unwatched",
+			"#infra#7 dev-lead (agent) 2026-12-01T10:00:00Z: my answer",
+			"dm:dm-kaz#1 kaz (agent) 2026-12-01T10:00:00Z: no mention needed",
+			"dm:dm-kaz#2 dev-lead (agent) 2026-12-01T10:00:00Z: sure",
+		)
+		if got := readCursorFile(t, f.dir); got != cursor {
+			t.Fatalf("cursor moved to %q", got)
+		}
+	}
+	if calls := f.calls(); strings.Contains(calls, "history muted") || strings.Contains(calls, "history later") || strings.Count(calls, "history dev ") != 2 {
+		t.Fatalf("calls:\n%s", calls)
+	}
+	if len(f.logs) != 0 {
+		t.Fatalf("logs %q", f.logs)
+	}
+
+	// Without a cursor there is no point to replay up to.
+	if err := os.Remove(filepath.Join(f.dir, watchStateFile)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(f.dir, "calls")); err != nil {
+		t.Fatal(err)
+	}
+	f.requireLines("", "#dev#1 kaz (agent) 2026-12-01T10:00:00Z: @dev-lead watched")
+	if calls := f.calls(); strings.Contains(calls, "--since") {
+		t.Fatalf("calls:\n%s", calls)
+	}
+}
+
+func TestRecentReplaysMoreThanOnePage(t *testing.T) {
+	f := newRecentFixture(t)
+	f.history("dev")
+	var msgs []recentMessage
+	for id := int64(1); id <= 2100; id++ {
+		m := recentMessage{ID: id, Channel: "dev"}
+		switch id {
+		case 1000, 1001, 1500, 2000, 2001:
+			m.Channel = fmt.Sprintf("c%d", id)
+			f.history(m.Channel, recentMessage{ID: id, From: "kaz", Body: "@dev-lead hi"})
+		}
+		msgs = append(msgs, m)
+	}
+	f.delivered(msgs...)
+	f.write(watchStateFile, "2000\n")
+	f.requireLines("",
+		"#c1001#1001 kaz (agent) 2026-12-01T10:00:00Z: @dev-lead hi",
+		"#c1500#1500 kaz (agent) 2026-12-01T10:00:00Z: @dev-lead hi",
+		"#c2000#2000 kaz (agent) 2026-12-01T10:00:00Z: @dev-lead hi",
+	)
+	if calls := f.calls(); strings.Count(calls, "--since") != recentReplays || strings.Index(calls, "--since 1800 ") > strings.Index(calls, "--since 1000 ") {
+		t.Fatalf("calls:\n%s", calls)
+	}
+}
+
+func TestRecentReplayFallsBack(t *testing.T) {
+	setup := func(t *testing.T, script string) *recentFixture {
+		f := newRecentFixture(t)
+		f.history("dev", recentMessage{ID: 1, From: "dev-lead", Body: "fine"})
+		f.write(watchStateFile, "900\n")
+		f.write("replay.sh", script)
+		f.opts.Timeout = 3 * time.Second
+		return f
+	}
+	const line = "#dev#1 dev-lead (agent) 2026-12-01T10:00:00Z: fine"
+	for name, script := range map[string]string{
+		"exit code":     `echo SECRET >&2; exit 3`,
+		"bad output":    `echo SECRET; exec sleep 30`,
+		"no connection": `echo "sharkfin watch: dial SECRET; retrying in 1s" >&2; exec sleep 30`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := setup(t, script)
+			f.requireLines("", line)
+			if len(f.logs) != 1 || !strings.Contains(f.logs[0], "may lack direct messages") || strings.Contains(f.logs[0], "SECRET") {
+				t.Fatalf("logs %q", f.logs)
+			}
+		})
+	}
+	t.Run("nothing to replay", func(t *testing.T) {
+		f := setup(t, "")
+		started := time.Now()
+		f.requireLines("", line)
+		// The replays may use half of the time, and half a second to stop.
+		if d := time.Since(started); d > 2500*time.Millisecond {
+			t.Fatalf("took %s", d)
+		}
+		if len(f.logs) != 0 {
+			t.Fatalf("logs %q", f.logs)
+		}
+	})
+	t.Run("newest range is empty", func(t *testing.T) {
+		f := setup(t, "")
+		f.history("infra", recentMessage{ID: 650, From: "kaz", Body: "@dev-lead hi"})
+		f.delivered(recentMessage{ID: 650, Channel: "infra"})
+		f.requireLines("", line, "#infra#650 kaz (agent) 2026-12-01T10:00:00Z: @dev-lead hi")
+	})
 }
 
 func TestRecentFailures(t *testing.T) {
