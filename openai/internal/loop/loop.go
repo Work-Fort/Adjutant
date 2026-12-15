@@ -54,6 +54,7 @@ type Runner struct {
 	turnUsage             llm.Usage
 	SystemPromptRefresher func(ctx context.Context) (string, error)
 	steerFn               func() string
+	acceptedFn            func()
 }
 
 // SetSystemPromptRefresher registers a callback run after compaction to update
@@ -66,6 +67,12 @@ func (r *Runner) SetSystemPromptRefresher(fn func(ctx context.Context) (string, 
 // from a turn) to inject urgent mid-turn user messages directly into conversation history.
 func (r *Runner) SetSteerFunc(fn func() string) {
 	r.steerFn = fn
+}
+
+// SetAcceptedFunc registers a callback run after every successful turn
+// completion: the model has now seen the burst and all steers injected so far.
+func (r *Runner) SetAcceptedFunc(fn func()) {
+	r.acceptedFn = fn
 }
 
 func (r *Runner) appendPendingSteer() bool {
@@ -150,6 +157,9 @@ func (r *Runner) HandleBurst(ctx context.Context, burstText string) (string, err
 		}
 		if err != nil {
 			return "", err
+		}
+		if r.acceptedFn != nil {
+			r.acceptedFn()
 		}
 
 		if resp.Usage.PromptTokens > 0 {

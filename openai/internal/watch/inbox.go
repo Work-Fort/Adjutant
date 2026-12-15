@@ -1,0 +1,213 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package watch
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+)
+
+// PendingFile is the file under ADJUTANT_STATE_DIR holding messages that were
+// received but not yet handed to a turn.
+const PendingFile = "pending-messages.json"
+
+// PendingSteerFile is the same for urgent messages waiting to be injected into
+// the active turn.
+const PendingSteerFile = "pending-steers.json"
+
+// BurstInbox buffers non-empty Sharkfin message bursts produced by the single
+// background watch loop so bursts are never dropped while a turn is active.
+//
+// `sharkfin watch` advances its cursor before printing a message, so once a
+// burst reaches the runner Sharkfin never delivers it again. An inbox opened
+// with OpenBurstInbox therefore mirrors its contents to a file: a burst is
+// saved as it arrives and removed from the file only by Commit, after it was
+// handed to a turn. A crash between the two re-delivers rather than loses it.
+type BurstInbox struct {
+	mu      sync.Mutex
+	offered []string // returned by Next, not yet committed
+	bursts  []string
+	notify  chan struct{}
+
+	path  string // "" keeps the inbox in memory only
+	dirty bool   // the file does not match offered+bursts
+	logf  func(string, ...any)
+}
+
+type pendingFile struct {
+	SavedAt time.Time `json:"saved_at"`
+	Bursts  []string  `json:"bursts"`
+}
+
+// NewBurstInbox constructs an initialized in-memory BurstInbox.
+func NewBurstInbox() *BurstInbox {
+	return &BurstInbox{
+		notify: make(chan struct{}, 1),
+		logf:   func(string, ...any) {},
+	}
+}
+
+// OpenBurstInbox returns an inbox saved to path, preloaded with the bursts a
+// previous run left there. An undecodable file is moved aside, not deleted.
+func OpenBurstInbox(path string, logf func(string, ...any)) *BurstInbox {
+	b := NewBurstInbox()
+	b.path = path
+	if logf != nil {
+		b.logf = logf
+	}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return b
+	}
+	var saved pendingFile
+	if err == nil {
+		err = json.Unmarshal(data, &saved)
+	}
+	if err != nil {
+		aside := fmt.Sprintf("%s.unreadable-%d", path, time.Now().UnixNano())
+		b.logf("pending messages: cannot load %s, keeping it as %s: %v", path, aside, err)
+		if err := os.Rename(path, aside); err != nil {
+			b.logf("pending messages: %v", err)
+		}
+		return b
+	}
+	if len(saved.Bursts) > 0 {
+		b.logf("pending messages: loaded %d unhandled burst(s) saved at %s", len(saved.Bursts), saved.SavedAt.Format(time.RFC3339))
+		b.bursts = saved.Bursts
+		b.signal()
+	}
+	return b
+}
+
+func (b *BurstInbox) signal() {
+	select {
+	case b.notify <- struct{}{}:
+	default:
+	}
+}
+
+// Push appends burst, saves it, and signals Notify. A failed save is logged
+// and retried by the next change or Flush.
+func (b *BurstInbox) Push(burst string) {
+	if strings.TrimSpace(burst) == "" {
+		return
+	}
+	b.mu.Lock()
+	b.bursts = append(b.bursts, burst)
+	b.saveLocked()
+	b.mu.Unlock()
+	b.signal()
+}
+
+// Next returns all queued bursts joined by newlines, or "". They stay saved
+// until Commit; Rollback queues them again.
+func (b *BurstInbox) Next() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := strings.Join(b.bursts, "\n")
+	b.offered = append(b.offered, b.bursts...)
+	b.bursts = nil
+	return out
+}
+
+// Commit drops the bursts returned by Next: they were handed to a turn.
+func (b *BurstInbox) Commit() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.offered) == 0 {
+		return
+	}
+	b.offered = nil
+	b.saveLocked()
+}
+
+// Rollback puts uncommitted bursts back at the front of the queue, because no
+// turn received them. It does not signal Notify.
+func (b *BurstInbox) Rollback() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.bursts = append(b.offered, b.bursts...)
+	b.offered = nil
+}
+
+// Drain removes and returns all queued bursts joined by newlines, or "".
+func (b *BurstInbox) Drain() string {
+	out := b.Next()
+	b.Commit()
+	return out
+}
+
+// Notify returns a channel signalled whenever Push appends a burst.
+func (b *BurstInbox) Notify() <-chan struct{} {
+	return b.notify
+}
+
+// Flush retries a failed save. nil means every unhandled burst is on disk.
+func (b *BurstInbox) Flush() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.dirty {
+		return nil
+	}
+	return b.saveLocked()
+}
+
+func (b *BurstInbox) saveLocked() error {
+	if b.path == "" {
+		return nil
+	}
+	err := b.writeLocked()
+	b.dirty = err != nil
+	if err != nil {
+		b.logf("pending messages: save failed: %v", err)
+	}
+	return err
+}
+
+func (b *BurstInbox) writeLocked() error {
+	all := append(append([]string{}, b.offered...), b.bursts...)
+	if len(all) == 0 {
+		if err := os.Remove(b.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	data, err := json.Marshal(pendingFile{SavedAt: time.Now().UTC(), Bursts: all})
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(b.path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".pending-*") // mode 0600
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name()) // no-op after the rename
+	_, err = tmp.Write(data)
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	if err := os.Rename(tmp.Name(), b.path); err != nil {
+		return err
+	}
+	if d, err := os.Open(dir); err == nil { // best effort: make the rename durable
+		_ = d.Sync()
+		_ = d.Close()
+	}
+	return nil
+}

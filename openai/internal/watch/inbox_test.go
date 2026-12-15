@@ -1,0 +1,123 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package watch
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestBurstInboxPersistsUntilCommit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state", PendingFile)
+	reopen := func() string { return OpenBurstInbox(path, t.Logf).Next() }
+
+	b := OpenBurstInbox(path, t.Logf)
+	b.Push("one")
+	b.Push("two\nlines")
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("pending file: info=%v err=%v", info, err)
+	}
+	if got := b.Next(); got != "one\ntwo\nlines" {
+		t.Fatalf("Next = %q", got)
+	}
+	if got := b.Next(); got != "" {
+		t.Fatalf("offered bursts returned twice: %q", got)
+	}
+	b.Push("three")
+	if got := reopen(); got != "one\ntwo\nlines\nthree" {
+		t.Fatalf("uncommitted bursts not saved: %q", got)
+	}
+	b.Rollback()
+	if got := b.Next(); got != "one\ntwo\nlines\nthree" {
+		t.Fatalf("Rollback lost order: %q", got)
+	}
+	b.Push("four")
+	b.Commit()
+	if got := reopen(); got != "four" {
+		t.Fatalf("Commit must drop only offered bursts, file has %q", got)
+	}
+	if got := b.Drain(); got != "four" {
+		t.Fatalf("Drain = %q", got)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("pending file must be removed when empty, err=%v", err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(filepath.Dir(path), ".pending-*")); len(left) != 0 {
+		t.Fatalf("leftover temp files: %v", left)
+	}
+}
+
+func TestBurstInboxSaveFailureAndCorruptFile(t *testing.T) {
+	dir := t.TempDir()
+	blocker := filepath.Join(dir, "state")
+	if err := os.WriteFile(blocker, nil, 0o600); err != nil { // a file where the dir should be
+		t.Fatal(err)
+	}
+	b := NewBurstInbox()
+	b.path = filepath.Join(blocker, PendingFile)
+	b.Push("keep me")
+	if b.Flush() == nil {
+		t.Fatal("Flush must report that messages are not saved")
+	}
+	if err := os.Remove(blocker); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Flush(); err != nil {
+		t.Fatalf("Flush after recovery: %v", err)
+	}
+	if got := OpenBurstInbox(b.path, nil).Next(); got != "keep me" {
+		t.Fatalf("recovered file has %q", got)
+	}
+
+	if err := os.WriteFile(b.path, []byte("{truncated"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := OpenBurstInbox(b.path, t.Logf).Next(); got != "" {
+		t.Fatalf("corrupt file produced %q", got)
+	}
+	if kept, _ := filepath.Glob(b.path + ".unreadable-*"); len(kept) != 1 {
+		t.Fatalf("corrupt file must be kept aside, got %v", kept)
+	}
+}
+
+// sharkfin advances its cursor before printing, so a message printed during the
+// burst window must survive the runner being stopped in that window.
+func TestWatchLoopKeepsBurstInterruptedByShutdown(t *testing.T) {
+	dir := t.TempDir()
+	stub := filepath.Join(dir, "sharkfin")
+	printed := filepath.Join(dir, "printed")
+	script := "#!/usr/bin/env bash\ntrap 'exit 0' TERM\necho '[#x#1] a (user): hi'\ntouch " + printed + "\nwhile :; do sleep 0.02; done\n"
+	if err := os.WriteFile(stub, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	inbox := NewBurstInbox()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		StartWatchLoop(ctx, stub, time.Minute, filepath.Join(dir, "state"), inbox, nil, t.Logf)
+	}()
+	for i := 0; ; i++ {
+		if _, err := os.Stat(printed); err == nil {
+			break
+		}
+		if i > 1000 {
+			t.Fatal("stub never ran")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(watchStopGrace + 3*time.Second):
+		t.Fatal("watch loop did not stop")
+	}
+	if got := inbox.Next(); !strings.Contains(got, "hi") {
+		t.Fatalf("interrupted burst lost, inbox has %q", got)
+	}
+}

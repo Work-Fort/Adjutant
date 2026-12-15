@@ -36,6 +36,8 @@ Because `agy` (`antigravity-cli`) and `claude-agent-acp` (via `@anthropic-ai/cla
 | `HIVE_URL` | no | — | Optional Hive URL (`/v1/agents/me/provisioning` with `/v1/agents/me` `403`/`404` fallback and 10×2s boot retry) |
 | `HIVE_TOKEN_FILE` / `HIVE_TOKEN` | no | — | Optional Hive Bearer token (`HIVE_CLIENT_CERT/KEY`, `HIVE_CA_CERT` for TLS 1.3 mTLS) |
 | `ADJUTANT_HIVE_MEMORY_MAX_BYTES` | no | `16384` | Max bytes of Hive memory documents hydrated inline on session start (`<= 0` for unlimited) |
+| `ADJUTANT_DRAIN_IDLE_TIMEOUT` | no | `15m` | How long a [drained](#graceful-drain-adjutant-drain) runner waits to be stopped before it cancels the drain and resumes work (`<= 0` disables) |
+| `ADJUTANT_DRAIN_SOCKET` | no | `<state-dir>/run/adjutant-drain.sock` | Control socket used by `adjutant drain`. Keep it out of `ADJUTANT_WORKSPACE`; Unix limits the path to 107 bytes |
 | `ADJUTANT_PROMPT_DONE_HOOK` | no | `""` (disabled) | Post-turn `prompt_done` hook executable; `auto` = `<ToolsDir>/bin/allot-push`; `off`/`none` force-disable. When unset, enabled only if `ALLOT_HUB_URL` is set **and** `<ToolsDir>/bin/allot-push` exists. See [Post-turn `prompt_done` hook](#post-turn-prompt_done-hook) |
 | `ADJUTANT_PROMPT_DONE_ARGS` | no | — | Whitespace-split argv passed to the hook (never put secrets here) |
 | `ADJUTANT_PROMPT_DONE_TIMEOUT` | no | `15s` | Hard cap per hook run; on expiry the hook's whole process group is `SIGKILL`ed |
@@ -44,6 +46,26 @@ Because `agy` (`antigravity-cli`) and `claude-agent-acp` (via `@anthropic-ai/cla
 | `ADJUTANT_WORKER_TIMEOUT` | no | `45m` | Hard cap on the single worker-mode turn (replaces `ADJUTANT_PROMPT_TIMEOUT`; `ADJUTANT_IDLE_TURN_TIMEOUT` still applies) |
 | `ADJUTANT_FLOW_BIN` | no | `flow` | Flow CLI used to fetch the work item (inherits `FLOW_*` mTLS/token env; nothing secret in argv) |
 | `ADJUTANT_FLOW_RETRY_ATTEMPTS` / `ADJUTANT_FLOW_RETRY_INTERVAL` | no | `5` / `2s` | Bounded cold-start retry for `flow items get` on transport/5xx errors (4xx fails fast) |
+
+## Graceful drain (`adjutant drain`)
+
+Lets a rolling update replace the runner without interrupting a turn. The command is the same in every image (`adjutant` links to `adjutant-acp`), talks to the running runner over a `0600` unix socket, and returns immediately. The drain itself lives in the runner.
+
+```sh
+adjutant drain            # finish the current turn, start no new ones
+adjutant drain --status   # prints exactly one word: running, draining or drained
+adjutant drain --cancel   # return to normal work
+```
+
+`--json` prints `{"state":"drained","since":"..."}` instead. Exit codes: `0` with the state on stdout; `1` with a message on stderr when the runner is unreachable (including while it is still booting) or refuses; `2` for usage errors.
+
+- **Current turn:** always finishes, including its `prompt_done` hook. An urgent human `@mention` does not cancel it.
+- **Drained:** the runner stays up but idle and keeps its Sharkfin role handle. It does not exit, because a restart policy of `always` would boot the old image.
+- **Not stopped in time:** after `ADJUTANT_DRAIN_IDLE_TIMEOUT` the runner cancels the drain and resumes work.
+- **`SIGTERM`/`SIGINT`:** still stop the runner immediately, cutting off an active turn. While drained it exits `0` within seconds.
+- **Workers:** Ephemeral Flow workers (`FLOW_WORK_ITEM_ID` or `--work-item`) refuse every form of the command.
+
+**No lost messages.** `sharkfin watch` moves its cursor past a message before printing it, so Sharkfin never delivers it twice. The runner therefore writes every received message to `pending-messages.json` in `ADJUTANT_STATE_DIR` as it arrives (atomically, mode `0600`), draining or not. It is removed once the prompt was written to the ACP agent. Anything left is delivered on the next boot or after `--cancel`, and `drained` is only reported once it is on disk. If no ACP session can be started, the messages stay saved and are retried every 30s.
 
 ## Post-turn `prompt_done` hook
 

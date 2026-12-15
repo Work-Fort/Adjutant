@@ -5,60 +5,12 @@ package watch
 import (
 	"context"
 	"strings"
-	"sync"
 	"time"
 )
 
-// BurstInbox buffers non-empty Sharkfin message bursts produced by the single
-// background watch loop so bursts are never dropped while a turn is active.
-type BurstInbox struct {
-	mu     sync.Mutex
-	bursts []string
-	notify chan struct{}
-}
-
-// NewBurstInbox constructs an initialized BurstInbox.
-func NewBurstInbox() *BurstInbox {
-	return &BurstInbox{
-		notify: make(chan struct{}, 1),
-	}
-}
-
-// Push appends burst and signals Notify without blocking.
-func (b *BurstInbox) Push(burst string) {
-	if strings.TrimSpace(burst) == "" {
-		return
-	}
-	b.mu.Lock()
-	b.bursts = append(b.bursts, burst)
-	b.mu.Unlock()
-
-	select {
-	case b.notify <- struct{}{}:
-	default:
-	}
-}
-
-// Drain removes and returns all queued bursts joined by newlines, or "".
-func (b *BurstInbox) Drain() string {
-	b.mu.Lock()
-	if len(b.bursts) == 0 {
-		b.mu.Unlock()
-		return ""
-	}
-	out := strings.Join(b.bursts, "\n")
-	b.bursts = nil
-	b.mu.Unlock()
-	return out
-}
-
-// Notify returns a channel signalled whenever Push appends a burst.
-func (b *BurstInbox) Notify() <-chan struct{} {
-	return b.notify
-}
-
 // StartWatchLoop runs WaitOnce sequentially until ctx is cancelled, pushing each
 // burst into inbox and invoking onBurst (if non-nil) immediately upon arrival.
+// Messages received before a watch error or cancellation are still delivered.
 func StartWatchLoop(
 	ctx context.Context,
 	sharkfinBin string,
@@ -70,6 +22,12 @@ func StartWatchLoop(
 ) {
 	for ctx.Err() == nil {
 		burst, err := WaitOnce(ctx, sharkfinBin, burstWindow, stateDir)
+		if strings.TrimSpace(burst) != "" {
+			inbox.Push(burst)
+			if onBurst != nil {
+				onBurst(burst)
+			}
+		}
 		if err != nil {
 			if ctx.Err() != nil {
 				return
@@ -82,14 +40,6 @@ func StartWatchLoop(
 				return
 			case <-time.After(2 * time.Second):
 			}
-			continue
-		}
-		if strings.TrimSpace(burst) == "" {
-			continue
-		}
-		inbox.Push(burst)
-		if onBurst != nil {
-			onBurst(burst)
 		}
 	}
 }

@@ -1,0 +1,196 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Package drain implements the graceful drain used by rolling updates: the
+// runner finishes its current turn, starts no new ones, and then stays up but
+// idle ("drained") until it is stopped, the drain is cancelled, or the idle
+// timeout returns it to normal work.
+//
+// The drain lives in the runner. The `adjutant drain` CLI only talks to it over
+// a unix socket (see Serve and RunCLI).
+package drain
+
+import (
+	"context"
+	"sync"
+	"time"
+)
+
+// State is the drain state reported by `adjutant drain --status`.
+type State string
+
+const (
+	// Running means the runner is working normally.
+	Running State = "running"
+	// Draining means no new turn starts and the current one is finishing.
+	Draining State = "draining"
+	// Drained means the runner is idle, unhandled messages are saved, and it can be stopped.
+	Drained State = "drained"
+)
+
+// DefaultIdleTimeout is how long a drained runner waits to be stopped before
+// it cancels the drain and resumes work.
+const DefaultIdleTimeout = 15 * time.Minute
+
+const defaultPersistRetry = 5 * time.Second
+
+// Options configures a Controller.
+type Options struct {
+	// IdleTimeout cancels the drain this long after reaching Drained (<= 0 disables).
+	IdleTimeout time.Duration
+	// BeforeDrained, if set, runs once per drain on the turn loop's goroutine,
+	// after the last turn (and its prompt_done hook) and before Drained is
+	// reported. It is the extension point for the pre-restart handoff note. It
+	// must bound its own run time.
+	BeforeDrained func(ctx context.Context)
+	// Logf receives one line per state change.
+	Logf func(string, ...any)
+}
+
+// Controller is the drain state machine shared by the turn loop, the watch
+// loop and the control socket. It is safe for concurrent use.
+type Controller struct {
+	opts         Options
+	persistRetry time.Duration
+
+	mu      sync.Mutex
+	state   State
+	since   time.Time
+	gen     uint64 // incremented per drain so stale timers and holds are ignored
+	changed chan struct{}
+	timer   *time.Timer
+}
+
+// NewController returns a Controller in the Running state.
+func NewController(opts Options) *Controller {
+	if opts.Logf == nil {
+		opts.Logf = func(string, ...any) {}
+	}
+	return &Controller{
+		opts:         opts,
+		persistRetry: defaultPersistRetry,
+		state:        Running,
+		since:        time.Now(),
+		changed:      make(chan struct{}),
+	}
+}
+
+// Status returns the current state and when it was entered.
+func (c *Controller) Status() (State, time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.state, c.since
+}
+
+// Active reports whether a drain is in progress or complete, in which case no
+// new turn may start and the current turn must not be preempted.
+func (c *Controller) Active() bool {
+	s, _ := c.Status()
+	return s != Running
+}
+
+// Changed returns a channel closed at the next state change. Obtain it before
+// checking the state to avoid missing a change.
+func (c *Controller) Changed() <-chan struct{} {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.changed
+}
+
+// Request starts a drain. It is idempotent: an active drain is left unchanged.
+func (c *Controller) Request() State {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.state == Running {
+		c.gen++
+		c.setLocked(Draining, "requested; finishing the current turn, starting no new ones")
+	}
+	return c.state
+}
+
+// Cancel ends any drain and returns the runner to normal work. It is idempotent.
+func (c *Controller) Cancel() State {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.state != Running {
+		c.setLocked(Running, "cancelled; resuming work")
+	}
+	return c.state
+}
+
+// setLocked changes state, stops the idle timer and wakes Changed waiters.
+func (c *Controller) setLocked(s State, reason string) {
+	prev := c.state
+	c.state = s
+	c.since = time.Now()
+	if c.timer != nil {
+		c.timer.Stop()
+		c.timer = nil
+	}
+	close(c.changed)
+	c.changed = make(chan struct{})
+	c.opts.Logf("drain: %s -> %s (%s)", prev, s, reason)
+}
+
+// Hold is called by the turn loop between turns while a drain is active. It
+// runs BeforeDrained, saves unhandled messages through persist, reports
+// Drained, and blocks until the drain ends or ctx is done.
+//
+// Drained is only reported once persist succeeds, because the runner may be
+// stopped at any moment afterwards; persist is retried until then.
+func (c *Controller) Hold(ctx context.Context, persist func() error) {
+	c.mu.Lock()
+	gen := c.gen
+	active := c.state != Running
+	c.mu.Unlock()
+	if !active || ctx.Err() != nil {
+		return
+	}
+	if c.opts.BeforeDrained != nil {
+		c.opts.BeforeDrained(ctx)
+	}
+	for ctx.Err() == nil {
+		changed := c.Changed()
+		c.mu.Lock()
+		current := c.state != Running && c.gen == gen
+		c.mu.Unlock()
+		if !current {
+			return
+		}
+
+		var retry <-chan time.Time
+		if err := persist(); err != nil {
+			c.opts.Logf("drain: saving unhandled messages failed (retrying in %s): %v", c.persistRetry, err)
+			retry = time.After(c.persistRetry)
+		} else if c.markDrained(gen) {
+			continue // re-read Changed: our own transition closed it
+		}
+		select {
+		case <-ctx.Done():
+		case <-changed:
+		case <-retry:
+		}
+	}
+}
+
+// markDrained moves drain gen from Draining to Drained and arms the idle
+// timeout. It reports whether the state changed.
+func (c *Controller) markDrained(gen uint64) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.state != Draining || c.gen != gen {
+		return false
+	}
+	c.setLocked(Drained, "idle; unhandled messages saved, safe to stop")
+	if c.opts.IdleTimeout > 0 {
+		c.timer = time.AfterFunc(c.opts.IdleTimeout, func() { c.expire(gen) })
+	}
+	return true
+}
+
+func (c *Controller) expire(gen uint64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.state == Drained && c.gen == gen {
+		c.setLocked(Running, "not stopped within "+c.opts.IdleTimeout.String()+"; resuming work")
+	}
+}
