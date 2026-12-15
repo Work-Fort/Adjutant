@@ -11,6 +11,9 @@ import (
 	"strings"
 	"testing"
 
+	sdk "github.com/anthropics/anthropic-sdk-go"
+	"github.com/anthropics/anthropic-sdk-go/option"
+
 	"github.com/Work-Fort/Adjutant/openai/internal/config"
 )
 
@@ -87,5 +90,95 @@ func TestPushBoundedAndSecretFree(t *testing.T) {
 	}
 	if err := Push(context.Background(), srv.URL, "", config.TLSConfig{}, "a", make([]Model, HardMaxModels+1)); err == nil {
 		t.Fatal("expected cap error")
+	}
+}
+
+func TestListOpenAIContextWindow(t *testing.T) {
+	cases := []struct {
+		name, fields string
+		want         int
+	}{
+		{"context_length (OpenRouter, Moonshot)", `"context_length":262144`, 262144},
+		{"context_window (Groq)", `"context_window":131072`, 131072},
+		{"max_model_len (vLLM)", `"max_model_len":32768`, 32768},
+		{"context_size (Novita)", `"context_size":1048576`, 1048576},
+		{"max_context_length (Mistral)", `"max_context_length":40000`, 40000},
+		{"largest accepted", `"context_length":100000000`, 100000000},
+		{"missing", `"object":"model"`, 0},
+		{"null", `"context_length":null`, 0},
+		{"zero", `"context_length":0`, 0},
+		{"negative", `"context_length":-1`, 0},
+		{"fraction", `"context_length":4096.5`, 0},
+		{"string", `"context_length":"4096"`, 0},
+		{"object", `"context_length":{"max":4096}`, 0},
+		{"absurd", `"context_length":100000001`, 0},
+		{"int64 overflow", `"context_length":99999999999999999999`, 0},
+		{"unusable falls through to usable", `"context_length":0,"max_model_len":8192`, 8192},
+		{"llama.cpp training context ignored", `"meta":{"n_ctx_train":131072}`, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.WriteString(w, `{"data":[{"id":"m",`+tc.fields+`},{"id":"other","context_length":1000}]}`)
+			}))
+			defer srv.Close()
+			models, err := ListOpenAI(context.Background(), srv.Client(), srv.URL, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(models) != 2 || models[0] != (Model{ID: "m", ContextWindow: tc.want}) || models[1].ContextWindow != 1000 {
+				t.Fatalf("models=%+v, want window %d", models, tc.want)
+			}
+		})
+	}
+}
+
+func TestListAnthropicContextWindow(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"data":[
+			{"type":"model","id":"ok","display_name":"OK","max_input_tokens":200000},
+			{"type":"model","id":"missing"},
+			{"type":"model","id":"null","max_input_tokens":null},
+			{"type":"model","id":"zero","max_input_tokens":0},
+			{"type":"model","id":"negative","max_input_tokens":-5},
+			{"type":"model","id":"fraction","max_input_tokens":4096.5},
+			{"type":"model","id":"string","max_input_tokens":"4096"},
+			{"type":"model","id":"word","max_input_tokens":"lots"},
+			{"type":"model","id":"object","max_input_tokens":{"max":4096}},
+			{"type":"model","id":"absurd","max_input_tokens":100000001},
+			{"type":"model","id":"overflow","max_input_tokens":99999999999999999999},
+			{"type":"model","id":"last","max_input_tokens":1000000}
+		],"has_more":false,"first_id":"ok","last_id":"last"}`)
+	}))
+	defer srv.Close()
+	api := sdk.NewClient(option.WithBaseURL(srv.URL), option.WithAPIKey("k"), option.WithMaxRetries(0))
+	models, err := ListAnthropic(context.Background(), &api)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(models) != 12 {
+		t.Fatalf("got %d models: %+v", len(models), models)
+	}
+	want := map[string]int{"ok": 200000, "last": 1000000}
+	for _, m := range models {
+		if m.ContextWindow != want[m.ID] {
+			t.Errorf("%s: window %d, want %d", m.ID, m.ContextWindow, want[m.ID])
+		}
+	}
+}
+
+func TestPushContextWindow(t *testing.T) {
+	var raw []byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ = io.ReadAll(r.Body)
+	}))
+	defer srv.Close()
+	models, _ := Normalize([]Model{{ID: " b "}, {ID: " a ", DisplayName: "A", ContextWindow: 262144}}, 0)
+	if err := Push(context.Background(), srv.URL, "", config.TLSConfig{}, "novita", models); err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"models":[{"id":"a","display_name":"A","context_window":262144},{"id":"b"}]}`; string(raw) != want {
+		t.Fatalf("push body:\n got %s\nwant %s", raw, want)
 	}
 }

@@ -3,7 +3,8 @@
 // Package catalog discovers the models an inference account offers and pushes
 // them to Hive's model catalog (PUT /v1/catalog/accounts/{account}/models).
 // The push is bounded (capped count, validated IDs) and additive-only: it
-// sends discovered model IDs only, never base_url, credential_ref or presets.
+// sends discovered model IDs, display names and context windows only, never
+// base_url, credential_ref or presets.
 package catalog
 
 import (
@@ -17,6 +18,7 @@ import (
 	"net/url"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -37,6 +39,55 @@ const maxListBytes = 8 << 20
 type Model struct {
 	ID          string `json:"id"`
 	DisplayName string `json:"display_name,omitempty"`
+	// ContextWindow is the provider-reported context limit in tokens; 0 when
+	// the provider reports none (or an unusable value). It is never guessed.
+	ContextWindow int `json:"context_window,omitempty"`
+}
+
+// maxContextWindow is a sanity bound: larger reported values are treated as
+// malformed and omitted. It is not a cost cap.
+const maxContextWindow = 100_000_000
+
+// parseContextWindow returns the token count in a raw JSON value, or 0 when it
+// is not a plausible one: only positive JSON integers up to maxContextWindow
+// count, so null, strings, fractions and out-of-range numbers are ignored.
+func parseContextWindow(raw string) int {
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || n <= 0 || n > maxContextWindow {
+		return 0
+	}
+	return int(n)
+}
+
+// contextLimits holds the non-standard context-limit fields that
+// OpenAI-compatible servers add to GET /models entries. OpenAI itself and
+// Ollama report none. Values stay raw so an odd one cannot fail the list.
+//
+//   - context_length: OpenRouter https://openrouter.ai/docs/guides/overview/models
+//     and Moonshot https://platform.kimi.ai/docs/api/list-models
+//   - context_window: Groq https://console.groq.com/docs/api-reference#models-list
+//   - max_model_len: vLLM ModelCard https://github.com/vllm-project/vllm/blob/v0.11.0/vllm/entrypoints/openai/protocol.py
+//   - context_size: Novita https://novita.ai/docs/api-reference/model-apis-llm-list-models
+//   - max_context_length: Mistral https://docs.mistral.ai/api (ModelCard schemas)
+//
+// llama.cpp's meta.n_ctx_train is deliberately not used: it is the model's
+// training context, not the window the server was started with.
+type contextLimits struct {
+	ContextLength    json.RawMessage `json:"context_length"`
+	ContextWindow    json.RawMessage `json:"context_window"`
+	MaxModelLen      json.RawMessage `json:"max_model_len"`
+	ContextSize      json.RawMessage `json:"context_size"`
+	MaxContextLength json.RawMessage `json:"max_context_length"`
+}
+
+// tokens returns the first usable limit, or 0.
+func (c contextLimits) tokens() int {
+	for _, raw := range []json.RawMessage{c.ContextLength, c.ContextWindow, c.MaxModelLen, c.ContextSize, c.MaxContextLength} {
+		if w := parseContextWindow(string(raw)); w > 0 {
+			return w
+		}
+	}
+	return 0
 }
 
 var (
@@ -85,7 +136,8 @@ func Normalize(in []Model, max int) ([]Model, int) {
 
 // ListOpenAI lists models from an OpenAI-compatible GET {baseURL}/models.
 // No Authorization header is sent when apiKey is empty (keyless endpoints).
-// Gemini's "models/" ID prefix is stripped.
+// Gemini's "models/" ID prefix is stripped. ContextWindow is set when the
+// server reports a limit in one of the contextLimits fields.
 func ListOpenAI(ctx context.Context, httpClient *http.Client, baseURL, apiKey string) ([]Model, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(baseURL, "/")+"/models", nil)
 	if err != nil {
@@ -112,6 +164,7 @@ func ListOpenAI(ctx context.Context, httpClient *http.Client, baseURL, apiKey st
 			ID          string `json:"id"`
 			DisplayName string `json:"display_name"`
 			Name        string `json:"name"`
+			contextLimits
 		} `json:"data"`
 		Models []struct {
 			Name        string `json:"name"`
@@ -128,7 +181,7 @@ func ListOpenAI(ctx context.Context, httpClient *http.Client, baseURL, apiKey st
 		if name == "" && d.Name != d.ID {
 			name = d.Name
 		}
-		out = append(out, Model{ID: strings.TrimPrefix(d.ID, "models/"), DisplayName: name})
+		out = append(out, Model{ID: strings.TrimPrefix(d.ID, "models/"), DisplayName: name, ContextWindow: d.tokens()})
 	}
 	// Ollama-style {"models":[{"name"|"model":...}]}.
 	for _, m := range parsed.Models {
@@ -147,7 +200,9 @@ func ListAnthropic(ctx context.Context, api *sdk.Client) ([]Model, error) {
 	pager := api.Models.ListAutoPaging(ctx, sdk.ModelListParams{Limit: sdk.Int(100)})
 	for pager.Next() {
 		m := pager.Current()
-		out = append(out, Model{ID: m.ID, DisplayName: m.DisplayName})
+		// The raw value is parsed because the SDK coerces strings and
+		// fractions into MaxInputTokens.
+		out = append(out, Model{ID: m.ID, DisplayName: m.DisplayName, ContextWindow: parseContextWindow(m.JSON.MaxInputTokens.Raw())})
 		if len(out) >= HardMaxModels*2 {
 			break
 		}

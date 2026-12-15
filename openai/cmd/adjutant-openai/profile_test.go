@@ -109,7 +109,7 @@ func TestModelsCLIListAndPush(t *testing.T) {
 	var auth string
 	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		auth = r.Header.Get("Authorization")
-		_, _ = w.Write([]byte(`{"data":[{"id":"qwen3:8b"},{"id":"llama3.3"},{"id":"bad id"}]}`))
+		_, _ = w.Write([]byte(`{"data":[{"id":"qwen3:8b"},{"id":"llama3.3","context_length":131072},{"id":"bad id"}]}`))
 	}))
 	defer llmSrv.Close()
 
@@ -125,7 +125,8 @@ func TestModelsCLIListAndPush(t *testing.T) {
 		t.Fatalf("stdout=%q auth=%q", stdout.String(), auth)
 	}
 	if len(pushes) != 1 || !strings.HasPrefix(pushes[0], "/v1/catalog/accounts/gpu-box/models ") ||
-		strings.Contains(pushes[0], llmSrv.URL) || strings.Contains(pushes[0], "base_url") || strings.Contains(pushes[0], "bad id") {
+		strings.Contains(pushes[0], llmSrv.URL) || strings.Contains(pushes[0], "base_url") || strings.Contains(pushes[0], "bad id") ||
+		!strings.Contains(pushes[0], `{"id":"llama3.3","context_window":131072},{"id":"qwen3:8b"}`) {
 		t.Fatalf("pushes: %v", pushes)
 	}
 
@@ -137,7 +138,7 @@ func TestModelsCLIListAndPush(t *testing.T) {
 		t.Fatalf("push without hive: exit %d", code)
 	}
 	stdout.Reset()
-	if code := run([]string{"models", "--json"}, strings.NewReader(""), &stdout); code != 0 || !strings.Contains(stdout.String(), `"id":"llama3.3"`) {
+	if code := run([]string{"models", "--json"}, strings.NewReader(""), &stdout); code != 0 || !strings.Contains(stdout.String(), `"id":"llama3.3","context_window":131072`) {
 		t.Fatalf("json list: %q", stdout.String())
 	}
 	if code := run([]string{"models", "--interval", "5s"}, strings.NewReader(""), &stdout); code != 2 {
