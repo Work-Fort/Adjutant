@@ -72,7 +72,7 @@ func TestFormatProvisioningBasePromptsFirstSortedAndSkipsBlank(t *testing.T) {
 		}}},
 		Memory: []Document{{ID: "m1", Title: "Note", Content: "Remember."}},
 	}
-	out := FormatProvisioning(resp, 16384)
+	out := FormatProvisioning(resp, MemoryBudget{Agent: 16384})
 
 	if !strings.HasPrefix(out, "## Base Prompts\n\n") {
 		t.Fatalf("expected Base Prompts section first, got:\n%s", out)
@@ -110,11 +110,11 @@ func TestFormatProvisioningBasePromptsFirstSortedAndSkipsBlank(t *testing.T) {
 func TestFormatProvisioningOnlyBasePrompts(t *testing.T) {
 	out := FormatProvisioning(ProvisioningResponse{BasePrompts: []ProvisioningBasePrompt{
 		{ID: "bp_global_bounded", Name: "global-bounded-execution", Content: "Stay bounded."},
-	}}, 16384)
+	}}, MemoryBudget{Agent: 16384})
 	if out != "## Base Prompts\n\n### global-bounded-execution (bp_global_bounded)\n\nStay bounded." {
 		t.Fatalf("unexpected output:\n%q", out)
 	}
-	if got := FormatProvisioning(ProvisioningResponse{BasePrompts: []ProvisioningBasePrompt{{Name: "x", Content: "  "}}}, 16384); got != "" {
+	if got := FormatProvisioning(ProvisioningResponse{BasePrompts: []ProvisioningBasePrompt{{Name: "x", Content: "  "}}}, MemoryBudget{Agent: 16384}); got != "" {
 		t.Fatalf("expected empty output when all base prompts are blank, got %q", got)
 	}
 }

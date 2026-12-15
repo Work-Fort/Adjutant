@@ -203,7 +203,9 @@ type Config struct {
 	HiveRetryAttempts  int
 	HiveRetryInterval  time.Duration
 	HiveMemoryMaxBytes int
-	ExpectedRuntime    string
+	// HiveTeamMemoryMaxBytes caps inline team memory, separately from agent memory.
+	HiveTeamMemoryMaxBytes int
+	ExpectedRuntime        string
 	// ExpectedRuntimeSet reports an explicit ADJUTANT_EXPECTED_RUNTIME. Without
 	// one, a Hive profile decides the runtime.
 	ExpectedRuntimeSet bool
@@ -440,13 +442,14 @@ func parse(lookup func(string) (string, bool)) (Config, error) {
 			KeyFile:  strings.TrimSpace(getenv("HIVE_CLIENT_KEY")),
 			CAFile:   strings.TrimSpace(getenv("HIVE_CA_CERT")),
 		}, fallbackTLS),
-		HiveRetryAttempts:    envInt(getenv, "ADJUTANT_HIVE_RETRY_ATTEMPTS", 10),
-		HiveRetryInterval:    envDuration(getenv, "ADJUTANT_HIVE_RETRY_INTERVAL", 2*time.Second),
-		HiveMemoryMaxBytes:   envInt(getenv, "ADJUTANT_HIVE_MEMORY_MAX_BYTES", 16384),
-		ExpectedRuntime:      envString(getenv, "ADJUTANT_EXPECTED_RUNTIME", "openai"),
-		ExpectedRuntimeSet:   strings.TrimSpace(getenv("ADJUTANT_EXPECTED_RUNTIME")) != "",
-		ProfileRetryInterval: envDuration(getenv, "ADJUTANT_PROFILE_RETRY_INTERVAL", 5*time.Second),
-		NoticeChannel:        strings.TrimSpace(getenv("ADJUTANT_NOTICE_CHANNEL")),
+		HiveRetryAttempts:      envInt(getenv, "ADJUTANT_HIVE_RETRY_ATTEMPTS", 10),
+		HiveRetryInterval:      envDuration(getenv, "ADJUTANT_HIVE_RETRY_INTERVAL", 2*time.Second),
+		HiveMemoryMaxBytes:     envInt(getenv, "ADJUTANT_HIVE_MEMORY_MAX_BYTES", 16384),
+		HiveTeamMemoryMaxBytes: envInt(getenv, "ADJUTANT_HIVE_TEAM_MEMORY_MAX_BYTES", 8192),
+		ExpectedRuntime:        envString(getenv, "ADJUTANT_EXPECTED_RUNTIME", "openai"),
+		ExpectedRuntimeSet:     strings.TrimSpace(getenv("ADJUTANT_EXPECTED_RUNTIME")) != "",
+		ProfileRetryInterval:   envDuration(getenv, "ADJUTANT_PROFILE_RETRY_INTERVAL", 5*time.Second),
+		NoticeChannel:          strings.TrimSpace(getenv("ADJUTANT_NOTICE_CHANNEL")),
 
 		SharkfinBin:       envString(getenv, "ADJUTANT_SHARKFIN_BIN", "sharkfin"),
 		SharkfinHandle:    strings.TrimSpace(rawHandle),

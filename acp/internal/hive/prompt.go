@@ -9,12 +9,20 @@ import (
 	"time"
 )
 
+// MemoryBudget caps the inline bytes of each memory section. A value <= 0 means
+// unlimited. The budgets are independent: team memory never displaces agent
+// memory.
+type MemoryBudget struct {
+	Agent int
+	Team  int
+}
+
 // FormatProvisioning formats Hive base prompts, active assignment, root-to-leaf
-// role instructions, and bounded memory documents from a Hive provisioning
-// payload. Base prompts render first so global and runtime guardrails take
-// precedence. It returns an empty string when the payload has no base prompts,
-// assignment, role documents, or memory.
-func FormatProvisioning(resp ProvisioningResponse, maxMemoryBytes int) string {
+// role instructions, and bounded team and agent memory documents from a Hive
+// provisioning payload. Base prompts render first so global and runtime
+// guardrails take precedence. It returns an empty string when the payload has
+// no base prompts, assignment, role documents, or memory.
+func FormatProvisioning(resp ProvisioningResponse, budget MemoryBudget) string {
 	var sections []string
 
 	if section := formatBasePrompts(resp.BasePrompts); section != "" {
@@ -27,7 +35,10 @@ func FormatProvisioning(resp ProvisioningResponse, maxMemoryBytes int) string {
 	if section := formatRoles(resp.Roles); section != "" {
 		sections = append(sections, section)
 	}
-	if section := formatMemory(resp.Memory, maxMemoryBytes); section != "" {
+	if section := formatMemory("Team Memory", resp.TeamMemory, budget.Team); section != "" {
+		sections = append(sections, section)
+	}
+	if section := formatMemory("Agent Memory", resp.Memory, budget.Agent); section != "" {
 		sections = append(sections, section)
 	}
 
@@ -134,7 +145,9 @@ func formatRoles(groups []ProvisioningRoleGroup) string {
 	return "## Role Instructions\n\n" + strings.Join(blocks, "\n\n")
 }
 
-func formatMemory(docs []Document, maxMemoryBytes int) string {
+// formatMemory renders docs in their given order under a "## <heading>" section.
+// Documents that do not fit in maxBytes are listed with their fetch command.
+func formatMemory(heading string, docs []Document, maxBytes int) string {
 	if len(docs) == 0 {
 		return ""
 	}
@@ -149,7 +162,7 @@ func formatMemory(docs []Document, maxMemoryBytes int) string {
 			continue
 		}
 		entry := formatMemoryEntry(doc, content)
-		if maxMemoryBytes > 0 && usedBytes+len(entry) > maxMemoryBytes {
+		if maxBytes > 0 && usedBytes+len(entry) > maxBytes {
 			overflow = append(overflow, doc)
 			continue
 		}
@@ -162,7 +175,7 @@ func formatMemory(docs []Document, maxMemoryBytes int) string {
 	}
 
 	var parts []string
-	parts = append(parts, "## Agent Memory")
+	parts = append(parts, "## "+heading)
 	parts = append(parts, included...)
 
 	if len(overflow) > 0 {
@@ -178,11 +191,35 @@ func formatMemory(docs []Document, maxMemoryBytes int) string {
 }
 
 func formatMemoryEntry(doc Document, trimmedContent string) string {
-	title := docTitle(doc)
+	heading := "### " + docTitle(doc)
 	if doc.ID != "" {
-		return fmt.Sprintf("### %s (%s)\n\n%s", title, doc.ID, trimmedContent)
+		heading += " (" + doc.ID + ")"
 	}
-	return fmt.Sprintf("### %s\n\n%s", title, trimmedContent)
+	if line := formatAttribution(doc); line != "" {
+		heading += "\n\n" + line
+	}
+	return heading + "\n\n" + trimmedContent
+}
+
+// formatAttribution describes who wrote a team memory document and when it last
+// changed. It returns an empty string for documents without an author or editor,
+// such as agent memory. Hive sends agent IDs, which are shown as they are.
+func formatAttribution(doc Document) string {
+	author, editor := strings.TrimSpace(doc.AuthorID), strings.TrimSpace(doc.UpdatedBy)
+	if author == "" && editor == "" {
+		return ""
+	}
+	var fields []string
+	if author != "" {
+		fields = append(fields, "**Author:** "+author)
+	}
+	if !doc.UpdatedAt.IsZero() {
+		fields = append(fields, "**Updated:** "+doc.UpdatedAt.UTC().Format(time.RFC3339))
+	}
+	if editor != "" && editor != author {
+		fields = append(fields, "**Updated by:** "+editor)
+	}
+	return strings.Join(fields, " | ")
 }
 
 func nonEmptyDocs(docs []Document) []Document {

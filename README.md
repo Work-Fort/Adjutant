@@ -25,6 +25,7 @@ All variants prefer **TLS 1.3 mTLS** (`ADJUTANT_TLS_CERT`, `ADJUTANT_TLS_KEY`, `
 | `SHARKFIN_DAEMON`, `SHARKFIN_CLIENT_*`, `SHARKFIN_CREDENTIALS_FILE` | shared | Sharkfin daemon endpoint and mTLS or `0600` key auth |
 | `HIVE_URL`, `HIVE_CLIENT_*`, `HIVE_TOKEN_FILE` | shared | Optional Hive provisioning (`/v1/agents/me/provisioning` with `/v1/agents/me` `403`/`404` fallback, 10×2s boot retry) |
 | `ADJUTANT_HIVE_MEMORY_MAX_BYTES` | `openai` / `acp` | Max inline bytes of Hive agent memory hydrated before overflowing to a `hive memory get <id>` index (default `16384`) |
+| `ADJUTANT_HIVE_TEAM_MEMORY_MAX_BYTES` | `openai` / `acp` | Same, for the memory documents shared by the agent's Hive team; a separate budget (default `8192`) |
 | `ADJUTANT_GIT_REPO`, `ADJUTANT_GIT_SSH_KEY_FILE`, `ADJUTANT_GIT_TOKEN_FILE` | `openai` / `acp` | Non-interactive Git sync (`GIT_TERMINAL_PROMPT=0`) |
 | `ADJUTANT_TOOLS_DIR` | shared | Shared external tools mount (`/opt/workfort/tools`; `/opt/workfort/tools/bin` on `PATH`) |
 

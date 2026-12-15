@@ -227,8 +227,9 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 		}
 	}
 	promptName, promptProv := agentName, prov
+	memoryBudget := hive.MemoryBudget{Agent: cfg.HiveMemoryMaxBytes, Team: cfg.HiveTeamMemoryMaxBytes}
 	systemPrompt := func() string {
-		return note.Extend(composeSystemPrompt(cfg.BootstrapFile, headlessDefault, promptName, promptProv, cfg.HiveMemoryMaxBytes))
+		return note.Extend(composeSystemPrompt(cfg.BootstrapFile, headlessDefault, promptName, promptProv, memoryBudget))
 	}
 
 	llmClient, err := newCompleter(cfg)
@@ -731,9 +732,9 @@ func readPromptInput(path string, stdin io.Reader) (string, error) {
 	return prompt, nil
 }
 
-func composeSystemPrompt(path string, headlessDefault bool, agentName string, prov hive.ProvisioningResponse, maxMemoryBytes int) string {
+func composeSystemPrompt(path string, headlessDefault bool, agentName string, prov hive.ProvisioningResponse, budget hive.MemoryBudget) string {
 	base := loadBootstrapPrompt(path, headlessDefault, agentName)
-	formatted := hive.FormatProvisioning(prov, maxMemoryBytes)
+	formatted := hive.FormatProvisioning(prov, budget)
 	if formatted == "" {
 		return base
 	}

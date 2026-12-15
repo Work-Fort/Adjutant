@@ -132,10 +132,17 @@ func TestLoadFromEnvAgentNameAndClaudePreset(t *testing.T) {
 		t.Fatalf("expected default HiveMemoryMaxBytes 16384, got %d", cfg.HiveMemoryMaxBytes)
 	}
 
-	// Custom ADJUTANT_HIVE_MEMORY_MAX_BYTES override.
+	if cfg.HiveTeamMemoryMaxBytes != 8192 {
+		t.Fatalf("expected default HiveTeamMemoryMaxBytes 8192, got %d", cfg.HiveTeamMemoryMaxBytes)
+	}
+
+	// Custom memory budget overrides.
 	memCfg, err := LoadFromEnv(func(k string) string {
 		if k == "ADJUTANT_HIVE_MEMORY_MAX_BYTES" {
 			return "4096"
+		}
+		if k == "ADJUTANT_HIVE_TEAM_MEMORY_MAX_BYTES" {
+			return "0"
 		}
 		return ""
 	})
@@ -144,6 +151,9 @@ func TestLoadFromEnvAgentNameAndClaudePreset(t *testing.T) {
 	}
 	if memCfg.HiveMemoryMaxBytes != 4096 {
 		t.Fatalf("expected HiveMemoryMaxBytes 4096, got %d", memCfg.HiveMemoryMaxBytes)
+	}
+	if memCfg.HiveTeamMemoryMaxBytes != 0 {
+		t.Fatalf("expected HiveTeamMemoryMaxBytes 0, got %d", memCfg.HiveTeamMemoryMaxBytes)
 	}
 
 	// Shared cluster credential paths override AuthSentinel defaults when API key is unset.

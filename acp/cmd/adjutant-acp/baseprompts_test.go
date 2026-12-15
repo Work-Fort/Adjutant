@@ -59,21 +59,27 @@ func TestHiveRuntimeMismatchExitsTwo(t *testing.T) {
 	}
 }
 
-func TestComposePromptsReflectRefreshedBasePrompts(t *testing.T) {
+func TestComposePromptsReflectRefreshedProvisioning(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "missing.md")
-	before := hive.ProvisioningResponse{BasePrompts: []hive.ProvisioningBasePrompt{{ID: "bp_a", Name: "a", Content: "Old rule."}}}
-	after := hive.ProvisioningResponse{BasePrompts: []hive.ProvisioningBasePrompt{{ID: "bp_a", Name: "a", Content: "New rule."}}}
+	before := hive.ProvisioningResponse{BasePrompts: []hive.ProvisioningBasePrompt{{ID: "bp_a", Name: "a", Content: "Old rule."}},
+		TeamMemory: []hive.Document{{ID: "t1", Title: "T", Content: "Old team note."}}}
+	after := hive.ProvisioningResponse{BasePrompts: []hive.ProvisioningBasePrompt{{ID: "bp_a", Name: "a", Content: "New rule."}},
+		TeamMemory: []hive.Document{{ID: "t1", Title: "T", Content: "New team note."}}}
 
 	for name, compose := range map[string]func(hive.ProvisioningResponse) string{
-		"bootstrap": func(p hive.ProvisioningResponse) string { return composeBootstrapPrompt(missing, "agent-x", p, 16384) },
-		"worker":    func(p hive.ProvisioningResponse) string { return composeWorkerBootstrapPrompt("agent-x", p, 16384) },
+		"bootstrap": func(p hive.ProvisioningResponse) string {
+			return composeBootstrapPrompt(missing, "agent-x", p, hive.MemoryBudget{Agent: 16384, Team: 8192})
+		},
+		"worker": func(p hive.ProvisioningResponse) string {
+			return composeWorkerBootstrapPrompt("agent-x", p, hive.MemoryBudget{Agent: 16384, Team: 8192})
+		},
 	} {
 		old, refreshed := compose(before), compose(after)
 		if !strings.Contains(old, "---\n\n## Base Prompts\n\n### a (bp_a)\n\nOld rule.") {
 			t.Fatalf("%s: initial prompt missing base prompts:\n%s", name, old)
 		}
-		if !strings.Contains(refreshed, "New rule.") || strings.Contains(refreshed, "Old rule.") {
-			t.Fatalf("%s: refreshed prompt did not pick up changed base prompts:\n%s", name, refreshed)
+		if !strings.Contains(refreshed, "New rule.") || !strings.Contains(refreshed, "New team note.") || strings.Contains(refreshed, "Old ") {
+			t.Fatalf("%s: refreshed prompt did not pick up changed base prompts and team memory:\n%s", name, refreshed)
 		}
 	}
 }

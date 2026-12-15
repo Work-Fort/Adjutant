@@ -22,15 +22,16 @@ Both `openai/internal/hive` and `acp/internal/hive` add `FetchProvisioning` call
   - `adjutant-acp`: an explicit `ADJUTANT_EXPECTED_RUNTIME` is matched exactly. When it is unset, `acp` plus the runtimes native to `ADJUTANT_ACP_MODE` are accepted: `agy` mode accepts `acp`, `agy` and `antigravity`; `claude` / `claude-agent-acp` mode accepts `acp`, `claude` and `claude-agent-acp`. This lets Hive records name the concrete agent (e.g. Neon leads with `runtime: "agy"` matching `bp_team_lead_neon`) without tripping exit `2`.
 - Automatic fallback to `GET /v1/agents/me` (with a logged warning) if `/v1/agents/me/provisioning` returns `403 Forbidden` (e.g., keys missing `role:read` or `memory:read`) or `404 Not Found` (older Hive servers).
 
-JSON decoding matches Hive's wire schema verbatim (`agent` (including optional `provider`, Hive `v0.12.0`+), `current_assignment` and `base_prompts` in `snake_case`, `Document` fields in PascalCase `ID`, `Kind`, `Title`, `Content`, `RoleID`, `AgentID`, `CreatedAt`, `UpdatedAt`).
+JSON decoding matches Hive's wire schema verbatim (`agent` (including optional `provider`, Hive `v0.12.0`+), `current_assignment` and `base_prompts` in `snake_case`, `Document` fields in PascalCase `ID`, `Kind`, `Title`, `Content`, `RoleID`, `AgentID`, `CreatedAt`, `UpdatedAt`). `team_memory` (Hive `v0.19.0`+) is a list of the same `Document` with optional `TeamID`, `AuthorID` and `UpdatedBy`.
 
 ### 2. Native Prompt Composition & Memory Cap
 
-`FormatProvisioning(resp, maxMemoryBytes)` builds a markdown bundle only when non-empty provisioning content exists:
-0. **`## Base Prompts`** (Hive `v0.12.0`+ `base_prompts`, e.g. `bp_global_bounded`, `bp_team_lead_neon`): rendered first so global and runtime guardrails sit directly after `bootstrap.md`. Entries are sorted stably by `(priority ASC, name ASC)`, blank-content entries are skipped, and each renders as `### <name> (<id>)` followed by its trimmed content. Absent or `null` `base_prompts` (older Hive, `/v1/agents/me` fallback) render nothing.
+`FormatProvisioning(resp, budget)` builds a markdown bundle only when non-empty provisioning content exists:
+0. **`## Base Prompts`** (Hive `v0.12.0`+ `base_prompts`, e.g. `bp_global_bounded`, `bp_team_lead_neon`): rendered first so global and runtime guardrails sit directly after `bootstrap.md`. Entries are sorted stably by `(priority ASC, name ASC)`, blank-content entries are skipped, and each renders as `### <name> (<id>)` followed by its trimmed content. Absent or `null` `base_prompts` (older Hive, `/v1/agents/me` fallback) render nothing. Hive also sends team prompts here, with priorities above every system prompt, so they sort last.
 1. **`## Current Assignment`** (when `current_assignment != nil`): `Role`, `Project`, `Workflow ID`, and `Lease Expires` (RFC3339 UTC).
 2. **`## Role Instructions`**: sorts role groups stably by `Priority` ascending (lowest integer first) and walks each `Chain` in **reverse (root-to-leaf)** order so base principles precede leaf overrides.
-3. **`## Agent Memory`**: includes full `### <title> (<id>)` sections up to `ADJUTANT_HIVE_MEMORY_MAX_BYTES` (default `16384`; `<= 0` means unlimited). Any remaining documents appear in a compact `### Additional Memory` index listing `- <title> (id: <id>) — run \`hive memory get <id>\``.
+3. **`## Team Memory`** (Hive `v0.19.0`+ `team_memory`): the documents shared by the agent's team, in Hive's order (most recently updated first), up to `ADJUTANT_HIVE_TEAM_MEMORY_MAX_BYTES` (default `8192`; `<= 0` means unlimited). Each entry shows its author, update time, and last editor when that is someone else, as Hive agent IDs. Overflow is listed as for agent memory. Absent, `null` or empty renders nothing.
+4. **`## Agent Memory`**: includes full `### <title> (<id>)` sections up to `ADJUTANT_HIVE_MEMORY_MAX_BYTES` (default `16384`; `<= 0` means unlimited). Any remaining documents appear in a compact `### Additional Memory` index listing `- <title> (id: <id>) — run \`hive memory get <id>\``.
 
 Both runtimes compose:
 

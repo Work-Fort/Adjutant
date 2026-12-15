@@ -50,12 +50,16 @@ func TestLoadFromEnvDefaultsAndSecretFiles(t *testing.T) {
 	if cfg.HiveMemoryMaxBytes != 16384 {
 		t.Fatalf("expected default HiveMemoryMaxBytes 16384, got %d", cfg.HiveMemoryMaxBytes)
 	}
+	if cfg.HiveTeamMemoryMaxBytes != 8192 {
+		t.Fatalf("expected default HiveTeamMemoryMaxBytes 8192, got %d", cfg.HiveTeamMemoryMaxBytes)
+	}
 	if cfg.BootstrapFileSet {
 		t.Fatal("expected BootstrapFileSet false when ADJUTANT_BOOTSTRAP_FILE is unset")
 	}
 
 	env["ADJUTANT_AGENT_NAME"] = "agent-sandbox-openai"
 	env["ADJUTANT_HIVE_MEMORY_MAX_BYTES"] = "8192"
+	env["ADJUTANT_HIVE_TEAM_MEMORY_MAX_BYTES"] = "0"
 	env["ADJUTANT_BOOTSTRAP_FILE"] = "/tmp/custom-bootstrap.md"
 	cfg, err = LoadFromEnv(func(k string) string { return env[k] })
 	if err != nil {
@@ -69,6 +73,9 @@ func TestLoadFromEnvDefaultsAndSecretFiles(t *testing.T) {
 	}
 	if cfg.HiveMemoryMaxBytes != 8192 {
 		t.Fatalf("expected custom HiveMemoryMaxBytes 8192, got %d", cfg.HiveMemoryMaxBytes)
+	}
+	if cfg.HiveTeamMemoryMaxBytes != 0 {
+		t.Fatalf("expected custom HiveTeamMemoryMaxBytes 0, got %d", cfg.HiveTeamMemoryMaxBytes)
 	}
 }
 
