@@ -280,3 +280,21 @@ func TestDispatch(t *testing.T) {
 		}
 	}
 }
+
+// BeforeDrained must be told when the drain it belongs to is cancelled.
+func TestCancelEndsBeforeDrained(t *testing.T) {
+	started := make(chan struct{})
+	c := NewController(Options{BeforeDrained: func(ctx context.Context) {
+		close(started)
+		select {
+		case <-ctx.Done():
+		case <-time.After(10 * time.Second):
+			t.Error("context not cancelled")
+		}
+	}})
+	c.Request()
+	done := hold(context.Background(), c, persistOK)
+	<-started
+	c.Cancel()
+	waitDone(t, done)
+}

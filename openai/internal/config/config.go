@@ -212,7 +212,10 @@ type Config struct {
 	// a drain that was not followed by a stop (<= 0 disables).
 	DrainSocket      string
 	DrainIdleTimeout time.Duration
-	AgentName        string
+	// HandoffTimeout bounds the turn that saves a handoff note during a drain
+	// (<= 0 disables the turn).
+	HandoffTimeout time.Duration
+	AgentName      string
 
 	StateDir         string
 	Workspace        string
@@ -417,6 +420,7 @@ func parse(lookup func(string) (string, bool)) (Config, error) {
 
 		DrainSocket:      drain.SocketPath(getenv),
 		DrainIdleTimeout: envDuration(getenv, "ADJUTANT_DRAIN_IDLE_TIMEOUT", drain.DefaultIdleTimeout),
+		HandoffTimeout:   envDuration(getenv, "ADJUTANT_HANDOFF_TIMEOUT", 2*time.Minute),
 		AgentName:        envString(getenv, "ADJUTANT_AGENT_NAME", "adjutant-openai"),
 
 		StateDir:         envString(getenv, "ADJUTANT_STATE_DIR", "/state"),

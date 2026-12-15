@@ -43,12 +43,23 @@ type daemonHarness struct {
 	state, spool, handleLog, hookLog string
 	exit                             chan int
 
-	mu   sync.Mutex
-	seen []string // last message of each request
-	gate chan struct{}
+	mu        sync.Mutex
+	seen      []string // last message of each request
+	systems   []string // system prompt of each request
+	gate      chan struct{}
+	agentNote string // saved to Hive when asked for a handoff note
+	summary   string // answer to summary requests
+	fail      bool   // every request fails
 }
 
 func startDaemon(t *testing.T, extraEnv map[string]string) *daemonHarness {
+	t.Helper()
+	h := newDaemon(t, extraEnv)
+	h.start()
+	return h
+}
+
+func newDaemon(t *testing.T, extraEnv map[string]string) *daemonHarness {
 	t.Helper()
 	root := t.TempDir()
 	h := &daemonHarness{
@@ -103,7 +114,6 @@ func startDaemon(t *testing.T, extraEnv map[string]string) *daemonHarness {
 			<-h.exit
 		}
 	})
-	h.start()
 	return h
 }
 
@@ -130,9 +140,25 @@ func (h *daemonHarness) complete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.mu.Lock()
-	h.seen = append(h.seen, req.Messages[len(req.Messages)-1].Content)
-	gate := h.gate
+	last := req.Messages[len(req.Messages)-1].Content
+	h.seen = append(h.seen, last)
+	h.systems = append(h.systems, req.Messages[0].Content)
+	gate, fail, agentNote, reply := h.gate, h.fail, h.agentNote, "ok"
+	if strings.Contains(last, "record_summary") {
+		reply = h.summary
+	}
 	h.mu.Unlock()
+	if fail {
+		http.Error(w, "failed", http.StatusBadRequest)
+		return
+	}
+	if agentNote != "" && strings.Contains(last, handoffMarker) {
+		body, _ := json.Marshal(map[string]string{"content": agentNote})
+		put, _ := http.NewRequest(http.MethodPut, os.Getenv("HIVE_URL")+"/v1/agents/me/handoff", bytes.NewReader(body))
+		if resp, err := http.DefaultClient.Do(put); err == nil {
+			resp.Body.Close()
+		}
+	}
 	if gate != nil {
 		select {
 		case <-gate:
@@ -141,7 +167,7 @@ func (h *daemonHarness) complete(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"ok"}}]}`))
+	_, _ = fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q}}]}`, reply)
 }
 
 func (h *daemonHarness) hold() {

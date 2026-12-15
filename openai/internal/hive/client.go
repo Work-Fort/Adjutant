@@ -87,6 +87,11 @@ type ProvisioningResponse struct {
 	Roles             []ProvisioningRoleGroup  `json:"roles"`
 	Memory            []Document               `json:"memory"`
 	BasePrompts       []ProvisioningBasePrompt `json:"base_prompts"`
+	// Handoff is the agent's note from before its last restart. It is not part
+	// of FormatProvisioning: it may only be shown until it was resumed once.
+	Handoff *HandoffNote `json:"handoff,omitempty"`
+	// ShutdownHandoffPrompt asks the agent to write that note.
+	ShutdownHandoffPrompt string `json:"shutdown_handoff_prompt,omitempty"`
 	// Profile is the resolved effective provider profile (Hive wi_f750ab27);
 	// nil when no agent/project profile resolves (env-based config applies).
 	// It may carry base_url and credential_ref and must never be published to

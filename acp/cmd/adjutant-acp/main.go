@@ -21,6 +21,7 @@ import (
 	"github.com/Work-Fort/Adjutant/acp/internal/auth"
 	"github.com/Work-Fort/Adjutant/acp/internal/config"
 	"github.com/Work-Fort/Adjutant/acp/internal/drain"
+	"github.com/Work-Fort/Adjutant/acp/internal/handoff"
 	"github.com/Work-Fort/Adjutant/acp/internal/hive"
 	"github.com/Work-Fort/Adjutant/acp/internal/hook"
 	"github.com/Work-Fort/Adjutant/acp/internal/watch"
@@ -209,6 +210,17 @@ func run() int {
 		}
 		return composeBootstrapPrompt(cfg.BootstrapFile, name, p, cfg.HiveMemoryMaxBytes)
 	}
+	logf := func(format string, args ...any) { log.Printf("adjutant-acp: "+format, args...) }
+	var note *handoff.Keeper // nil (does nothing) without Hive and in worker mode
+	if cfg.HiveURL != "" && !cfg.WorkerMode() {
+		store, err := hive.NewHandoffClient(cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, cfg.HiveRetryInterval)
+		if err != nil {
+			log.Printf("adjutant-acp: handoff notes unavailable: %v", err)
+		} else {
+			note = handoff.Open(ctx, store, prov.Handoff, cfg.StateDir, logf)
+		}
+	}
+
 	bootstrap := compose(agentName, prov)
 	log.Printf("adjutant-acp: bootstrapped as %s (bin=%s, mode=%s, workspace=%s)", agentName, cfg.ACPBin, cfg.ACPMode, cfg.Workspace)
 
@@ -289,11 +301,42 @@ func run() int {
 	sharkfinHandle := watch.ResolveHandle(agentName, cfg.SharkfinHandle, cfg.SharkfinHandleSet)
 	claimed := ctx.Err() == nil && watch.ClaimHandle(ctx, cfg.SharkfinBin, sharkfinHandle, log.Printf)
 
-	logf := func(format string, args ...any) { log.Printf("adjutant-acp: "+format, args...) }
 	inbox := watch.OpenBurstInbox(filepath.Join(cfg.StateDir, watch.PendingFile), logf)
+	credentialsSynced := false // by a handoff turn, which keeps its session
+
+	// handoffTurn asks the live session for its note. The fallback is the
+	// agent's final message.
+	handoffTurn := func(ctx context.Context, prompt string) func(context.Context) (string, error) {
+		changed, err := syncWorkerCredentials(cfg)
+		if err != nil {
+			log.Printf("adjutant-acp: shared credential refresh check failed: %v", err)
+		}
+		credentialsSynced = credentialsSynced || changed
+		turnCtx, cancel := context.WithTimeout(ctx, cfg.HandoffTimeout)
+		defer cancel()
+		started := time.Now()
+		text, err := client.PromptForText(turnCtx, sessionID, prompt, cfg.IdleTurnTimeout)
+		runPromptDone(ctx, cfg, agentName, time.Since(started), acpTurnStatus(ctx, err, false))
+		if err != nil {
+			log.Printf("adjutant-acp: handoff turn failed: %v", err)
+			if !errors.Is(err, acpclient.ErrPromptCancelled) {
+				closeSession()
+			}
+		}
+		return func(context.Context) (string, error) { return text, err }
+	}
 	ctl := drain.NewController(drain.Options{
 		IdleTimeout: cfg.DrainIdleTimeout,
-		// BeforeDrained: the handoff-note turn goes here.
+		BeforeDrained: func(ctx context.Context) {
+			if cfg.HandoffTimeout <= 0 {
+				return
+			}
+			// sentBootstrap: the live session has completed a turn.
+			note.Save(ctx, client != nil && sentBootstrap, func(ctx context.Context) (string, error) {
+				p, err := hive.FetchProvisioning(ctx, cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, 2, cfg.HiveRetryInterval, cfg.ExpectedRuntimes...)
+				return p.ShutdownHandoffPrompt, err
+			}, handoffTurn)
+		},
 		Logf: logf,
 	})
 	srv, err := drain.Serve(cfg.DrainSocket, ctl, "")
@@ -339,10 +382,18 @@ func run() int {
 		}
 		if ctl.Active() {
 			ctl.Hold(ctx, inbox.Flush)
+			if note.DrainEnded(ctx) && sentBootstrap {
+				interruptedNotice += handoff.CancelledNotice
+			}
 			continue
 		}
-		burst := inbox.Next()
-		if burst == "" {
+		// The first turn after a restart resumes from the handoff note on its
+		// own; saved messages follow in the next turn.
+		burst := ""
+		if !note.Due() {
+			burst = inbox.Next()
+		}
+		if burst == "" && !note.Due() {
 			select {
 			case <-ctx.Done():
 			case <-drainChanged:
@@ -354,14 +405,18 @@ func run() int {
 		changed, syncErr := syncWorkerCredentials(cfg)
 		if syncErr != nil {
 			log.Printf("adjutant-acp: shared credential refresh check failed: %v", syncErr)
-		} else if changed && client != nil {
+		} else if (changed || credentialsSynced) && client != nil {
 			log.Printf("adjutant-acp: shared credentials updated; restarting ACP session")
 			closeSession()
 		}
+		credentialsSynced = false
 
 		turnBurst := interruptedNotice + burst
-		handed := false
+		handed, completed, redirected := false, false, false
 		onSent := func() {
+			if !handed && !sentBootstrap {
+				note.Begin()
+			}
 			handed = true
 			interruptedNotice = ""
 			inbox.Commit()
@@ -379,7 +434,7 @@ func run() int {
 
 			promptText := turnBurst
 			if !sentBootstrap {
-				promptText = bootstrap + "\n\n---\n\nIncoming Sharkfin message burst:\n" + turnBurst
+				promptText = firstPrompt(note.Extend(bootstrap), note.Pending(), turnBurst)
 			}
 
 			turnCtx, cancel := context.WithTimeout(ctx, cfg.PromptTimeout)
@@ -396,6 +451,7 @@ func run() int {
 			if err == nil {
 				_ = guard.takePreempted()
 				sentBootstrap = true
+				completed = true
 				break
 			}
 			if ctx.Err() != nil {
@@ -404,6 +460,7 @@ func run() int {
 			}
 			if errors.Is(err, acpclient.ErrPromptCancelled) && guard.takePreempted() {
 				sentBootstrap = true
+				redirected = true
 				log.Printf("adjutant-acp: turn redirected cleanly (preserving sessionId=%s); delivering queued user message", activeSessionID)
 				interruptedNotice = "[Your previous turn was redirected mid-turn by an urgent user message (earlier session context preserved); address it promptly and report current status.]\n\n"
 				break
@@ -445,6 +502,10 @@ func run() int {
 			break
 		}
 
+		// A redirected turn goes on in the same session, so the next one decides.
+		if handed && !redirected {
+			note.End(ctx, completed)
+		}
 		if !handed {
 			// No session ever received the burst: keep it and try again later.
 			inbox.Rollback()
@@ -456,6 +517,19 @@ func run() int {
 			}
 		}
 	}
+}
+
+// firstPrompt builds the prompt opening a session: the bootstrap, then the
+// resume instruction (while a handoff note is pending) and any messages.
+func firstPrompt(bootstrap string, resume bool, burst string) string {
+	out := bootstrap + "\n\n---"
+	if resume {
+		out += "\n\n" + handoff.ResumePrompt
+	}
+	if burst != "" {
+		out += "\n\nIncoming Sharkfin message burst:\n" + burst
+	}
+	return out
 }
 
 // workerSession abstracts the ACP session closures used by runWorker.

@@ -33,7 +33,9 @@ done
 `
 
 // fakeDaemonACP logs prompts and answers them at once, or only when
-// $FAKE_DIR/hold disappears. session/cancel is answered and logged.
+// $FAKE_DIR/hold disappears. session/cancel is answered and logged. A handoff
+// prompt saves $FAKE_DIR/agent-note to Hive and answers $FAKE_DIR/final-text;
+// with $FAKE_DIR/fail every prompt fails.
 const fakeDaemonACP = `#!/usr/bin/env bash
 while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
@@ -48,6 +50,11 @@ while IFS= read -r line; do
     *'"method":"session/prompt"'*)
       pending="$id"
       printf '%s\n' "$line" >> "$FAKE_DIR/prompts"
+      if [ -e "$FAKE_DIR/fail" ]; then printf '{"jsonrpc":"2.0","id":%s,"error":{"code":1,"message":"failed"}}\n' "$id"; continue; fi
+      case "$line" in *HANDOFF-PLEASE*)
+        [ ! -e "$FAKE_DIR/agent-note" ] || curl -sf -o /dev/null -X PUT --data-binary "@$FAKE_DIR/agent-note" "$HIVE_URL/v1/agents/me/handoff"
+        [ ! -e "$FAKE_DIR/final-text" ] || printf '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":%s}}}}\n' "$(cat "$FAKE_DIR/final-text")" ;;
+      esac
       (while [ -e "$FAKE_DIR/hold" ]; do sleep 0.02; done
        printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id") & ;;
   esac

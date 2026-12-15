@@ -104,6 +104,9 @@ type Config struct {
 	// a drain that was not followed by a stop (<= 0 disables).
 	DrainSocket      string
 	DrainIdleTimeout time.Duration
+	// HandoffTimeout bounds the turn that saves a handoff note during a drain
+	// (<= 0 disables the turn).
+	HandoffTimeout time.Duration
 
 	GitRepo       string
 	GitBranch     string
@@ -296,6 +299,7 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 
 		DrainSocket:      drain.SocketPath(getenv),
 		DrainIdleTimeout: envDuration(getenv, "ADJUTANT_DRAIN_IDLE_TIMEOUT", drain.DefaultIdleTimeout),
+		HandoffTimeout:   envDuration(getenv, "ADJUTANT_HANDOFF_TIMEOUT", 2*time.Minute),
 
 		GitRepo:       strings.TrimSpace(getenv("ADJUTANT_GIT_REPO")),
 		GitBranch:     strings.TrimSpace(getenv("ADJUTANT_GIT_BRANCH")),
