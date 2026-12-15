@@ -37,7 +37,7 @@ Minimal, container-native Go runtime (`CGO_ENABLED=0`) built on `registry.fedora
 | `ADJUTANT_GIT_TOKEN_FILE` | no | — | Mode `0600` token file wired via `GIT_ASKPASS` (never in URL/`argv`) |
 | `ADJUTANT_STATE_DIR` | no | `/state` | Persistent directory for watch cursor and git askpass helper |
 | `ADJUTANT_WORKSPACE` | no | `/workspace` | Working directory for `bash` tool and Git repo |
-| `ADJUTANT_CONTEXT_WINDOW` | no | `102400` | Context window size in tokens (Hive `settings.context_window` overrides) |
+| `ADJUTANT_CONTEXT_WINDOW` | no | `102400` | Context window size in tokens (Hive `settings.context_window` overrides, including a window discovered by [`models --push`](#model-catalog-cli-adjutant-openai-models)) |
 | `ADJUTANT_COMPACT_THRESHOLD` | no | `0.75` | Fraction of `ADJUTANT_CONTEXT_WINDOW` triggering proactive compaction |
 | `ADJUTANT_REASONING_BUDGET_TOKENS` | no | `4096` | Normal-turn thinking budget (`0` omits field); with `google` mapped to `reasoning_effort` (`≤1024` low, `≤8192` medium, else high) |
 | `ADJUTANT_COMPACT_REASONING_BUDGET_TOKENS` | no | `512` | Compaction-turn thinking budget (keeps KV prefix cache active) |
@@ -87,13 +87,15 @@ Lists the models the resolved account offers (same env / Hive profile resolution
 
 ```sh
 adjutant-openai models                    # one ID per line
-adjutant-openai models --json             # [{"id":..,"display_name":..}]
+adjutant-openai models --json             # [{"id":..,"display_name":..,"context_window":..}]
 adjutant-openai models --push             # PUT $HIVE_URL/v1/catalog/accounts/<profile account>/models
 adjutant-openai models --push --account novita --interval 6h   # periodic refresh until SIGTERM
 ```
 
 - Discovery: `GET <base_url>/models` for `openai-loop` (no `Authorization` header when keyless; Gemini `models/` prefixes stripped), the Models API for `anthropic-loop`.
-- Bounded push: IDs are validated (`^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$`), de-duplicated, sorted and capped (`--max`, default 200, hard cap 1000). The body is only `{"models":[{"id","display_name"}]}`; Hive merges it additively. `base_url`, `credential_ref` and presets are never sent.
+- Bounded push: IDs are validated (`^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$`), de-duplicated, sorted and capped (`--max`, default 200, hard cap 1000). The body is only `{"models":[{"id","display_name","context_window"}]}` (empty fields omitted); Hive merges it additively. `base_url`, `credential_ref` and presets are never sent.
+- Context window: `context_window` (tokens) is sent only when the provider's model list reports a limit: `max_input_tokens` (Anthropic), `context_length` (OpenRouter, Moonshot), `context_window` (Groq), `max_model_len` (vLLM), `context_size` (Novita) or `max_context_length` (Mistral). Missing or unusable values (zero, negative, non-integer, above 100M) are omitted and the model is kept; nothing is guessed. Hive keeps the last window it was sent when a later push omits it.
+- Effect on the runner: Hive (v0.15.0+) uses the discovered window as its **lowest-priority default**, beneath preset < team < agent `settings.context_window`. It still **overrides `ADJUTANT_CONTEXT_WINDOW`**, because every Hive setting overrides env. Compaction triggers at a fraction of the window (`ADJUTANT_COMPACT_THRESHOLD`), so a very large discovered window (e.g. 1M tokens) lets history, and per-turn cost, grow much further before compacting. Set a lower explicit `context_window` in Hive (preset, team or agent) to keep per-turn cost down; no cap is applied automatically.
 - Flags: `--account` (default: Hive profile `account`, then `ADJUTANT_ACCOUNT`), `--timeout` per round (default `60s`), `--interval` (`0` = once; minimum `1m`). Exit `2` on usage errors, `1` when a single run fails (periodic mode logs and continues).
 
 ## Gemini API (`ADJUTANT_PROVIDER=google`)
