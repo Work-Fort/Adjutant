@@ -90,7 +90,7 @@ func TestUnusableProfileRecovers(t *testing.T) {
 			if code := cron.RunCLI([]string{"list"}, os.Getenv, &out, &errOut); code == 0 || !strings.Contains(errOut.String(), "still starting") {
 				t.Fatalf("schedules before the profile works: code=%d err=%q", code, errOut.String())
 			}
-			h.requireDrain("draining")
+			h.requireDrainStarted() // an idle runner may already be drained
 			h.waitStatus("drained")
 			h.requireDrain("running", "--cancel")
 

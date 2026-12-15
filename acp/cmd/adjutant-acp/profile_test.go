@@ -359,7 +359,7 @@ func TestDrainWithUnusableProfile(t *testing.T) {
 	d := newProfileDaemon(t, claudeProfile("m", "nope", 5), nil)
 	d.start()
 	d.waitError("is not mounted")
-	d.requireDrain("draining")
+	d.requireDrainStarted() // an idle runner may already be drained
 	d.waitStatus("drained")
 	if s := d.status(); s.Ready || s.Error == "" {
 		t.Errorf("status %+v", s)
