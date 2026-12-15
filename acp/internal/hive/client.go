@@ -87,6 +87,11 @@ type ProvisioningResponse struct {
 	Roles             []ProvisioningRoleGroup  `json:"roles"`
 	Memory            []Document               `json:"memory"`
 	BasePrompts       []ProvisioningBasePrompt `json:"base_prompts"`
+	// Handoff is the agent's note from before its last restart. It is not part
+	// of FormatProvisioning: it may only be shown until it was resumed once.
+	Handoff *HandoffNote `json:"handoff,omitempty"`
+	// ShutdownHandoffPrompt asks the agent to write that note.
+	ShutdownHandoffPrompt string `json:"shutdown_handoff_prompt,omitempty"`
 }
 
 // FetchMe queries Hive /v1/agents/me with bounded retry for cold-start DNS/daemon

@@ -38,7 +38,7 @@ This guide defines the runtime authentication, secret-handling, and container mo
 
 Replace persistent agents one at a time, starting with a canary, without cutting off a turn or losing messages. `adjutant drain` works the same in `adjutant-acp`, `adjutant-acp-media` and `adjutant-openai`; see [acp/README.md](../acp/README.md#graceful-drain-adjutant-drain) for its behaviour.
 
-**Before you start:** `ADJUTANT_STATE_DIR` (`/state`) must be on an attached drive. Unhandled messages and the Sharkfin cursor are saved there, and an image update discards the root filesystem.
+**Before you start:** `ADJUTANT_STATE_DIR` (`/state`) must be on an attached drive. Unhandled messages, the Sharkfin cursor and the handoff attempt counter are saved there, and an image update discards the root filesystem.
 
 For each VM:
 
@@ -46,7 +46,7 @@ For each VM:
    ```sh
    nexus vm exec <vm> -- adjutant drain
    ```
-2. Check about once a minute until it prints `drained`.
+2. Check about once a minute until it prints `drained`. After its last turn the agent saves a handoff note, which can take a few minutes.
    ```sh
    nexus vm exec <vm> -- adjutant drain --status
    ```
@@ -55,8 +55,9 @@ For each VM:
    nexus vm exec <vm> -- adjutant drain --cancel
    ```
 3. Once `drained`, stop the VM, update its image and start it. Do this within 15 minutes (`ADJUTANT_DRAIN_IDLE_TIMEOUT`), or the agent goes back to work. A drained runner exits well within the 10 seconds Nexus allows.
-4. Wait until `adjutant drain --status` prints `running` and the agent is online in Sharkfin. Saved messages are delivered automatically. Stop the rollout if this fails.
+4. Wait until `adjutant drain --status` prints `running` and the agent is online in Sharkfin. The agent resumes from its handoff note and then gets its saved messages. Stop the rollout if this fails.
 
+- **Handoff notes:** need a Hive with `/v1/agents/me/handoff`; update Hive first. The agent saves its note with `hive handoff`, so the `hive` CLI in the shared tools volume must have that command too. Without either, updates still work: see [acp/README.md](../acp/README.md#handoff-note) and [openai/README.md](../openai/README.md#handoff-note).
 - **First update to a version with `drain`:** the old image does not have the command, so do that update while the agent is idle.
 - **Emergency stop:** a plain stop (`SIGTERM`) still ends the runner immediately and cuts off the active turn. Messages waiting for a turn are saved.
 - **Ephemeral Flow workers:** never drained; the command returns an error. They finish on the old image and new ones start on the new image.

@@ -20,6 +20,7 @@ import (
 	"github.com/Work-Fort/Adjutant/openai/internal/anthropic"
 	"github.com/Work-Fort/Adjutant/openai/internal/config"
 	"github.com/Work-Fort/Adjutant/openai/internal/drain"
+	"github.com/Work-Fort/Adjutant/openai/internal/handoff"
 	"github.com/Work-Fort/Adjutant/openai/internal/hive"
 	"github.com/Work-Fort/Adjutant/openai/internal/hook"
 	"github.com/Work-Fort/Adjutant/openai/internal/llm"
@@ -111,7 +112,21 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 	bashEnv = append(bashEnv, "ADJUTANT_PROVIDER="+cfg.Provider)
 
 	headlessDefault := *promptFile != "" && !cfg.BootstrapFileSet
-	systemPrompt := composeSystemPrompt(cfg.BootstrapFile, headlessDefault, agentName, prov, cfg.HiveMemoryMaxBytes)
+	logf := func(format string, args ...any) { log.Printf("adjutant-openai: "+format, args...) }
+	flowWorker := strings.TrimSpace(os.Getenv("FLOW_WORK_ITEM_ID")) != ""
+	var note *handoff.Keeper // nil (does nothing) without Hive and for one-shot runs
+	if cfg.HiveURL != "" && *promptFile == "" && !flowWorker {
+		store, err := hive.NewHandoffClient(cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, cfg.HiveRetryInterval)
+		if err != nil {
+			log.Printf("adjutant-openai: handoff notes unavailable: %v", err)
+		} else {
+			note = handoff.Open(ctx, store, prov.Handoff, cfg.StateDir, logf)
+		}
+	}
+	promptName, promptProv := agentName, prov
+	systemPrompt := func() string {
+		return note.Extend(composeSystemPrompt(cfg.BootstrapFile, headlessDefault, promptName, promptProv, cfg.HiveMemoryMaxBytes))
+	}
 
 	llmClient, err := newCompleter(cfg)
 	if err != nil {
@@ -119,18 +134,20 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 		return 1
 	}
 
-	runner := loop.NewRunner(llmClient, model, systemPrompt, cfg, bashEnv, nil)
+	runner := loop.NewRunner(llmClient, model, systemPrompt(), cfg, bashEnv, nil)
 	if cfg.HiveURL != "" {
 		runner.SetSystemPromptRefresher(func(refreshCtx context.Context) (string, error) {
 			refreshed, refErr := hive.FetchProvisioning(refreshCtx, cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, 2, cfg.HiveRetryInterval, cfg.ExpectedRuntime)
 			if refErr != nil {
-				return "", refErr
+				// Rebuild from the last known state, which drops a used handoff note.
+				log.Printf("adjutant-openai: provisioning refresh failed during compaction: %v", refErr)
+				return systemPrompt(), nil
 			}
-			refName := cfg.AgentName
+			promptName, promptProv = cfg.AgentName, refreshed
 			if refreshed.Agent.Name != "" {
-				refName = refreshed.Agent.Name
+				promptName = refreshed.Agent.Name
 			}
-			return composeSystemPrompt(cfg.BootstrapFile, headlessDefault, refName, refreshed, cfg.HiveMemoryMaxBytes), nil
+			return systemPrompt(), nil
 		})
 	}
 
@@ -155,7 +172,6 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 	sharkfinHandle := watch.ResolveHandle(agentName, cfg.SharkfinHandle, cfg.SharkfinHandleSet)
 	claimed := ctx.Err() == nil && watch.ClaimHandle(ctx, cfg.SharkfinBin, sharkfinHandle, log.Printf)
 
-	logf := func(format string, args ...any) { log.Printf("adjutant-openai: "+format, args...) }
 	inbox := watch.OpenBurstInbox(filepath.Join(cfg.StateDir, watch.PendingFile), logf)
 	steerInbox := watch.OpenBurstInbox(filepath.Join(cfg.StateDir, watch.PendingSteerFile), logf)
 	// requeueSteers moves steers the model never saw to the main inbox. They are
@@ -169,18 +185,48 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 	}
 	requeueSteers() // left by a previous run
 	runner.SetSteerFunc(steerInbox.Next)
+	answered := false // the conversation holds at least one model response
 	runner.SetAcceptedFunc(func() {
+		answered = true
 		inbox.Commit()
 		steerInbox.Commit()
 	})
 
+	// handoffTurn asks the agent for its note. The fallback is a summary of the
+	// conversation.
+	handoffTurn := func(ctx context.Context, prompt string) func(context.Context) (string, error) {
+		turnCtx, cancel := context.WithTimeout(ctx, cfg.HandoffTimeout)
+		defer cancel()
+		started := time.Now()
+		_, err := runner.HandleBurst(turnCtx, prompt)
+		runPromptDone(ctx, cfg, agentName, model, runner.LastTurnUsage(), time.Since(started), err)
+		if err != nil {
+			log.Printf("adjutant-openai: handoff turn failed: %v", err)
+		}
+		return func(ctx context.Context) (string, error) {
+			sumCtx, cancel := context.WithTimeout(ctx, min(cfg.HandoffTimeout, handoffSummaryTimeout))
+			defer cancel()
+			started := time.Now()
+			summary, err := runner.SummarizeForHandoff(sumCtx, hive.MaxHandoffBytes)
+			runPromptDone(ctx, cfg, agentName, model, runner.LastTurnUsage(), time.Since(started), err)
+			return summary, err
+		}
+	}
 	ctl := drain.NewController(drain.Options{
 		IdleTimeout: cfg.DrainIdleTimeout,
-		// BeforeDrained: the handoff-note turn goes here.
+		BeforeDrained: func(ctx context.Context) {
+			if cfg.HandoffTimeout <= 0 {
+				return
+			}
+			note.Save(ctx, answered, func(ctx context.Context) (string, error) {
+				p, err := hive.FetchProvisioning(ctx, cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, 2, cfg.HiveRetryInterval, cfg.ExpectedRuntime)
+				return p.ShutdownHandoffPrompt, err
+			}, handoffTurn)
+		},
 		Logf: logf,
 	})
 	refusal := ""
-	if strings.TrimSpace(os.Getenv("FLOW_WORK_ITEM_ID")) != "" {
+	if flowWorker {
 		refusal = drain.WorkerRefusal
 	}
 	srv, err := drain.Serve(cfg.DrainSocket, ctl, refusal)
@@ -223,6 +269,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 		wg.Wait()
 	}()
 
+	notice := ""
 	for {
 		drainChanged := ctl.Changed()
 		if ctx.Err() != nil {
@@ -231,10 +278,18 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 		}
 		if ctl.Active() {
 			ctl.Hold(ctx, inbox.Flush)
+			if note.DrainEnded(ctx) {
+				notice = handoff.CancelledNotice
+			}
 			continue
 		}
-		burst := inbox.Next()
-		if burst == "" {
+		// The first turn after a restart resumes from the handoff note on its
+		// own; saved messages follow in the next turn.
+		burst := ""
+		if !note.Due() {
+			burst = inbox.Next()
+		}
+		if burst == "" && !note.Due() {
 			select {
 			case <-ctx.Done():
 			case <-drainChanged:
@@ -247,8 +302,16 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 		turnActive = true
 		turnMu.Unlock()
 
+		turnText := notice + burst
+		notice = ""
+		resuming := note.Pending()
+		if resuming {
+			turnText = strings.TrimSpace(handoff.ResumePrompt + "\n\n" + turnText)
+			note.Begin()
+		}
+
 		started := time.Now()
-		_, err := runner.HandleBurst(ctx, burst)
+		_, err := runner.HandleBurst(ctx, turnText)
 		runPromptDone(ctx, cfg, agentName, model, runner.LastTurnUsage(), time.Since(started), err)
 
 		turnMu.Lock()
@@ -261,6 +324,12 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 			inbox.Commit()
 		}
 		requeueSteers()
+		if resuming && ctx.Err() == nil {
+			note.End(ctx, err == nil)
+			if err != nil && !note.Pending() {
+				runner.SetSystemPrompt(systemPrompt()) // given up: withdraw the note
+			}
+		}
 
 		if err != nil {
 			if ctx.Err() != nil {
@@ -359,6 +428,10 @@ func newCompleter(cfg config.Config) (loop.Completer, error) {
 	c.SetRetryPolicy(retry)
 	return c, nil
 }
+
+// handoffSummaryTimeout bounds the fallback summary after a handoff turn that
+// saved no note.
+const handoffSummaryTimeout = time.Minute
 
 // quotaNoticeCooldown bounds quota notices to one per channel per window.
 const quotaNoticeCooldown = 15 * time.Minute

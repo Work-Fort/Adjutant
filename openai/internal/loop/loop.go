@@ -24,6 +24,7 @@ import (
 const (
 	compactedToolPlaceholder = "result shown after the summary"
 	compactPrompt            = "Context is nearing capacity. Summarize the conversation so far by calling `record_summary` with a concise handoff covering: active task, key decisions, modified files, command results, and exact next steps."
+	handoffSummaryPrompt     = "You are about to be restarted and will lose this conversation. Summarize it for your next session by calling `record_summary` with a concise handoff covering: active task, key decisions, modified files, uncommitted work, command results, and exact next steps. Never include secrets."
 	compactRetryShorter      = "COMPACT_RETRY_SHORTER: Your previous summary exceeded the maximum byte limit. Return a strictly shorter `record_summary` under %d bytes preserving only essential facts and next steps."
 	compactSummaryOmitted    = "\n\n[... summary truncated: middle omitted to fit the byte limit ...]\n\n"
 	compactToolOmitted       = "\n\n[... tool output truncated for compaction: middle omitted ...]\n\n"
@@ -252,48 +253,9 @@ func (r *Runner) Compact(ctx context.Context) error {
 		toSummarize = r.history[:len(r.history)-1]
 	}
 
-	compactMsgs := buildCompactInput(toSummarize)
-	compactMsgs = append(compactMsgs, llm.Message{
-		Role:    "user",
-		Content: compactPrompt,
-	})
-
-	resp, err := r.client.Complete(ctx, llm.ChatRequest{
-		Model:                 r.model,
-		Messages:              compactMsgs,
-		Tools:                 r.tools,
-		ToolChoice:            "auto",
-		ReasoningBudgetTokens: r.cfg.CompactReasoningBudgetTokens,
-		MaxOutputTokens:       r.compactOutputLimit(compactMsgs),
-	})
+	summary, err := r.summarize(ctx, toSummarize, compactPrompt, r.cfg.CompactMaxBytes)
 	if err != nil {
-		return fmt.Errorf("compaction request: %w", err)
-	}
-	r.addUsage(resp.Usage)
-
-	summary, err := extractSummary(resp.Message)
-	if err != nil {
-		return fmt.Errorf("compaction summary: %w", err)
-	}
-	if r.cfg.CompactMaxBytes > 0 && len(summary) > r.cfg.CompactMaxBytes {
-		retryMsgs := buildCompactRetryMessages(compactMsgs, resp.Message, r.cfg.CompactMaxBytes)
-		retryResp, retryErr := r.client.Complete(ctx, llm.ChatRequest{
-			Model:                 r.model,
-			Messages:              retryMsgs,
-			Tools:                 r.tools,
-			ToolChoice:            "auto",
-			ReasoningBudgetTokens: r.cfg.CompactReasoningBudgetTokens,
-			MaxOutputTokens:       r.compactOutputLimit(retryMsgs),
-		})
-		if retryErr != nil {
-			return fmt.Errorf("compaction shorter-summary retry: %w", retryErr)
-		}
-		r.addUsage(retryResp.Usage)
-		shorter, shortErr := extractSummary(retryResp.Message)
-		if shortErr != nil {
-			return fmt.Errorf("compaction shorter-summary retry: %w", shortErr)
-		}
-		summary = truncateHeadTail(shorter, r.cfg.CompactMaxBytes, compactSummaryOmitted)
+		return err
 	}
 
 	newHistory := []llm.Message{
@@ -318,6 +280,70 @@ func (r *Runner) Compact(ctx context.Context) error {
 	r.lastPromptTokens = 0
 	r.measured = measuredPrompt{}
 	return nil
+}
+
+// SummarizeForHandoff returns a summary of the conversation for a restart,
+// using the compaction request without changing the history. LastTurnUsage then
+// covers this call only.
+func (r *Runner) SummarizeForHandoff(ctx context.Context, maxBytes int) (string, error) {
+	r.turnUsage = llm.Usage{}
+	if r.cfg.CompactMaxBytes > 0 && r.cfg.CompactMaxBytes < maxBytes {
+		maxBytes = r.cfg.CompactMaxBytes
+	}
+	return r.summarize(ctx, r.history, handoffSummaryPrompt, maxBytes)
+}
+
+// SetSystemPrompt replaces the system prompt for subsequent requests.
+func (r *Runner) SetSystemPrompt(prompt string) {
+	r.history[0] = llm.Message{Role: "system", Content: prompt}
+}
+
+// summarize asks the model for a summary of msgs of at most maxBytes (if > 0).
+func (r *Runner) summarize(ctx context.Context, msgs []llm.Message, prompt string, maxBytes int) (string, error) {
+	compactMsgs := buildCompactInput(msgs)
+	compactMsgs = append(compactMsgs, llm.Message{
+		Role:    "user",
+		Content: prompt,
+	})
+
+	resp, err := r.client.Complete(ctx, llm.ChatRequest{
+		Model:                 r.model,
+		Messages:              compactMsgs,
+		Tools:                 r.tools,
+		ToolChoice:            "auto",
+		ReasoningBudgetTokens: r.cfg.CompactReasoningBudgetTokens,
+		MaxOutputTokens:       r.compactOutputLimit(compactMsgs),
+	})
+	if err != nil {
+		return "", fmt.Errorf("compaction request: %w", err)
+	}
+	r.addUsage(resp.Usage)
+
+	summary, err := extractSummary(resp.Message)
+	if err != nil {
+		return "", fmt.Errorf("compaction summary: %w", err)
+	}
+	if maxBytes > 0 && len(summary) > maxBytes {
+		retryMsgs := buildCompactRetryMessages(compactMsgs, resp.Message, maxBytes)
+		retryResp, retryErr := r.client.Complete(ctx, llm.ChatRequest{
+			Model:                 r.model,
+			Messages:              retryMsgs,
+			Tools:                 r.tools,
+			ToolChoice:            "auto",
+			ReasoningBudgetTokens: r.cfg.CompactReasoningBudgetTokens,
+			MaxOutputTokens:       r.compactOutputLimit(retryMsgs),
+		})
+		if retryErr != nil {
+			return "", fmt.Errorf("compaction shorter-summary retry: %w", retryErr)
+		}
+		r.addUsage(retryResp.Usage)
+		shorter, shortErr := extractSummary(retryResp.Message)
+		if shortErr != nil {
+			return "", fmt.Errorf("compaction shorter-summary retry: %w", shortErr)
+		}
+		summary = truncateHeadTail(shorter, maxBytes, compactSummaryOmitted)
+	}
+	return summary, nil
 }
 
 // buildCompactInput copies msgs for the summarizer. Tool results already followed

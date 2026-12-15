@@ -39,8 +39,8 @@ type Options struct {
 	IdleTimeout time.Duration
 	// BeforeDrained, if set, runs once per drain on the turn loop's goroutine,
 	// after the last turn (and its prompt_done hook) and before Drained is
-	// reported. It is the extension point for the pre-restart handoff note. It
-	// must bound its own run time.
+	// reported. It saves the pre-restart handoff note. Its context ends when the
+	// drain is cancelled; apart from that it must bound its own run time.
 	BeforeDrained func(ctx context.Context)
 	// Logf receives one line per state change.
 	Logf func(string, ...any)
@@ -141,12 +141,22 @@ func (c *Controller) Hold(ctx context.Context, persist func() error) {
 	c.mu.Lock()
 	gen := c.gen
 	active := c.state != Running
+	ended := c.changed // only a cancel changes the state before markDrained
 	c.mu.Unlock()
 	if !active || ctx.Err() != nil {
 		return
 	}
 	if c.opts.BeforeDrained != nil {
-		c.opts.BeforeDrained(ctx)
+		beforeCtx, cancel := context.WithCancel(ctx)
+		go func() {
+			select {
+			case <-ended:
+				cancel()
+			case <-beforeCtx.Done():
+			}
+		}()
+		c.opts.BeforeDrained(beforeCtx)
+		cancel()
 	}
 	for ctx.Err() == nil {
 		changed := c.Changed()

@@ -178,8 +178,57 @@ func (c *Client) PromptWithSent(ctx context.Context, sessionID, text string, idl
 			},
 		},
 	}
-	_, err := c.callSent(ctx, "session/prompt", params, sessionID, idleTimeout, onSent)
+	_, err := c.callSent(ctx, "session/prompt", params, sessionID, idleTimeout, onSent, nil)
 	return err
+}
+
+// maxFinalText bounds the text collected by PromptForText.
+const maxFinalText = 256 << 10
+
+// PromptForText is PromptWithIdle returning the agent's final message: the text
+// it sent after its last tool call. A turn that did not end normally (refusal,
+// token limit, ...) is an error.
+func (c *Client) PromptForText(ctx context.Context, sessionID, text string, idleTimeout time.Duration) (string, error) {
+	params := map[string]any{
+		"sessionId": sessionID,
+		"prompt":    []map[string]string{{"type": "text", "text": text}},
+	}
+	var final strings.Builder
+	raw, err := c.callSent(ctx, "session/prompt", params, sessionID, idleTimeout, nil, func(method string, raw json.RawMessage) {
+		var p struct {
+			Update struct {
+				SessionUpdate string          `json:"sessionUpdate"`
+				Content       json.RawMessage `json:"content"`
+			} `json:"update"`
+		}
+		if method != "session/update" || json.Unmarshal(raw, &p) != nil {
+			return
+		}
+		switch p.Update.SessionUpdate {
+		case "tool_call":
+			final.Reset()
+		case "agent_message_chunk":
+			var block struct {
+				Text string `json:"text"`
+			}
+			if json.Unmarshal(p.Update.Content, &block) == nil && final.Len()+len(block.Text) <= maxFinalText {
+				final.WriteString(block.Text)
+			}
+		}
+	})
+	if err != nil {
+		return "", err
+	}
+	var result struct {
+		StopReason string `json:"stopReason"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return "", fmt.Errorf("decode session/prompt response: %w", err)
+	}
+	if result.StopReason != "end_turn" {
+		return "", fmt.Errorf("acp turn stopped early (%q)", result.StopReason)
+	}
+	return final.String(), nil
 }
 
 // CancelSession sends a JSON-RPC session/cancel notification to abort an in-flight turn cleanly.
@@ -228,10 +277,10 @@ func signalProcessGroup(proc *os.Process, sig syscall.Signal) {
 }
 
 func (c *Client) call(ctx context.Context, method string, params any, sessionID string, idleTimeout time.Duration) (json.RawMessage, error) {
-	return c.callSent(ctx, method, params, sessionID, idleTimeout, nil)
+	return c.callSent(ctx, method, params, sessionID, idleTimeout, nil, nil)
 }
 
-func (c *Client) callSent(ctx context.Context, method string, params any, sessionID string, idleTimeout time.Duration, onSent func()) (json.RawMessage, error) {
+func (c *Client) callSent(ctx context.Context, method string, params any, sessionID string, idleTimeout time.Duration, onSent func(), onNotify func(method string, params json.RawMessage)) (json.RawMessage, error) {
 	id := c.nextID.Add(1)
 	req := map[string]any{
 		"jsonrpc": "2.0",
@@ -363,6 +412,9 @@ func (c *Client) callSent(ctx context.Context, method string, params any, sessio
 				continue
 			}
 			if env.Method != "" {
+				if onNotify != nil {
+					onNotify(env.Method, env.Params)
+				}
 				continue
 			}
 

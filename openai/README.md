@@ -45,6 +45,7 @@ Minimal, container-native Go runtime (`CGO_ENABLED=0`) built on `registry.fedora
 | `ADJUTANT_TOOLS_DIR` | no | `/opt/workfort/tools` | Shared tools volume used to locate `bin/allot-push` |
 | `ADJUTANT_DRAIN_IDLE_TIMEOUT` | no | `15m` | How long a [drained](#graceful-drain-adjutant-drain) runner waits to be stopped before it cancels the drain and resumes work (`<= 0` disables) |
 | `ADJUTANT_DRAIN_SOCKET` | no | `<state-dir>/run/adjutant-drain.sock` | Control socket used by `adjutant drain`. Keep it out of `ADJUTANT_WORKSPACE`; Unix limits the path to 107 bytes |
+| `ADJUTANT_HANDOFF_TIMEOUT` | no | `2m` | Time limit for the turn that saves a [handoff note](#handoff-note) during a drain (`<= 0` disables that turn). Needs `HIVE_URL` |
 | `ADJUTANT_PROMPT_DONE_HOOK` | no | `""` (disabled) | Post-turn `prompt_done` hook executable; `auto` = `<ToolsDir>/bin/allot-push`; `off`/`none` force-disable. When unset, enabled only if `ALLOT_HUB_URL` is set **and** `<ToolsDir>/bin/allot-push` exists. See [Post-turn `prompt_done` hook](#post-turn-prompt_done-hook) |
 | `ADJUTANT_PROMPT_DONE_ARGS` | no | — | Whitespace-split argv passed to the hook (never put secrets here) |
 | `ADJUTANT_PROMPT_DONE_TIMEOUT` | no | `15s` | Hard cap per hook run; on expiry the hook's whole process group is `SIGKILL`ed |
@@ -68,6 +69,25 @@ adjutant drain --cancel   # return to normal work
 - **Workers:** With `FLOW_WORK_ITEM_ID` set, every form of the command is refused. One-shot `--prompt-file` runs have no control socket.
 
 **No lost messages.** `sharkfin watch` moves its cursor past a message before printing it, so Sharkfin never delivers it twice. The runner therefore writes every received message to `pending-messages.json` (and `pending-steers.json` for urgent messages waiting to be injected) in `ADJUTANT_STATE_DIR` as it arrives (atomically, mode `0600`), draining or not. It is removed once the model has answered a request containing it. Anything left is delivered on the next boot or after `--cancel`, and `drained` is only reported once it is on disk.
+
+## Handoff note
+
+With `HIVE_URL` set and a Hive that supports it, a drain also carries the agent's work over the restart. The note lives in Hive (`/v1/agents/me/handoff`). Its content is never logged.
+
+**On drain**, between the last turn and `drained`:
+
+1. The runner removes any used note from Hive and fetches the current `shutdown_handoff_prompt`, or uses a short built-in prompt.
+2. The agent gets one turn (`ADJUTANT_HANDOFF_TIMEOUT`, with `prompt_done` as usual) to save its note with `hive handoff set --content-file -`.
+3. The runner checks that the note arrived. If not, it saves a summary of the conversation, made like a compaction summary (at most 1 minute).
+
+A failure is logged and never keeps the runner from reaching `drained`. The turn is skipped when the model has not answered anything since boot, or when the last note has not been resumed yet. If the drain is cancelled or times out, the note is removed again, and cancelling also stops a handoff turn in progress.
+
+**On boot**, a note is put in the system prompt under "Handoff Note", marked as the agent's own notes, and a resume turn starts without waiting for a message. Saved messages follow in the next turn.
+
+- **Success:** the note is deleted from Hive and left out of later prompts.
+- **Failure:** the note is kept, and the next turn or boot tries again. `handoff-resume.json` in `ADJUTANT_STATE_DIR` counts the attempts; after 3 the note is ignored, but it stays in Hive until the next handoff.
+
+An older Hive without these endpoints is logged once and the runner restarts without a note. Ephemeral Flow workers and one-shot `--prompt-file` runs never use handoff notes.
 
 ## Post-turn `prompt_done` hook
 
