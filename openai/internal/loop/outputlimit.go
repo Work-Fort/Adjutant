@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package loop
+
+import "github.com/Work-Fort/Adjutant/openai/internal/llm"
+
+const (
+	// minOutputTokens is the output limit kept when the prompt leaves little
+	// room. If it does not fit either, the endpoint reports a context overflow
+	// and HandleBurst compacts.
+	minOutputTokens = 4096
+	// outputMarginTokens covers tool schemas and chat-template tokens that the
+	// prompt estimate does not see.
+	outputMarginTokens = 1024
+	// compactMaxOutputTokens is ample for a summary (CompactMaxBytes) plus
+	// reasoning; a full max_output_tokens reservation could itself overflow.
+	compactMaxOutputTokens = 16384
+)
+
+// measuredPrompt is the last provider-reported context size: the first
+// `messages` history entries took `tokens` tokens.
+type measuredPrompt struct {
+	tokens   int
+	messages int
+}
+
+// turnOutputLimit is the output limit for the next normal turn (0 = unset).
+func (r *Runner) turnOutputLimit() int {
+	if r.measured.messages > 0 && r.measured.messages <= len(r.history) {
+		return r.outputLimit(r.measured.tokens + promptTokensUpper(r.history[r.measured.messages:]))
+	}
+	return r.outputLimit(promptTokensUpper(r.history))
+}
+
+// compactOutputLimit is the output limit for a compaction request (0 = unset).
+func (r *Runner) compactOutputLimit(msgs []llm.Message) int {
+	prompt := promptTokensUpper(msgs)
+	if r.measured.messages > 0 {
+		// msgs is a trimmed copy of the measured history plus a short prompt.
+		prompt = min(prompt, r.measured.tokens+promptTokensUpper(r.history[min(r.measured.messages, len(r.history)):]))
+	}
+	return min(r.outputLimit(prompt), compactMaxOutputTokens+r.cfg.CompactReasoningBudgetTokens)
+}
+
+// outputLimit lowers cfg.MaxOutputTokens so that prompt and output fit the
+// context window together: vLLM, Mistral and others reject a request when
+// prompt + max_tokens exceeds the window, and providers advertise output
+// limits as large as the window itself.
+func (r *Runner) outputLimit(promptTokens int) int {
+	limit, window := r.cfg.MaxOutputTokens, r.cfg.ContextWindow
+	if limit <= 0 {
+		return 0
+	}
+	room := window - promptTokens - min(outputMarginTokens, window/16)
+	floor := max(1, min(minOutputTokens, window/16))
+	return min(limit, max(room, floor))
+}
+
+// promptTokensUpper estimates msgs at 3 bytes per token. shouldCompact uses 4;
+// overestimating here only costs output room, underestimating an overflow.
+func promptTokensUpper(msgs []llm.Message) int {
+	n := 0
+	for _, m := range msgs {
+		n += len(m.Content) + len(m.ReasoningContent)
+		for _, tc := range m.ToolCalls {
+			n += len(tc.Function.Name) + len(tc.Function.Arguments)
+		}
+	}
+	return n / 3
+}

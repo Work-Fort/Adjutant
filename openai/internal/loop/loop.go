@@ -51,6 +51,7 @@ type Runner struct {
 	tools                 []llm.Tool
 	history               []llm.Message
 	lastPromptTokens      int
+	measured              measuredPrompt
 	turnUsage             llm.Usage
 	SystemPromptRefresher func(ctx context.Context) (string, error)
 	steerFn               func() string
@@ -171,6 +172,9 @@ func (r *Runner) HandleBurst(ctx context.Context, burstText string) (string, err
 			assistantMsg.Role = "assistant"
 		}
 		r.history = append(r.history, assistantMsg)
+		if resp.Usage.PromptTokens > 0 {
+			r.measured = measuredPrompt{tokens: resp.Usage.PromptTokens + resp.Usage.CompletionTokens, messages: len(r.history)}
+		}
 
 		if len(assistantMsg.ToolCalls) == 0 {
 			if r.appendPendingSteer() {
@@ -199,6 +203,7 @@ func (r *Runner) completeTurn(ctx context.Context) (llm.ChatResponse, error) {
 		Tools:                 r.tools,
 		ToolChoice:            "auto",
 		ReasoningBudgetTokens: r.cfg.ReasoningBudgetTokens,
+		MaxOutputTokens:       r.turnOutputLimit(),
 	})
 	if err == nil {
 		r.addUsage(resp.Usage)
@@ -259,6 +264,7 @@ func (r *Runner) Compact(ctx context.Context) error {
 		Tools:                 r.tools,
 		ToolChoice:            "auto",
 		ReasoningBudgetTokens: r.cfg.CompactReasoningBudgetTokens,
+		MaxOutputTokens:       r.compactOutputLimit(compactMsgs),
 	})
 	if err != nil {
 		return fmt.Errorf("compaction request: %w", err)
@@ -277,6 +283,7 @@ func (r *Runner) Compact(ctx context.Context) error {
 			Tools:                 r.tools,
 			ToolChoice:            "auto",
 			ReasoningBudgetTokens: r.cfg.CompactReasoningBudgetTokens,
+			MaxOutputTokens:       r.compactOutputLimit(retryMsgs),
 		})
 		if retryErr != nil {
 			return fmt.Errorf("compaction shorter-summary retry: %w", retryErr)
@@ -309,6 +316,7 @@ func (r *Runner) Compact(ctx context.Context) error {
 	}
 	r.history = newHistory
 	r.lastPromptTokens = 0
+	r.measured = measuredPrompt{}
 	return nil
 }
 

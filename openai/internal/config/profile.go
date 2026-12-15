@@ -38,8 +38,11 @@ type Profile struct {
 
 // ProfileSettings are the merged per-model settings; unset knobs are omitted.
 type ProfileSettings struct {
-	ContextWindow        int                        `json:"context_window,omitempty"`
-	CompactThreshold     *float64                   `json:"compact_threshold,omitempty"`
+	ContextWindow    int      `json:"context_window,omitempty"`
+	CompactThreshold *float64 `json:"compact_threshold,omitempty"`
+	// MaxOutputTokens stays raw so ApplyProfile reports a fraction or string as
+	// ErrProfile instead of it failing the whole provisioning decode.
+	MaxOutputTokens      json.RawMessage            `json:"max_output_tokens,omitempty"`
 	Temperature          *float64                   `json:"temperature,omitempty"`
 	TopP                 *float64                   `json:"top_p,omitempty"`
 	EchoReasoningContent *bool                      `json:"echo_reasoning_content,omitempty"`
@@ -112,6 +115,14 @@ func (c *Config) ApplyProfile(p *Profile) error {
 			return fmt.Errorf("%w: settings.compact_threshold must be in (0, 1], got %v", ErrProfile, v)
 		}
 		c.CompactThreshold = v
+	}
+	if raw := string(s.MaxOutputTokens); raw != "" && raw != "null" {
+		v, err := strconv.Atoi(raw)
+		if err != nil || v <= 0 {
+			return fmt.Errorf("%w: settings.max_output_tokens must be a positive integer, got %s", ErrProfile, raw)
+		}
+		c.MaxOutputTokens = v
+		c.AnthropicMaxTokens = v
 	}
 	if s.Temperature != nil {
 		c.Temperature = s.Temperature

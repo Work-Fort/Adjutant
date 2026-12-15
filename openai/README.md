@@ -83,7 +83,15 @@ After every turn (success, redirect/cancel, idle or prompt timeout, error — an
 
 ## Hive profile
 
-When `HIVE_URL` is set and provisioning returns a `profile` object (Hive `wi_f750ab27`), it is authoritative over env: `provider`, `harness`, `model`, `base_url`, `credential_ref` (read from `ADJUTANT_SECRETS_DIR/<ref>`) and `settings` (`context_window`, `compact_threshold`, `temperature`, `top_p`, `echo_reasoning_content`, `extra_body`) replace their env counterparts. For `openai-compatible`, a profile without `credential_ref` is keyless (no `Authorization` header). A profile whose `runtime` is not `adjutant-openai`, or with an invalid provider/harness/`base_url`/`credential_ref`/`extra_body`/`compact_threshold`, exits `2`; a missing secret file exits `1`. `base_url` and `credential_ref` are never logged, put in the system prompt, or published to Sharkfin. Live switching on `profile_revision` / `restart_requested_revision` is handled by the supervisor (`wi_35d4a65b`).
+When `HIVE_URL` is set and provisioning returns a `profile` object (Hive `wi_f750ab27`), it is authoritative over env: `provider`, `harness`, `model`, `base_url`, `credential_ref` (read from `ADJUTANT_SECRETS_DIR/<ref>`) and `settings` (`context_window`, `compact_threshold`, `max_output_tokens`, `temperature`, `top_p`, `echo_reasoning_content`, `extra_body`) replace their env counterparts. For `openai-compatible`, a profile without `credential_ref` is keyless (no `Authorization` header). A profile whose `runtime` is not `adjutant-openai`, or with an invalid provider/harness/`base_url`/`credential_ref`/`extra_body`/`compact_threshold`/`max_output_tokens`, exits `2`; a missing secret file exits `1`. `base_url` and `credential_ref` are never logged, put in the system prompt, or published to Sharkfin. Live switching on `profile_revision` / `restart_requested_revision` is handled by the supervisor (`wi_35d4a65b`).
+
+### Output limit (`settings.max_output_tokens`)
+
+A positive integer; there is no env counterpart for `openai-loop`. When unset, `openai-loop` sends no limit and `anthropic-loop` uses `ADJUTANT_ANTHROPIC_MAX_TOKENS`.
+
+- **Request field:** `max_tokens`, except on OpenAI and Azure OpenAI, which get `max_completion_tokens` (OpenAI deprecated `max_tokens` and its reasoning models reject it). If another endpoint rejects `max_tokens` in favour of `max_completion_tokens`, the request is resent with that field and the choice is remembered. A `max_tokens` or `max_completion_tokens` key in `extra_body` wins.
+- **Fitting the window:** many providers count input plus output against the context window, and some advertise an output limit as large as the window. Each request's limit is therefore lowered to the room left in `context_window` after the estimated prompt, but not below 4096 tokens (less on windows under 64k). If even that does not fit, the endpoint's overflow error triggers compaction.
+- **Compaction requests** are limited to 16384 tokens plus `ADJUTANT_COMPACT_REASONING_BUDGET_TOKENS`. The compaction trigger itself does not change.
 
 ## Native Anthropic (`harness=anthropic-loop`)
 
@@ -95,13 +103,13 @@ When `HIVE_URL` is set and provisioning returns a `profile` object (Hive `wi_f75
 | `ADJUTANT_ANTHROPIC_API_KEY_FILE` (`ADJUTANT_ANTHROPIC_API_KEY` for local dev) | — | Console API key. Required with the default base URL; a custom gateway may be keyless. `sk-ant-oat…` subscription tokens are refused. Prefer `credential_ref` |
 | `ADJUTANT_ANTHROPIC_MODEL` | — | Model ID (falls back to `ADJUTANT_OPENAI_MODEL`, then Hive) |
 | `ADJUTANT_ANTHROPIC_AUTH_SCHEME` | `x-api-key` | `bearer` sends `Authorization: Bearer` for gateways that expect it |
-| `ADJUTANT_ANTHROPIC_MAX_TOKENS` | `64000` | `max_tokens` per request |
+| `ADJUTANT_ANTHROPIC_MAX_TOKENS` | `64000` | `max_tokens` per request (Hive `settings.max_output_tokens` overrides, see [Output limit](#output-limit-settingsmax_output_tokens)) |
 | `ADJUTANT_ANTHROPIC_THINKING` | `adaptive` | `adaptive` (`thinking: {type: adaptive}`), `enabled` (legacy `budget_tokens` = `ADJUTANT_REASONING_BUDGET_TOKENS`, only when ≥1024 and < max tokens), or `off` |
 | `ADJUTANT_ANTHROPIC_EFFORT` | unset | `low`/`medium`/`high`/`xhigh`/`max` → `output_config.effort` |
 | `ADJUTANT_ANTHROPIC_PROMPT_CACHE` | `true` | Cache breakpoints on the system prompt and the last message each request |
 | `ADJUTANT_ANTHROPIC_TLS_CA` / `_CERT` / `_KEY` | — | Custom CA (added to the system roots) / mTLS (falls back to `ADJUTANT_OPENAI_TLS_*`, then `ADJUTANT_TLS_*`) |
 
-Behaviour: thinking blocks (with signatures) are replayed unchanged in history; tool results are folded into the next user turn; a prompt-too-long `400` maps to the existing reactive compaction; `429`/`529` use the SDK's retries (`ADJUTANT_LLM_MAX_RETRIES`) and then surface the quota notice; `stop_reason: refusal` fails the turn. `ADJUTANT_TURN_PROMPT_TOKENS` includes cache read/write tokens so it matches OpenAI's `prompt_tokens`. With thinking on, Anthropic requires `temperature` unset (or `1`).
+Behaviour: thinking blocks (with signatures) are replayed unchanged in history; tool results are folded into the next user turn; a prompt-too-long `400` maps to the existing reactive compaction; `429`/`529` use the SDK's retries (`ADJUTANT_LLM_MAX_RETRIES`) and then surface the quota notice; `stop_reason: refusal` fails the turn. `ADJUTANT_TURN_PROMPT_TOKENS` includes cache read/write tokens so it matches OpenAI's `prompt_tokens`. With thinking on, Anthropic requires `temperature` unset (or `1`) and `top_p` of at least `0.95`, so the runner omits `temperature` and any lower `top_p` and logs once. Values in `extra_body` are sent as given. Claude Opus 4.7 and later reject non-default sampling values even with thinking off.
 
 ## Model catalog CLI (`adjutant-openai models`)
 
@@ -109,14 +117,19 @@ Lists the models the resolved account offers (same env / Hive profile resolution
 
 ```sh
 adjutant-openai models                    # one ID per line
-adjutant-openai models --json             # [{"id":..,"display_name":..,"context_window":..}]
+adjutant-openai models --json             # [{"id":..,"display_name":..,"context_window":..,"default_settings":{..},"features":[..]}]
 adjutant-openai models --push             # PUT $HIVE_URL/v1/catalog/accounts/<profile account>/models
 adjutant-openai models --push --account novita --interval 6h   # periodic refresh until SIGTERM
 ```
 
 - Discovery: `GET <base_url>/models` for `openai-loop` (no `Authorization` header when keyless; Gemini `models/` prefixes stripped), the Models API for `anthropic-loop`.
-- Bounded push: IDs are validated (`^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$`), de-duplicated, sorted and capped (`--max`, default 200, hard cap 1000). The body is only `{"models":[{"id","display_name","context_window"}]}` (empty fields omitted); Hive merges it additively. `base_url`, `credential_ref` and presets are never sent.
+- Bounded push: IDs are validated (`^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$`), de-duplicated, sorted and capped (`--max`, default 200, hard cap 1000). The body is only `{"models":[{"id","display_name","context_window","default_settings","features"}]}` (empty fields omitted); Hive merges it additively. `base_url`, `credential_ref` and presets are never sent.
 - Context window: `context_window` (tokens) is sent only when the provider's model list reports a limit: `max_input_tokens` (Anthropic), `context_length` (OpenRouter, Moonshot), `context_window` (Groq), `max_model_len` (vLLM), `context_size` (Novita) or `max_context_length` (Mistral). Missing or unusable values (zero, negative, non-integer, above 100M) are omitted and the model is kept; nothing is guessed. Hive keeps the last window it was sent when a later push omits it.
+- Default settings: `default_settings` carries only what the provider reports; nothing is guessed. Null, malformed or out-of-range values drop that field, not the model.
+  - `max_output_tokens`: `max_output_tokens` (Novita), `top_provider.max_completion_tokens` (OpenRouter), `max_tokens` (Anthropic).
+  - `temperature`, `top_p`: OpenRouter `default_parameters`.
+  - `extra_body`: only `top_k`, `min_p`, `top_a`, `repetition_penalty`, `frequency_penalty` and `presence_penalty` from OpenRouter `default_parameters`.
+- Features: `features` (informational) is the union of `features` (Novita) and `supported_parameters` (OpenRouter), lowercased with `_` separators; `function-calling` and its variants become `tools`.
 - Effect on the runner: Hive (v0.15.0+) uses the discovered window as its **lowest-priority default**, beneath preset < team < agent `settings.context_window`. It still **overrides `ADJUTANT_CONTEXT_WINDOW`**, because every Hive setting overrides env. Compaction triggers at a fraction of the window (`ADJUTANT_COMPACT_THRESHOLD`), so a very large discovered window (e.g. 1M tokens) lets history, and per-turn cost, grow much further before compacting. Set a lower explicit `context_window` in Hive (preset, team or agent) to keep per-turn cost down; no cap is applied automatically.
 - Flags: `--account` (default: Hive profile `account`, then `ADJUTANT_ACCOUNT`), `--timeout` per round (default `60s`), `--interval` (`0` = once; minimum `1m`). Exit `2` on usage errors, `1` when a single run fails (periodic mode logs and continues).
 
