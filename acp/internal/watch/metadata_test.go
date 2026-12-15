@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package watch
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+	"unicode/utf8"
+)
+
+func decodeMetadata(t *testing.T, raw string) map[string]*string {
+	t.Helper()
+	var out map[string]*string
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		t.Fatalf("%v in %s", err, raw)
+	}
+	if len(raw) > maxMetadataTotal {
+		t.Errorf("%d bytes", len(raw))
+	}
+	for key, value := range out {
+		if value != nil && (len(*value) > maxMetadataValue || !utf8.ValidString(*value) || *value == "") {
+			t.Errorf("%s = %q", key, *value)
+		}
+	}
+	return out
+}
+
+func TestMetadataJSON(t *testing.T) {
+	full := Metadata{Runtime: "r", Harness: "h", HarnessVersion: "1", Model: "m<1>", Provider: "p", AdjutantVersion: "v1"}
+	if got, want := full.json(), `{"adjutant_version":"v1","harness":"h","harness_version":"1","label":"h · m<1>","model":"m<1>","provider":"p","runtime":"r"}`; got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
+	}
+	// Unknown values are removed, not left as they were.
+	if got, want := (Metadata{Runtime: "r"}).json(), `{"adjutant_version":null,"harness":null,"harness_version":null,"label":null,"model":null,"provider":null,"runtime":"r"}`; got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
+	}
+	// A URL could name a host.
+	if got := (Metadata{Harness: "h", Model: "http://llm.internal/m"}).json(); strings.Contains(got, "internal") || !strings.Contains(got, `"label":"h"`) {
+		t.Errorf("got %s", got)
+	}
+}
+
+func TestMetadataLimits(t *testing.T) {
+	for offset := range 4 { // a cut at every position within a character
+		model := strings.Repeat("x", offset) + strings.Repeat("🦈", 100)
+		got := decodeMetadata(t, Metadata{Harness: "h", Model: model}.json())
+		for key, whole := range map[string]string{"model": model, "label": "h · " + model} {
+			value := got[key]
+			if value == nil || !strings.HasSuffix(*value, "…") || !strings.HasPrefix(whole, strings.TrimSuffix(*value, "…")) || len(*value) < maxMetadataValue-3 {
+				t.Errorf("%s = %v", key, value)
+			}
+		}
+	}
+	if got := decodeMetadata(t, Metadata{Model: strings.Repeat("x", 128)}.json()); *got["model"] != strings.Repeat("x", 128) {
+		t.Errorf("a value of 128 bytes was changed: %q", *got["model"])
+	}
+	for _, char := range []string{`"`, "\x01", " ", "\xff", "é"} {
+		long := "a" + strings.Repeat(char, 300) + "a"
+		got := decodeMetadata(t, Metadata{Runtime: "adjutant-openai", Provider: "openai-compatible", Harness: long, HarnessVersion: long, Model: long, AdjutantVersion: long}.json())
+		if got["model"] == nil || got["harness"] == nil || len(got) != 7 {
+			t.Errorf("%q: %v", char, got)
+		}
+	}
+}
+
+type metadataHarness struct {
+	*stateHarness
+	p    *MetadataPublisher
+	logs []string
+}
+
+func newMetadataHarness(t *testing.T) *metadataHarness {
+	t.Helper()
+	h := &metadataHarness{stateHarness: &stateHarness{t: t, dir: t.TempDir()}}
+	bin := filepath.Join(h.dir, "sharkfin")
+	if err := os.WriteFile(bin, []byte(strings.Replace(fakeStateCLI, `"set-state"`, `"metadata"`, 1)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h.p = &MetadataPublisher{SharkfinBin: bin, Logf: func(format string, args ...any) {
+		h.logs = append(h.logs, fmt.Sprintf(format, args...))
+	}}
+	return h
+}
+
+func (h *metadataHarness) require(calls, logs int) {
+	h.t.Helper()
+	data, _ := os.ReadFile(filepath.Join(h.dir, "started"))
+	if got := strings.Count(string(data), "\n"); got != calls || len(h.logs) != logs {
+		h.t.Fatalf("%d calls, want %d; %d logs, want %d: %q", got, calls, len(h.logs), logs, h.logs)
+	}
+}
+
+func TestPublishOnlyChanges(t *testing.T) {
+	h := newMetadataHarness(t)
+	a, b := Metadata{Runtime: "r", Model: "a"}, Metadata{Runtime: "r", Model: "b"}
+	h.p.Publish(t.Context(), a)
+	h.p.Publish(t.Context(), a)
+	h.require(1, 0)
+	h.wait("calls", "metadata set --json "+a.json())
+	h.p.Publish(t.Context(), b)
+	h.p.Publish(t.Context(), a)
+	h.require(3, 0)
+
+	var none *MetadataPublisher
+	none.Publish(t.Context(), a)
+}
+
+func TestPublishRetriesAfterFailure(t *testing.T) {
+	h := newMetadataHarness(t)
+	a, b := Metadata{Model: "a"}, Metadata{Model: "b"}
+	h.p.Publish(t.Context(), a)
+	h.mode("fail")
+	h.p.Publish(t.Context(), b)
+	h.p.Publish(t.Context(), b)
+	h.require(3, 1) // one warning
+	h.mode("")
+	// The failed call may have arrived, so a is not known to be there.
+	h.p.Publish(t.Context(), a)
+	h.require(4, 2)
+	h.p.Publish(t.Context(), a)
+	h.require(4, 2)
+}
+
+func TestPublishStopsWhenUnsupported(t *testing.T) {
+	for _, mode := range []string{"oldcli", "oldserver"} {
+		h := newMetadataHarness(t)
+		h.mode(mode)
+		h.p.Publish(t.Context(), Metadata{Model: "a"})
+		h.p.Publish(t.Context(), Metadata{Model: "b"})
+		h.require(1, 1)
+	}
+}
+
+func TestPublishIsBounded(t *testing.T) {
+	h := newMetadataHarness(t)
+	h.mode("hang")
+	start := time.Now()
+	h.p.Publish(t.Context(), Metadata{Model: "a"})
+	if d := time.Since(start); d < 1500*time.Millisecond || d > 4*time.Second {
+		t.Fatalf("took %s, want about 2s", d)
+	}
+	h.require(1, 1)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	start = time.Now()
+	h.p.Publish(ctx, Metadata{Model: "a"})
+	h.p.Publish(ctx, Metadata{Model: "a"})
+	if d := time.Since(start); d > 1500*time.Millisecond {
+		t.Fatalf("a shutdown waited %s", d)
+	}
+	h.require(2, 1)
+}

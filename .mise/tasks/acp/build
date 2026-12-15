@@ -5,7 +5,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/../../.."
 
-build_args=()
+build_args=(--build-arg "ADJUTANT_VERSION=${ADJUTANT_VERSION:-$(git describe --tags --always --dirty 2>/dev/null || true)}")
 if [ -n "${SHARKFIN_IMAGE:-}" ]; then
   build_args+=(--build-arg "SHARKFIN_IMAGE=${SHARKFIN_IMAGE}")
 fi

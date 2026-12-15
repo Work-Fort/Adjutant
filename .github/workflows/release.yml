@@ -134,6 +134,7 @@ jobs:
           context: ${{ matrix.context }}
           file: ${{ matrix.file }}
           platforms: ${{ matrix.platform }}
+          build-args: ${{ matrix.variant != 'tools-updater' && format('ADJUTANT_VERSION={0}', needs.tag.outputs.new_tag) || '' }}
           outputs: type=image,name=${{ matrix.image }},push-by-digest=true,name-canonical=true,push=true
           cache-from: type=gha,scope=${{ matrix.variant }}-${{ matrix.platform }}
           cache-to: type=gha,scope=${{ matrix.variant }}-${{ matrix.platform }},mode=max

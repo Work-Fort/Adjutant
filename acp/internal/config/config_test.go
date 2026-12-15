@@ -472,3 +472,20 @@ func TestLoadFromEnvExpectedRuntimes(t *testing.T) {
 		})
 	}
 }
+
+func TestAgentProvider(t *testing.T) {
+	for _, tc := range []struct{ explicit, mode, want string }{
+		{"", "claude", "anthropic"},
+		{"", "claude-agent-acp", "anthropic"},
+		{"", "agy", "google"},
+		{"", "generic", ""},
+		{" Google ", "generic", "google"},
+		{"openai", "generic", "openai-compatible"},
+		{"github-copilot", "claude", "github-copilot"},
+		{"https://llm.example.invalid", "claude", ""},
+	} {
+		if got := agentProvider(tc.explicit, tc.mode); got != tc.want {
+			t.Errorf("agentProvider(%q, %q) = %q, want %q", tc.explicit, tc.mode, got, tc.want)
+		}
+	}
+}

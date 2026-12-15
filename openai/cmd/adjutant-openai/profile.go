@@ -28,7 +28,8 @@ func fetchProvisioning(ctx context.Context, cfg config.Config, attempts int) (hi
 // applyProfileOrWait applies the profile in prov to base. While that fails, it
 // keeps trying with the latest profile from Hive. Without a profile, an
 // invalid config returns a non-zero exit code. It also returns when ctx ends.
-func applyProfileOrWait(ctx context.Context, base config.Config, prov hive.ProvisioningResponse, ctl *drain.Controller, openDrain func(), logf func(string, ...any)) (config.Config, hive.ProvisioningResponse, int) {
+// onFailure is called after each failed attempt.
+func applyProfileOrWait(ctx context.Context, base config.Config, prov hive.ProvisioningResponse, ctl *drain.Controller, onFailure func(), logf func(string, ...any)) (config.Config, hive.ProvisioningResponse, int) {
 	agentName := base.AgentName
 	if prov.Agent.Name != "" {
 		agentName = prov.Agent.Name
@@ -64,7 +65,7 @@ func applyProfileOrWait(ctx context.Context, base config.Config, prov hive.Provi
 			log.Printf("adjutant-openai: %v", err)
 			return cfg, prov, configExitCode(err)
 		}
-		openDrain()
+		onFailure()
 		waiter.Failed(ctx, prov.Profile.ProfileRevision, 0, err, profileboot.MaxCheckDelay)
 		if ctx.Err() != nil {
 			return cfg, prov, 0

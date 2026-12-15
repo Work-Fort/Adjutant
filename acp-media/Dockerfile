@@ -15,8 +15,10 @@ COPY acp/go.mod ./
 COPY acp/ .
 ARG TARGETOS
 ARG TARGETARCH
+# Release shown as adjutant_version in Sharkfin.
+ARG ADJUTANT_VERSION=
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
-    go build -trimpath -ldflags="-s -w" -o /out/adjutant-acp ./cmd/adjutant-acp
+    go build -trimpath -ldflags="-s -w -X main.version=${ADJUTANT_VERSION}" -o /out/adjutant-acp ./cmd/adjutant-acp
 
 FROM ${SHARKFIN_IMAGE} AS sharkfin
 FROM ${HIVE_IMAGE} AS hive

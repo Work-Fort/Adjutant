@@ -77,6 +77,8 @@ type Config struct {
 	Account         string
 	Model           string
 	ProfileRevision int64
+	// Provider is the model provider shown in Sharkfin; "" if unknown.
+	Provider string
 	// FromProfile reports that ApplyProfile applied a profile.
 	FromProfile bool
 	// AuthShareDir holds one credential folder per Hive credential_ref.
@@ -248,6 +250,7 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 			claudeExec: strings.TrimSpace(getenv("CLAUDE_CODE_EXECUTABLE")),
 		},
 		ACPMode:   acpMode,
+		Provider:  agentProvider(getenv("ADJUTANT_PROVIDER"), acpMode),
 		ToolsDir:  toolsDir,
 		AgentName: agentName,
 
@@ -447,6 +450,34 @@ func expectedRuntimes(explicit, mode string) []string {
 		return []string{v}
 	}
 	return DefaultExpectedRuntimes(mode)
+}
+
+// agentProvider returns the canonical name of an explicitly set provider, else
+// the provider of the mode's agent. An unknown name gives "": it is published,
+// and could be an endpoint.
+func agentProvider(explicit, mode string) string {
+	switch p := strings.ToLower(strings.TrimSpace(explicit)); p {
+	case "anthropic", "google", "openai-compatible", "github-copilot":
+		return p
+	case "openai":
+		return "openai-compatible"
+	case "":
+		switch {
+		case isClaudeACPMode(mode):
+			return "anthropic"
+		case mode == HarnessAgy:
+			return "google"
+		}
+	}
+	return ""
+}
+
+// Harness is the Hive name of the ACP agent.
+func (c Config) Harness() string {
+	if isClaudeACPMode(c.ACPMode) {
+		return HarnessClaude
+	}
+	return c.ACPMode
 }
 
 func isClaudeACPMode(mode string) bool {
