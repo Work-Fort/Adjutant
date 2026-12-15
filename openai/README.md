@@ -159,11 +159,11 @@ The first turn after boot starts with a short list of earlier Sharkfin messages,
 
 Each line has the message's `#channel#seq`, sender, timestamp and first 120 characters, never the full text. The list says that these are not new requests, and ends with the `sharkfin history` command for reading more. It goes in the user message, not in the system prompt.
 
-- **Which messages:** the agent's own, and those that mention it or a role handle it holds, from the channels in `sharkfin watch list` except those at level `none`. The last 200 messages of each channel are searched. There is no maximum age. Messages from service accounts, such as CI and release notices, are left out.
+- **Which messages:** the agent's own, and those that mention it or a role handle it holds, from the channels in `sharkfin watch list` except those at level `none`. All direct messages count, too. The last 200 messages of each channel are searched. There is no maximum age. Messages from service accounts, such as CI and release notices, are left out.
 - **Limits:** the newest `ADJUTANT_RECENT_MESSAGES_MAX` messages that fit in `ADJUTANT_RECENT_MESSAGES_MAX_BYTES`, oldest first.
 - **New messages are not listed:** neither those saved for a turn nor those Sharkfin has yet to deliver. The runner recognises the latter by the cursor in `sharkfin-watch.state`. Reading the history moves no cursor.
-- **Direct messages** are left out, because the `sharkfin` CLI (checked with v0.67.1) has no command that lists them.
-- **Failures:** all calls together may take 5 seconds. Channels that fail are left out and logged, without message contents, and the runner starts as usual.
+- **Direct messages and channels that are not watched:** Sharkfin also delivers direct messages, and mentions from public channels the agent does not watch. `sharkfin watch list` shows neither, so the runner finds them by replaying what Sharkfin delivered in the last 1000 message IDs (of all channels together) up to the cursor, with `sharkfin watch --once --no-state --since <id>`. This takes at most 2.5 seconds, changes no cursor and takes no messages away from the agent. Conversations that had no delivery in that range are left out, as are all of these without a saved cursor. This relies on the behaviour of `sharkfin` v0.67.1.
+- **Failures:** all calls together may take 5 seconds. Channels that fail are left out and logged, without message contents. If the replay fails, that is logged too, and the watched channels are still listed. In every case the runner starts as usual.
 
 Ephemeral Flow workers and one-shot `--prompt-file` runs get no list. The runner does not save the list or the conversation.
 
