@@ -29,7 +29,27 @@ func (t TLSConfig) Enabled() bool {
 }
 
 // BuildTLSConfig builds a *tls.Config enforcing TLS 1.3 from PEM paths.
+// When CAFile is set, only its certificates are trusted (no system roots): use
+// this for private services such as Hive. For LLM provider endpoints use
+// BuildLLMTLSConfig.
 func BuildTLSConfig(t TLSConfig) (*tls.Config, error) {
+	return buildTLSConfig(t, x509.NewCertPool())
+}
+
+// BuildLLMTLSConfig is BuildTLSConfig for LLM provider endpoints: CAFile
+// certificates are trusted in addition to the system roots, so a private CA
+// does not break verification of public endpoints.
+func BuildLLMTLSConfig(t TLSConfig) (*tls.Config, error) {
+	pool, err := x509.SystemCertPool()
+	if err != nil {
+		pool = x509.NewCertPool()
+	}
+	return buildTLSConfig(t, pool)
+}
+
+// buildTLSConfig adds the CAFile certificates to pool and trusts the result.
+// Without a CAFile, RootCAs stays nil (Go's default system roots).
+func buildTLSConfig(t TLSConfig, pool *x509.CertPool) (*tls.Config, error) {
 	if (t.CertFile == "") != (t.KeyFile == "") {
 		return nil, errors.New("both TLS cert and key files must be set together")
 	}
@@ -51,7 +71,6 @@ func BuildTLSConfig(t TLSConfig) (*tls.Config, error) {
 		if err != nil {
 			return nil, fmt.Errorf("read CA bundle: %w", err)
 		}
-		pool := x509.NewCertPool()
 		if !pool.AppendCertsFromPEM(caPEM) {
 			return nil, fmt.Errorf("parse CA bundle %s: no certificates found", t.CAFile)
 		}

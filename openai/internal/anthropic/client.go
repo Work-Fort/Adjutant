@@ -60,7 +60,7 @@ func NewClient(o Options) (*Client, error) {
 	if httpClient == nil {
 		transport := &http.Transport{Proxy: http.ProxyFromEnvironment}
 		if o.TLS.Enabled() {
-			tc, err := config.BuildTLSConfig(o.TLS)
+			tc, err := config.BuildLLMTLSConfig(o.TLS)
 			if err != nil {
 				return nil, err
 			}

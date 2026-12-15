@@ -133,7 +133,7 @@ func discoverModels(ctx context.Context, cfg config.Config) ([]catalog.Model, er
 	}
 	transport := &http.Transport{Proxy: http.ProxyFromEnvironment}
 	if cfg.OpenAITLS.Enabled() {
-		tc, err := config.BuildTLSConfig(cfg.OpenAITLS)
+		tc, err := config.BuildLLMTLSConfig(cfg.OpenAITLS)
 		if err != nil {
 			return nil, err
 		}
