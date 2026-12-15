@@ -388,6 +388,8 @@ func TestClaudeSettingsForAnotherAccountAreRefused(t *testing.T) {
 
 func TestWorkerFollowsProfile(t *testing.T) {
 	d := newProfileDaemon(t, claudeProfile("m", "nope", 5), nil)
+	t.Setenv("FAKE_STEP_FILE", filepath.Join(d.root, "step"))
+	t.Setenv("FAKE_FLOW_HANDS_IN", "1")
 	exit := make(chan int, 1)
 	saved := os.Args
 	os.Args = []string{"adjutant-acp", "--work-item", "wi_e2e"}

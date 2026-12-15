@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/Work-Fort/Adjutant/openai/internal/jobs"
 )
 
 type bootStatus struct {
@@ -79,6 +81,10 @@ func TestUnusableProfileRecovers(t *testing.T) {
 			if s := h.status(); s.Ready || s.Revision != 0 || !strings.Contains(s.Error, tc.want) || strings.Contains(s.Error, "hunter2") {
 				t.Fatalf("status %+v, want error %q", s, tc.want)
 			}
+			var out, errOut strings.Builder
+			if code := jobs.RunCLI([]string{"--", "true"}, os.Getenv, &out, &errOut); code == 0 || !strings.Contains(errOut.String(), "still starting") {
+				t.Fatalf("job before the profile works: code=%d out=%q err=%q", code, out.String(), errOut.String())
+			}
 			h.requireDrain("draining")
 			h.waitStatus("drained")
 			h.requireDrain("running", "--cancel")
@@ -89,6 +95,10 @@ func TestUnusableProfileRecovers(t *testing.T) {
 			h.waitFor("recovery", func() bool { return h.status().Ready })
 			if s := h.status(); s.Revision != 6 || s.Error != "" {
 				t.Fatalf("status %+v", s)
+			}
+			errOut.Reset()
+			if code := jobs.RunCLI([]string{"--", "true"}, os.Getenv, &out, &errOut); code != 0 {
+				t.Fatalf("job after recovery: code=%d err=%q", code, errOut.String())
 			}
 			data, err := os.ReadFile(notices)
 			if err != nil || strings.Count(string(data), "to widget\n") != 1 || strings.Contains(string(data), "nope") {
