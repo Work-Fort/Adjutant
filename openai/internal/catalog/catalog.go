@@ -3,8 +3,9 @@
 // Package catalog discovers the models an inference account offers and pushes
 // them to Hive's model catalog (PUT /v1/catalog/accounts/{account}/models).
 // The push is bounded (capped count, validated IDs) and additive-only: it
-// sends discovered model IDs, display names and context windows only, never
-// base_url, credential_ref or presets.
+// sends only what the provider's model list reports (IDs, display names,
+// context windows, default settings and features), never base_url,
+// credential_ref or presets.
 package catalog
 
 import (
@@ -42,18 +43,23 @@ type Model struct {
 	// ContextWindow is the provider-reported context limit in tokens; 0 when
 	// the provider reports none (or an unusable value). It is never guessed.
 	ContextWindow int `json:"context_window,omitempty"`
+	// DefaultSettings are the provider-recommended settings; nil when the
+	// provider reports none. The context window is never repeated here.
+	DefaultSettings *DefaultSettings `json:"default_settings,omitempty"`
+	// Features are normalized capability names (informational in Hive).
+	Features []string `json:"features,omitempty"`
 }
 
-// maxContextWindow is a sanity bound: larger reported values are treated as
+// maxTokens is a sanity bound on context and output limits: larger reported values are treated as
 // malformed and omitted. It is not a cost cap.
-const maxContextWindow = 100_000_000
+const maxTokens = 100_000_000
 
-// parseContextWindow returns the token count in a raw JSON value, or 0 when it
-// is not a plausible one: only positive JSON integers up to maxContextWindow
+// parseTokens returns the token count in a raw JSON value, or 0 when it
+// is not a plausible one: only positive JSON integers up to maxTokens
 // count, so null, strings, fractions and out-of-range numbers are ignored.
-func parseContextWindow(raw string) int {
+func parseTokens(raw string) int {
 	n, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil || n <= 0 || n > maxContextWindow {
+	if err != nil || n <= 0 || n > maxTokens {
 		return 0
 	}
 	return int(n)
@@ -83,7 +89,7 @@ type contextLimits struct {
 // tokens returns the first usable limit, or 0.
 func (c contextLimits) tokens() int {
 	for _, raw := range []json.RawMessage{c.ContextLength, c.ContextWindow, c.MaxModelLen, c.ContextSize, c.MaxContextLength} {
-		if w := parseContextWindow(string(raw)); w > 0 {
+		if w := parseTokens(string(raw)); w > 0 {
 			return w
 		}
 	}
@@ -137,7 +143,8 @@ func Normalize(in []Model, max int) ([]Model, int) {
 // ListOpenAI lists models from an OpenAI-compatible GET {baseURL}/models.
 // No Authorization header is sent when apiKey is empty (keyless endpoints).
 // Gemini's "models/" ID prefix is stripped. ContextWindow is set when the
-// server reports a limit in one of the contextLimits fields.
+// server reports a limit in one of the contextLimits fields, DefaultSettings
+// and Features when it reports any of the modelDefaults fields.
 func ListOpenAI(ctx context.Context, httpClient *http.Client, baseURL, apiKey string) ([]Model, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(baseURL, "/")+"/models", nil)
 	if err != nil {
@@ -165,6 +172,7 @@ func ListOpenAI(ctx context.Context, httpClient *http.Client, baseURL, apiKey st
 			DisplayName string `json:"display_name"`
 			Name        string `json:"name"`
 			contextLimits
+			modelDefaults
 		} `json:"data"`
 		Models []struct {
 			Name        string `json:"name"`
@@ -181,7 +189,13 @@ func ListOpenAI(ctx context.Context, httpClient *http.Client, baseURL, apiKey st
 		if name == "" && d.Name != d.ID {
 			name = d.Name
 		}
-		out = append(out, Model{ID: strings.TrimPrefix(d.ID, "models/"), DisplayName: name, ContextWindow: d.tokens()})
+		out = append(out, Model{
+			ID:              strings.TrimPrefix(d.ID, "models/"),
+			DisplayName:     name,
+			ContextWindow:   d.tokens(),
+			DefaultSettings: d.settings(),
+			Features:        d.features(),
+		})
 	}
 	// Ollama-style {"models":[{"name"|"model":...}]}.
 	for _, m := range parsed.Models {
@@ -200,9 +214,14 @@ func ListAnthropic(ctx context.Context, api *sdk.Client) ([]Model, error) {
 	pager := api.Models.ListAutoPaging(ctx, sdk.ModelListParams{Limit: sdk.Int(100)})
 	for pager.Next() {
 		m := pager.Current()
-		// The raw value is parsed because the SDK coerces strings and
-		// fractions into MaxInputTokens.
-		out = append(out, Model{ID: m.ID, DisplayName: m.DisplayName, ContextWindow: parseContextWindow(m.JSON.MaxInputTokens.Raw())})
+		// Raw values are parsed because the SDK coerces strings and
+		// fractions into MaxInputTokens and MaxTokens.
+		out = append(out, Model{
+			ID:              m.ID,
+			DisplayName:     m.DisplayName,
+			ContextWindow:   parseTokens(m.JSON.MaxInputTokens.Raw()),
+			DefaultSettings: DefaultSettings{MaxOutputTokens: parseTokens(m.JSON.MaxTokens.Raw())}.orNil(),
+		})
 		if len(out) >= HardMaxModels*2 {
 			break
 		}
