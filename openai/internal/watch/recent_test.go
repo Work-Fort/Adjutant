@@ -3,6 +3,7 @@
 package watch
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -74,7 +75,7 @@ func (f *recentFixture) history(channel string, msgs ...recentMessage) {
 		if msgs[i].SentAt == "" {
 			msgs[i].SentAt = "2026-12-01T10:00:00Z"
 		}
-		msgs[i].FromType = "agent"
+		msgs[i].FromType = cmp.Or(msgs[i].FromType, "agent")
 	}
 	data, err := json.Marshal(msgs)
 	if err != nil {
@@ -116,6 +117,7 @@ func TestRecentFilterAndOrder(t *testing.T) {
 		recentMessage{ID: 14, Seq: 3, From: "kaz", Body: "@dev-leader and @ops and @free"},
 		recentMessage{ID: 16, Seq: 4, From: "dev-lead", Body: "my answer"},
 		recentMessage{ID: 18, Seq: 5, From: "agent-dev", Body: ""},
+		recentMessage{ID: 19, Seq: 6, From: "service-flow", FromType: "service", Body: "@dev-lead CI passed"},
 	)
 	f.history("ops",
 		recentMessage{ID: 11, Seq: 71, From: "kaz", Body: "for @dev, please"},

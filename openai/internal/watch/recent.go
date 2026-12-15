@@ -208,6 +208,11 @@ func (r *Recent) load(ctx context.Context, cursor int64, hasCursor bool) {
 					m.Channel = w.Channel
 				}
 				if !slices.Contains(own, m.From) {
+					// Notices of CI, releases and the like mention the agent
+					// often and would push conversations out of the list.
+					if m.FromType == "service" {
+						continue
+					}
 					// The watch loop delivers messages after the cursor as new
 					// ones. It never delivers the agent's own.
 					if hasCursor && m.ID > cursor {
