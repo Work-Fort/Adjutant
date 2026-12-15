@@ -27,7 +27,7 @@ func TestGeminiLiveSmoke(t *testing.T) {
 	}
 	model := os.Getenv("ADJUTANT_OPENAI_MODEL")
 	if model == "" {
-		model = "gemini-2.5-flash"
+		model = "gemini-3.5-flash-lite"
 	}
 	base := os.Getenv("ADJUTANT_OPENAI_BASE_URL")
 	if base == "" {
