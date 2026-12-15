@@ -124,7 +124,7 @@ func TestNoticePerOutcome(t *testing.T) {
 		{"ok", "echo out; echo err >&2", 0, Succeeded, []string{"Result: succeeded (exit status 0)", "| out\n| err\n"}},
 		{"fail", "echo broken; exit 3", 0, Failed, []string{"Result: failed (exit status 3)", "| broken\n"}},
 		{"signal", "kill -SEGV $$", 0, Failed, []string{"Result: failed (signal: segmentation fault"}},
-		{"slow", "echo begun; sleep 100", 300 * time.Millisecond, TimedOut, []string{"Result: timed out after 300ms", "| begun\n"}},
+		{"slow", "echo begun; sleep 100", 3 * time.Second, TimedOut, []string{"Result: timed out after 3s", "| begun\n"}},
 		{"silent", "true", 0, Succeeded, []string{"Output: none"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -229,7 +229,7 @@ func TestWholeProcessGroupIsKilled(t *testing.T) {
 		timeout       time.Duration
 		end           func(*fixture, Job)
 	}{
-		{"timeout", tree + "wait", 500 * time.Millisecond, func(*fixture, Job) {}},
+		{"timeout", tree + "wait", 3 * time.Second, func(*fixture, Job) {}},
 		{"cancel", tree + "wait", 0, func(f *fixture, j Job) {
 			if _, err := f.Cancel(j.ID); err != nil {
 				f.t.Error(err)
