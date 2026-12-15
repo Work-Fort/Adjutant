@@ -29,7 +29,7 @@ var (
 )
 
 var (
-	reBackgroundJob = regexp.MustCompile(`(?:^|[;&|(\n])\s*(?:\S*/)?adjutant(?:-openai)?[ \t]+bg[ \t]`)
+	reRunnerCall = regexp.MustCompile(`(?:^|[;&|(\n])\s*(?:\S*/)?adjutant(?:-openai)?[ \t]+(?:bg|cron)[ \t]`)
 	// Conditions that never end a loop, beyond reInfiniteWhile.
 	reEndlessCondition = regexp.MustCompile(`(?m)(?:^|[;&|(\n])\s*(?:while\s+sleep\b|until\s+false\b)`)
 	quotesToNewlines   = strings.NewReplacer("'", "\n", `"`, "\n")
@@ -38,7 +38,7 @@ var (
 // CheckBashCommand rejects unbounded polling loops, excessive sleeps, and
 // in-container sharkfin watch calls before shell execution. The command given
 // to `adjutant bg` is left to CheckBackgroundCommand, which the runner applies
-// when it receives the job.
+// when it receives the job. The prompt given to `adjutant cron` is only text.
 func CheckBashCommand(command string) error {
 	return check(command, false)
 }
@@ -67,7 +67,7 @@ func check(command string, background bool) error {
 			return errors.New("endless shell loop is prohibited in a background job; give the loop an exit condition (for example `until <check>; do sleep 30; done`)")
 		}
 	} else {
-		sanitized = stripBackgroundJobs(sanitized)
+		sanitized = stripRunnerCalls(sanitized)
 	}
 
 	if reInfiniteWhile.MatchString(sanitized) || reInfiniteFor.MatchString(sanitized) {
@@ -104,13 +104,13 @@ func check(command string, background bool) error {
 	return nil
 }
 
-// stripBackgroundJobs removes the arguments of every `adjutant bg` call. Calls
-// containing unquoted parentheses or a command substitution are kept, because
-// the shell runs those parts in the foreground.
-func stripBackgroundJobs(s string) string {
+// stripRunnerCalls removes the arguments of every `adjutant bg` and `adjutant
+// cron` call. Calls containing unquoted parentheses or a command substitution
+// are kept, because the shell runs those parts in the foreground.
+func stripRunnerCalls(s string) string {
 	var out strings.Builder
 	for {
-		loc := reBackgroundJob.FindStringIndex(s)
+		loc := reRunnerCall.FindStringIndex(s)
 		if loc == nil {
 			break
 		}

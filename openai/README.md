@@ -55,6 +55,9 @@ Minimal, container-native Go runtime (`CGO_ENABLED=0`) built on `registry.fedora
 | `ADJUTANT_BG_TIMEOUT` | no | `30m` | Timeout of a background job that does not set `--timeout` |
 | `ADJUTANT_BG_MAX_TIMEOUT` | no | `2h` | Highest timeout a background job may have |
 | `ADJUTANT_BG_LOG_MAX_BYTES` | no | `10485760` | Log size per background job (at least 64 KiB). A full log loses its middle and keeps its start and latest output |
+| `ADJUTANT_CRON_MAX_SCHEDULES` | no | `10` | [Schedules](#recurring-reminders-adjutant-cron) that may exist (`<= 0` disables them; saved ones are kept but do not fire) |
+| `ADJUTANT_CRON_MIN_INTERVAL` | no | `5m` | Shortest time allowed between two firings of a schedule |
+| `ADJUTANT_CRON_MAX_PROMPT_BYTES` | no | `8192` | Highest size of a schedule's prompt |
 | `ADJUTANT_PROMPT_DONE_HOOK` | no | `""` (disabled) | Post-turn `prompt_done` hook executable; `auto` = `<ToolsDir>/bin/allot-push`; `off`/`none` force-disable. When unset, enabled only if `ALLOT_HUB_URL` is set **and** `<ToolsDir>/bin/allot-push` exists. See [Post-turn `prompt_done` hook](#post-turn-prompt_done-hook) |
 | `ADJUTANT_PROMPT_DONE_ARGS` | no | — | Whitespace-split argv passed to the hook (never put secrets here) |
 | `ADJUTANT_PROMPT_DONE_TIMEOUT` | no | `15s` | Hard cap per hook run; on expiry the hook's whole process group is `SIGKILL`ed |
@@ -80,6 +83,25 @@ Exit codes: `0` on success, `1` with a message on stderr when the runner is unre
 - **Files:** logs and the job list are in `ADJUTANT_STATE_DIR/jobs` (directory `0700`, files `0600`). The last 20 ended jobs are kept.
 - **Restart:** a drain does not wait for jobs and refuses new ones. Running jobs are listed in the [handoff](#handoff-note) turn and killed at shutdown. After the next boot the agent is told which jobs were interrupted; they are never started again automatically.
 - **Workers:** works with `FLOW_WORK_ITEM_ID` set, also in [one-shot runs](#flow-work-items). Other `--prompt-file` runs have no control socket.
+
+## Recurring reminders (`adjutant cron`)
+
+Lets the agent set up its own recurring wake-ups. Like `adjutant bg`, it is a CLI called from `bash`, not a model tool.
+
+```sh
+adjutant cron add --name triage --every 1h -- 'Check the Flow board for stuck items.'   # prints the schedule ID at once
+adjutant cron add --schedule '0 9 * * MON-FRI' -- 'Post the daily summary.'             # cron expression, always UTC
+adjutant cron list
+adjutant cron rm <id>
+```
+
+Exit codes are those of `adjutant bg`. Expressions have five fields with `*`, lists, ranges, steps (`*/15`, `8-18/2`) and English month and day names. As in other crons, a day needs to match only one of day-of-month and day-of-week if both are restricted. `--every` counts from the moment the schedule was added.
+
+- **Firing:** the runner owns the timer, so the agent handles messages as usual in between. An idle agent starts a turn with the saved prompt; a busy one gets it after the current turn.
+- **Not a user message:** the notice says that it is the agent's own reminder, with the schedule ID, name and time. It never counts as an urgent mention. It waits in `pending-jobs.json` together with [background job](#background-jobs-adjutant-bg) notices.
+- **No backlog:** a schedule has at most one undelivered reminder; firings in the meantime are skipped. Firings missed while the runner was down or drained become one reminder per schedule on the next boot (or after `--cancel`).
+- **Persistence:** schedules are in `ADJUTANT_STATE_DIR/cron.json` (`0600`) and repeat until removed, across restarts and replacements that keep the state directory. Removing a schedule also withdraws its undelivered reminder.
+- **Limits:** see `ADJUTANT_CRON_*` above. They apply when a schedule is added; lowering them leaves existing schedules alone.
 
 ## Graceful drain (`adjutant drain`)
 

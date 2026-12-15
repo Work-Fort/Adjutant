@@ -258,6 +258,12 @@ type Config struct {
 	WorkerTimeout     time.Duration
 	WorkerTaskWait    time.Duration // for background jobs after a turn
 
+	// Schedules (`adjutant cron`): how many may exist (<= 0 disables them),
+	// shortest time between two firings of one, and prompt size.
+	CronMaxSchedules   int
+	CronMinInterval    time.Duration
+	CronMaxPromptBytes int
+
 	// ToolsDir is the shared tools volume (ADJUTANT_TOOLS_DIR).
 	ToolsDir string
 	// PromptDoneHook is the resolved post-turn hook executable ("" = disabled);
@@ -472,6 +478,10 @@ func parse(lookup func(string) (string, bool)) (Config, error) {
 		FlowRetryInterval: envDuration(getenv, "ADJUTANT_FLOW_RETRY_INTERVAL", 2*time.Second),
 		WorkerTimeout:     envDuration(getenv, "ADJUTANT_WORKER_TIMEOUT", 45*time.Minute),
 		WorkerTaskWait:    envDuration(getenv, "ADJUTANT_WORKER_TASK_WAIT", 10*time.Minute),
+
+		CronMaxSchedules:   envInt(getenv, "ADJUTANT_CRON_MAX_SCHEDULES", 10),
+		CronMinInterval:    envPositiveDuration(getenv, "ADJUTANT_CRON_MIN_INTERVAL", 5*time.Minute),
+		CronMaxPromptBytes: envInt(getenv, "ADJUTANT_CRON_MAX_PROMPT_BYTES", 8<<10),
 
 		ToolsDir:          toolsDir,
 		PromptDoneHook:    hook.ResolvePromptDoneHook(getenv("ADJUTANT_PROMPT_DONE_HOOK"), getenv("ALLOT_HUB_URL"), toolsDir),

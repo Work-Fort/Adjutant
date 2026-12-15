@@ -27,6 +27,7 @@ import (
 
 	"github.com/Work-Fort/Adjutant/openai/internal/guard"
 	"github.com/Work-Fort/Adjutant/openai/internal/shell"
+	"github.com/Work-Fort/Adjutant/openai/internal/statefile"
 )
 
 const (
@@ -417,19 +418,7 @@ func writeState(dir string, list []Job) error {
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, ".jobs-*") // mode 0600
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name()) // no-op after the rename
-	_, err = tmp.Write(data)
-	if err == nil {
-		err = tmp.Sync()
-	}
-	if err = errors.Join(err, tmp.Close()); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), filepath.Join(dir, StateFile))
+	return statefile.Write(filepath.Join(dir, StateFile), data)
 }
 
 func newID() string {
