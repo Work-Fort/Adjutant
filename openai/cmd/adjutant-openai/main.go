@@ -333,6 +333,8 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 		runPromptDone(ctx, cfg, agentName, model, runner.LastTurnUsage(), time.Since(started), err)
 		if err != nil {
 			log.Printf("adjutant-openai: handoff turn failed: %v", err)
+		} else {
+			ctl.TurnCompleted() // a failed handoff turn does not count, the drain can have cut it off
 		}
 		return func(ctx context.Context) (string, error) {
 			sumCtx, cancel := context.WithTimeout(ctx, min(cfg.HandoffTimeout, handoffSummaryTimeout))
@@ -524,11 +526,14 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 			}
 		}
 
-		if err != nil {
+		if err == nil {
+			ctl.TurnCompleted()
+		} else {
 			if ctx.Err() != nil {
 				log.Printf("adjutant-openai: shutting down during turn")
 				return 0
 			}
+			ctl.PromptFailed(failureReason(err), healthDetail(cfg, err))
 			log.Printf("adjutant-openai: turn error: %v", err)
 			if errors.Is(err, llm.ErrRateLimited) {
 				surfaceQuotaError(ctx, notifier, burst, cfg.Provider, model, err)

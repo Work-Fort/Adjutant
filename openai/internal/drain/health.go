@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package drain
+
+import "time"
+
+// Reason says why an agent is unhealthy.
+type Reason string
+
+const (
+	// ReasonStarting is the time before the first result of starting the agent.
+	ReasonStarting Reason = "starting"
+	// ReasonStartFailed means the agent, or a later session, did not start.
+	ReasonStartFailed Reason = "start_failed"
+	// ReasonSignIn means the provider refused the agent's credentials.
+	ReasonSignIn Reason = "sign_in"
+	// ReasonProviderLimit means a rate limit, a used-up quota or an overload.
+	ReasonProviderLimit Reason = "provider_limit"
+	// ReasonPromptFailed means prompts fail for any other reason.
+	ReasonPromptFailed Reason = "prompt_failed"
+)
+
+// maxPromptFailures is how many prompts in a row must fail before the agent is
+// unhealthy. A sign-in failure counts at once.
+const maxPromptFailures = 3
+
+// Health tells whether the agent gets work done. It is only reported: nothing
+// in the runner depends on it, and it never changes Boot.
+type Health struct {
+	Healthy bool   `json:"healthy"`
+	Reason  Reason `json:"unhealthy_reason,omitempty"`
+	// Since is when the agent became unhealthy. Further failures keep it.
+	Since time.Time `json:"unhealthy_since,omitzero"`
+	// Detail describes the latest failure. It holds no secrets.
+	Detail string `json:"unhealthy_detail,omitempty"`
+}
+
+// Report returns the last boot result and the health that belongs to it.
+func (c *Controller) Report() (Boot, Health) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.boot, c.health
+}
+
+// StartFailed records that a session did not start. detail must hold no secrets.
+func (c *Controller) StartFailed(reason Reason, detail string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.unhealthyLocked(reason, detail)
+}
+
+// PromptFailed records a failed prompt. Do not call it for a turn that was
+// cancelled. detail must hold no secrets.
+func (c *Controller) PromptFailed(reason Reason, detail string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.promptFailures++
+	if !c.health.Healthy || reason == ReasonSignIn || c.promptFailures >= maxPromptFailures {
+		c.unhealthyLocked(reason, detail)
+	}
+}
+
+// TurnCompleted records a completed turn, which makes a ready agent healthy.
+func (c *Controller) TurnCompleted() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.boot.Ready {
+		c.healthyLocked()
+	}
+}
+
+// bootChangedLocked updates the health after a new boot result. The first
+// successful start makes the agent healthy; that of a later session does not.
+func (c *Controller) bootChangedLocked(wasReady bool) {
+	switch b := c.boot; {
+	case b.Ready && !wasReady:
+		c.healthyLocked()
+	case b.Ready:
+	case b.Error != "":
+		reason := b.Reason
+		if reason == "" {
+			reason = ReasonStartFailed
+		}
+		c.unhealthyLocked(reason, b.Error)
+	case c.health.Healthy:
+		c.unhealthyLocked(ReasonStarting, "")
+	}
+}
+
+func (c *Controller) healthyLocked() {
+	c.health = Health{Healthy: true}
+	c.promptFailures = 0
+}
+
+func (c *Controller) unhealthyLocked(reason Reason, detail string) {
+	since := c.health.Since
+	if c.health.Healthy {
+		since = time.Now()
+	}
+	c.health = Health{Reason: reason, Since: since, Detail: detail}
+}

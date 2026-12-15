@@ -149,6 +149,7 @@ func newProfileWaiter(cfg config.Config, ctl *drain.Controller, prov *hive.Provi
 		StateDir: cfg.StateDir,
 		Interval: cfg.ProfileRetryInterval,
 		Logf:     logf,
+		Reason:   startFailureReason,
 		Poll: func(ctx context.Context) (int64, error) {
 			p, err := fetchProvisioning(ctx, cfg, 1)
 			if err != nil || p.Profile == nil {

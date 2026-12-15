@@ -59,6 +59,9 @@ type Controller struct {
 	changed chan struct{}
 	timer   *time.Timer
 	boot    Boot
+
+	health         Health
+	promptFailures int // in a row
 }
 
 // Boot describes the configuration this process runs on. It is reported by
@@ -70,6 +73,8 @@ type Boot struct {
 	Ready bool
 	// Error says why the agent could not be started. It holds no secrets.
 	Error string
+	// Reason is the health reason for Error (default ReasonStartFailed).
+	Reason Reason
 }
 
 // NewController returns a Controller in the Running state.
@@ -77,11 +82,13 @@ func NewController(opts Options) *Controller {
 	if opts.Logf == nil {
 		opts.Logf = func(string, ...any) {}
 	}
+	now := time.Now()
 	return &Controller{
 		opts:         opts,
 		persistRetry: defaultPersistRetry,
 		state:        Running,
-		since:        time.Now(),
+		since:        now,
+		health:       Health{Reason: ReasonStarting, Since: now},
 		changed:      make(chan struct{}),
 	}
 }
@@ -97,7 +104,9 @@ func (c *Controller) Status() (State, time.Time) {
 func (c *Controller) SetBoot(b Boot) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	wasReady := c.boot.Ready
 	c.boot = b
+	c.bootChangedLocked(wasReady)
 }
 
 // Boot returns the last boot result.

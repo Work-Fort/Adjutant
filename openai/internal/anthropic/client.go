@@ -470,7 +470,8 @@ func toChatResponse(msg sdk.Message) (llm.ChatResponse, error) {
 
 // classifyError maps SDK errors onto the loop's sentinel errors: prompt too
 // long → llm.ErrContextOverflow (reactive compaction); exhausted 429/529/503
-// → llm.ErrRateLimited.
+// → llm.ErrRateLimited; refused credentials → llm.ErrUnauthorized; no credit →
+// llm.ErrNoCredit.
 func classifyError(err error) error {
 	var apiErr *sdk.Error
 	if !errors.As(err, &apiErr) {
@@ -498,6 +499,10 @@ func classifyError(err error) error {
 	case apiErr.StatusCode == http.StatusTooManyRequests || apiErr.StatusCode == http.StatusServiceUnavailable ||
 		apiErr.StatusCode == 529 || env.Error.Type == "rate_limit_error" || env.Error.Type == "overloaded_error":
 		return fmt.Errorf("%w: anthropic HTTP %d (%s): %s", llm.ErrRateLimited, apiErr.StatusCode, env.Error.Type, msg)
+	case apiErr.StatusCode == http.StatusUnauthorized || env.Error.Type == "authentication_error" || env.Error.Type == "permission_error":
+		return fmt.Errorf("%w: anthropic HTTP %d (%s): %s", llm.ErrUnauthorized, apiErr.StatusCode, env.Error.Type, msg)
+	case apiErr.StatusCode == http.StatusPaymentRequired || env.Error.Type == "billing_error" || strings.Contains(lower, "credit balance is too low"):
+		return fmt.Errorf("%w: anthropic HTTP %d (%s): %s", llm.ErrNoCredit, apiErr.StatusCode, env.Error.Type, msg)
 	}
 	return fmt.Errorf("anthropic messages HTTP %d (%s): %s", apiErr.StatusCode, env.Error.Type, msg)
 }

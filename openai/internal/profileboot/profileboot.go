@@ -6,6 +6,7 @@ package profileboot
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -39,6 +40,8 @@ type Waiter struct {
 	// Interval is the first delay. Hive is polled at least every 6 intervals.
 	Interval time.Duration
 	Logf     func(string, ...any)
+	// Reason returns the health reason for a failure (nil: start_failed).
+	Reason func(error) drain.Reason
 
 	delay    time.Duration
 	revision int64
@@ -66,7 +69,11 @@ func (w *Waiter) Failed(ctx context.Context, revision, applied int64, cause erro
 	w.revision = revision
 
 	reason := Sanitize(cause)
-	w.Ctl.SetBoot(drain.Boot{ProfileRevision: applied, Error: reason})
+	boot := drain.Boot{ProfileRevision: applied, Error: reason}
+	if w.Reason != nil {
+		boot.Reason = w.Reason(cause)
+	}
+	w.Ctl.SetBoot(boot)
 	w.Logf("cannot run on Hive profile_revision %d (next attempt in %s): %s", revision, w.delay, reason)
 	w.notifyOnce(ctx, revision)
 
@@ -149,6 +156,32 @@ func NoticeChannel(override, agentID, handle string) string {
 
 // secretPattern matches common API key and token shapes.
 var secretPattern = regexp.MustCompile(`(?i)\b(sk-|sfk_|hvk_|ya29\.|AIza|eyJ|bearer\s+)[A-Za-z0-9._~+/=-]+|//[^/\s@]+@`)
+
+// detailPatterns match what secretPattern leaves, in text that comes from a
+// provider: partly masked keys, other token shapes and named values.
+var detailPatterns = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)()\b(?:(?:sk-|sfk_|hvk_|ya29\.|AIza|eyJ|gh[a-z]_|github_pat_|bearer\s+)[^\s"',;]+|1//[A-Za-z0-9_-]+)`),
+	regexp.MustCompile(`(?i)((?:api[ _-]?key|access[ _-]?token|refresh[ _-]?token|secret|password)(?: provided)?["']?\s*[:=]\s*["']?)[^\s"',;&]+`),
+	regexp.MustCompile(`(?i)([?&](?:key|token|sig|signature)=)[^\s"'&]+`),
+}
+
+// minSecretLength keeps SanitizeDetail from replacing single letters.
+const minSecretLength = 6
+
+// SanitizeDetail is Sanitize for errors with text from a provider or agent,
+// which can repeat a credential. It also removes the given secrets.
+func SanitizeDetail(err error, secrets ...string) string {
+	s := err.Error()
+	for _, secret := range secrets {
+		if len(secret) >= minSecretLength {
+			s = strings.ReplaceAll(s, secret, "[redacted]")
+		}
+	}
+	for _, p := range detailPatterns {
+		s = p.ReplaceAllString(s, "${1}[redacted]")
+	}
+	return Sanitize(errors.New(s))
+}
 
 // Sanitize returns err as one short line without anything that looks like a
 // secret.

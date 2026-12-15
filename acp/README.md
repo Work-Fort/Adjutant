@@ -87,11 +87,29 @@ adjutant drain --cancel   # return to normal work
 
 Exit codes: `0` with the state on stdout; `1` with a message on stderr when the runner is unreachable (including while it is still booting) or refuses; `2` for usage errors.
 
-`--json` prints an object instead, for example `{"state":"running","since":"...","profile_revision":7,"ready":true}`:
+`--json` prints an object instead, for example `{"state":"running","since":"...","profile_revision":7,"ready":true,"healthy":true}`:
 
 - `profile_revision`: the [Hive profile](#hive-profile) revision this process applied at boot; `0` when there is no profile and the environment is used.
 - `ready`: `true` once the agent session started with that configuration. The runner starts it at boot, without waiting for a message. It stays `true` if a later session fails.
 - `error`: only while the runner cannot start on its configuration: a short reason without secrets. `ready` is then `false`. The runner also answers, and can be drained, in this state.
+- `healthy`: always present. Whether the agent gets work done. It is only reported and changes nothing in the runner, and `ready` and `error` do not depend on it. It becomes `false` while `ready` is `false`, after a sign-in failure, after 3 failed prompts in a row, and when a later session does not start. After a first start that failed, it is `true` again as soon as the agent is ready. After any other failure only a completed turn makes it `true`, not a new session.
+
+When `healthy` is `false`:
+
+- `unhealthy_reason`:
+
+  | Value | Meaning |
+  | --- | --- |
+  | `starting` | No start of the agent has succeeded or failed yet |
+  | `start_failed` | The agent, or a later session, did not start |
+  | `sign_in` | The provider refused the credentials |
+  | `provider_limit` | Rate limit, used-up quota or credit, or overload |
+  | `prompt_failed` | Prompts fail for any other reason, including idle and prompt timeouts |
+
+- `unhealthy_since`: when it became unhealthy. Further failures do not move it.
+- `unhealthy_detail`: the latest failure in short, without secrets. Missing for `starting`.
+
+The reason and detail are those of the latest failure. A prompt that is retried with fresh shared credentials counts once, and a self-started turn counts like a prompt. Turns that were cancelled, redirected by an urgent mention, or cut off by a drain or shutdown do not count, and neither does a failed handoff turn. The sign-in and limit reasons come from the ACP error codes `-32000` and `-32003`, from `claude-agent-acp`'s `errorKind`, or else from the error text. The error texts of `agy` are not tested live, so it may report `prompt_failed` instead.
 
 - **Current turn:** always finishes, including its `prompt_done` hook. An urgent human `@mention` does not cancel it.
 - **[Self-started turns](#self-started-turns):** a drain also waits for a turn the agent started by itself. It does not wait for background tasks. If one ends after the last turn and wakes the agent, the runner cancels that turn right away, so `drained` stays true.

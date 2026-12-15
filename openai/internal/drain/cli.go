@@ -26,8 +26,11 @@ replaced. Every form returns immediately and prints the resulting state
   --cancel   cancel the drain and return to normal work
   --json     print a JSON object instead of one word: state, since,
              profile_revision (applied Hive profile, 0 = none), ready (the
-             agent started with that configuration) and, if it could not
-             start, error
+             agent started with that configuration), error (if it could
+             not start) and healthy (the agent gets work done). If healthy
+             is false, also unhealthy_reason (starting, start_failed,
+             sign_in, provider_limit or prompt_failed), unhealthy_since
+             and unhealthy_detail
 `
 
 // statusJSON is the output of --json.
@@ -37,6 +40,7 @@ type statusJSON struct {
 	ProfileRevision int64     `json:"profile_revision"`
 	Ready           bool      `json:"ready"`
 	Error           string    `json:"error,omitempty"`
+	Health
 }
 
 // Dispatch handles `drain` for argv. handled is false when argv should start
@@ -94,7 +98,10 @@ func RunCLI(args []string, getenv func(string) string, stdout, stderr io.Writer)
 		return 1
 	}
 	if *asJSON {
-		_ = json.NewEncoder(stdout).Encode(statusJSON{resp.State, resp.Since, resp.ProfileRevision, resp.Ready, resp.BootError})
+		_ = json.NewEncoder(stdout).Encode(statusJSON{
+			State: resp.State, Since: resp.Since, ProfileRevision: resp.ProfileRevision,
+			Ready: resp.Ready, Error: resp.BootError, Health: resp.Health,
+		})
 	} else {
 		fmt.Fprintln(stdout, resp.State)
 	}

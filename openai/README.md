@@ -120,11 +120,29 @@ adjutant drain --cancel   # return to normal work
 
 Exit codes: `0` with the state on stdout; `1` with a message on stderr when the runner is unreachable (including while it is still booting) or refuses; `2` for usage errors.
 
-`--json` prints an object instead, for example `{"state":"running","since":"...","profile_revision":7,"ready":true}`:
+`--json` prints an object instead, for example `{"state":"running","since":"...","profile_revision":7,"ready":true,"healthy":true}`:
 
 - `profile_revision`: the [Hive profile](#hive-profile) revision this process applied at boot; `0` when there is no profile and the environment is used.
 - `ready`: `true` once the runner can take turns with that configuration. A model that the provider refuses only shows in the first turn.
 - `error`: only while the runner cannot start on its configuration: a short reason without secrets. `ready` is then `false`. The runner also answers, and can be drained, in this state.
+- `healthy`: always present. Whether the agent gets work done. It is only reported and changes nothing in the runner, and `ready` and `error` do not depend on it. It becomes `false` while `ready` is `false`, after a sign-in failure, and after 3 failed prompts in a row. After a failed start it is `true` again as soon as the runner is ready. After failed prompts only a completed turn makes it `true`.
+
+When `healthy` is `false`:
+
+- `unhealthy_reason`:
+
+  | Value | Meaning |
+  | --- | --- |
+  | `starting` | No start of the agent has succeeded or failed yet |
+  | `start_failed` | The runner cannot start on its configuration |
+  | `sign_in` | The provider refused the credentials |
+  | `provider_limit` | Rate limit, used-up quota or credit, or overload |
+  | `prompt_failed` | Prompts fail for any other reason, including timeouts |
+
+- `unhealthy_since`: when it became unhealthy. Further failures do not move it.
+- `unhealthy_detail`: the latest failure in short, without secrets. Missing for `starting`.
+
+The reason and detail are those of the latest failure. Retries of one request (`ADJUTANT_LLM_MAX_RETRIES`) count once. Turns cut off by a shutdown do not count, and neither does a failed handoff turn. A plain HTTP 403 is `prompt_failed`, because some gateways use it for moderated prompts.
 
 - **Current turn:** always finishes, including its `prompt_done` hook. An urgent human `@mention` is not injected into it.
 - **Drained:** the runner stays up but idle and keeps its Sharkfin role handle. It does not exit, because a restart policy of `always` would boot the old image.

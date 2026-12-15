@@ -75,3 +75,26 @@ func TestSanitize(t *testing.T) {
 		t.Errorf("%d characters", n)
 	}
 }
+
+func TestSanitizeDetail(t *testing.T) {
+	for in, want := range map[string]string{
+		"Incorrect API key provided: abcd****wxyz. See docs":    "Incorrect API key provided: [redacted] See docs",
+		"Incorrect API key provided: sk-proj-ab****wxyz. See":   "Incorrect API key provided: [redacted] See",
+		`401 {"api_key":"zzz","model":"m"}`:                     `401 {"api_key":"[redacted]","model":"m"}`,
+		`Post "http://u:p@host/v1?key=abc&x=1": refused`:        `Post "http:[redacted]host/v1?key=[redacted]&x=1": refused`,
+		"Authorization: Bearer abc.def refused":                 "Authorization: [redacted] refused",
+		"push with ghp_abc123 and refresh 1//0gAbc-d":           "push with [redacted] and refresh [redacted]",
+		"key plain-known-key refused, k stays":                  "key [redacted] refused, k stays",
+		"API key not valid. Please pass a valid API key.":       "API key not valid. Please pass a valid API key.",
+		"token limit reached: the turn used 200000 of 200000\n": "token limit reached: the turn used 200000 of 200000",
+	} {
+		if got := SanitizeDetail(errors.New(in), "", "k", "plain-known-key"); got != want {
+			t.Errorf("SanitizeDetail(%q) = %q, want %q", in, got, want)
+		}
+	}
+	// A secret is removed before the text is cut.
+	long := strings.Repeat("x", maxErrorLength-5) + " plain-known-key"
+	if got := SanitizeDetail(errors.New(long), "plain-known-key"); strings.Contains(got, "plai") {
+		t.Errorf("part of a secret is left: %q", got)
+	}
+}

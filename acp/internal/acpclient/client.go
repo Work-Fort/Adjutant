@@ -49,6 +49,7 @@ type Client struct {
 
 	model        modelSetting // of the session opened last
 	agentVersion string       // from initialize; "" if not reported
+	stopReason   string       // of the last successful PromptWithSent
 
 	stateMu sync.Mutex
 	calls   map[string]*pendingCall // by request id
@@ -69,10 +70,25 @@ type pendingCall struct {
 type rpcError struct {
 	Code    int    `json:"code"`
 	Message string `json:"message"`
+	Kind    string `json:"-"` // data.errorKind
 }
 
-// UnmarshalJSON also reads data.details, where agents put the cause of an
-// "Internal error". Data of any other shape is ignored.
+// CallError is an error the agent answered a request with.
+type CallError struct {
+	Method  string
+	Code    int
+	Message string
+	// Kind is claude-agent-acp's data.errorKind, for example "rate_limit"; ""
+	// if the agent sent none.
+	Kind string
+}
+
+func (e *CallError) Error() string {
+	return fmt.Sprintf("acp %s error %d: %s", e.Method, e.Code, e.Message)
+}
+
+// UnmarshalJSON also reads data.errorKind, and data.details, where agents put
+// the cause of an "Internal error". Data of any other shape is ignored.
 func (e *rpcError) UnmarshalJSON(raw []byte) error {
 	var v struct {
 		Code    int             `json:"code"`
@@ -88,6 +104,12 @@ func (e *rpcError) UnmarshalJSON(raw []byte) error {
 	}
 	if json.Unmarshal(v.Data, &data) == nil && data.Details != "" {
 		e.Message += ": " + data.Details
+	}
+	var kind struct {
+		ErrorKind string `json:"errorKind"`
+	}
+	if json.Unmarshal(v.Data, &kind) == nil {
+		e.Kind = kind.ErrorKind
 	}
 	return nil
 }
@@ -294,9 +316,21 @@ func (c *Client) PromptWithSent(ctx context.Context, sessionID, text string, idl
 			},
 		},
 	}
-	_, err := c.callSent(ctx, "session/prompt", params, sessionID, idleTimeout, onSent, nil)
-	return err
+	raw, err := c.callSent(ctx, "session/prompt", params, sessionID, idleTimeout, onSent, nil)
+	if err != nil {
+		return err
+	}
+	var result struct {
+		StopReason string `json:"stopReason"`
+	}
+	_ = json.Unmarshal(raw, &result) // only reported
+	c.stopReason = result.StopReason
+	return nil
 }
+
+// StopReason returns why the last successful PromptWithSent ended, for example
+// "end_turn", or "cancelled" if something else than this client cancelled it.
+func (c *Client) StopReason() string { return c.stopReason }
 
 // maxFinalText bounds the text collected by PromptForText.
 const maxFinalText = 256 << 10
@@ -447,7 +481,7 @@ func (c *Client) callSent(ctx context.Context, method string, params any, sessio
 	case !end.finished:
 		return nil, c.outputEnded(method)
 	case rpcErr != nil:
-		return nil, fmt.Errorf("acp %s error %d: %s", method, rpcErr.Code, rpcErr.Message)
+		return nil, &CallError{Method: method, Code: rpcErr.Code, Message: rpcErr.Message, Kind: rpcErr.Kind}
 	}
 	return call.response.Result, nil
 }
