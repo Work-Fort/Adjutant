@@ -135,6 +135,16 @@ A failure is logged and never keeps the runner from reaching `drained`. The turn
 
 An older Hive without these endpoints is logged once and the runner restarts without a note. Ephemeral Flow workers never use handoff notes.
 
+## Turn state in Sharkfin
+
+The runner reports `working` when a turn starts and `idle` when it ends, with `sharkfin set-state`, so that `sharkfin who` shows which agents are busy.
+
+- **Turns:** prompted, [self-started](#self-started-turns), resume and handoff turns. A self-started turn that a drain cancels right away is not reported. However a turn ends (error, timeout, cancel, quota stop), `idle` follows. It is reported 1 second later and skipped if another turn starts by then.
+- **Boot and shutdown:** `idle` is reported at boot, which also corrects a `working` left by a crash, and once more at shutdown if needed (at most 2 seconds). A runner that cannot start on its [Hive profile](#hive-profile) is `idle`.
+- **Best effort:** turns never wait for a report. One background sender makes the calls (at most 10 seconds each), one at a time and always for the latest state, so a late `working` cannot follow an `idle`. A failure is logged once and retried after 30 seconds, then up to every 5 minutes. A CLI or server without this feature is logged once and not tried again until the next start.
+- **Repeated `working`:** Sharkfin (checked with v0.67.1) forgets the state when the last connection of an identity closes, and `sharkfin watch --once` closes its connection after every burst. The runner therefore repeats `working` 1 second after each watch restart during a turn. If the connection drops inside a running `sharkfin watch`, the state can be missing until the next message or turn.
+- **Ephemeral Flow workers:** report `working --work-item <id>`, never `idle`. All workers of a project use the same Sharkfin identity (`<project>-dev`), so the `idle` of one would hide that another is working. With several workers, the work item shown is that of the last one to report. Sharkfin (checked with v0.68.1) shows no state for an identity without a connection, and one-shot workers have none, so `sharkfin who` does not show their reports. Use `flow workers list` for them.
+
 ## Post-turn `prompt_done` hook
 
 After every turn, prompted or [self-started](#self-started-turns) (success, redirect/cancel, idle or prompt timeout, error — and on `SIGTERM` shutdown mid-turn, so ephemeral workers still flush final usage) the runner synchronously runs the resolved `ADJUTANT_PROMPT_DONE_HOOK`, intended for `allot-push` (`KazW/allot` Slice 5, staged by `tools-updater` with `TOOLS_ENABLED=...,allot-push`).
@@ -151,7 +161,7 @@ After every turn, prompted or [self-started](#self-started-turns) (success, redi
 When `FLOW_WORK_ITEM_ID` (or `--work-item <id>`) is set, as Flow `v0.13.0`'s `spawn_worker` runtime hook does for ephemeral `worker-<wi>` VMs, the runner performs the usual boot stages (Hive provisioning, auth gate, credential sync, workspace sync, Claude settings) and then:
 
 1. Fetches the item with `flow items get <id> --json` (required; bounded retry), plus best-effort `flow items history` (rework/rejection reasons) and `flow instances get` (name, template, Combine repo).
-2. Never claims a Sharkfin handle or starts `sharkfin watch`.
+2. Never claims a Sharkfin handle or starts `sharkfin watch`. It only reports its [turn state](#turn-state-in-sharkfin).
 3. Sends one ACP prompt: a worker-specific bootstrap preamble, Hive provisioning, and the formatted work item with instructions to branch, implement, run CI, push to Combine and finish with `flow items transition <id> --transition trn_df_review`.
 4. Runs the `prompt_done` hook after every turn, including when `SIGTERM` (Flow `teardown_worker`) interrupts it.
 5. Reads the item's current step after every turn. Once it left In Progress, the item is handed in and the worker exits.

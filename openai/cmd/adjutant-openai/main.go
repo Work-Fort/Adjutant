@@ -140,11 +140,25 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 		}
 		drainServer = srv
 	}
+	var state *watch.StateReporter // nil (does nothing) for one-shot runs without a work item
+	defer func() { state.Close() }()
+	reportState := func() {
+		state = watch.StartStateReporter(watch.StateOptions{
+			SharkfinBin: cfg.SharkfinBin,
+			WorkItem:    strings.TrimSpace(os.Getenv("FLOW_WORK_ITEM_ID")),
+			WorkingOnly: flowWorker,
+			Logf:        logf,
+		})
+	}
 	if *promptFile != "" {
 		cfg, prov, code = resolveConfig(ctx)
+		if code == 0 && flowWorker {
+			reportState()
+		}
 	} else {
 		cfg, prov, code = loadConfig(ctx)
 		if code == 0 {
+			reportState() // idle, also while a profile cannot be used
 			ctl = drain.NewController(drain.Options{
 				IdleTimeout: cfg.DrainIdleTimeout,
 				BeforeDrained: func(ctx context.Context) {
@@ -234,7 +248,9 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 		log.Printf("adjutant-openai: running one-shot prompt as %s (provider=%s, harness=%s, model=%s, workspace=%s, bytes=%d)", agentName, cfg.Provider, cfg.Harness, model, cfg.Workspace, len(oneShotPrompt))
 		turn := func(turnCtx context.Context, prompt string) (string, error) {
 			started := time.Now()
+			state.Begin()
 			reply, err := runner.HandleBurst(turnCtx, prompt)
+			state.End()
 			if err != nil && ctx.Err() == nil && turnCtx.Err() != nil && !errors.Is(err, turnCtx.Err()) {
 				err = fmt.Errorf("%w: %v", turnCtx.Err(), err) // reported as a timeout
 			}
@@ -295,7 +311,9 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 		turnCtx, cancel := context.WithTimeout(ctx, cfg.HandoffTimeout)
 		defer cancel()
 		started := time.Now()
+		state.Begin()
 		_, err := runner.HandleBurst(turnCtx, prompt+background.HandoffNotice())
+		state.End()
 		runPromptDone(ctx, cfg, agentName, model, runner.LastTurnUsage(), time.Since(started), err)
 		if err != nil {
 			log.Printf("adjutant-openai: handoff turn failed: %v", err)
@@ -304,7 +322,9 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 			sumCtx, cancel := context.WithTimeout(ctx, min(cfg.HandoffTimeout, handoffSummaryTimeout))
 			defer cancel()
 			started := time.Now()
+			state.Begin()
 			summary, err := runner.SummarizeForHandoff(sumCtx, hive.MaxHandoffBytes)
+			state.End()
 			runPromptDone(ctx, cfg, agentName, model, runner.LastTurnUsage(), time.Since(started), err)
 			return summary, err
 		}
@@ -371,13 +391,14 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 				return
 			}
 			inbox.Push(b)
-		}, log.Printf)
+		}, state.WatchRestarted, log.Printf)
 	}()
 	defer func() {
 		// Each step is bounded by a few seconds; run them together so the
 		// process exits well within the 10s a VM stop allows.
 		stop()
 		var wg sync.WaitGroup
+		wg.Go(state.Close)
 		if claimed {
 			wg.Go(func() { watch.ReleaseHandle(cfg.SharkfinBin, sharkfinHandle, log.Printf) })
 		}
@@ -440,7 +461,9 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 		}
 
 		started := time.Now()
+		state.Begin()
 		_, err := runner.HandleBurst(ctx, turnText)
+		state.End()
 		runPromptDone(ctx, cfg, agentName, model, runner.LastTurnUsage(), time.Since(started), err)
 
 		turnMu.Lock()

@@ -24,6 +24,7 @@ import (
 // until SIGTERM.
 const fakeSharkfin = `#!/usr/bin/env bash
 if [ "$1" = handle ]; then echo "$2 $3" >> "$FAKE_HANDLE_LOG"; echo '{}'; exit 0; fi
+if [ "$1" = set-state ]; then shift; echo "$*" >> "$FAKE_STATE_LOG"; exit 0; fi
 trap 'exit 0' TERM
 while :; do
   for f in "$FAKE_SPOOL"/*.msg "$FAKE_SPOOL"/*.hold; do
@@ -39,9 +40,9 @@ done
 // daemonHarness runs the daemon loop against a fake model that answers at
 // once, or only after release() when hold() was called.
 type daemonHarness struct {
-	t                                *testing.T
-	state, spool, handleLog, hookLog string
-	exit                             chan int
+	t                                          *testing.T
+	state, spool, handleLog, hookLog, stateLog string
+	exit                                       chan int
 
 	mu        sync.Mutex
 	seen      []string // last message of each request
@@ -69,6 +70,7 @@ func newDaemon(t *testing.T, extraEnv map[string]string) *daemonHarness {
 		spool:     filepath.Join(root, "spool"),
 		handleLog: filepath.Join(root, "handles.log"),
 		hookLog:   filepath.Join(root, "hook.log"),
+		stateLog:  filepath.Join(root, "states.log"),
 	}
 	if err := os.Mkdir(h.spool, 0o700); err != nil {
 		t.Fatal(err)
@@ -86,6 +88,7 @@ func newDaemon(t *testing.T, extraEnv map[string]string) *daemonHarness {
 	env := map[string]string{
 		"FAKE_SPOOL":                  h.spool,
 		"FAKE_HANDLE_LOG":             h.handleLog,
+		"FAKE_STATE_LOG":              h.stateLog,
 		"ADJUTANT_OPENAI_BASE_URL":    srv.URL,
 		"ADJUTANT_OPENAI_MODEL":       "m",
 		"ADJUTANT_STATE_DIR":          h.state,

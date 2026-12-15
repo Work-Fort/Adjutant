@@ -18,9 +18,11 @@ import (
 	"time"
 )
 
-// TestMain keeps the tests independent of a Flow worker they may run in.
+// TestMain keeps the tests independent of a Flow worker they may run in, and
+// its real Sharkfin identity out of them.
 func TestMain(m *testing.M) {
 	_ = os.Unsetenv("FLOW_WORK_ITEM_ID")
+	_ = os.Setenv("ADJUTANT_SHARKFIN_BIN", "true")
 	os.Exit(m.Run())
 }
 

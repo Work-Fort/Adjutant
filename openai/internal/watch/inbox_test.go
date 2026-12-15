@@ -100,7 +100,7 @@ func TestWatchLoopKeepsBurstInterruptedByShutdown(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		StartWatchLoop(ctx, stub, time.Minute, filepath.Join(dir, "state"), inbox, nil, t.Logf)
+		StartWatchLoop(ctx, stub, time.Minute, filepath.Join(dir, "state"), inbox, nil, nil, t.Logf)
 	}()
 	for i := 0; ; i++ {
 		if _, err := os.Stat(printed); err == nil {

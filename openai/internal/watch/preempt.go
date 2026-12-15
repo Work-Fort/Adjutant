@@ -11,6 +11,7 @@ import (
 // StartWatchLoop runs WaitOnce sequentially until ctx is cancelled, pushing each
 // burst into inbox and invoking onBurst (if non-nil) immediately upon arrival.
 // Messages received before a watch error or cancellation are still delivered.
+// onExit (if non-nil) is called each time a watch ended, before onBurst.
 func StartWatchLoop(
 	ctx context.Context,
 	sharkfinBin string,
@@ -18,10 +19,14 @@ func StartWatchLoop(
 	stateDir string,
 	inbox *BurstInbox,
 	onBurst func(string),
+	onExit func(),
 	logf func(string, ...any),
 ) {
 	for ctx.Err() == nil {
 		burst, err := WaitOnce(ctx, sharkfinBin, burstWindow, stateDir)
+		if onExit != nil {
+			onExit()
+		}
 		if strings.TrimSpace(burst) != "" {
 			if inbox != nil {
 				inbox.Push(burst)

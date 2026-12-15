@@ -185,10 +185,13 @@ func readLog(t *testing.T, path string) string {
 	return string(data)
 }
 
+// assertNoSharkfin fails if the worker used Sharkfin for anything but its state.
 func (h workerHarness) assertNoSharkfin(t *testing.T) {
 	t.Helper()
-	if got := readLog(t, h.sharkfinLog); got != "" {
-		t.Fatalf("worker mode must not invoke sharkfin, got calls:\n%s", got)
+	for _, call := range strings.Split(strings.TrimSpace(readLog(t, h.sharkfinLog)), "\n") {
+		if call != "" && call != "set-state working --work-item wi_e2e" {
+			t.Fatalf("unexpected sharkfin call in worker mode: %s", call)
+		}
 	}
 }
 
