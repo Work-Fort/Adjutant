@@ -28,6 +28,7 @@ case "$1 $2" in
   "history "*) echo "$*" >> "$FAKE_RECENT/calls"; cat "$FAKE_RECENT/$2.json"; exit ;;
 esac
 if [ "$1" = handle ]; then echo "$2 $3" >> "$FAKE_HANDLE_LOG"; echo '{}'; exit 0; fi
+if [ "$1" = send ]; then cat > /dev/null; exit 0; fi
 if [ "$1" = set-state ]; then shift; echo "$*" >> "$FAKE_STATE_LOG"; exit 0; fi
 if [ "$1" = metadata ]; then echo "$4" >> "$FAKE_STATE_LOG.metadata"; [ ! -e "$FAKE_STATE_LOG.fail" ]; exit; fi
 trap 'exit 0' TERM

@@ -460,6 +460,9 @@ func run() int {
 		text, err := client.PromptForText(turnCtx, sessionID, prompt, cfg.IdleTurnTimeout)
 		state.End()
 		runPromptDone(ctx, cfg, agentName, time.Since(started), acpTurnStatus(ctx, err, false))
+		if err == nil {
+			ctl.TurnCompleted() // a failed handoff turn does not count, the drain can have cut it off
+		}
 		if err != nil {
 			log.Printf("adjutant-acp: handoff turn failed: %v", err)
 			if !errors.Is(err, acpclient.ErrPromptCancelled) {
@@ -474,6 +477,9 @@ func run() int {
 			selfTurns = stopSelfTurns(ctx, client, sessionID, func(d time.Duration, status string) {
 				log.Printf("adjutant-acp: the agent started a turn by itself during a drain; ended it (%s)", status)
 				runPromptDone(ctx, cfg, agentName, d, status)
+				if status == hook.StatusOK {
+					ctl.TurnCompleted()
+				}
 			})
 		}()
 		if cfg.HandoffTimeout <= 0 {
@@ -518,6 +524,11 @@ func run() int {
 
 	interruptedNotice := ""
 
+	// promptFailed reports a failed prompt in the agent's health.
+	promptFailed := func(err error) {
+		ctl.PromptFailed(failureReason(err, drain.ReasonPromptFailed), healthDetail(cfg, err))
+	}
+
 	// followSelfTurn treats a turn that the agent started by itself like a
 	// prompted one: same limits, urgent mentions and prompt_done. Messages
 	// wait until it ends, because the agent would mix the two turns.
@@ -538,6 +549,15 @@ func run() int {
 		}
 		runPromptDone(ctx, cfg, agentName, turn.Ended.Sub(turn.Started), status)
 		log.Printf("adjutant-acp: self-started turn ended (%s)", status)
+		switch failure := turnFailure(turnCtx, err, cfg.PromptTimeout); {
+		case ctx.Err() != nil || preempted:
+		case failure != nil:
+			promptFailed(failure)
+		case err == nil && turn.Failed:
+			promptFailed(errors.New("the agent reported that a turn it started by itself failed"))
+		case err == nil:
+			ctl.TurnCompleted()
+		}
 		switch {
 		case err == nil || ctx.Err() != nil:
 		case preempted && errors.Is(err, acpclient.ErrPromptCancelled):
@@ -585,7 +605,10 @@ func run() int {
 			if !time.Now().Before(nextStart) {
 				if err := ensureSession(); err != nil && ctx.Err() == nil {
 					log.Printf("adjutant-acp: session start failed (next attempt in %s): %v", sessionRetryInterval, err)
-					ctl.SetBoot(drain.Boot{Error: profileboot.Sanitize(fmt.Errorf("the agent did not start: %w", err))})
+					ctl.SetBoot(drain.Boot{
+						Error:  profileboot.Sanitize(fmt.Errorf("the agent did not start: %w", err)),
+						Reason: startFailureReason(err),
+					})
 				}
 				nextStart = time.Now().Add(sessionRetryInterval)
 				continue
@@ -629,12 +652,17 @@ func run() int {
 			inbox.Commit()
 		}
 
+		// failure is why the last attempt failed, unless it was cancelled. The
+		// health counts a message once, however many attempts it took.
+		var failure error
 		for attempt := 0; attempt < 2; attempt++ {
+			failure = nil
 			if err := ensureSession(); err != nil {
 				if ctx.Err() != nil {
 					return 0
 				}
 				log.Printf("adjutant-acp: session start failed: %v", err)
+				ctl.StartFailed(startFailureReason(err), healthDetail(cfg, fmt.Errorf("the agent session did not start: %w", err)))
 				closeSession()
 				break
 			}
@@ -661,6 +689,9 @@ func run() int {
 				_ = guard.takePreempted()
 				sentBootstrap = true
 				completed = true
+				if activeClient.StopReason() != "cancelled" {
+					ctl.TurnCompleted()
+				}
 				break
 			}
 			if ctx.Err() != nil {
@@ -678,7 +709,9 @@ func run() int {
 
 			if !handed {
 				log.Printf("adjutant-acp: ACP session rejected the prompt (resetting session): %v", err)
-				_ = guard.takePreempted()
+				if !guard.takePreempted() {
+					failure = turnFailure(turnCtx, err, cfg.PromptTimeout)
+				}
 				continue
 			}
 			if guard.takePreempted() {
@@ -686,6 +719,7 @@ func run() int {
 				interruptedNotice = interruptedTurnNotice
 				break
 			}
+			failure = turnFailure(turnCtx, err, cfg.PromptTimeout)
 			if errors.Is(err, acpclient.ErrIdleTimeout) {
 				log.Printf("adjutant-acp: turn idle timeout (%s); closed stalled ACP session", cfg.IdleTurnTimeout)
 				break
@@ -709,6 +743,10 @@ func run() int {
 
 			log.Printf("adjutant-acp: prompt error (resetting ACP session): %v", err)
 			break
+		}
+
+		if failure != nil {
+			promptFailed(failure)
 		}
 
 		// A redirected turn goes on in the same session, so the next one decides.

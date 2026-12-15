@@ -93,3 +93,27 @@ func TestCompleteJSONFallbackAndOverflowClassification(t *testing.T) {
 		t.Fatalf("expected ErrContextOverflow, got %v", err)
 	}
 }
+
+func TestRefusedAccountClassification(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		body   string
+		want   error // nil: neither
+	}{
+		{401, `{"error":{"message":"Incorrect API key provided","code":"invalid_api_key"}}`, ErrUnauthorized},
+		{401, `no json`, ErrUnauthorized},
+		{400, `[{"error":{"code":400,"message":"API key not valid. Please pass a valid API key.","status":"INVALID_ARGUMENT"}}]`, ErrUnauthorized},
+		{403, `{"error":{"code":403,"message":"denied","status":"PERMISSION_DENIED"}}`, ErrUnauthorized},
+		{402, `{"error":{"message":"Insufficient credits","code":402}}`, ErrNoCredit},
+		{403, `{"error":{"message":"your input was flagged","code":403}}`, nil},
+		{400, `{"error":{"message":"bad request"}}`, nil},
+		{500, `oops`, nil},
+	} {
+		err := classifyHTTPError(tc.status, tc.body, 0)
+		for _, target := range []error{ErrUnauthorized, ErrNoCredit} {
+			if got := errors.Is(err, target); got != (target == tc.want) {
+				t.Errorf("HTTP %d %s: Is(%v) = %t", tc.status, tc.body, target, got)
+			}
+		}
+	}
+}

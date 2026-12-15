@@ -28,6 +28,13 @@ var ErrContextOverflow = errors.New("context window exceeded")
 // UNAVAILABLE) after the bounded retry budget was exhausted.
 var ErrRateLimited = errors.New("provider rate limit or quota exhausted")
 
+// ErrUnauthorized indicates the provider refused the credentials.
+var ErrUnauthorized = errors.New("provider refused the credentials")
+
+// ErrNoCredit indicates the provider account has no credit left. Unlike
+// ErrRateLimited it is not retried.
+var ErrNoCredit = errors.New("provider account has no credit")
+
 // Provider identifiers (aligned with config.Provider* and Sharkfin metadata).
 const (
 	ProviderOpenAICompatible = config.ProviderOpenAICompatible

@@ -22,7 +22,7 @@ const (
 	// ioTimeout bounds each side of a control exchange. `nexus vm exec` kills
 	// commands after 10s, so the CLI must finish well before that.
 	ioTimeout       = 3 * time.Second
-	maxMessageBytes = 4096
+	maxMessageBytes = 16 << 10
 )
 
 // WorkerRefusal is the error returned for ephemeral Flow workers.
@@ -40,6 +40,7 @@ type response struct {
 	ProfileRevision int64  `json:"profile_revision"`
 	Ready           bool   `json:"ready"`
 	BootError       string `json:"boot_error,omitempty"`
+	Health          Health `json:"health"`
 }
 
 // SocketPath returns the control socket path: ADJUTANT_DRAIN_SOCKET, or
@@ -134,8 +135,10 @@ func handle(conn net.Conn, ctl *Controller, refusal string) {
 	if resp.Error == "" {
 		resp.State, resp.Since = ctl.Status()
 		resp.Since = resp.Since.UTC().Truncate(time.Second)
-		boot := ctl.Boot()
+		boot, health := ctl.Report()
+		health.Since = health.Since.UTC().Truncate(time.Second)
 		resp.ProfileRevision, resp.Ready, resp.BootError = boot.ProfileRevision, boot.Ready, boot.Error
+		resp.Health = health
 	}
 	_ = json.NewEncoder(conn).Encode(resp)
 }

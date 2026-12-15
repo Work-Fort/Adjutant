@@ -37,7 +37,8 @@ done
 // fakeDaemonACP logs prompts and answers them at once, or only when
 // $FAKE_DIR/hold disappears. session/cancel is answered and logged. A handoff
 // prompt saves $FAKE_DIR/agent-note to Hive and answers $FAKE_DIR/final-text;
-// with $FAKE_DIR/fail every prompt fails. Files dropped as $FAKE_DIR/*.emit are
+// with $FAKE_DIR/fail every prompt fails, with the error in it if there is one
+// (so does session/new with $FAKE_DIR/broken). Files dropped as $FAKE_DIR/*.emit are
 // printed at any time; a cancel ends the self-started turn in
 // $FAKE_DIR/self-turn, if any. $FAKE_DIR/replies logs answers to the agent.
 const fakeDaemonACP = `#!/usr/bin/env bash
@@ -51,7 +52,8 @@ while IFS= read -r line; do
     *'"outcome"'*) printf '%s\n' "$line" >> "$FAKE_DIR/replies" ;;
     *'"method":"initialize"'*) printf '%s\n' "$line" >> "$FAKE_DIR/inits"; printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id" ;;
     *'"method":"session/new"'*)
-      if [ -e "$FAKE_DIR/broken" ]; then printf '{"jsonrpc":"2.0","id":%s,"error":{"code":1,"message":"broken"}}\n' "$id"
+      if [ -s "$FAKE_DIR/broken" ]; then printf '{"jsonrpc":"2.0","id":%s,"error":%s}\n' "$id" "$(cat "$FAKE_DIR/broken")"
+      elif [ -e "$FAKE_DIR/broken" ]; then printf '{"jsonrpc":"2.0","id":%s,"error":{"code":1,"message":"broken"}}\n' "$id"
       else printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"s"}}\n' "$id"; fi ;;
     *'"method":"session/cancel"'*)
       echo cancel >> "$FAKE_DIR/cancels"
@@ -62,13 +64,15 @@ while IFS= read -r line; do
     *'"method":"session/prompt"'*)
       pending="$id"
       printf '%s\n' "$line" >> "$FAKE_DIR/prompts"
+      if [ -s "$FAKE_DIR/fail" ]; then printf '{"jsonrpc":"2.0","id":%s,"error":%s}\n' "$id" "$(cat "$FAKE_DIR/fail")"; continue; fi
       if [ -e "$FAKE_DIR/fail" ]; then printf '{"jsonrpc":"2.0","id":%s,"error":{"code":1,"message":"failed"}}\n' "$id"; continue; fi
       case "$line" in *HANDOFF-PLEASE*)
         [ ! -e "$FAKE_DIR/agent-note" ] || curl -sf -o /dev/null -X PUT --data-binary "@$FAKE_DIR/agent-note" "$HIVE_URL/v1/agents/me/handoff"
         [ ! -e "$FAKE_DIR/final-text" ] || printf '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":%s}}}}\n' "$(cat "$FAKE_DIR/final-text")" ;;
       esac
       (while [ -e "$FAKE_DIR/hold" ]; do sleep 0.02; done
-       printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id") & ;;
+       stop=end_turn; [ ! -e "$FAKE_DIR/stop-reason" ] || stop=$(cat "$FAKE_DIR/stop-reason")
+       printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"%s"}}\n' "$id" "$stop") & ;;
   esac
 done
 `

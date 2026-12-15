@@ -46,6 +46,7 @@ type response struct {
 	ProfileRevision int64  `json:"profile_revision"`
 	Ready           bool   `json:"ready"`
 	BootError       string `json:"boot_error,omitempty"`
+	Health          Health `json:"health"`
 
 	Result json.RawMessage `json:"result,omitempty"` // of an additional action
 }
@@ -147,8 +148,10 @@ func handle(conn net.Conn, ctl *Controller, refusal string, extra map[string]Han
 	if resp.Error == "" {
 		resp.State, resp.Since = ctl.Status()
 		resp.Since = resp.Since.UTC().Truncate(time.Second)
-		boot := ctl.Boot()
+		boot, health := ctl.Report()
+		health.Since = health.Since.UTC().Truncate(time.Second)
 		resp.ProfileRevision, resp.Ready, resp.BootError = boot.ProfileRevision, boot.Ready, boot.Error
+		resp.Health = health
 	}
 	_ = json.NewEncoder(conn).Encode(resp)
 }

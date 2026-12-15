@@ -233,8 +233,7 @@ func TestSocketAndCLI(t *testing.T) {
 		boot Boot
 		want string
 	}{
-		{Boot{ProfileRevision: 7, Ready: true}, `"profile_revision":7,"ready":true}`},
-		{Boot{Error: "no folder"}, `"profile_revision":0,"ready":false,"error":"no folder"}`},
+		{Boot{ProfileRevision: 7, Ready: true}, `"profile_revision":7,"ready":true,"healthy":true}`},
 	} {
 		ctl.SetBoot(step.boot)
 		if code, out, _ := c.run("--status", "--json"); code != 0 || !strings.HasSuffix(strings.TrimSpace(out), step.want) {
@@ -243,6 +242,19 @@ func TestSocketAndCLI(t *testing.T) {
 		if code, out, _ := c.run("--status"); code != 0 || out != "running\n" {
 			t.Fatalf("plain status with %+v: code=%d out=%q", step.boot, code, out)
 		}
+	}
+
+	// A failure is in the health fields only, not in ready or error.
+	ctl.PromptFailed(ReasonSignIn, "login expired")
+	_, out, _ = c.run("--status", "--json")
+	if !strings.Contains(out, `"profile_revision":7,"ready":true,"healthy":false,"unhealthy_reason":"sign_in","unhealthy_since":"2`) ||
+		!strings.HasSuffix(out, `Z","unhealthy_detail":"login expired"}`+"\n") || strings.Contains(out, `"error"`) {
+		t.Fatalf("--json after a sign-in failure: %q", out)
+	}
+	ctl.SetBoot(Boot{Error: "no folder"})
+	_, out, _ = c.run("--status", "--json")
+	if !strings.Contains(out, `"profile_revision":0,"ready":false,"error":"no folder","healthy":false,"unhealthy_reason":"start_failed",`) {
+		t.Fatalf("--json after a failed start: %q", out)
 	}
 
 	for _, args := range [][]string{{"--status", "--cancel"}, {"now"}, {"--wait"}} {

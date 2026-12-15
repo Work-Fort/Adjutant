@@ -229,6 +229,7 @@ func TestAnthropicErrorMapping(t *testing.T) {
 		errResp(400, "invalid_request_error", "prompt is too long: 250000 tokens > 200000 maximum"),
 		errResp(429, "rate_limit_error", "slow down"),
 		errResp(401, "authentication_error", "invalid x-api-key"),
+		errResp(400, "invalid_request_error", "Your credit balance is too low to access the Anthropic API"),
 		streamResp(sse(
 			`{"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"m","content":[],"stop_reason":null,"usage":{"input_tokens":1,"output_tokens":0}}}`,
 			`{"type":"message_delta","delta":{"stop_reason":"refusal"},"usage":{"output_tokens":0}}`,
@@ -247,8 +248,11 @@ func TestAnthropicErrorMapping(t *testing.T) {
 		t.Fatalf("rate limit: %v", err)
 	}
 	_, err = c.Complete(context.Background(), req)
-	if err == nil || errors.Is(err, llm.ErrRateLimited) || strings.Contains(err.Error(), "k\"") {
+	if !errors.Is(err, llm.ErrUnauthorized) || errors.Is(err, llm.ErrRateLimited) || strings.Contains(err.Error(), "k\"") {
 		t.Fatalf("auth error: %v", err)
+	}
+	if _, err := c.Complete(context.Background(), req); !errors.Is(err, llm.ErrNoCredit) {
+		t.Fatalf("no credit: %v", err)
 	}
 	if _, err := c.Complete(context.Background(), req); err == nil || !strings.Contains(err.Error(), "refusal") {
 		t.Fatalf("refusal: %v", err)

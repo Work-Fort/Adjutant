@@ -4,6 +4,7 @@ package acpclient
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -300,5 +301,22 @@ done
 	err = c.PromptWithIdle(turnCtx, sid, "hung turn", 5*time.Second)
 	if !errors.Is(err, context.Canceled) || errors.Is(err, ErrPromptCancelled) {
 		t.Fatalf("expected context.Canceled when cancel grace expires, got %v", err)
+	}
+}
+
+func TestCallErrorKind(t *testing.T) {
+	for data, want := range map[string]CallError{
+		`{"errorKind":"rate_limit","details":"later"}`: {Message: "Internal error: later", Kind: "rate_limit"},
+		`{"errorKind":"unknown","details":{"a":1}}`:    {Message: "Internal error", Kind: "unknown"},
+		`{"details":"later","errorKind":7}`:            {Message: "Internal error: later"},
+		`"text"`:                                       {Message: "Internal error"},
+	} {
+		var e rpcError
+		if err := json.Unmarshal([]byte(`{"code":-32603,"message":"Internal error","data":`+data+`}`), &e); err != nil {
+			t.Fatal(err)
+		}
+		if e.Message != want.Message || e.Kind != want.Kind || e.Code != -32603 {
+			t.Errorf("data %s: got %+v, want %+v", data, e, want)
+		}
 	}
 }

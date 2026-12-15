@@ -71,6 +71,36 @@ func (e *providerError) retryable() bool {
 	return false
 }
 
+// Is makes errors.Is find ErrUnauthorized and ErrNoCredit.
+func (e *providerError) Is(target error) bool {
+	switch target {
+	case ErrUnauthorized:
+		return e.unauthorized()
+	case ErrNoCredit:
+		return e.status == http.StatusPaymentRequired || e.code == "402"
+	}
+	return false
+}
+
+// unauthorized reports whether the credentials were refused. A 403 alone does
+// not say so: some gateways also use it for moderated prompts.
+func (e *providerError) unauthorized() bool {
+	if e.status == http.StatusUnauthorized {
+		return true
+	}
+	switch strings.ToUpper(e.apiStatus) {
+	case "UNAUTHENTICATED", "PERMISSION_DENIED":
+		return true
+	}
+	switch strings.ToLower(e.code) {
+	case "401", "invalid_api_key":
+		return true
+	}
+	// Gemini answers a wrong key with 400 INVALID_ARGUMENT.
+	lower := strings.ToLower(e.message)
+	return strings.Contains(lower, "api key not valid") || strings.Contains(lower, "api key expired")
+}
+
 // extractAPIError finds an error object in body, accepting both the OpenAI
 // shape {"error":{...}} and Gemini's list-wrapped [{"error":{...}}].
 func extractAPIError(body []byte) *apiError {
