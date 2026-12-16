@@ -4,16 +4,14 @@ package llm
 
 import (
 	"net/http"
-	"net/url"
 	"strings"
 )
 
-// requiresMaxCompletionTokens reports whether baseURL is an endpoint whose
-// output limit must be sent as max_completion_tokens. OpenAI deprecated
-// max_tokens and its reasoning models reject it; Azure OpenAI serves the same
-// models. Everything else gets max_tokens, the only field Novita, Ollama,
-// Mistral and DeepSeek document, and one that OpenRouter, vLLM, Groq and
-// Moonshot also accept.
+// Output limit fields: OpenAI deprecated max_tokens and its reasoning models
+// reject it, and Azure OpenAI serves the same models, so config.IsNativeOpenAI
+// endpoints get max_completion_tokens. Everything else gets max_tokens, the only
+// field Novita, Ollama, Mistral and DeepSeek document, and one that OpenRouter,
+// vLLM, Groq and Moonshot also accept.
 //
 //   - OpenAI: https://developers.openai.com/api/reference (chat completions)
 //   - Novita: https://docs.novita.ai/api-reference/model-apis-llm-create-chat-completion
@@ -22,15 +20,6 @@ import (
 //   - DeepSeek: https://api-docs.deepseek.com/api/create-chat-completion
 //   - Groq: https://console.groq.com/docs/api-reference
 //   - Moonshot: https://platform.kimi.ai/docs/api/chat
-func requiresMaxCompletionTokens(baseURL string) bool {
-	u, err := url.Parse(baseURL)
-	if err != nil {
-		return false
-	}
-	host := strings.ToLower(u.Hostname())
-	return host == "api.openai.com" || strings.HasSuffix(host, ".api.openai.com") ||
-		strings.HasSuffix(host, ".openai.azure.com")
-}
 
 // setOutputLimit moves req.MaxOutputTokens into the field the endpoint
 // supports. A limit set through extra_body wins: endpoints reject requests

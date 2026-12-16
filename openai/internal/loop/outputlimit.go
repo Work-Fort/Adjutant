@@ -2,7 +2,10 @@
 
 package loop
 
-import "github.com/Work-Fort/Adjutant/openai/internal/llm"
+import (
+	"github.com/Work-Fort/Adjutant/openai/internal/config"
+	"github.com/Work-Fort/Adjutant/openai/internal/llm"
+)
 
 const (
 	// minOutputTokens is the output limit kept when the prompt leaves little
@@ -15,6 +18,10 @@ const (
 	// compactMaxOutputTokens is ample for a summary (CompactMaxBytes) plus
 	// reasoning; a full max_output_tokens reservation could itself overflow.
 	compactMaxOutputTokens = 16384
+	// compactUnbudgetedReasoningTokens is the reasoning reserve of a compaction
+	// request without a numeric budget. With compactMaxOutputTokens it makes
+	// 25600; OpenAI advises at least 25000 for reasoning and output together.
+	compactUnbudgetedReasoningTokens = 9216
 )
 
 // measuredPrompt is the last provider-reported context size: the first
@@ -39,7 +46,22 @@ func (r *Runner) compactOutputLimit(msgs []llm.Message) int {
 		// msgs is a trimmed copy of the measured history plus a short prompt.
 		prompt = min(prompt, r.measured.tokens+promptTokensUpper(r.history[min(r.measured.messages, len(r.history)):]))
 	}
-	return min(r.outputLimit(prompt), compactMaxOutputTokens+r.cfg.CompactReasoningBudgetTokens)
+	return min(r.outputLimit(prompt), compactMaxOutputTokens+r.compactReasoningReserve())
+}
+
+// compactReasoningReserve is the output room for reasoning in a compaction
+// request: the configured budget, or more when an effort (or the model's
+// default) leaves the amount of reasoning open.
+func (r *Runner) compactReasoningReserve() int {
+	budget := r.cfg.CompactReasoningBudgetTokens
+	if r.cfg.Harness == config.HarnessAnthropicLoop {
+		return budget
+	}
+	_, extraEffort := r.cfg.ExtraBody["reasoning_effort"]
+	if extraEffort || r.cfg.CompactReasoningEffort != "" || config.IsNativeOpenAI(r.cfg.OpenAIBaseURL) {
+		return max(budget, compactUnbudgetedReasoningTokens)
+	}
+	return budget
 }
 
 // outputLimit lowers cfg.MaxOutputTokens so that prompt and output fit the

@@ -49,6 +49,9 @@ type ProfileSettings struct {
 	TopP                 *float64                   `json:"top_p,omitempty"`
 	EchoReasoningContent *bool                      `json:"echo_reasoning_content,omitempty"`
 	ExtraBody            map[string]json.RawMessage `json:"extra_body,omitempty"`
+	// Raw for the same reason as MaxOutputTokens.
+	ReasoningEffort        json.RawMessage `json:"reasoning_effort,omitempty"`
+	CompactReasoningEffort json.RawMessage `json:"compact_reasoning_effort,omitempty"`
 }
 
 // credentialRefPattern matches Hive's credential_ref contract (a bare file
@@ -134,6 +137,12 @@ func (c *Config) ApplyProfile(p *Profile) error {
 	}
 	if s.EchoReasoningContent != nil {
 		c.EchoReasoningContent = *s.EchoReasoningContent
+	}
+	if err := applyEffortSetting(&c.ReasoningEffort, "reasoning_effort", s.ReasoningEffort); err != nil {
+		return err
+	}
+	if err := applyEffortSetting(&c.CompactReasoningEffort, "compact_reasoning_effort", s.CompactReasoningEffort); err != nil {
+		return err
 	}
 	if s.ExtraBody != nil {
 		if err := checkExtraBody(s.ExtraBody); err != nil {

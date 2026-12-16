@@ -249,6 +249,11 @@ type Config struct {
 	CompactThreshold             float64
 	ReasoningBudgetTokens        int
 	CompactReasoningBudgetTokens int
+	// ReasoningEffort and CompactReasoningEffort are sent as given for normal
+	// turns and compaction, in place of the numeric budget ("" = not set). The
+	// Anthropic harness uses AnthropicEffort instead.
+	ReasoningEffort        string
+	CompactReasoningEffort string
 	// LLMMaxRetries bounds retries of 429/503/RESOURCE_EXHAUSTED responses.
 	LLMMaxRetries int
 	// LLMRetryMaxDelay caps each retry wait (and the honoured Retry-After).
@@ -420,6 +425,15 @@ func parse(lookup func(string) (string, bool)) (Config, error) {
 		return Config{}, err
 	}
 
+	reasoningEffort, err := ParseReasoningEffort(getenv("ADJUTANT_REASONING_EFFORT"))
+	if err != nil {
+		return Config{}, fmt.Errorf("ADJUTANT_REASONING_EFFORT %w", err)
+	}
+	compactReasoningEffort, err := ParseReasoningEffort(getenv("ADJUTANT_COMPACT_REASONING_EFFORT"))
+	if err != nil {
+		return Config{}, fmt.Errorf("ADJUTANT_COMPACT_REASONING_EFFORT %w", err)
+	}
+
 	toolsDir := envString(getenv, "ADJUTANT_TOOLS_DIR", "/opt/workfort/tools")
 	rawHandle, handleSet := lookup("ADJUTANT_SHARKFIN_HANDLE")
 	cfg := Config{
@@ -484,6 +498,8 @@ func parse(lookup func(string) (string, bool)) (Config, error) {
 		CompactThreshold:             envFloat(getenv, "ADJUTANT_COMPACT_THRESHOLD", 0.75),
 		ReasoningBudgetTokens:        envInt(getenv, "ADJUTANT_REASONING_BUDGET_TOKENS", 4096),
 		CompactReasoningBudgetTokens: envInt(getenv, "ADJUTANT_COMPACT_REASONING_BUDGET_TOKENS", 512),
+		ReasoningEffort:              reasoningEffort,
+		CompactReasoningEffort:       compactReasoningEffort,
 		LLMMaxRetries:                envInt(getenv, "ADJUTANT_LLM_MAX_RETRIES", 4),
 		LLMRetryMaxDelay:             envDuration(getenv, "ADJUTANT_LLM_RETRY_MAX_DELAY", 60*time.Second),
 		CompactMaxBytes:              envInt(getenv, "ADJUTANT_COMPACT_MAX_BYTES", 8192),

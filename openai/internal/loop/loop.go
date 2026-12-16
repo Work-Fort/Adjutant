@@ -226,6 +226,7 @@ func (r *Runner) completeTurn(ctx context.Context) (llm.ChatResponse, error) {
 		Tools:                 r.tools,
 		ToolChoice:            "auto",
 		ReasoningBudgetTokens: r.cfg.ReasoningBudgetTokens,
+		ReasoningEffort:       r.cfg.ReasoningEffort,
 		MaxOutputTokens:       r.turnOutputLimit(),
 	})
 	if err == nil {
@@ -265,7 +266,8 @@ func (r *Runner) Withdraw() {
 }
 
 // Compact performs KV-cache-preserving client-side self-compaction using the same
-// model, system prompt, and tools prefix with CompactReasoningBudgetTokens.
+// model, system prompt, and tools prefix with CompactReasoningBudgetTokens or
+// CompactReasoningEffort.
 func (r *Runner) Compact(ctx context.Context) error {
 	if len(r.history) <= 1 {
 		return nil
@@ -345,6 +347,7 @@ func (r *Runner) summarize(ctx context.Context, msgs []llm.Message, prompt strin
 		Tools:                 r.tools,
 		ToolChoice:            "auto",
 		ReasoningBudgetTokens: r.cfg.CompactReasoningBudgetTokens,
+		ReasoningEffort:       r.cfg.CompactReasoningEffort,
 		MaxOutputTokens:       r.compactOutputLimit(compactMsgs),
 	})
 	if err != nil {
@@ -364,6 +367,7 @@ func (r *Runner) summarize(ctx context.Context, msgs []llm.Message, prompt strin
 			Tools:                 r.tools,
 			ToolChoice:            "auto",
 			ReasoningBudgetTokens: r.cfg.CompactReasoningBudgetTokens,
+			ReasoningEffort:       r.cfg.CompactReasoningEffort,
 			MaxOutputTokens:       r.compactOutputLimit(retryMsgs),
 		})
 		if retryErr != nil {

@@ -92,7 +92,9 @@ type StreamOptions struct {
 	IncludeUsage bool `json:"include_usage"`
 }
 
-// ChatRequest is the request body sent to POST /chat/completions.
+// ChatRequest is the request body sent to POST /chat/completions. Callers set
+// both the reasoning budget and the effort as configured; each client sends the
+// one its endpoint supports.
 type ChatRequest struct {
 	Model                 string         `json:"model"`
 	Messages              []Message      `json:"messages"`
@@ -144,6 +146,8 @@ type Client struct {
 	// useMaxCompletionTokens selects max_completion_tokens over max_tokens for
 	// the output limit; also set once an endpoint rejects max_tokens.
 	useMaxCompletionTokens atomic.Bool
+	// nativeOpenAI marks OpenAI and Azure OpenAI (config.IsNativeOpenAI).
+	nativeOpenAI bool
 }
 
 // reservedBodyKeys are never overridden by extra_body: model/messages/tools
@@ -182,10 +186,11 @@ func NewClient(baseURL, apiKey string, tlsCfg config.TLSConfig) (*Client, error)
 			Transport: transport,
 			Timeout:   RequestTimeout,
 		},
-		provider: ProviderOpenAICompatible,
-		retry:    DefaultRetryPolicy(),
+		provider:     ProviderOpenAICompatible,
+		retry:        DefaultRetryPolicy(),
+		nativeOpenAI: config.IsNativeOpenAI(baseURL),
 	}
-	c.useMaxCompletionTokens.Store(requiresMaxCompletionTokens(c.baseURL))
+	c.useMaxCompletionTokens.Store(c.nativeOpenAI)
 	return c, nil
 }
 
@@ -233,8 +238,10 @@ func (c *Client) Complete(ctx context.Context, req ChatRequest) (ChatResponse, e
 		req.TopP = c.topP
 	}
 
+	c.setReasoning(&req)
 	c.setOutputLimit(&req)
-	payload, err := MergeExtraBody(req, c.extraBody)
+	extraBody := c.requestExtraBody()
+	payload, err := MergeExtraBody(req, extraBody)
 	if err != nil {
 		return ChatResponse{}, fmt.Errorf("marshal chat request: %w", err)
 	}
@@ -249,7 +256,7 @@ func (c *Client) Complete(ctx context.Context, req ChatRequest) (ChatResponse, e
 		if errors.As(err, &pe) && req.MaxTokens > 0 && pe.wantsMaxCompletionTokens() {
 			c.useMaxCompletionTokens.Store(true)
 			c.setOutputLimit(&req)
-			if payload, err = MergeExtraBody(req, c.extraBody); err != nil {
+			if payload, err = MergeExtraBody(req, extraBody); err != nil {
 				return ChatResponse{}, fmt.Errorf("marshal chat request: %w", err)
 			}
 			attempt-- // resending with the other field is not a rate-limit retry
