@@ -117,7 +117,8 @@ func (e *providerError) retryable() bool {
 // https://developers.openai.com/siwc/token-sharing-open-source/errors-and-recovery
 const codePlanUsageLimit = "subscription_sharing_usage_limit_exceeded"
 
-// Is makes errors.Is find ErrUnauthorized, ErrNoCredit and ErrModelNotFound.
+// Is makes errors.Is find ErrUnauthorized, ErrNoCredit, ErrModelNotFound and
+// ErrRequestRejected.
 func (e *providerError) Is(target error) bool {
 	switch target {
 	case ErrUnauthorized:
@@ -126,6 +127,8 @@ func (e *providerError) Is(target error) bool {
 		return e.status == http.StatusPaymentRequired || e.code == "402"
 	case ErrModelNotFound:
 		return e.modelNotFound()
+	case ErrRequestRejected:
+		return e.rejected()
 	}
 	return false
 }
@@ -258,6 +261,8 @@ func classifyErrorMessage(status int, code, errType, apiStatus, msg string, retr
 		strings.Contains(lower, "context_length_exceeded") ||
 		strings.Contains(lower, "maximum context length") ||
 		strings.Contains(lower, "exceed_context_size") ||
+		// llama.cpp: "request (N tokens) exceeds the available context size (M tokens)"
+		strings.Contains(lower, "available context size") ||
 		strings.Contains(lower, "context window") ||
 		strings.Contains(lower, "too many tokens") ||
 		strings.Contains(lower, "prompt is too long") ||

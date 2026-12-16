@@ -298,7 +298,13 @@ func ConvertMessages(in []llm.Message) (string, []sdk.MessageParam) {
 			if content == "" {
 				content = "(no output)"
 			}
-			appendBlocks(sdk.MessageParamRoleUser, sdk.NewToolResultBlock(m.ToolCallID, content, false))
+			block := sdk.NewToolResultBlock(m.ToolCallID, content, false)
+			for _, img := range m.Images {
+				block.OfToolResult.Content = append(block.OfToolResult.Content, sdk.ToolResultBlockParamContentUnion{
+					OfImage: sdk.NewImageBlockBase64(img.MediaType, img.Base64()).OfImage,
+				})
+			}
+			appendBlocks(sdk.MessageParamRoleUser, block)
 		case "assistant":
 			appendBlocks(sdk.MessageParamRoleAssistant, assistantBlocks(m)...)
 		}
@@ -477,7 +483,8 @@ func toChatResponse(msg sdk.Message) (llm.ChatResponse, error) {
 // classifyError maps SDK errors onto the loop's sentinel errors: prompt too
 // long → llm.ErrContextOverflow (reactive compaction); exhausted 429/529/503
 // → llm.ErrRateLimited; refused credentials → llm.ErrUnauthorized; no credit →
-// llm.ErrNoCredit; unknown model → llm.ErrModelNotFound.
+// llm.ErrNoCredit; another 4xx → llm.ErrRequestRejected, and for an unknown
+// model also llm.ErrModelNotFound.
 func classifyError(err error) error {
 	var apiErr *sdk.Error
 	if !errors.As(err, &apiErr) {
@@ -497,6 +504,8 @@ func classifyError(err error) error {
 	}
 	lower := strings.ToLower(msg)
 	switch {
+	case apiErr.StatusCode == http.StatusRequestEntityTooLarge:
+		return fmt.Errorf("%w: %s", llm.ErrContextOverflow, msg)
 	case apiErr.StatusCode == http.StatusBadRequest && (strings.Contains(lower, "prompt is too long") ||
 		strings.Contains(lower, "context window") || strings.Contains(lower, "context length") ||
 		// Older models: "input length and `max_tokens` exceed context limit: N + M > W".
@@ -515,6 +524,9 @@ func classifyError(err error) error {
 		return fmt.Errorf("%w: anthropic HTTP %d (%s): %s", llm.ErrNoCredit, apiErr.StatusCode, env.Error.Type, msg)
 	}
 	err = fmt.Errorf("anthropic messages HTTP %d (%s): %s", apiErr.StatusCode, env.Error.Type, msg)
+	if apiErr.StatusCode >= 400 && apiErr.StatusCode < 500 {
+		err = fmt.Errorf("%w: %w", llm.ErrRequestRejected, err)
+	}
 	if env.Error.Type == "not_found_error" && strings.Contains(lower, "model") {
 		err = fmt.Errorf("%w: %w", llm.ErrModelNotFound, err)
 	}

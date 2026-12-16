@@ -191,7 +191,7 @@ func TestCheckResults(t *testing.T) {
 				if len(requests) != 1 {
 					t.Fatalf("%d requests, want 1", len(requests))
 				}
-				if tools, _ := requests[0]["tools"].([]any); len(tools) != 2 {
+				if tools, _ := requests[0]["tools"].([]any); len(tools) != 3 {
 					t.Errorf("the request has not the tools of a turn: %v", requests[0])
 				}
 				if body := fmt.Sprint(requests[0]); api.harness != "anthropic-loop" && !strings.Contains(body, "high") {

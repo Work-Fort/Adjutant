@@ -169,7 +169,7 @@ func TestAnthropicLoopToolRoundTrip(t *testing.T) {
 		t.Fatalf("system: %v", sys)
 	}
 	tools := first["tools"].([]any)
-	if len(tools) != 2 || tools[0].(map[string]any)["name"] != "bash" || tools[0].(map[string]any)["input_schema"] == nil {
+	if len(tools) != 3 || tools[0].(map[string]any)["name"] != "bash" || tools[0].(map[string]any)["input_schema"] == nil {
 		t.Fatalf("tools: %v", tools)
 	}
 

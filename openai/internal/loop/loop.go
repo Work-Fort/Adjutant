@@ -97,7 +97,7 @@ func (r *Runner) SetResponseFunc(fn func(llm.ChatResponse)) {
 	r.responseFn = fn
 }
 
-func (r *Runner) complete(ctx context.Context, req llm.ChatRequest) (llm.ChatResponse, error) {
+func (r *Runner) completeOnce(ctx context.Context, req llm.ChatRequest) (llm.ChatResponse, error) {
 	r.progress()
 	resp, err := r.client.Complete(ctx, req)
 	r.turnUsage.Add(resp.Usage)
@@ -214,11 +214,8 @@ func (r *Runner) HandleBurst(ctx context.Context, burstText string) (string, err
 		for _, tc := range assistantMsg.ToolCalls {
 			r.progress()
 			result := r.runToolCall(ctx, tc)
-			r.history = append(r.history, llm.Message{
-				Role:       "tool",
-				ToolCallID: tc.ID,
-				Content:    result,
-			})
+			result.Role, result.ToolCallID = "tool", tc.ID
+			r.history = append(r.history, result)
 		}
 	}
 
@@ -237,7 +234,21 @@ func (r *Runner) completeTurn(ctx context.Context) (llm.ChatResponse, error) {
 	})
 }
 
-func (r *Runner) runToolCall(ctx context.Context, tc llm.ToolCall) string {
+// runToolCall returns a message with the content of the result.
+func (r *Runner) runToolCall(ctx context.Context, tc llm.ToolCall) llm.Message {
+	if tc.Function.Name == "view_image" {
+		var args struct {
+			Path string `json:"path"`
+		}
+		if err := json.Unmarshal([]byte(tc.Function.Arguments), &args); err != nil {
+			return llm.Message{Content: fmt.Sprintf("error: invalid view_image arguments: %v", err)}
+		}
+		return viewImage(r.cfg.Workspace, args.Path)
+	}
+	return llm.Message{Content: r.runTextToolCall(ctx, tc)}
+}
+
+func (r *Runner) runTextToolCall(ctx context.Context, tc llm.ToolCall) string {
 	switch tc.Function.Name {
 	case "bash":
 		var args struct {
@@ -348,9 +359,14 @@ func (r *Runner) SetSystemPrompt(prompt string) {
 // other harnesses.
 func (r *Runner) summarize(ctx context.Context, msgs []llm.Message, prompt string, maxBytes int, overflowed bool) (string, error) {
 	keepSeen := r.cfg.Harness == config.HarnessResponsesLoop && !overflowed
-	summary, err := r.summarizeInput(ctx, buildCompactInput(msgs, keepSeen), prompt, maxBytes)
-	if keepSeen && errors.Is(err, llm.ErrContextOverflow) {
-		return r.summarizeInput(ctx, buildCompactInput(msgs, false), prompt, maxBytes)
+	input := buildCompactInput(msgs, keepSeen)
+	if overflowed {
+		input = llm.DropImages(input, imageOmittedNote)
+	}
+	summary, err := r.summarizeInput(ctx, input, prompt, maxBytes)
+	if (keepSeen || llm.HasImages(input)) && errors.Is(err, llm.ErrContextOverflow) {
+		input = llm.DropImages(buildCompactInput(msgs, false), imageOmittedNote)
+		return r.summarizeInput(ctx, input, prompt, maxBytes)
 	}
 	return summary, err
 }
@@ -405,7 +421,8 @@ func (r *Runner) summarizeInput(ctx context.Context, compactMsgs []llm.Message, 
 // by a later assistant message were interpreted by the model and are replaced with
 // compactedToolPlaceholder; uninterpreted recent tool results (e.g. Bash output
 // produced right before compaction) are kept as bounded, UTF-8-safe excerpts so the
-// summary can record them. keepSeen leaves the interpreted ones unchanged.
+// summary can record them. An image stays with an uninterpreted result only.
+// keepSeen leaves the interpreted ones unchanged.
 func buildCompactInput(msgs []llm.Message, keepSeen bool) []llm.Message {
 	lastAssistant := -1
 	recentTools := 0
@@ -430,6 +447,7 @@ func buildCompactInput(msgs []llm.Message, keepSeen bool) []llm.Message {
 			if i < lastAssistant {
 				if !keepSeen {
 					copied.Content = compactedToolPlaceholder
+					copied.Images = nil
 				}
 			} else {
 				copied.Content = truncateHeadTail(copied.Content, perTool, compactToolOmitted)
@@ -544,14 +562,15 @@ func (r *Runner) shouldCompact() bool {
 }
 
 func (r *Runner) estimateTokens() int {
-	totalChars := 0
+	totalChars, images := 0, 0
 	for _, m := range r.history {
 		totalChars += len(m.Content) + len(m.ReasoningContent)
 		for _, tc := range m.ToolCalls {
 			totalChars += len(tc.Function.Name) + len(tc.Function.Arguments)
 		}
+		images += len(m.Images)
 	}
-	return totalChars / 4
+	return totalChars/4 + images*imageTokens
 }
 
 func defaultTools() []llm.Tool {
@@ -570,6 +589,23 @@ func defaultTools() []llm.Tool {
 						},
 					},
 					"required": []string{"command"},
+				},
+			},
+		},
+		{
+			Type: "function",
+			Function: llm.ToolFunction{
+				Name:        "view_image",
+				Description: "Open a local PNG, JPEG, WebP or GIF file, such as a screenshot, and see it as an image.",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"path": map[string]any{
+							"type":        "string",
+							"description": "Path of the image file, absolute or relative to the workspace",
+						},
+					},
+					"required": []string{"path"},
 				},
 			},
 		},

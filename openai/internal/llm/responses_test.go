@@ -286,6 +286,7 @@ func TestResponsesErrors(t *testing.T) {
 		{"refused credential", 0, []reply{{401, `{"detail":"no"}`}}, llm.ErrUnauthorized, true, "detail"},
 		{"invalid plan user", 0, []reply{failed("subscription_sharing_invalid_user")}, llm.ErrUnauthorized, true, ""},
 		{"overflow", 0, []reply{{400, `{"error":{"code":"context_length_exceeded","message":"too long"}}`}}, llm.ErrContextOverflow, true, ""},
+		{"overflow in llama.cpp", 0, []reply{{400, `{"error":{"code":400,"type":"exceed_context_size_error","message":"request (28150 tokens) exceeds the available context size (16384 tokens), try increasing it"}}`}}, llm.ErrContextOverflow, true, ""},
 		{"overflow in stream", 0, []reply{failed("context_length_exceeded")}, llm.ErrContextOverflow, true, ""},
 		{"window full", 0, []reply{incomplete("max_output_tokens")}, llm.ErrContextOverflow, true, ""},
 		{"own limit reached", 50, []reply{incomplete("max_output_tokens")}, nil, true, "incomplete (max_output_tokens)"},

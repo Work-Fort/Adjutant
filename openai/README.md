@@ -314,6 +314,17 @@ A positive integer; there is no env counterpart for `openai-loop` and `responses
 - `responses-loop` sends the effort as `reasoning.effort` and never a numeric budget. See [OpenAI Responses API](#openai-responses-api-harnessresponses-loop).
 - `anthropic-loop` ignores both settings; use `ADJUTANT_ANTHROPIC_EFFORT`.
 
+## Images (`view_image`)
+
+Besides `bash`, the agent has a `view_image` tool that shows it a local PNG, JPEG, WebP or GIF file, for example a screenshot attached to a Sharkfin message (`sharkfin attachment get <att_id> -o <path>`). It works with all three harnesses.
+
+- **Limit:** 3,932,160 bytes per image (5 MiB as base64). A larger file, or one of another type, gives the agent an error message.
+- **Models without image input:** if the provider refuses a request with images, the runner sends it once more without them. If that works, a note with the provider's error replaces all images in the conversation, so the agent can say that it cannot see them. An endpoint that silently ignores images cannot be detected.
+- **Compaction:** images are not kept after it, only what the summary says about them. The agent can open the file again.
+- **Request format:** `responses-loop` and `anthropic-loop` send the image in the tool result. Chat Completions allows only text there, so `openai-loop` sends it in a user message after the results.
+
+Video and audio are not supported.
+
 ## OpenAI Responses API (`harness=responses-loop`)
 
 Runs the same Bash loop over `POST <base_url>/responses`, streamed. OpenAI's newer models need it: since GPT-5.4, Chat Completions has no tool calls with reasoning.

@@ -81,12 +81,13 @@ func (r *Runner) outputLimit(promptTokens int) int {
 // promptTokensUpper estimates msgs at 3 bytes per token. shouldCompact uses 4;
 // overestimating here only costs output room, underestimating an overflow.
 func promptTokensUpper(msgs []llm.Message) int {
-	n := 0
+	n, images := 0, 0
 	for _, m := range msgs {
 		n += len(m.Content) + len(m.ReasoningContent)
 		for _, tc := range m.ToolCalls {
 			n += len(tc.Function.Name) + len(tc.Function.Arguments)
 		}
+		images += len(m.Images)
 	}
-	return n / 3
+	return n/3 + images*imageTokensUpper
 }
