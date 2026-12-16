@@ -31,12 +31,16 @@ func waitCancel(r *http.Request) {
 	}
 }
 
+// warnDelay is just past the warning time (80% of 6s), with 1.1s left before
+// the time limit so slow, loaded CI runners do not hit the limit first.
+const warnDelay = 4900 * time.Millisecond
+
 // The warning comes before the next model call of a long turn, once.
 func TestWorkerWarnsBeforeNextModelCall(t *testing.T) {
-	w, code, _, logs := runItemWorker(t, map[string]string{"ADJUTANT_WORKER_TIMEOUT": "1s"}, func(n int, setStep func(string), rw http.ResponseWriter, _ *http.Request) {
+	w, code, _, logs := runItemWorker(t, map[string]string{"ADJUTANT_WORKER_TIMEOUT": "6s"}, func(n int, setStep func(string), rw http.ResponseWriter, _ *http.Request) {
 		switch n {
 		case 1:
-			time.Sleep(900 * time.Millisecond)
+			time.Sleep(warnDelay)
 			toolCall(rw)
 		case 2:
 			setStep("stp_df_local_review")
@@ -48,16 +52,16 @@ func TestWorkerWarnsBeforeNextModelCall(t *testing.T) {
 	if w.prompts[1] != warningText {
 		t.Fatalf("second request ends with %q", w.prompts[1])
 	}
-	if !strings.Contains(logs, "80% of the worker timeout (1s) passed; warning the agent") {
+	if !strings.Contains(logs, "80% of the worker timeout (6s) passed; warning the agent") {
 		t.Errorf("log:\n%s", logs)
 	}
 }
 
 // A prompt after the warning time carries the warning, once.
 func TestWorkerWarningWithReminder(t *testing.T) {
-	w, _, _, logs := runItemWorker(t, map[string]string{"ADJUTANT_WORKER_TIMEOUT": "1s"}, func(n int, _ func(string), _ http.ResponseWriter, r *http.Request) {
+	w, _, _, logs := runItemWorker(t, map[string]string{"ADJUTANT_WORKER_TIMEOUT": "6s"}, func(n int, _ func(string), _ http.ResponseWriter, r *http.Request) {
 		if n == 1 {
-			time.Sleep(900 * time.Millisecond)
+			time.Sleep(warnDelay)
 		} else {
 			waitCancel(r)
 		}
