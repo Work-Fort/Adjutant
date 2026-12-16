@@ -54,6 +54,12 @@ const defaultHeadlessBootstrapPrompt = `You are a WorkFort agent running in one-
 Use your bash tool and installed CLI utilities directly in your workspace to carry out and verify the requested task, then return a concise final answer.
 Never print or commit secret keys or credentials.`
 
+// defaultWorkerBootstrapPrompt is the same as in adjutant-acp.
+const defaultWorkerBootstrapPrompt = `You are a one-shot ephemeral WorkFort worker spawned by Flow for a single work item.
+Use bash and installed CLI utilities (such as flow, combine, hive, git, mise, jq, and curl) directly.
+There is no Sharkfin chat loop: do not run sharkfin watch or wait for messages; execute the assigned work item below and finish by submitting it for review.
+Never print or commit secret keys, credentials, or internal deployment hostnames.`
+
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == jobs.Action {
 		os.Exit(jobs.RunCLI(os.Args[2:], os.Getenv, os.Stdout, os.Stderr))
@@ -67,7 +73,7 @@ func main() {
 	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout))
 }
 
-func run(args []string, stdin io.Reader, stdout io.Writer) int {
+func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 	log.SetFlags(log.LstdFlags | log.LUTC)
 
 	if len(args) > 0 && args[0] == "models" {
@@ -101,17 +107,31 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 	defer stop()
 
 	logf := func(format string, args ...any) { log.Printf("adjutant-openai: "+format, args...) }
-	flowWorker := strings.TrimSpace(os.Getenv("FLOW_WORK_ITEM_ID")) != ""
+	workItem := strings.TrimSpace(os.Getenv("FLOW_WORK_ITEM_ID"))
+	flowWorker := workItem != ""
+	fetchItem := flowWorker && *promptFile == "" // the work item is the prompt
+	oneShot := flowWorker || *promptFile != ""
+	configCode := configExitCode
+	booting := true
+	if fetchItem {
+		configCode = func(error) int { return 2 }
+		defer func() {
+			// A shutdown during the boot makes one of its steps fail.
+			if booting && code != 0 && ctx.Err() != nil {
+				logf("worker: shutdown signal received before start; exiting")
+				code = 0
+			}
+		}()
+	}
 
 	var live livez.Monitor
-	if *promptFile == "" && !flowWorker {
+	if !oneShot {
 		defer livez.Serve(strings.TrimSpace(os.Getenv(livez.AddrEnv)), &live, logf).Close()
 	}
 
 	var (
 		cfg  config.Config
 		prov hive.ProvisioningResponse
-		code int
 
 		ctl           *drain.Controller
 		beforeDrained func(context.Context) // set once the turn loop exists
@@ -126,11 +146,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 		if drainServer != nil {
 			return
 		}
-		refusal := ""
-		if flowWorker {
-			refusal = drain.WorkerRefusal
-		}
-		srv, err := drain.Serve(cfg.DrainSocket, ctl, refusal, map[string]drain.Handler{
+		srv, err := drain.Serve(cfg.DrainSocket, ctl, "", map[string]drain.Handler{
 			jobs.Action: func(payload json.RawMessage) (any, error) {
 				if m := jobManager.Load(); m != nil {
 					return m.Handle(payload)
@@ -155,7 +171,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 	reportState := func() {
 		state = watch.StartStateReporter(watch.StateOptions{
 			SharkfinBin: cfg.SharkfinBin,
-			WorkItem:    strings.TrimSpace(os.Getenv("FLOW_WORK_ITEM_ID")),
+			WorkItem:    workItem,
 			WorkingOnly: flowWorker,
 			Logf:        logf,
 		})
@@ -163,18 +179,16 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 	// Workers of a project share one Sharkfin identity and can run on different
 	// models, so each would put its own model on the messages of the others.
 	var metadata *watch.MetadataPublisher // nil (does nothing) for workers and one-shot runs
-	if *promptFile != "" {
-		cfg, prov, code = resolveConfig(ctx)
+	if oneShot {
+		cfg, prov, code = resolveConfig(ctx, configCode)
 		if code == 0 && flowWorker {
 			reportState()
 		}
 	} else {
-		cfg, prov, code = loadConfig(ctx)
+		cfg, prov, code = loadConfig(ctx, configCode)
 		if code == 0 {
 			reportState() // idle, also while a profile cannot be used
-			if !flowWorker {
-				metadata = &watch.MetadataPublisher{SharkfinBin: cfg.SharkfinBin, Logf: logf}
-			}
+			metadata = &watch.MetadataPublisher{SharkfinBin: cfg.SharkfinBin, Logf: logf}
 			ctl = drain.NewController(drain.Options{
 				IdleTimeout: cfg.DrainIdleTimeout,
 				BeforeDrained: func(ctx context.Context) {
@@ -209,8 +223,9 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 		model = prov.Agent.Model
 	}
 	if model == "" {
-		log.Printf("adjutant-openai: no model configured via ADJUTANT_OPENAI_MODEL or Hive")
-		return 1
+		err := errors.New("no model configured via ADJUTANT_OPENAI_MODEL or Hive")
+		log.Printf("adjutant-openai: %v", err)
+		return configCode(err)
 	}
 
 	if err := workspace.Sync(ctx, cfg.Workspace, cfg.GitRepo, cfg.GitBranch, cfg.StateDir, cfg.GitSSHKeyFile, cfg.GitTokenFile); err != nil {
@@ -229,7 +244,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 
 	headlessDefault := *promptFile != "" && !cfg.BootstrapFileSet
 	var note *handoff.Keeper // nil (does nothing) without Hive and for one-shot runs
-	if cfg.HiveURL != "" && *promptFile == "" && !flowWorker {
+	if cfg.HiveURL != "" && !oneShot {
 		store, err := hive.NewHandoffClient(cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, cfg.HiveRetryInterval)
 		if err != nil {
 			log.Printf("adjutant-openai: handoff notes unavailable: %v", err)
@@ -240,13 +255,16 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 	promptName, promptProv := agentName, prov
 	memoryBudget := hive.MemoryBudget{Agent: cfg.HiveMemoryMaxBytes, Team: cfg.HiveTeamMemoryMaxBytes}
 	systemPrompt := func() string {
+		if fetchItem {
+			return composeWorkerSystemPrompt(promptName, promptProv, memoryBudget)
+		}
 		return note.Extend(composeSystemPrompt(cfg.BootstrapFile, headlessDefault, promptName, promptProv, memoryBudget))
 	}
 
 	llmClient, err := newCompleter(cfg)
 	if err != nil {
 		log.Printf("adjutant-openai: llm client init failed: %v", err)
-		return 1
+		return configCode(err)
 	}
 
 	runner := loop.NewRunner(llmClient, model, systemPrompt(), cfg, bashEnv, nil)
@@ -266,7 +284,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 		})
 	}
 
-	if *promptFile != "" {
+	if oneShot {
 		log.Printf("adjutant-openai: running one-shot prompt as %s (provider=%s, harness=%s, model=%s, workspace=%s, bytes=%d)", agentName, cfg.Provider, cfg.Harness, model, cfg.Workspace, len(oneShotPrompt))
 		turn := func(turnCtx context.Context, prompt string) (string, error) {
 			started := time.Now()
@@ -280,9 +298,10 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 			return reply, err
 		}
 		if flowWorker {
+			booting = false
 			background := openWorkerJobs(cfg, bashEnv, logf)
 			defer background.Close()
-			return runFlowWorker(ctx, cfg, strings.TrimSpace(os.Getenv("FLOW_WORK_ITEM_ID")), oneShotPrompt, background, stdout, turn)
+			return runFlowWorker(ctx, cfg, workItem, oneShotPrompt, background, stdout, turn)
 		}
 		reply, err := turn(ctx, oneShotPrompt)
 		if err != nil {
@@ -317,15 +336,12 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 	// inbox, so that text in them is never searched for mentions or for a channel
 	// to reply to.
 	noticeInbox := watch.OpenBurstInbox(filepath.Join(cfg.StateDir, watch.PendingJobsFile), logf)
-	var kept *retry.Keeper // nil (does nothing) for Flow workers
-	if !flowWorker {
-		kept = retry.Open(retry.Options{
-			Path:      filepath.Join(cfg.StateDir, retry.File),
-			FirstWait: retryFirstWait,
-			MaxWait:   retryMaxWait,
-			Logf:      logf,
-		})
-	}
+	kept := retry.Open(retry.Options{
+		Path:      filepath.Join(cfg.StateDir, retry.File),
+		FirstWait: retryFirstWait,
+		MaxWait:   retryMaxWait,
+		Logf:      logf,
+	})
 	// Given to the active turn, but not yet seen by the model.
 	newSteers, newNotices := "", ""
 	runner.SetSteerFunc(func() string {
@@ -434,22 +450,19 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 	var turnMu sync.Mutex
 	var turnActive bool
 
-	var recent *watch.Recent // nil (empty) for Flow workers and after the first turn
-	if !flowWorker {
-		heldHandle := ""
-		if claimed {
-			heldHandle = sharkfinHandle
-		}
-		recent = watch.StartRecent(ctx, watch.RecentOptions{
-			SharkfinBin: cfg.SharkfinBin,
-			StateDir:    cfg.StateDir,
-			Names:       []string{agentName, prov.Agent.ID},
-			Handle:      heldHandle,
-			MaxMessages: cfg.RecentMessagesMax,
-			MaxBytes:    cfg.RecentMessagesMaxBytes,
-			Logf:        logf,
-		})
+	heldHandle := ""
+	if claimed {
+		heldHandle = sharkfinHandle
 	}
+	recent := watch.StartRecent(ctx, watch.RecentOptions{ // nil (empty) after the first turn
+		SharkfinBin: cfg.SharkfinBin,
+		StateDir:    cfg.StateDir,
+		Names:       []string{agentName, prov.Agent.ID},
+		Handle:      heldHandle,
+		MaxMessages: cfg.RecentMessagesMax,
+		MaxBytes:    cfg.RecentMessagesMaxBytes,
+		Logf:        logf,
+	})
 
 	var watchWG sync.WaitGroup
 	watchWG.Add(1)
@@ -582,7 +595,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 		turnActive = false
 		turnMu.Unlock()
 		reason := failureReason(err)
-		keep := kept != nil && err != nil && ctx.Err() == nil && retry.Retryable(reason)
+		keep := err != nil && ctx.Err() == nil && retry.Retryable(reason)
 		if keep {
 			// What the model has not seen leaves the conversation and is sent
 			// again; the rest stays there and is not repeated.
@@ -634,27 +647,28 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 
 // resolveConfig loads env config, overlays the Hive profile (when HIVE_URL is
 // set and Hive returns one) and finalizes it. A non-zero code is the process
-// exit status (2 = configuration error, do not restart-loop).
-func resolveConfig(ctx context.Context) (config.Config, hive.ProvisioningResponse, int) {
-	base, prov, code := loadConfig(ctx)
+// exit status (2 = configuration error, do not restart-loop); exitCode gives
+// the one of a configuration error.
+func resolveConfig(ctx context.Context, exitCode func(error) int) (config.Config, hive.ProvisioningResponse, int) {
+	base, prov, code := loadConfig(ctx, exitCode)
 	if code != 0 {
 		return base, prov, code
 	}
 	cfg, err := applyConfig(base, prov.Profile)
 	if err != nil {
 		log.Printf("adjutant-openai: %v", err)
-		return cfg, prov, configExitCode(err)
+		return cfg, prov, exitCode(err)
 	}
 	return cfg, prov, 0
 }
 
 // loadConfig loads the unresolved env config and the Hive provisioning.
-func loadConfig(ctx context.Context) (config.Config, hive.ProvisioningResponse, int) {
+func loadConfig(ctx context.Context, exitCode func(error) int) (config.Config, hive.ProvisioningResponse, int) {
 	var prov hive.ProvisioningResponse
 	cfg, err := config.LoadUnresolved()
 	if err != nil {
 		log.Printf("adjutant-openai: config error: %v", err)
-		return cfg, prov, configExitCode(err)
+		return cfg, prov, exitCode(err)
 	}
 	if cfg.HiveURL != "" {
 		prov, err = fetchProvisioning(ctx, cfg, cfg.HiveRetryAttempts)
@@ -861,6 +875,16 @@ func composeSystemPrompt(path string, headlessDefault bool, agentName string, pr
 		return base
 	}
 	return base + "\n\n---\n\n" + formatted
+}
+
+// composeWorkerSystemPrompt is what adjutant-acp tells a Flow worker before the
+// work item.
+func composeWorkerSystemPrompt(agentName string, prov hive.ProvisioningResponse, budget hive.MemoryBudget) string {
+	base := fmt.Sprintf("Agent identity: %s\n\n%s", agentName, defaultWorkerBootstrapPrompt)
+	if formatted := hive.FormatProvisioning(prov, budget); formatted != "" {
+		return base + "\n\n---\n\n" + formatted
+	}
+	return base
 }
 
 func loadBootstrapPrompt(path string, headlessDefault bool, agentName string) string {

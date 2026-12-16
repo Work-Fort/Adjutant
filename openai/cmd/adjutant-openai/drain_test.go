@@ -499,7 +499,11 @@ func TestSIGTERMSavesUnseenBurstAndSteer(t *testing.T) {
 }
 
 func TestWorkerModeRefusesDrain(t *testing.T) {
-	h := startDaemon(t, map[string]string{"FLOW_WORK_ITEM_ID": "wi_1"})
+	h := newDaemon(t, nil)
+	h.becomeWorker()
+	h.hold()
+	h.start()
+	h.waitPrompts(1)
 	if code, out, errOut := drainCLI(); code != 1 || out != "" || !strings.Contains(errOut, "cannot be drained") {
 		t.Fatalf("code=%d out=%q err=%q", code, out, errOut)
 	}

@@ -48,7 +48,7 @@ func runModels(args []string, stdout io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 
-	cfg, _, code := resolveConfig(ctx)
+	cfg, _, code := resolveConfig(ctx, configExitCode)
 	if code != 0 {
 		return code
 	}

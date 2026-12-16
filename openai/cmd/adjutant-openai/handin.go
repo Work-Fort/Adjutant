@@ -80,8 +80,9 @@ func (w *workerJobs) await(ctx context.Context, limit time.Duration) (notices st
 // in its work item is told to continue.
 const maxWorkerReprompts = 5
 
-// runFlowWorker runs a one-shot prompt that belongs to a Flow work item. turn
-// runs one turn of the conversation. The exit code is 0 once the item was
+// runFlowWorker runs a one-shot prompt that belongs to a Flow work item. An
+// empty prompt means the item itself, fetched with the flow CLI. turn runs one
+// turn of the conversation. The exit code is 0 once the item was
 // handed in, or on SIGTERM/SIGINT teardown, and 1 on failure. The agent's last
 // answer goes to stdout.
 func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt string, background *workerJobs, stdout io.Writer, turn func(context.Context, string) (string, error)) int {
@@ -89,6 +90,7 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt string
 	flowOpts := worker.Options{
 		FlowBin:    cfg.FlowBin,
 		WorkItemID: itemID,
+		InstanceID: cfg.FlowInstanceID,
 		Attempts:   cfg.FlowRetryAttempts,
 		Interval:   cfg.FlowRetryInterval,
 		Logf:       logf,
@@ -106,7 +108,15 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt string
 		return exit(1, "worker timeout (%s) exceeded; work item %s was NOT handed in", cfg.WorkerTimeout, itemID)
 	}
 
-	startStep, err := worker.CurrentStep(ctx, flowOpts)
+	var startStep string
+	var err error
+	if prompt == "" {
+		var wc worker.Context
+		wc, err = worker.FetchContext(ctx, flowOpts)
+		startStep, prompt = wc.Item.CurrentStepID, worker.FormatPrompt(wc)
+	} else {
+		startStep, err = worker.CurrentStep(ctx, flowOpts)
+	}
 	if ctx.Err() != nil {
 		return shutdown()
 	}

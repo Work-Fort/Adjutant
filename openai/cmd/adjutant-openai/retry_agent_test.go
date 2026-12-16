@@ -131,12 +131,10 @@ func TestOneQuotaNoticePerOutage(t *testing.T) {
 
 func TestFlowWorkerKeepsNothing(t *testing.T) {
 	retryEvery(t, 20*time.Millisecond)
-	h := startDaemon(t, map[string]string{"FLOW_WORK_ITEM_ID": "wi_1"})
+	h := newDaemon(t, nil)
 	h.failFor(drain.ReasonSignIn)
-	h.work()
-	time.Sleep(300 * time.Millisecond)
-	if n := len(h.prompts()); n != 1 || h.kept() != "" {
-		t.Fatalf("%d prompts, kept %q", n, h.kept())
+	h.runWorkerTurn()
+	if h.kept() != "" {
+		t.Fatalf("kept %q", h.kept())
 	}
-	h.sigterm(5 * time.Second)
 }
