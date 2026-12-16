@@ -168,14 +168,22 @@ func run() int {
 		}
 	}
 
+	var signIn *signInWait
+	if cfg.WorkerMode() {
+		signIn = &signInWait{left: workerSignInWait}
+	}
 	var procEnv []string
 	// setup does everything before the first session for the current cfg.
 	setup := func() (code int, ok bool) {
 		if !cfg.FromProfile { // otherwise checked by ApplyProfile
-			if code, ok := waitForEnvAgent(ctx, cfg); !ok {
+			if code, ok := waitForEnvAgent(ctx, cfg, signIn); !ok {
 				return code, false
 			}
-			if _, err := syncWorkerCredentials(cfg); err != nil {
+			if err := signIn.sync(ctx, cfg); err != nil {
+				if cfg.WorkerMode() && ctx.Err() != nil {
+					log.Printf("adjutant-acp: worker: shutdown signal received while waiting for a sign-in; exiting")
+					return 0, false
+				}
 				log.Printf("adjutant-acp: shared credential sync failed: %v", err)
 				if cfg.WorkerMode() && errors.Is(err, auth.ErrNoCredentials) {
 					return exitNoSignIn(cfg), false
@@ -361,6 +369,7 @@ func run() int {
 	waiter := newProfileWaiter(base, ctl, &prov, agentName, logf)
 	ignoredLogged := ""
 	startRefused := false // a worker's sign-in, when starting the last session
+	waitLogged := false
 	for {
 		profile := prov.Profile
 		if profile == nil {
@@ -392,6 +401,20 @@ func run() int {
 				break
 			}
 			err = fmt.Errorf("the agent did not start: %w", err)
+		}
+		// A worker waits only briefly for a missing sign-in, without a notice.
+		if signIn != nil && signInMissing(err) && ctx.Err() == nil {
+			if !waitLogged {
+				waitLogged = true
+				log.Printf("adjutant-acp: worker: pending-auth — waiting at most %s for the sign-in: %s", signIn.left, profileboot.Sanitize(err))
+			}
+			openDrain()
+			if signIn.next(ctx) {
+				continue
+			}
+			if ctx.Err() == nil {
+				return exitNoSignIn(cfg)
+			}
 		}
 		// A worker does not wait for another sign-in once the provider refused
 		// this one. Shared credentials are synced again for one more attempt.
@@ -445,6 +468,7 @@ func run() int {
 		// control socket only explains that workers cannot be drained.
 		openDrain()
 		return runWorker(ctx, cfg, agentName, workerSession{
+			signIn:    signIn,
 			bootstrap: func() string { return bootstrap },
 			ensure:    ensureSession,
 			close:     closeSession,
@@ -892,6 +916,7 @@ func firstPrompt(bootstrap string, resume bool, burst string) string {
 // workerSession abstracts the ACP session closures used by runWorker.
 type workerSession struct {
 	bootstrap func() string
+	signIn    *signInWait
 	ensure    func() error
 	close     func()
 	prompt    func(ctx context.Context, text string, idle time.Duration) error
@@ -968,8 +993,15 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 				return shutdown()
 			}
 			if errors.Is(err, auth.ErrNoCredentials) {
-				log.Printf("adjutant-acp: worker: session start failed: %v", err)
-				return exitNoSignIn(cfg)
+				log.Printf("adjutant-acp: worker: session start failed (waiting at most %s for the sign-in): %v", s.signIn.left, err)
+				err = s.signIn.sync(ctx, cfg)
+				if ctx.Err() != nil {
+					return shutdown()
+				}
+				if errors.Is(err, auth.ErrNoCredentials) {
+					return exitNoSignIn(cfg)
+				}
+				continue // any other error comes back
 			}
 			if startFailureReason(err) == drain.ReasonSignIn {
 				if credRetried || !hasSharedCredentials(cfg) {
@@ -1081,7 +1113,7 @@ func exitSignInRefused(cfg config.Config, err error) int {
 	return worker.ExitSignIn
 }
 
-// exitNoSignIn ends a worker whose shared sign-in is missing.
+// exitNoSignIn ends a worker whose sign-in is missing.
 func exitNoSignIn(cfg config.Config) int {
 	log.Printf("adjutant-acp: worker: the sign-in is missing; work item %s was NOT handed in; exiting with code %d", cfg.FlowWorkItemID, worker.ExitSignIn)
 	return worker.ExitSignIn

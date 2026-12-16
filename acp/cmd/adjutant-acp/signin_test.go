@@ -3,10 +3,17 @@
 package main
 
 import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 const (
@@ -59,10 +66,188 @@ func TestWorkerExitCodeOfFailedTurns(t *testing.T) {
 	}
 }
 
+// setSignInWait replaces the time a worker waits for a missing sign-in.
+func setSignInWait(t *testing.T, wait time.Duration) {
+	savedWait, savedPoll := workerSignInWait, workerSignInPoll
+	workerSignInWait, workerSignInPoll = wait, 10*time.Millisecond
+	t.Cleanup(func() { workerSignInWait, workerSignInPoll = savedWait, savedPoll })
+}
+
+// signInCase is a way to give an agent its sign-in.
+type signInCase struct {
+	name, mode string
+	profile    bool // from Hive
+	shared     bool // copied from a shared folder
+}
+
+var signInCases = []signInCase{
+	{"claude own folder", "claude-agent-acp", false, false},
+	{"claude shared", "claude-agent-acp", false, true},
+	{"claude profile", "claude-agent-acp", true, true},
+	{"agy own folder", "agy", false, false},
+	{"agy shared", "agy", false, true},
+	{"agy profile", "agy", true, true},
+	{"agy profile own", "agy", true, false},
+}
+
+// env returns the environment for the case and the path of the sign-in file,
+// which does not exist yet.
+func (c signInCase) env(t *testing.T) (env map[string]string, file string) {
+	t.Helper()
+	root := t.TempDir()
+	own := map[string]string{
+		"claude-agent-acp": filepath.Join(root, "claude", ".credentials.json"),
+		"agy":              filepath.Join(root, "gemini", "antigravity-cli", "antigravity-oauth-token"),
+	}[c.mode]
+	file = own
+	if c.shared {
+		file = filepath.Join(root, "share", "ref", filepath.Base(own))
+	}
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	env = map[string]string{
+		"ADJUTANT_ACP_MODE":            c.mode,
+		"ANTHROPIC_API_KEY":            "",
+		"ADJUTANT_CLAUDE_CONFIG_DIR":   filepath.Join(root, "claude"),
+		"ADJUTANT_GEMINI_DIR":          filepath.Join(root, "gemini"),
+		"ADJUTANT_GEMINI_TOKEN_FILE":   "",
+		"ADJUTANT_AUTH_SHARE_DIR":      filepath.Join(root, "share"),
+		"ADJUTANT_AUTH_POLL_INTERVAL":  "10ms",
+		"ADJUTANT_EXPECTED_RUNTIME":    "",
+		"ADJUTANT_HIVE_RETRY_INTERVAL": "10ms",
+		"HIVE_TOKEN":                   "",
+		"FAKE_SIGN_IN":                 file,
+	}
+	switch {
+	case c.profile:
+		ref := ""
+		if c.shared {
+			ref = "ref"
+		}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/v1/agents/me/provisioning" {
+				http.NotFound(w, r)
+				return
+			}
+			fmt.Fprintf(w, `{"agent":{"id":"widget-worker","name":"agent-worker-test","runtime":"acp"},"profile":{"account":"a","runtime":"adjutant-acp","harness":%q,"credential_ref":%q,"profile_revision":1}}`, c.mode, ref)
+		}))
+		t.Cleanup(srv.Close)
+		env["HIVE_URL"] = srv.URL
+	case c.shared && c.mode == "agy":
+		env["ADJUTANT_GEMINI_TOKEN_FILE"] = file
+	case c.shared:
+		env["ADJUTANT_CLAUDE_CREDENTIALS_FILE"] = file
+	}
+	return env, file
+}
+
+func putSignIn(t *testing.T, file string) {
+	t.Helper()
+	if err := os.WriteFile(file, []byte(`{"token":"tok"}`), 0o600); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestWorkerWaitsBrieflyForMissingSignIn(t *testing.T) {
+	if workerSignInWait != 30*time.Second {
+		t.Errorf("a worker waits %s, want 30s", workerSignInWait)
+	}
+	for _, tc := range signInCases {
+		t.Run(tc.name+"/never", func(t *testing.T) {
+			setSignInWait(t, 300*time.Millisecond)
+			env, _ := tc.env(t)
+			h := newWorkerHarness(t, "ok", env)
+			started := time.Now()
+			requireWorker(t, h, 77, 0, "", noSignInLog)
+			if d := time.Since(started); d < 300*time.Millisecond {
+				t.Errorf("gave up after %s", d)
+			}
+			h.assertNoSharkfin(t) // no notice that the worker keeps trying
+		})
+		t.Run(tc.name+"/replaced", func(t *testing.T) {
+			setSignInWait(t, time.Minute)
+			env, file := tc.env(t)
+			h := newWorkerHarness(t, "ok", env)
+			timer := time.AfterFunc(300*time.Millisecond, func() { putSignIn(t, file) })
+			defer timer.Stop()
+			requireWorker(t, h, 0, 1, "ok", handedInLog)
+		})
+		t.Run(tc.name+"/SIGTERM", func(t *testing.T) {
+			setSignInWait(t, time.Minute)
+			env, _ := tc.env(t)
+			h := newWorkerHarness(t, "ok", env)
+			// Keeps the signal from ending the test if the runner is not ready.
+			ignored := make(chan os.Signal, 1)
+			signal.Notify(ignored, syscall.SIGTERM)
+			defer signal.Stop(ignored)
+			timer := time.AfterFunc(500*time.Millisecond, func() { _ = syscall.Kill(os.Getpid(), syscall.SIGTERM) })
+			defer timer.Stop()
+			requireWorker(t, h, 0, 0, "", "")
+		})
+	}
+}
+
+// Another container signs out while the worker runs.
+func TestWorkerSignedOutElsewhere(t *testing.T) {
+	for _, tc := range signInCases {
+		t.Run(tc.name, func(t *testing.T) {
+			setSignInWait(t, 100*time.Millisecond)
+			env, file := tc.env(t)
+			h := newWorkerHarness(t, "signout", env)
+			putSignIn(t, file)
+			want := refusedLog
+			if tc.shared { // the retry finds no file to copy
+				want = noSignInLog
+			}
+			requireWorker(t, h, 77, 1, "error", want)
+		})
+	}
+}
+
+// The wait is for all missing sign-ins of a worker together.
+func TestSignInWaitIsATotal(t *testing.T) {
+	setSignInWait(t, 25*time.Millisecond)
+	w := &signInWait{left: workerSignInWait}
+	n := 0
+	for w.next(context.Background()) {
+		n++
+	}
+	if n != 3 || w.next(context.Background()) {
+		t.Errorf("%d waits, want 3 and then none", n)
+	}
+}
+
+func TestPersistentSignInWait(t *testing.T) {
+	setSignInWait(t, 10*time.Millisecond)
+	for _, tc := range signInCases {
+		t.Run(tc.name, func(t *testing.T) {
+			env, file := tc.env(t)
+			env["ADJUTANT_PROFILE_RETRY_INTERVAL"] = "20ms"
+			env["ADJUTANT_NOTICE_CHANNEL"] = "none"
+			h := newDaemon(t, env)
+			h.launch()
+			time.Sleep(500 * time.Millisecond)
+			select {
+			case code := <-h.exit:
+				h.exit = nil
+				t.Fatalf("exit code %d while waiting", code)
+			default:
+			}
+			putSignIn(t, file)
+			h.waitFor("ready", func() bool {
+				_, out, _ := drainCLI("--status", "--json")
+				return strings.Contains(out, `"state":"running"`) && !strings.Contains(out, `"error"`)
+			})
+		})
+	}
+}
+
 // The runner waits for the sentinel, not for the file it copies.
 func TestWorkerGivesUpOnMissingSignIn(t *testing.T) {
 	for name, content := range map[string]*string{"missing": nil, "empty": new(string)} {
 		t.Run(name, func(t *testing.T) {
+			setSignInWait(t, 100*time.Millisecond)
 			dir := t.TempDir()
 			shared, sentinel := filepath.Join(dir, "shared.json"), filepath.Join(dir, "sentinel")
 			if err := os.WriteFile(sentinel, []byte("x"), 0o600); err != nil {

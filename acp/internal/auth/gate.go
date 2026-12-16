@@ -15,7 +15,7 @@ func WaitForReady(ctx context.Context, sentinelPath string, pollInterval time.Du
 	if sentinelPath == "" {
 		return nil
 	}
-	if isReady(sentinelPath) {
+	if Ready(sentinelPath) {
 		return nil
 	}
 	if onPending != nil {
@@ -33,14 +33,15 @@ func WaitForReady(ctx context.Context, sentinelPath string, pollInterval time.Du
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-ticker.C:
-			if isReady(sentinelPath) {
+			if Ready(sentinelPath) {
 				return nil
 			}
 		}
 	}
 }
 
-func isReady(path string) bool {
+// Ready reports whether path is a non-empty regular file.
+func Ready(path string) bool {
 	info, err := os.Stat(path)
 	if err != nil {
 		return false

@@ -15,7 +15,8 @@ import (
 // next process), idle (silent until session/cancel), sigterm (SIGTERM the
 // runner mid-turn), never (end the turn without handing in), slow (the same
 // after 400ms), second (hand in on the second prompt), errlate (hand in, then
-// fail), flowdown (end the turn, after which flow fails), bgtask (end the turn
+// fail), signout (remove $FAKE_SIGN_IN like a sign-out in another container, and
+// say so like Claude Code), flowdown (end the turn, after which flow fails), bgtask (end the turn
 // with a background task; its end starts a turn that hands in) and bghang (the
 // same with a task that never ends; hand in on the second prompt). The first
 // $FAKE_ACP_REFUSED_STARTS sessions are refused for their sign-in.
@@ -58,6 +59,9 @@ while IFS= read -r line; do
         slow) sleep 0.4; end_turn ;;
         second) if [ "$count" -ge 2 ]; then hand_in; fi; end_turn ;;
         errlate) hand_in; printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"late"}}\n' "$id" ;;
+        signout)
+          rm -f "$FAKE_SIGN_IN"
+          printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32603,"message":"Internal error","data":{"details":"Not logged in · Please run /login"}}}\n' "$id" ;;
         flowdown) echo down > "$FAKE_STEP_FILE"; end_turn ;;
         bgtask)
           update '{"sessionUpdate":"async_task_spawned","asyncTaskId":"t1","taskType":"shell","name":"run the tests"}'
