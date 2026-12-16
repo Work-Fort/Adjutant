@@ -183,6 +183,7 @@ func TestStateHangingCLIIsBounded(t *testing.T) {
 func TestStateUnsupportedStopsTrying(t *testing.T) {
 	for _, mode := range []string{"oldcli", "oldserver", "forbidden"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Setenv("SHARKFIN_IDENTITY", "probe-id")
 			h := newStateHarness(t, mode, StateOptions{})
 			h.wait("started", "idle")
 			<-h.r.done
@@ -192,6 +193,10 @@ func TestStateUnsupportedStopsTrying(t *testing.T) {
 			h.wait("started", "idle")
 			if logs := h.logged(); len(logs) != 1 || !strings.Contains(logs[0], "not reported until the next start") {
 				t.Fatalf("logs %q", logs)
+			}
+			hint := `most likely used identity "probe-id" (SHARKFIN_IDENTITY)`
+			if logs := h.logged(); strings.Contains(logs[0], hint) != (mode == "forbidden") {
+				t.Fatalf("logs %q: identity hint only for a policy refusal", logs)
 			}
 		})
 	}

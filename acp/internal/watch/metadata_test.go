@@ -134,12 +134,17 @@ func testPublishRetriesAfterFailure(t *testing.T, mode string) {
 }
 
 func TestPublishStopsWhenUnsupported(t *testing.T) {
+	t.Setenv("SHARKFIN_IDENTITY", "probe-id")
 	for _, mode := range []string{"oldcli", "oldserver", "forbidden"} {
 		h := newMetadataHarness(t)
 		h.mode(mode)
 		h.p.Publish(t.Context(), Metadata{Model: "a"})
 		h.p.Publish(t.Context(), Metadata{Model: "b"})
 		h.require(1, 1)
+		hint := `most likely used identity "probe-id" (SHARKFIN_IDENTITY)`
+		if strings.Contains(h.logs[0], hint) != (mode == "forbidden") {
+			t.Fatalf("%s: logs %q: identity hint only for a policy refusal", mode, h.logs)
+		}
 	}
 }
 

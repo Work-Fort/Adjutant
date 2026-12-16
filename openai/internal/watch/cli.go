@@ -54,7 +54,8 @@ func runCLI(ctx context.Context, sharkfinBin string, timeout time.Duration, args
 	// The CLI prints e.g. "request failed (403 Forbidden): {"error": "forbidden
 	// by policy"}"; the server also says "permission denied by policy: write".
 	if strings.Contains(msg, "(403 Forbidden)") && strings.Contains(msg, "by policy") {
-		err = errForbidden
+		return fmt.Errorf("%s %s: %w (%s); the CLI most likely used identity %s",
+			sharkfinBin, args[0], errForbidden, msg, runnerIdentityHint())
 	}
 	return fmt.Errorf("%s %s: %w (%s)", sharkfinBin, args[0], err, msg)
 }
