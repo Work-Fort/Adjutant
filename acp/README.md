@@ -74,7 +74,7 @@ When Hive provisioning returns a `profile`, the runner applies it over the envir
 
 **Model.** The runner selects the model with ACP `session/set_config_option` after `session/new`, and logs what the agent selected. Variables are not reliable: in `claude-agent-acp` (checked live with 0.117.1) `env.ANTHROPIC_MODEL` in `settings.json` wins over the process environment, and a name that matches nothing silently gives the default model. The ACP option wins over both, and the agent refuses a model it cannot use. `ANTHROPIC_MODEL` is therefore not passed on when the profile has a model. `agy acp` (1.5.31) has no model flag; the option may be given by value or by display name. Setting it is not tested live with a logged-in `agy`.
 
-**Unusable profile.** Another runtime, a missing agent binary, an invalid `credential_ref`, a folder that is not mounted, or an agent that does not start or refuses the model: the runner logs the missing part and starts no agent, so it never works on another account. It stays up, retries with a delay that doubles up to 5 minutes (30 seconds while only files are missing), and retries at once when Hive has another `profile_revision`. It posts one Sharkfin notice per revision, without the reason, which can name the credential. Messages stay in Sharkfin until the runner works. Ephemeral workers do the same.
+**Unusable profile.** Another runtime, a missing agent binary, an invalid `credential_ref`, a folder that is not mounted, or an agent that does not start or refuses the model: the runner logs the missing part and starts no agent, so it never works on another account. It stays up, retries with a delay that doubles up to 5 minutes (30 seconds while only files are missing), and retries at once when Hive has another `profile_revision`. It posts one Sharkfin notice per revision, without the reason, which can name the credential. Messages stay in Sharkfin until the runner works. Ephemeral workers do the same, except that they exit `77` if the sign-in file stays missing or the provider refuses the sign-in, see [exit codes](#ephemeral-flow-worker-mode---work-item).
 
 ## Graceful drain (`adjutant drain`)
 
@@ -245,15 +245,20 @@ When `FLOW_WORK_ITEM_ID` (or `--work-item <id>`) is set, as Flow `v0.13.0`'s `sp
 |---|---|---|
 | `0` | The item was handed in | `handed in (step ... -> ...); exiting` |
 | `0` | `SIGTERM`/`SIGINT` teardown | `shutdown signal received` |
-| `1` | Not handed in after 5 reminders, idle timeout, `ADJUTANT_WORKER_TIMEOUT` or a failed prompt | `NOT handed in` |
+| `1` | Not handed in after 5 reminders, idle timeout, `ADJUTANT_WORKER_TIMEOUT`, or a prompt that failed for any reason but the sign-in, such as a provider limit | `NOT handed in` |
 | `1` | The step could not be read after a turn | `cannot tell whether work item` |
 | `1` | The item could not be fetched, or no session could be started | `fetch work item ... failed`, `session start failed` |
+| `2` | The Hive agent record is for another runtime (or an invalid command line, with a usage message) | `hive bootstrap failed` |
+| `77` | The provider rejected the sign-in or API key (reason `sign_in`), in a turn or when starting a session | `the provider rejected the sign-in or API key` |
+| `77` | The sign-in file is missing or empty, also after waiting 30 seconds for it | `the sign-in is missing` |
 
-With shared credentials, a failed turn is re-synced and retried once, as in daemon mode.
+With shared credentials, a failed turn or a session refused for its sign-in is re-synced and retried once, and only then ends the worker. A worker whose item was handed in exits `0`, also if that turn is then rejected. The last log line of exit code `77` contains no provider output; the line before it has the provider's answer with secrets removed.
+
+A worker waits at most 30 seconds in total for a sign-in file that is missing or empty (`ADJUTANT_AUTH_SENTINEL` or its default, a shared credential file, or the sign-in of a [Hive profile](#hive-profile)), and then exits `77`. That covers a file that is being replaced, but not a sign-out: workers that share a sign-in folder all end. `SIGTERM` during the wait gives `0`. Persistent agents wait without a limit.
 
 ## Interactive Headless Auth (`agy`)
 
-When `ADJUTANT_AUTH_SENTINEL` is missing, `adjutant-acp` pauses in `pending-auth` and polls every 5s. Attach an interactive container/VM PTY and run:
+When `ADJUTANT_AUTH_SENTINEL` is missing, `adjutant-acp` pauses in `pending-auth` and polls every 5s (an ephemeral worker gives up after 30 seconds). Attach an interactive container/VM PTY and run:
 
 ```sh
 DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent /usr/local/bin/agy acp --login --gemini-dir /state/gemini

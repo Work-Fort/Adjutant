@@ -168,15 +168,26 @@ func run() int {
 		}
 	}
 
+	var signIn *signInWait
+	if cfg.WorkerMode() {
+		signIn = &signInWait{left: workerSignInWait}
+	}
 	var procEnv []string
 	// setup does everything before the first session for the current cfg.
 	setup := func() (code int, ok bool) {
 		if !cfg.FromProfile { // otherwise checked by ApplyProfile
-			if code, ok := waitForEnvAgent(ctx, cfg); !ok {
+			if code, ok := waitForEnvAgent(ctx, cfg, signIn); !ok {
 				return code, false
 			}
-			if _, err := syncWorkerCredentials(cfg); err != nil {
+			if err := signIn.sync(ctx, cfg); err != nil {
+				if cfg.WorkerMode() && ctx.Err() != nil {
+					log.Printf("adjutant-acp: worker: shutdown signal received while waiting for a sign-in; exiting")
+					return 0, false
+				}
 				log.Printf("adjutant-acp: shared credential sync failed: %v", err)
+				if cfg.WorkerMode() && errors.Is(err, auth.ErrNoCredentials) {
+					return exitNoSignIn(cfg), false
+				}
 				return 1, false
 			}
 		}
@@ -357,6 +368,8 @@ func run() int {
 
 	waiter := newProfileWaiter(base, ctl, &prov, agentName, logf)
 	ignoredLogged := ""
+	startRefused := false // a worker's sign-in, when starting the last session
+	waitLogged := false
 	for {
 		profile := prov.Profile
 		if profile == nil {
@@ -388,6 +401,30 @@ func run() int {
 				break
 			}
 			err = fmt.Errorf("the agent did not start: %w", err)
+		}
+		// A worker waits only briefly for a missing sign-in, without a notice.
+		if signIn != nil && signInMissing(err) && ctx.Err() == nil {
+			if !waitLogged {
+				waitLogged = true
+				log.Printf("adjutant-acp: worker: pending-auth — waiting at most %s for the sign-in: %s", signIn.left, profileboot.Sanitize(err))
+			}
+			openDrain()
+			if signIn.next(ctx) {
+				continue
+			}
+			if ctx.Err() == nil {
+				return exitNoSignIn(cfg)
+			}
+		}
+		// A worker does not wait for another sign-in once the provider refused
+		// this one. Shared credentials are synced again for one more attempt.
+		if refused := cfg.WorkerMode() && startFailureReason(err) == drain.ReasonSignIn; ctx.Err() == nil && refused {
+			if startRefused || !hasSharedCredentials(cfg) {
+				return exitSignInRefused(cfg, err)
+			}
+			startRefused = true
+		} else {
+			startRefused = false
 		}
 		if ctx.Err() == nil {
 			openDrain()
@@ -431,6 +468,7 @@ func run() int {
 		// control socket only explains that workers cannot be drained.
 		openDrain()
 		return runWorker(ctx, cfg, agentName, workerSession{
+			signIn:    signIn,
 			bootstrap: func() string { return bootstrap },
 			ensure:    ensureSession,
 			close:     closeSession,
@@ -878,6 +916,7 @@ func firstPrompt(bootstrap string, resume bool, burst string) string {
 // workerSession abstracts the ACP session closures used by runWorker.
 type workerSession struct {
 	bootstrap func() string
+	signIn    *signInWait
 	ensure    func() error
 	close     func()
 	prompt    func(ctx context.Context, text string, idle time.Duration) error
@@ -890,8 +929,9 @@ type workerSession struct {
 // runWorker executes the single assigned Flow work item and returns the
 // process exit code: 0 once the item was handed in, or on SIGTERM/SIGINT
 // teardown (Flow's teardown_worker stops the VM right after trn_df_review),
-// and 1 on failure. An agent that ends its turn before that is told to go on,
-// in the same session, up to maxWorkerReprompts times.
+// worker.ExitSignIn if the sign-in is refused or missing, and 1 on any other
+// failure. An agent that ends its turn before that is told to go on, in the
+// same session, up to maxWorkerReprompts times.
 func runWorker(ctx context.Context, cfg config.Config, agentName string, s workerSession) int {
 	flowOpts := worker.Options{
 		FlowBin:    cfg.FlowBin,
@@ -922,6 +962,23 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 		return 0
 	}
 
+	// resync gets the shared credentials again before the one retry. It returns
+	// false on shutdown.
+	resync := func() bool {
+		reSynced, err := syncWorkerCredentials(cfg)
+		if err != nil {
+			log.Printf("adjutant-acp: worker: retry credential sync failed: %v", err)
+		} else if !reSynced {
+			select {
+			case <-ctx.Done():
+				return false
+			case <-time.After(2 * time.Second):
+			}
+			_, _ = syncWorkerCredentials(cfg)
+		}
+		return true
+	}
+
 	// One time limit for the whole worker, however many turns it takes.
 	workCtx, cancel := context.WithTimeout(ctx, cfg.WorkerTimeout)
 	defer cancel()
@@ -934,6 +991,28 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 		if err := s.ensure(); err != nil {
 			if ctx.Err() != nil {
 				return shutdown()
+			}
+			if errors.Is(err, auth.ErrNoCredentials) {
+				log.Printf("adjutant-acp: worker: session start failed (waiting at most %s for the sign-in): %v", s.signIn.left, err)
+				err = s.signIn.sync(ctx, cfg)
+				if ctx.Err() != nil {
+					return shutdown()
+				}
+				if errors.Is(err, auth.ErrNoCredentials) {
+					return exitNoSignIn(cfg)
+				}
+				continue // any other error comes back
+			}
+			if startFailureReason(err) == drain.ReasonSignIn {
+				if credRetried || !hasSharedCredentials(cfg) {
+					return exitSignInRefused(cfg, err)
+				}
+				credRetried = true
+				log.Printf("adjutant-acp: worker: session start refused with shared credentials (re-syncing and retrying once): %s", healthDetail(cfg, err))
+				if !resync() {
+					return shutdown()
+				}
+				continue
 			}
 			log.Printf("adjutant-acp: worker: session start failed: %v", err)
 			return 1
@@ -1012,23 +1091,32 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 			return 1
 		}
 		if credRetried || !hasSharedCredentials(cfg) {
+			if failureReason(err, drain.ReasonPromptFailed) == drain.ReasonSignIn {
+				return exitSignInRefused(cfg, err)
+			}
 			log.Printf("adjutant-acp: worker: prompt failed; work item %s was NOT handed in: %v", itemID, err)
 			return 1
 		}
 		credRetried = true
 		log.Printf("adjutant-acp: worker: prompt error with shared credentials (re-syncing and retrying once): %v", err)
-		reSynced, syncErr := syncWorkerCredentials(cfg)
-		if syncErr != nil {
-			log.Printf("adjutant-acp: worker: retry credential sync failed: %v", syncErr)
-		} else if !reSynced {
-			select {
-			case <-ctx.Done():
-				return shutdown()
-			case <-time.After(2 * time.Second):
-			}
-			_, _ = syncWorkerCredentials(cfg)
+		if !resync() {
+			return shutdown()
 		}
 	}
+}
+
+// exitSignInRefused ends a worker whose sign-in or API key the provider
+// refused with err. The last log line has no provider output.
+func exitSignInRefused(cfg config.Config, err error) int {
+	log.Printf("adjutant-acp: worker: the provider answered: %s", healthDetail(cfg, err))
+	log.Printf("adjutant-acp: worker: the provider rejected the sign-in or API key; work item %s was NOT handed in; exiting with code %d", cfg.FlowWorkItemID, worker.ExitSignIn)
+	return worker.ExitSignIn
+}
+
+// exitNoSignIn ends a worker whose sign-in is missing.
+func exitNoSignIn(cfg config.Config) int {
+	log.Printf("adjutant-acp: worker: the sign-in is missing; work item %s was NOT handed in; exiting with code %d", cfg.FlowWorkItemID, worker.ExitSignIn)
+	return worker.ExitSignIn
 }
 
 // agentMetadata describes the live session of client, or only this runner if

@@ -83,8 +83,9 @@ const maxWorkerReprompts = 5
 // runFlowWorker runs a one-shot prompt that belongs to a Flow work item. An
 // empty prompt means the item itself, fetched with the flow CLI. turn runs one
 // turn of the conversation. The exit code is 0 once the item was
-// handed in, or on SIGTERM/SIGINT teardown, and 1 on failure. The agent's last
-// answer goes to stdout.
+// handed in, or on SIGTERM/SIGINT teardown, worker.ExitSignIn if the provider
+// refused the credentials, and 1 on any other failure. The agent's last answer
+// goes to stdout.
 func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt string, background *workerJobs, stdout io.Writer, turn func(context.Context, string) (string, error)) int {
 	logf := func(format string, args ...any) { log.Printf("adjutant-openai: worker: "+format, args...) }
 	flowOpts := worker.Options{
@@ -151,6 +152,10 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt string
 			return exit(0, "work item %s handed in (step %s -> %s); exiting", itemID, startStep, step)
 		case errors.Is(workCtx.Err(), context.DeadlineExceeded):
 			return timedOut()
+		case failureReason(err) == drain.ReasonSignIn:
+			// The last line has no provider output.
+			logf("the provider answered: %s", healthDetail(cfg, err))
+			return exit(worker.ExitSignIn, "the provider rejected the sign-in or API key; work item %s was NOT handed in; exiting with code %d", itemID, worker.ExitSignIn)
 		case err != nil:
 			return exit(1, "turn failed; work item %s was NOT handed in: %v", itemID, err)
 		case stepErr != nil:

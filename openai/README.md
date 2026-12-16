@@ -346,8 +346,9 @@ Sharkfin is optional: the worker only reports its [turn state](#turn-state-in-sh
 The runner reads the item's current step after every turn. If the item is still In Progress, the runner prompts the agent to continue in the same conversation, at most 5 times and within `ADJUTANT_WORKER_TIMEOUT`. If [background jobs](#background-jobs-adjutant-bg) are running, it first waits for them (at most `ADJUTANT_WORKER_TASK_WAIT`) and gives the agent their result, which does not count as a reminder.
 
 - Exit code `0`: the item was handed in (log: `handed in (step ... -> ...); exiting`), or `SIGTERM`/`SIGINT` (log: `shutdown signal received`).
-- Exit code `1`: the item could not be fetched, not handed in, a failed turn, the time limit, or the step could not be read. Hive or the workspace repository being unavailable also gives `1`.
+- Exit code `1`: the item could not be fetched, not handed in, a turn that failed for any reason but the API key (such as a provider limit), the time limit, or the step could not be read. Hive or the workspace repository being unavailable also gives `1`.
 - Exit code `2`: a configuration error. With `--prompt-file`, some configuration errors (such as a missing base URL, model or secret file) give `1`.
+- Exit code `77`: the provider rejected the API key (reason `sign_in`; log: `the provider rejected the sign-in or API key`). If the item was handed in before that, the exit code is `0`. The last log line contains no provider output; the line before it has the provider's answer with secrets removed.
 
 The last log line says which.
 

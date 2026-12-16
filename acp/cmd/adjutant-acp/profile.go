@@ -115,14 +115,15 @@ func dropSharedAgyToken(token, envShared string) error {
 	return nil
 }
 
-// waitForEnvAgent checks the env-configured agent and waits for its login.
-// When ok is false, the runner exits with code.
-func waitForEnvAgent(ctx context.Context, cfg config.Config) (code int, ok bool) {
+// waitForEnvAgent checks the env-configured agent and waits for its login, a
+// worker only as long as wait allows. When ok is false, the runner exits with
+// code.
+func waitForEnvAgent(ctx context.Context, cfg config.Config, wait *signInWait) (code int, ok bool) {
 	if info, err := os.Stat(cfg.ACPBin); err != nil || info.IsDir() {
 		log.Printf("adjutant-acp: ACP binary %q missing or not a file (mount it or set ADJUTANT_ACP_BIN): %v", cfg.ACPBin, err)
 		return 1, false
 	}
-	if err := auth.WaitForReady(ctx, cfg.AuthSentinel, cfg.AuthPollInterval, func() {
+	pending := func() {
 		if cfg.ACPMode == "claude" || cfg.ACPMode == "claude-agent-acp" {
 			if cfg.ClaudeCredentialsFile != "" {
 				log.Printf("adjutant-acp: pending-auth — waiting for shared Claude credentials at %s", cfg.AuthSentinel)
@@ -134,7 +135,25 @@ func waitForEnvAgent(ctx context.Context, cfg config.Config) (code int, ok bool)
 		} else {
 			log.Printf("adjutant-acp: pending-auth — waiting for %s (run: DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent %s acp --login --gemini-dir %s)", cfg.AuthSentinel, cfg.ACPBin, cfg.GeminiDir)
 		}
-	}); err != nil {
+	}
+	if wait != nil {
+		if cfg.AuthSentinel == "" || auth.Ready(cfg.AuthSentinel) {
+			return 0, true
+		}
+		pending()
+		for !auth.Ready(cfg.AuthSentinel) {
+			if wait.next(ctx) {
+				continue
+			}
+			if ctx.Err() != nil {
+				log.Printf("adjutant-acp: worker: shutdown signal received while waiting for a sign-in; exiting")
+				return 0, false
+			}
+			return exitNoSignIn(cfg), false
+		}
+		return 0, true
+	}
+	if err := auth.WaitForReady(ctx, cfg.AuthSentinel, cfg.AuthPollInterval, pending); err != nil {
 		log.Printf("adjutant-acp: auth gate interrupted: %v", err)
 		return 0, false
 	}
