@@ -257,6 +257,35 @@ With shared credentials, a failed turn or a session refused for its sign-in is r
 
 A worker waits at most 30 seconds in total for a sign-in file that is missing or empty (`ADJUTANT_AUTH_SENTINEL` or its default, a shared credential file, or the sign-in of a [Hive profile](#hive-profile)), and then exits `77`. That covers a file that is being replaced, but not a sign-out: workers that share a sign-in folder all end. `SIGTERM` during the wait gives `0`. Persistent agents wait without a limit.
 
+## Provider test (`--check`)
+
+`adjutant-acp --check` (or `adjutant check`) starts the agent like a worker, sends one tiny prompt, prints the result and exits:
+
+```sh
+docker run --rm <same options as for a worker> ghcr.io/work-fort/adjutant-acp:<version> --check
+```
+
+It uses the same environment as a worker, with the Hive profile if `HIVE_URL` is set. Flow, Sharkfin and Git are not needed: their variables can be set and are ignored, and so are the other `HIVE_*` variables without `HIVE_URL`. The prompt uses no tools, and requests for a permission are refused.
+
+One JSON line goes to stdout, for example `{"result":"ok","provider":"anthropic","harness":"claude-agent-acp","model":"claude-opus-5-5"}`. `provider`, `harness` and `model` are `""` if the configuration does not tell them. The log on stderr gives the reason in words. Neither contains provider output, the base URL or a secret.
+
+| Exit code | `result` | Meaning |
+|---|---|---|
+| `0` | `ok` | The model answered |
+| `1` | `failed` | Any other failure. Also `SIGTERM`/`SIGINT`, and Hive not answering |
+| `2` | `failed` | Invalid configuration or command line |
+| `77` | `sign_in_rejected` | The sign-in or API key is missing or was refused. A check does not wait for a missing one |
+| `78` | `model_not_found` | The provider does not know the model, or does not offer it to the account |
+| `79` | `unreachable` | No connection to the provider: DNS, connection, TLS or certificate |
+| `80` | `limit_reached` | Rate limit, used-up quota or credit, or an overloaded provider |
+| `81` | `tool_missing` | The agent (or Claude Code, or the interpreter of its script) is not installed or cannot be run |
+| `82` | `timeout` | The time limit was reached, also if the host never answers |
+
+- **Time limit:** 60 seconds in total, changed with `--check-timeout <duration>`. A quarter of it, at most 5 seconds, is kept for stopping the agent, which may be saving a renewed sign-in. No process of the agent is left. Retries of the agent are switched off, so a limit is reported at once.
+- **Next to running workers:** a check can use the same sign-in folder. It treats the sign-in files exactly like a worker: shared credentials are copied to the agent's own folder, and the agent itself may renew its sign-in.
+- **Session record:** `claude-agent-acp` saves no transcript of a check. `agy` offers no way to delete a session, so each check leaves a short conversation in `ADJUTANT_GEMINI_DIR`.
+- **Working folder:** `ADJUTANT_WORKSPACE`, or a temporary folder if it does not exist. No repository is cloned, and the `prompt_done` hook does not run.
+
 ## Interactive Headless Auth (`agy`)
 
 When `ADJUTANT_AUTH_SENTINEL` is missing, `adjutant-acp` pauses in `pending-auth` and polls every 5s (an ephemeral worker gives up after 30 seconds). Attach an interactive container/VM PTY and run:

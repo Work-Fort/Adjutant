@@ -19,6 +19,7 @@ import (
 
 	"github.com/Work-Fort/Adjutant/acp/internal/acpclient"
 	"github.com/Work-Fort/Adjutant/acp/internal/auth"
+	"github.com/Work-Fort/Adjutant/acp/internal/check"
 	"github.com/Work-Fort/Adjutant/acp/internal/config"
 	"github.com/Work-Fort/Adjutant/acp/internal/drain"
 	"github.com/Work-Fort/Adjutant/acp/internal/handoff"
@@ -56,6 +57,10 @@ const (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == check.Command {
+		os.Args = append([]string{os.Args[0], "--" + check.Command}, os.Args[2:]...)
+		os.Exit(run())
+	}
 	if code, handled := drain.Dispatch(os.Args, os.Getenv, os.Stdout, os.Stderr); handled {
 		os.Exit(code)
 	}
@@ -117,12 +122,25 @@ func run() (exitCode int) {
 	guardBashFlag := fs.Bool("guard-bash", false, "run Claude PreToolUse Bash guardrail hook on stdin and exit")
 	workItemFlag := fs.String("work-item", "", "run one-shot ephemeral worker for this Flow work item id (overrides FLOW_WORK_ITEM_ID)")
 	flowInstanceFlag := fs.String("flow-instance", "", "Flow instance id for --work-item (overrides FLOW_INSTANCE_ID)")
+	checkFlag := fs.Bool(check.Command, false, "test the agent and its provider with one tiny prompt, print the result as JSON and exit")
+	checkTimeout := fs.Duration("check-timeout", check.DefaultTimeout, "time limit for --check in total")
 	if err := fs.Parse(os.Args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
 		log.Printf("adjutant-acp: flag error: %v", err)
+		if check.Requested(os.Args[1:]) {
+			check.Report{Result: check.Failed}.Write(os.Stdout)
+		}
 		return 2
+	}
+	if *checkFlag {
+		if fs.NArg() > 0 || *checkTimeout <= 0 {
+			log.Printf("adjutant-acp: --check takes no arguments, and --check-timeout must be positive")
+			check.Report{Result: check.Failed}.Write(os.Stdout)
+			return 2
+		}
+		return runCheck(*checkTimeout, os.Stdout)
 	}
 	if *guardBashFlag {
 		return runGuardBash(os.Stdin, os.Stdout, os.Stderr)
@@ -250,22 +268,12 @@ func run() (exitCode int) {
 		}
 
 		procEnv = append([]string{}, gitEnv...)
-		if cfg.ACPMode == "claude" || cfg.ACPMode == "claude-agent-acp" {
-			if err := os.MkdirAll(cfg.ClaudeConfigDir, 0o700); err != nil {
-				log.Printf("adjutant-acp: claude config dir error: %v", err)
-				return 1, false
-			}
-			if err := ensureClaudeSettings(cfg.ClaudeConfigDir, "", cfg.BashDefaultTimeoutMS, cfg.BashMaxTimeoutMS); err != nil {
-				log.Printf("adjutant-acp: claude settings update warning: %v", err)
-			}
-			procEnv = append(procEnv, "CLAUDE_CONFIG_DIR="+cfg.ClaudeConfigDir)
-			if cfg.ClaudeCodeExecutable != "" {
-				procEnv = append(procEnv, "CLAUDE_CODE_EXECUTABLE="+cfg.ClaudeCodeExecutable)
-			}
-			if cfg.AnthropicAPIKey != "" {
-				procEnv = append(procEnv, "ANTHROPIC_API_KEY="+cfg.AnthropicAPIKey)
-			}
+		agentEnv, err := prepareAgent(cfg)
+		if err != nil {
+			log.Printf("adjutant-acp: %v", err)
+			return 1, false
 		}
+		procEnv = append(procEnv, agentEnv...)
 		return 0, true
 	}
 
@@ -337,13 +345,9 @@ func run() (exitCode int) {
 			return err
 		}
 		c.SetSelfTurnQuiet(cfg.SelfTurnQuiet)
-		var capabilities map[string]any
-		if cfg.ACPMode == "claude" || cfg.ACPMode == "claude-agent-acp" {
-			capabilities = acpclient.AsyncTaskCapabilities()
-		}
 		initCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
-		if err := c.Initialize(initCtx, capabilities); err != nil {
+		if err := c.Initialize(initCtx, clientCapabilities(cfg)); err != nil {
 			_ = c.Close()
 			return err
 		}
@@ -921,6 +925,35 @@ func run() (exitCode int) {
 			}
 		}
 	}
+}
+
+// prepareAgent writes the settings of the agent and returns its environment.
+func prepareAgent(cfg config.Config) ([]string, error) {
+	if cfg.Harness() != config.HarnessClaude {
+		return nil, nil
+	}
+	if err := os.MkdirAll(cfg.ClaudeConfigDir, 0o700); err != nil {
+		return nil, fmt.Errorf("claude config dir error: %w", err)
+	}
+	if err := ensureClaudeSettings(cfg.ClaudeConfigDir, "", cfg.BashDefaultTimeoutMS, cfg.BashMaxTimeoutMS); err != nil {
+		log.Printf("adjutant-acp: claude settings update warning: %v", err)
+	}
+	env := []string{"CLAUDE_CONFIG_DIR=" + cfg.ClaudeConfigDir}
+	if cfg.ClaudeCodeExecutable != "" {
+		env = append(env, "CLAUDE_CODE_EXECUTABLE="+cfg.ClaudeCodeExecutable)
+	}
+	if cfg.AnthropicAPIKey != "" {
+		env = append(env, "ANTHROPIC_API_KEY="+cfg.AnthropicAPIKey)
+	}
+	return env, nil
+}
+
+// clientCapabilities are what the runner tells the agent about itself.
+func clientCapabilities(cfg config.Config) map[string]any {
+	if cfg.Harness() == config.HarnessClaude {
+		return acpclient.AsyncTaskCapabilities()
+	}
+	return nil
 }
 
 // firstPrompt builds the prompt opening a session: the bootstrap, then the

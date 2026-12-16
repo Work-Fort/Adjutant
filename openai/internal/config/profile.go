@@ -165,7 +165,7 @@ func (c *Config) useCredentialRef(ref string) error {
 	}
 	key, err := ReadSecretFile(filepath.Join(c.SecretsDir, ref))
 	if err != nil {
-		return fmt.Errorf("credential_ref %q: %w: %w", ref, drain.ErrNoSignIn, err)
+		return keyError{fmt.Errorf("credential_ref %q: %w: %w", ref, drain.ErrNoSignIn, err)}
 	}
 	c.CredentialRef = ref
 	c.OpenAIAPIKey = key

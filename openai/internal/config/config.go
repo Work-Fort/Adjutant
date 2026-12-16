@@ -98,6 +98,16 @@ const GoogleOpenAIBaseURL = "https://generativelanguage.googleapis.com/v1beta/op
 // the runner exits 2 (configuration error, do not restart-loop).
 var ErrInvalidProvider = errors.New("invalid ADJUTANT_PROVIDER")
 
+// ErrNoKey marks a configuration whose API key is missing: no key is set for a
+// provider that needs one, or its file cannot be read or is empty.
+var ErrNoKey = errors.New("no API key")
+
+// keyError makes errors.Is find ErrNoKey without changing the message.
+type keyError struct{ error }
+
+func (e keyError) Unwrap() error        { return e.error }
+func (e keyError) Is(target error) bool { return target == ErrNoKey }
+
 // AnthropicBaseURL is the default base URL for ADJUTANT_PROVIDER=anthropic.
 const AnthropicBaseURL = "https://api.anthropic.com"
 
@@ -326,6 +336,11 @@ func LoadUnresolved() (Config, error) {
 	return parse(os.LookupEnv)
 }
 
+// LoadUnresolvedFrom is LoadUnresolved with the supplied lookup function.
+func LoadUnresolvedFrom(lookup func(string) (string, bool)) (Config, error) {
+	return parse(lookup)
+}
+
 // LoadFromEnv reads Config using the supplied environment lookup function.
 func LoadFromEnv(getenv func(string) string) (Config, error) {
 	return LoadFromLookup(func(k string) (string, bool) {
@@ -381,12 +396,12 @@ func parse(lookup func(string) (string, bool)) (Config, error) {
 		openAIKey, err = resolveSecret(firstNonEmpty(getenv("ADJUTANT_ANTHROPIC_API_KEY_FILE"), getenv("ADJUTANT_OPENAI_API_KEY_FILE")),
 			firstNonEmpty(getenv("ADJUTANT_ANTHROPIC_API_KEY"), getenv("ADJUTANT_OPENAI_API_KEY")))
 		if err != nil {
-			return Config{}, fmt.Errorf("anthropic api key: %w", err)
+			return Config{}, keyError{fmt.Errorf("anthropic api key: %w", err)}
 		}
 	default:
 		openAIKey, err = resolveSecret(getenv("ADJUTANT_OPENAI_API_KEY_FILE"), getenv("ADJUTANT_OPENAI_API_KEY"))
 		if err != nil {
-			return Config{}, fmt.Errorf("openai api key: %w", err)
+			return Config{}, keyError{fmt.Errorf("openai api key: %w", err)}
 		}
 	}
 
@@ -595,14 +610,14 @@ func (c *Config) Finalize() error {
 	switch c.Provider {
 	case ProviderGoogle:
 		if c.OpenAIAPIKey == "" {
-			return errors.New("ADJUTANT_PROVIDER=google requires ADJUTANT_OPENAI_API_KEY_FILE (or ADJUTANT_GOOGLE_API_KEY_FILE, or a credential_ref) pointing at a file containing only the Gemini API key")
+			return keyError{errors.New("ADJUTANT_PROVIDER=google requires ADJUTANT_OPENAI_API_KEY_FILE (or ADJUTANT_GOOGLE_API_KEY_FILE, or a credential_ref) pointing at a file containing only the Gemini API key")}
 		}
 	case ProviderAnthropic:
 		if strings.HasPrefix(c.OpenAIAPIKey, "sk-ant-oat") {
 			return errors.New("ADJUTANT_PROVIDER=anthropic refuses Claude subscription OAuth tokens (sk-ant-oat…); use a Console API key (docs/tos-compliance.md)")
 		}
 		if c.OpenAIAPIKey == "" && c.OpenAIBaseURL == AnthropicBaseURL {
-			return errors.New("ADJUTANT_PROVIDER=anthropic requires ADJUTANT_ANTHROPIC_API_KEY_FILE (or a credential_ref) with the default base URL; only a custom gateway base URL may be keyless")
+			return keyError{errors.New("ADJUTANT_PROVIDER=anthropic requires ADJUTANT_ANTHROPIC_API_KEY_FILE (or a credential_ref) with the default base URL; only a custom gateway base URL may be keyless")}
 		}
 	}
 	if c.CompactThreshold <= 0 || c.CompactThreshold > 1 {
@@ -654,7 +669,7 @@ func resolveGoogleKey(getenv func(string) string) (string, error) {
 	}
 	key, err := ReadSecretFile(path)
 	if err != nil {
-		return "", fmt.Errorf("google api key: %w", err)
+		return "", keyError{fmt.Errorf("google api key: %w", err)}
 	}
 	return key, nil
 }

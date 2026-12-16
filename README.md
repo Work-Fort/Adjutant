@@ -29,6 +29,10 @@ All variants prefer **TLS 1.3 mTLS** (`ADJUTANT_TLS_CERT`, `ADJUTANT_TLS_KEY`, `
 | `ADJUTANT_GIT_REPO`, `ADJUTANT_GIT_SSH_KEY_FILE`, `ADJUTANT_GIT_TOKEN_FILE` | `openai` / `acp` | Non-interactive Git sync (`GIT_TERMINAL_PROMPT=0`) |
 | `ADJUTANT_TOOLS_DIR` | shared | Shared external tools mount (`/opt/workfort/tools`; `/opt/workfort/tools/bin` on `PATH`) |
 
+### Provider test
+
+`--check` on both runtimes (or `adjutant check`) tests the configured provider with one tiny request and exits. It prints one JSON line, and the exit code gives the result: `0` ok, `1` failed, `2` invalid configuration, `77` sign-in rejected, `78` model not found, `79` unreachable, `80` limit reached, `81` tool missing, `82` timeout. See [`openai/README.md`](openai/README.md#provider-test---check) and [`acp/README.md`](acp/README.md#provider-test---check).
+
 ## Building
 
 Each variant has its own mise task under `.mise/tasks/<variant>/`:
