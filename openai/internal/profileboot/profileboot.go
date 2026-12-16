@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Adjutant/openai/internal/drain"
+	"github.com/Work-Fort/Adjutant/openai/internal/network"
 )
 
 const (
@@ -184,9 +185,9 @@ func SanitizeDetail(err error, secrets ...string) string {
 }
 
 // Sanitize returns err as one short line without anything that looks like a
-// secret.
+// secret or is the address of the proxy.
 func Sanitize(err error) string {
-	s := secretPattern.ReplaceAllString(strings.Join(strings.Fields(err.Error()), " "), "[redacted]")
+	s := secretPattern.ReplaceAllString(strings.Join(strings.Fields(network.Redact(err.Error())), " "), "[redacted]")
 	if r := []rune(s); len(r) > maxErrorLength {
 		s = string(r[:maxErrorLength]) + "…"
 	}

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"strconv"
 	"strings"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/Work-Fort/Adjutant/openai/internal/drain"
 	"github.com/Work-Fort/Adjutant/openai/internal/hook"
+	"github.com/Work-Fort/Adjutant/openai/internal/network"
 )
 
 // TLSConfig holds optional PEM paths for TLS server verification and mTLS client auth.
@@ -32,20 +34,36 @@ func (t TLSConfig) Enabled() bool {
 // BuildTLSConfig builds a *tls.Config enforcing TLS 1.3 from PEM paths.
 // When CAFile is set, only its certificates are trusted (no system roots): use
 // this for private services such as Hive. For LLM provider endpoints use
-// BuildLLMTLSConfig.
+// ProviderTransport.
 func BuildTLSConfig(t TLSConfig) (*tls.Config, error) {
 	return buildTLSConfig(t, x509.NewCertPool())
 }
 
 // BuildLLMTLSConfig is BuildTLSConfig for LLM provider endpoints: CAFile
 // certificates are trusted in addition to the system roots, so a private CA
-// does not break verification of public endpoints.
+// does not break verification of public endpoints. It allows TLS 1.2, because
+// company proxies that inspect traffic may not speak 1.3.
 func BuildLLMTLSConfig(t TLSConfig) (*tls.Config, error) {
 	pool, err := x509.SystemCertPool()
 	if err != nil {
 		pool = x509.NewCertPool()
 	}
-	return buildTLSConfig(t, pool)
+	tlsCfg, err := buildTLSConfig(t, pool)
+	if err != nil {
+		return nil, err
+	}
+	tlsCfg.MinVersion = tls.VersionTLS12
+	return tlsCfg, nil
+}
+
+// ProviderTransport returns the transport for an LLM provider endpoint. It uses
+// the proxy variables.
+func ProviderTransport(t TLSConfig) (http.RoundTripper, error) {
+	tlsCfg, err := BuildLLMTLSConfig(t)
+	if err != nil {
+		return nil, err
+	}
+	return network.ProviderTransport(tlsCfg), nil
 }
 
 // buildTLSConfig adds the CAFile certificates to pool and trusts the result.

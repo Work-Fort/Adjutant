@@ -31,6 +31,7 @@ import (
 	"github.com/Work-Fort/Adjutant/openai/internal/livez"
 	"github.com/Work-Fort/Adjutant/openai/internal/llm"
 	"github.com/Work-Fort/Adjutant/openai/internal/loop"
+	"github.com/Work-Fort/Adjutant/openai/internal/network"
 	"github.com/Work-Fort/Adjutant/openai/internal/retry"
 	"github.com/Work-Fort/Adjutant/openai/internal/usagelog"
 	"github.com/Work-Fort/Adjutant/openai/internal/watch"
@@ -111,6 +112,10 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 			return usageError()
 		}
 		return runCheck(*checkTimeout, stdout)
+	}
+	if err := network.Setup(); err != nil {
+		log.Printf("adjutant-openai: network settings: %v", err)
+		return 2
 	}
 
 	var oneShotPrompt string

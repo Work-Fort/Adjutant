@@ -644,7 +644,133 @@ check_eq "$(result "${tools9c}" claude)" "failed|null|Claude Code's installer co
 run_claude "${WORK}/stubs/install-claude.sh"
 check_eq "$(result "${tools9c}" claude)" "installed|2.1.0|null"
 
-# --- 10. check/no-vendor-tools over all layers of a docker save archive ---
+# --- 10. Company network: a proxy with a password and a private CA ---
+net="${WORK}/net"
+mkdir -p "${net}/www/tgz" "${net}/www/@agentclientprotocol" "${net}/pkg/package"
+cp "${WORK}/stubs/install-claude.sh" "${net}/www/install.sh"
+printf '#!/usr/bin/env node\n' > "${net}/pkg/package/cli.js"
+printf '{"name":"@agentclientprotocol/claude-agent-acp","version":"0.1.0","bin":{"claude-agent-acp":"cli.js"}}\n' \
+  > "${net}/pkg/package/package.json"
+tar -czf "${net}/www/tgz/acp.tgz" -C "${net}/pkg" package
+jq '{name, "dist-tags": {latest: .version}, versions: {(.version): (. + {dist: {tarball: "https://vendor.example/tgz/acp.tgz"}})}}' \
+  "${net}/pkg/package/package.json" > "${net}/www/@agentclientprotocol/claude-agent-acp"
+
+proxy_pid=""
+trap '[ -z "${proxy_pid}" ] || kill "${proxy_pid}" 2>/dev/null; rm -rf "${WORK}"' EXIT
+start_proxy() {
+  rm -f "${net}/port" "${net}/requests.log"
+  node "${SCRIPT_DIR}/test_proxy.mjs" "${net}/www" "$1" &
+  proxy_pid=$!
+  for _ in $(seq 100); do
+    [ -e "${net}/port" ] && break
+    sleep 0.1
+  done
+  proxy_addr="127.0.0.1:$(cat "${net}/port")"
+  printf 'HTTPS_PROXY=http://proxy-user:s3cret%%40word@%s\n' "${proxy_addr}" > "${net}/proxy.env"
+}
+stop_proxy() {
+  kill "${proxy_pid}"
+  wait "${proxy_pid}" 2>/dev/null || true
+  proxy_pid=""
+}
+
+# run10 <tools dir> [NAME=value...]: prints the exit code; the log must never
+# show where the proxy is or its password
+run10() {
+  local rc=0 dir="$1"
+  shift
+  env -u NO_PROXY -u no_proxy -u CURL_CA_BUNDLE -u NODE_EXTRA_CA_CERTS ADJUTANT_TOOLS_DIR="${dir}" \
+    TOOLS_HANDLERS_DIR="${SCRIPT_DIR}/tools" TOOLS_NETWORK_SCRIPT="${SCRIPT_DIR}/network.mjs" UPDATE_INTERVAL=0 \
+    TOOLS_ENABLED=claude,claude-agent-acp CLAUDE_INSTALL_CMD="curl -fsSL https://vendor.example/install.sh | bash" \
+    npm_config_registry=https://vendor.example/ npm_config_fetch_retries=0 \
+    ADJUTANT_PROXY_FILE="${net}/proxy.env" ADJUTANT_EXTRA_CA_FILE="${net}/ca.pem" "$@" \
+    "${ENTRYPOINT}" 2>"${net}/log" || rc=$?
+  if grep -E "s3cret|${proxy_addr}" "${net}/log" "${dir}/tools-updater-result.json" >&2; then
+    echo "FAIL: the proxy is in the log or result file" >&2
+    return 1
+  fi
+  check_eq "$(find "${dir}" -maxdepth 1 -name '.tools-updater-*')" ""
+  echo "${rc}"
+}
+# both10 <tools dir> <result>: the result of both tools
+both10() {
+  check_eq "$(result "$1" claude)" "$2"
+  check_eq "$(result "$1" claude-agent-acp)" "$2"
+}
+
+proxy_reason="the proxy could not be reached or refused the connection"
+ca_reason="a certificate is not trusted; the company's certificates may be missing"
+for version in TLSv1.2 TLSv1.3; do
+  start_proxy "${version}"
+  tools10="${WORK}/tools10-${version}"
+  check_eq "$(run10 "${tools10}")" "0"
+  check_eq "$(result "${tools10}" claude)" "installed|2.1.0|null"
+  check_eq "$(result "${tools10}" claude-agent-acp)" "installed|0.1.0|null"
+  grep -qx "${version} vendor.example/install.sh" "${net}/requests.log"
+  grep -qx "${version} vendor.example/tgz/acp.tgz" "${net}/requests.log"
+
+  # Without the certificates
+  check_eq "$(run10 "${tools10}-ca" ADJUTANT_EXTRA_CA_FILE=)" "2"
+  both10 "${tools10}-ca" "failed|null|${ca_reason}"
+
+  # With a wrong password
+  printf 'HTTPS_PROXY=http://proxy-user:s3cret@%s\n' "${proxy_addr}" > "${net}/wrong.env"
+  check_eq "$(run10 "${tools10}-407" ADJUTANT_PROXY_FILE="${net}/wrong.env")" "2"
+  both10 "${tools10}-407" "failed|null|${proxy_reason}"
+
+  # Without the proxy
+  stop_proxy
+  check_eq "$(run10 "${tools10}-down")" "2"
+  both10 "${tools10}-down" "failed|null|${proxy_reason}"
+done
+
+# The variables that handlers get
+cat > "${handlers9}/env.sh" <<'EOF'
+#!/usr/bin/env bash
+env > "${ENV_OUT}"
+cat "${CURL_CA_BUNDLE}" > "${ENV_OUT}.pem"
+EOF
+chmod 0755 "${handlers9}/env.sh"
+literal_url="http://u:a\$HOME%25@a.example"
+printf 'HTTP_PROXY=%s\nNO_PROXY=b.example, FLOW.example\n' "${literal_url}" > "${net}/env.env"
+check_eq "$(run10 "${WORK}/tools10-env" TOOLS_HANDLERS_DIR="${handlers9}" TOOLS_ENABLED=env ENV_OUT="${net}/env" \
+  ADJUTANT_PROXY_FILE="${net}/env.env" https_proxy=http://old.example ALL_PROXY=http://old.example \
+  HIVE_URL=https://hive.example:1 FLOW_URL=https://flow.example COMBINE_URL='' COMBINE_SERVER_URL='' \
+  SHARKFIN_DAEMON=sharkfin.example:2 SHARKFIN_URL='' NEXUS_URL='')" "0"
+direct="b.example,FLOW.example,localhost,127.0.0.1,::1,host.docker.internal,host.containers.internal,hive.example,sharkfin.example"
+check_eq "$(grep -iE '^(https?|all|no)_proxy=' "${net}/env" | LC_ALL=C sort)" \
+  "$(printf '%s\n' "HTTP_PROXY=${literal_url}" "NO_PROXY=${direct}" "http_proxy=${literal_url}" "no_proxy=${direct}")"
+check_eq "$(sed -n 's/^NODE_EXTRA_CA_CERTS=//p' "${net}/env")" "${net}/ca.pem"
+# The normal certificates stay
+[ "$(grep -c BEGIN "${net}/env.pem")" -gt 1 ]
+
+# Files that cannot be used: nothing runs, also when the other file is good
+refuse10() {
+  local dir="${WORK}/tools10-refused"
+  rm -rf "${dir}" "${net}/env"
+  check_eq "$(run10 "${dir}" TOOLS_HANDLERS_DIR="${handlers9}" TOOLS_ENABLED=env ENV_OUT="${net}/env" "$1=$2" UPDATE_INTERVAL="$4")" "2"
+  check_eq "$(result "${dir}" env)" "failed|null|$3"
+  jq -e '.finished_at | fromdate' "${dir}/tools-updater-result.json" >/dev/null
+  [ ! -e "${net}/env" ]
+}
+bad="${net}/bad"
+for content in '' 'NO_PROXY=s3cret' 'HTTPS_PROXY=s3cret.example:3128' 'HTTPS_PROXY="http://s3cret.example"' \
+  'HTTPS_PROXY=http://u:s3cret/@a.example' 'HTTPS_PROXY=http://u:s3cret%@a.example' 'https_proxy=http://s3cret.example' \
+  'HTTPS_PROXY=socks5://s3cret.example' $'HTTPS_PROXY=http://s3cret.example\r' $'HTTP_PROXY=http://a.example\ns3cret' \
+  $'HTTP_PROXY=http://a.example\nHTTP_PROXY=http://s3cret.example'; do
+  printf '%s\n' "${content}" > "${bad}"
+  refuse10 ADJUTANT_PROXY_FILE "${bad}" "the proxy settings are missing or not valid" 0
+done
+refuse10 ADJUTANT_PROXY_FILE "${net}/missing" "the proxy settings are missing or not valid" 5
+refuse10 ADJUTANT_EXTRA_CA_FILE "${net}/missing" "the extra certificates are missing or not valid" 5
+half=$(head -n 4 "${net}/ca.pem")
+for content in '' s3cret "${half}" "$(cat "${net}/ca.pem")"$'\n'"${half}" \
+  $'-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----' $'-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----'; do
+  printf '%s\n' "${content}" > "${bad}"
+  refuse10 ADJUTANT_EXTRA_CA_FILE "${bad}" "the extra certificates are missing or not valid" 0
+done
+
+# --- 11. check/no-vendor-tools over all layers of a docker save archive ---
 check_image="${SCRIPT_DIR}/../.mise/tasks/check/no-vendor-tools"
 
 # fake_image <name> <file in layer 1> <file in layer 2>

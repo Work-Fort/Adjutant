@@ -195,13 +195,9 @@ func NewClient(baseURL, apiKey string, tlsCfg config.TLSConfig) (*Client, error)
 }
 
 func newHTTPClient(tlsCfg config.TLSConfig) (*http.Client, error) {
-	transport := &http.Transport{}
-	if tlsCfg.Enabled() {
-		tc, err := config.BuildLLMTLSConfig(tlsCfg)
-		if err != nil {
-			return nil, err
-		}
-		transport.TLSClientConfig = tc
+	transport, err := config.ProviderTransport(tlsCfg)
+	if err != nil {
+		return nil, err
 	}
 	return &http.Client{Transport: transport, Timeout: RequestTimeout}, nil
 }

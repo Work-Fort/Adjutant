@@ -18,6 +18,7 @@ import (
 	"github.com/Work-Fort/Adjutant/openai/internal/anthropic"
 	"github.com/Work-Fort/Adjutant/openai/internal/catalog"
 	"github.com/Work-Fort/Adjutant/openai/internal/config"
+	"github.com/Work-Fort/Adjutant/openai/internal/network"
 )
 
 // runModels implements `adjutant-openai models`: discover the models the
@@ -42,6 +43,10 @@ func runModels(args []string, stdout io.Writer) int {
 	}
 	if *interval != 0 && *interval < time.Minute {
 		log.Printf("adjutant-openai models: --interval must be 0 or at least 1m")
+		return 2
+	}
+	if err := network.Setup(); err != nil {
+		log.Printf("adjutant-openai models: network settings: %v", err)
 		return 2
 	}
 
@@ -131,13 +136,9 @@ func discoverModels(ctx context.Context, cfg config.Config) ([]catalog.Model, er
 		}
 		return catalog.ListAnthropic(ctx, c.API())
 	}
-	transport := &http.Transport{Proxy: http.ProxyFromEnvironment}
-	if cfg.OpenAITLS.Enabled() {
-		tc, err := config.BuildLLMTLSConfig(cfg.OpenAITLS)
-		if err != nil {
-			return nil, err
-		}
-		transport.TLSClientConfig = tc
+	transport, err := config.ProviderTransport(cfg.OpenAITLS)
+	if err != nil {
+		return nil, err
 	}
 	return catalog.ListOpenAI(ctx, &http.Client{Transport: transport, Timeout: 60 * time.Second}, cfg.OpenAIBaseURL, cfg.OpenAIAPIKey)
 }

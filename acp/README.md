@@ -39,6 +39,8 @@ Because `agy` (`antigravity-cli`) and `claude-agent-acp` (via `@anthropic-ai/cla
 | `ADJUTANT_GIT_REPO` | no | — | Git repository URL cloned into `ADJUTANT_WORKSPACE` |
 | `ADJUTANT_GIT_SSH_KEY_FILE` | no | — | Mounted single-repo SSH deploy key (`BatchMode=yes`) |
 | `ADJUTANT_GIT_TOKEN_FILE` | no | — | Mode `0600` token file wired via `GIT_ASKPASS` (never in URL/`argv`) |
+| `ADJUTANT_PROXY_FILE` | no | — | File with `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` for the runner and all programs it starts. See [Company proxy and extra certificates](../docs/deployment.md#company-proxy-and-extra-certificates) |
+| `ADJUTANT_EXTRA_CA_FILE` | no | — | PEM certificates that the runner and all programs it starts trust in addition to the normal ones |
 | `HIVE_URL` | no | — | Optional Hive URL (`/v1/agents/me/provisioning` with `/v1/agents/me` `403`/`404` fallback and 10×2s boot retry) |
 | `HIVE_TOKEN_FILE` / `HIVE_TOKEN` | no | — | Optional Hive Bearer token (`HIVE_CLIENT_CERT/KEY`, `HIVE_CA_CERT` for TLS 1.3 mTLS) |
 | `ADJUTANT_HIVE_MEMORY_MAX_BYTES` | no | `16384` | Max bytes of Hive memory documents hydrated inline on session start (`<= 0` for unlimited) |

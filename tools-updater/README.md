@@ -45,6 +45,8 @@
 | `TOOLS_ENABLED` | `claude,agy,claude-agent-acp,voidable,sharkfin` | Comma/space-separated handlers under `TOOLS_HANDLERS_DIR` |
 | `UPDATE_INTERVAL` | `0` | Seconds between cycles (`0` = run once and exit) |
 | `TOOLS_FAIL_ON_ERROR` | `0` | When `UPDATE_INTERVAL > 0`, set `1` to exit on cycle error |
+| `ADJUTANT_PROXY_FILE` | — | File with `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` for all downloads. See [Company proxy and extra certificates](../docs/deployment.md#company-proxy-and-extra-certificates) |
+| `ADJUTANT_EXTRA_CA_FILE` | — | PEM certificates to trust in addition to the normal ones |
 | `TOOLS_HANDLERS_DIR` | `/usr/local/lib/adjutant-tools-updater/tools` | Directory of `<tool>.sh` scripts |
 | `CLAUDE_INSTALL_CMD` | `curl -fsSL https://claude.ai/install.sh \| bash` | Bootstrap command when `claude` is not yet installed |
 | `CLAUDE_AGENT_ACP_PKG` | `@agentclientprotocol/claude-agent-acp` | npm package installed by `claude-agent-acp.sh` |
@@ -132,11 +134,21 @@ Each run writes `$ADJUTANT_TOOLS_DIR/tools-updater-result.json` for programs tha
 
 - `version` is what is installed at that moment, also for `failed` and `skipped`; `null` means the tool is not installed. A tool that does not report a version has `sha256-<12hex>` or `unknown`.
 - `reason` is a short fixed text for `failed` and `skipped`, otherwise `null`. It never contains URLs or program output; those are in the container log.
+- These reasons are about the [company network](../docs/deployment.md#company-proxy-and-extra-certificates):
+
+  | `reason` | Meaning |
+  |---|---|
+  | `the proxy settings are missing or not valid` | `ADJUTANT_PROXY_FILE` cannot be used. Every selected tool has this reason and the exit code is `2` |
+  | `the extra certificates are missing or not valid` | The same for `ADJUTANT_EXTRA_CA_FILE` |
+  | `the proxy could not be reached or refused the connection` | Wrong address or password, or the proxy blocks the host |
+  | `a certificate is not trusted; the company's certificates may be missing` | Usually a proxy that inspects traffic, without a matching `ADJUTANT_EXTRA_CA_FILE` |
+
+  The last two are recognized from what the programs print, so a tool can also fail there with its general reason.
 - `finished_at` at the top is `null` until the run ends. If the container has stopped and it is still `null`, the run was interrupted.
 - To retry one tool, run the updater again with only that tool in `TOOLS_ENABLED`.
 - Run one updater at a time on a tools folder: two runs overwrite each other's file.
 
-The exit code does not depend on this file: with `UPDATE_INTERVAL=0` it is the number of tools that failed.
+The exit code does not depend on this file: with `UPDATE_INTERVAL=0` it is the number of tools that failed, and `2` if the proxy or certificate file cannot be used.
 
 A handler sets the reason by writing one line to the file named in `$TOOLS_REASON_FILE` before a step that can fail. Without it, the reason is the handler's exit code.
 

@@ -3,10 +3,10 @@
 # Adjutant OpenAI-compatible Bash-first runtime image.
 
 # Keep these four lines the same in all Dockerfiles (checked by: mise run check:bundled-tools).
-ARG SHARKFIN_IMAGE=ghcr.io/work-fort/sharkfin:v0.69.1
-ARG HIVE_IMAGE=ghcr.io/work-fort/hive:v0.24.1
-ARG COMBINE_IMAGE=ghcr.io/work-fort/combine:v0.12.5
-ARG FLOW_IMAGE=ghcr.io/work-fort/flow:v0.36.0
+ARG SHARKFIN_IMAGE=ghcr.io/work-fort/sharkfin:v0.69.2
+ARG HIVE_IMAGE=ghcr.io/work-fort/hive:v0.25.1
+ARG COMBINE_IMAGE=ghcr.io/work-fort/combine:v0.13.0
+ARG FLOW_IMAGE=ghcr.io/work-fort/flow:v0.38.0
 
 FROM --platform=$BUILDPLATFORM golang:1.26-bookworm AS build
 WORKDIR /src

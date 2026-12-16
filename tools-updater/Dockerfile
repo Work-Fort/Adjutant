@@ -36,8 +36,10 @@ ENV UPDATE_INTERVAL=0
 ENV TOOLS_HANDLERS_DIR=/usr/local/lib/adjutant-tools-updater/tools
 
 COPY entrypoint.sh /usr/local/bin/adjutant-tools-updater
+COPY network.mjs   /usr/local/lib/adjutant-tools-updater/network.mjs
 COPY tools/        /usr/local/lib/adjutant-tools-updater/tools/
 RUN chmod 755 /usr/local/bin/adjutant-tools-updater /usr/local/lib/adjutant-tools-updater/tools/*.sh \
+ && chmod 644 /usr/local/lib/adjutant-tools-updater/network.mjs \
  && mkdir -p /opt/workfort/tools/bin
 # Non-root runtime user (numeric 1000:1000). Nexus parseNumericUser only
 # accepts a numeric UID:GID from the image config, so the USER line below must

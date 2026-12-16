@@ -26,6 +26,7 @@ import (
 	"github.com/Work-Fort/Adjutant/acp/internal/hive"
 	"github.com/Work-Fort/Adjutant/acp/internal/hook"
 	"github.com/Work-Fort/Adjutant/acp/internal/livez"
+	"github.com/Work-Fort/Adjutant/acp/internal/network"
 	"github.com/Work-Fort/Adjutant/acp/internal/profileboot"
 	"github.com/Work-Fort/Adjutant/acp/internal/retry"
 	"github.com/Work-Fort/Adjutant/acp/internal/watch"
@@ -144,6 +145,10 @@ func run() (exitCode int) {
 	}
 	if *guardBashFlag {
 		return runGuardBash(os.Stdin, os.Stdout, os.Stderr)
+	}
+	if err := network.Setup(); err != nil {
+		log.Printf("adjutant-acp: network settings: %v", err)
+		return 2
 	}
 
 	cfg, err := config.Load()
