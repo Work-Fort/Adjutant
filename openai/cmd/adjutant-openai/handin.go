@@ -6,17 +6,31 @@ import (
 	"context"
 	"errors"
 	"log"
+	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/Work-Fort/Adjutant/openai/internal/config"
 	"github.com/Work-Fort/Adjutant/openai/internal/drain"
+	"github.com/Work-Fort/Adjutant/openai/internal/gitauthor"
 	"github.com/Work-Fort/Adjutant/openai/internal/jobs"
 	"github.com/Work-Fort/Adjutant/openai/internal/watch"
 	"github.com/Work-Fort/Adjutant/openai/internal/worker"
 	"github.com/Work-Fort/Adjutant/openai/internal/workrecord"
 	"github.com/Work-Fort/Adjutant/openai/internal/wrapup"
 )
+
+// workerAuthor is the git author of a worker. If the VM has none (no
+// GIT_AUTHOR_*/GIT_COMMITTER_* variable and no user.name/user.email that git
+// reads in the workspace), its Env makes the bash tool commit as agentName,
+// so that the agent's first commit does not fail.
+func workerAuthor(ctx context.Context, dir, agentName string, bashEnv []string) gitauthor.Author {
+	a := gitauthor.Resolve(ctx, dir, agentName, append(os.Environ(), bashEnv...))
+	if len(a.Env) > 0 {
+		log.Printf("adjutant-openai: worker: no git author configured; committing as %s <%s>", a.Name, a.Email)
+	}
+	return a
+}
 
 // workerJobs are the background jobs (`adjutant bg`) of a one-shot worker.
 type workerJobs struct {
@@ -90,7 +104,8 @@ const maxWorkerReprompts = 5
 // refused the credentials, and 1 on any other failure. The agent's last answer
 // is only in the record: Flow also keeps stdout, where nothing would filter it.
 // setNotice registers what the agent is told before its next model call.
-func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt string, background *workerJobs, record *workrecord.Recorder, turn func(context.Context, string) (string, error), setNotice func(func() string)) int {
+// author is the git author the runner saves the workspace as.
+func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt string, author gitauthor.Author, background *workerJobs, record *workrecord.Recorder, turn func(context.Context, string) (string, error), setNotice func(func() string)) int {
 	logf := func(format string, args ...any) { log.Printf("adjutant-openai: worker: "+format, args...) }
 	flowOpts := worker.Options{
 		FlowBin:    cfg.FlowBin,
@@ -134,7 +149,7 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt string
 				logf("the last turn did not end by itself: %s", record.Filter(err.Error()))
 			}
 			background.Close() // no job may change the workspace while it is saved
-			res := wrapup.Save(ctx, wrapup.Options{Dir: cfg.Workspace, ItemID: itemID, Branch: itemBranch, Secret: record.Secret})
+			res := wrapup.Save(ctx, wrapup.Options{Dir: cfg.Workspace, ItemID: itemID, Branch: itemBranch, Secret: record.Secret, Name: author.Name, Email: author.Email})
 			if ctx.Err() != nil {
 				return shutdown()
 			}

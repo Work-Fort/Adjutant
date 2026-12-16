@@ -291,6 +291,10 @@ With shared credentials, a failed turn or a session refused for its sign-in is r
 
 A worker waits at most 30 seconds in total for a sign-in file that is missing or empty (`ADJUTANT_AUTH_SENTINEL` or its default, a shared credential file, or the sign-in of a [Hive profile](#hive-profile)), and then exits `77`. That covers a file that is being replaced, but not a sign-out: workers that share a sign-in folder all end. `SIGTERM` during the wait gives `0`. Persistent agents wait without a limit.
 
+### Git author
+
+A worker needs a git author to commit. If one is configured, the runner changes nothing: any of `GIT_AUTHOR_NAME`/`GIT_COMMITTER_NAME` in the environment (such as an instance's runtime env) or `user.name` that git reads in the workspace (any scope) counts for the name, and likewise `GIT_AUTHOR_EMAIL`/`GIT_COMMITTER_EMAIL` or `user.email` for the email. Whichever of the two is missing, the runner sets at worker start in the agent's environment, so its shell commands get it: `GIT_AUTHOR_NAME` and `GIT_COMMITTER_NAME` to the worker's agent name (`ADJUTANT_AGENT_NAME`, or the name from Hive; the Sharkfin identity it sends with, such as `combine-dev`), and `GIT_AUTHOR_EMAIL` and `GIT_COMMITTER_EMAIL` to `<name>@users.noreply.invalid`. The log then says `no git author configured; committing as <name> <<email>>`. The runner's own [save](#time-limit-warning-last-turn-and-saved-work) commits as the same author.
+
 ### Time limit: warning, last turn and saved work
 
 `ADJUTANT_WORKER_TIMEOUT` (`45m`) is shared by all turns of a worker. Before and at the limit:
