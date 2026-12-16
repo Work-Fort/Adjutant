@@ -74,6 +74,9 @@ func jobRecordID(j jobs.Job) string { return "job-" + j.ID }
 // recordJob notes the end of a background job.
 func recordJob(record *workrecord.Recorder, j jobs.Job) {
 	res := workrecord.Result{Failed: j.State == jobs.Failed || j.State == jobs.TimedOut}
+	if j.State == jobs.TimedOut {
+		res.Reason = "timed out"
+	}
 	switch m := jobExitStatus.FindStringSubmatch(j.Exit); {
 	case j.State == jobs.Succeeded:
 		res.Exit = new(int)

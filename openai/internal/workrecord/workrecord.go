@@ -82,6 +82,9 @@ type Options struct {
 type Result struct {
 	Exit   *int // nil if unknown
 	Failed bool // reported as failed; implied by an Exit other than 0
+	// Reason, if set, is why the command was ended, for example "timed out"
+	// or "stopped". Otherwise it is looked for in the output.
+	Reason string
 	Output string
 }
 
@@ -267,7 +270,7 @@ func (r *Recorder) CommandEnded(id string, res Result) {
 			explained = explained || e.explains
 		}
 		if failed && !explained {
-			entries = append(entries, entry{[]string{r.describeFailure(text, res.Exit)}, false})
+			entries = append(entries, entry{[]string{r.describeFailure(text, res)}, false})
 		}
 	}
 
@@ -303,12 +306,38 @@ func (r *Recorder) abandon(c *command) {
 	}
 }
 
-func (r *Recorder) describeFailure(text string, exit *int) string {
-	code := "unknown"
-	if exit != nil {
-		code = fmt.Sprint(*exit)
+func (r *Recorder) describeFailure(text string, res Result) string {
+	reason := res.Reason
+	if reason == "" {
+		reason = endReason(res.Output)
 	}
-	return "command failed, exit code " + code + ": " + r.commandLine(text)
+	how := "exit code unknown"
+	switch {
+	case res.Exit != nil && reason != "":
+		how = fmt.Sprintf("exit code %d (%s)", *res.Exit, reason)
+	case res.Exit != nil:
+		how = fmt.Sprint("exit code ", *res.Exit)
+	case reason != "":
+		how = reason
+	}
+	return "command failed, " + how + ": " + r.commandLine(text)
+}
+
+// Lines of agent tools about a command that they ended.
+var (
+	timedOutLine = regexp.MustCompile(`(?im)^[ \t]*(?:<error>[ \t]*)?(?:command timed out|exit_code: \d+ \(timed out)\b`)
+	stoppedLine  = regexp.MustCompile(`(?im)^[ \t]*(?:<error>[ \t]*)?(?:command killed|command was (?:killed|aborted|stopped|interrupted)|\[request interrupted by user)\b`)
+)
+
+// endReason returns why a tool ended a command, if its output says so.
+func endReason(output string) string {
+	switch {
+	case timedOutLine.MatchString(output):
+		return "timed out"
+	case stoppedLine.MatchString(output):
+		return "stopped"
+	}
+	return ""
 }
 
 // commandLine returns the first line of a command.
@@ -439,7 +468,7 @@ func (r *Recorder) printLate() {
 func (r *Recorder) printMessage() {
 	text, title := r.text, "final message:"
 	if r.running || !r.completed || text.blank() {
-		title = "no final message; the last text the agent wrote (unfinished):"
+		title = "last text the agent wrote:"
 		if text.blank() {
 			text = r.lastText
 		}

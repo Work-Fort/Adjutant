@@ -79,7 +79,7 @@ func has(lines []string, want string) bool {
 }
 
 func TestFinalMessage(t *testing.T) {
-	const unfinished = "no final message; the last text the agent wrote (unfinished):"
+	const lastText = "last text the agent wrote:"
 	for name, tc := range map[string]struct {
 		events func(r *Recorder)
 		want   []string
@@ -97,18 +97,18 @@ func TestFinalMessage(t *testing.T) {
 			r.Text("Handing in.")
 			r.ToolCalled()
 			r.ToolCalled()
-		}, []string{unfinished, "| Handing in."}},
+		}, []string{lastText, "| Handing in."}},
 		"cut off while writing": {func(r *Recorder) {
 			r.TurnStarted()
 			r.Text("old")
 			r.ToolCalled()
 			r.Text("I am abo")
-		}, []string{unfinished, "| I am abo"}},
+		}, []string{lastText, "| I am abo"}},
 		"failed turn": {func(r *Recorder) {
 			r.TurnStarted()
 			r.Text("half")
 			r.TurnEnded(false)
-		}, []string{unfinished, "| half"}},
+		}, []string{lastText, "| half"}},
 		"silent turn after a reminder": {func(r *Recorder) {
 			r.TurnStarted()
 			r.Text("kept")
@@ -116,7 +116,7 @@ func TestFinalMessage(t *testing.T) {
 			r.TurnStarted()
 			r.ToolCalled()
 			r.TurnEnded(true)
-		}, []string{unfinished, "| kept"}},
+		}, []string{lastText, "| kept"}},
 		"turn the agent started itself": {func(r *Recorder) {
 			r.TurnStarted()
 			r.Text("waiting")
@@ -141,6 +141,7 @@ func TestFinalMessage(t *testing.T) {
 
 const (
 	acceptedOutput = "To https://git.example/x.git\n   1111111..2222222  feat/a -> feat/a\n"
+	combineOutput  = "remote: 2026/12/16 08:00:00 goose: no migrations to run. current version: 20261210000000\nremote: \nremote: Create a pull request for 'fix/a':\nremote:   https://git.example/x/pulls/new/fix/a\nremote: \nTo https://git.example/x.git\n   1111111..0610a51  fix/a -> fix/a\nbranch 'fix/a' set up to track 'origin/fix/a'.\n"
 	refusedOutput  = "To https://git.example/x.git\n ! [rejected]        feat/a -> feat/a (fetch first)\nerror: failed to push some refs to 'https://git.example/x.git'\nhint: Updates were rejected\n"
 )
 
@@ -171,6 +172,14 @@ func TestPushes(t *testing.T) {
 			[]string{"git push accepted (exit code 0, no output from git): branch feat/a, commit unknown"}},
 		"quiet, but the exit code is of something else": {"git push -q origin feat/a; true", 0, "",
 			[]string{"git push result unknown (no answer from git in the output): branch feat/a, commit unknown"}},
+		"server lines from Combine": {"git push -u origin fix/a", 0, combineOutput,
+			[]string{"git push accepted: branch fix/a, commit 0610a51"}},
+		"quiet, with server lines": {"git push -q origin fix/a", 0, "remote: 2026/12/16 08:00:00 goose: no migrations to run. current version: 7\nremote: \n",
+			[]string{"git push accepted (exit code 0): branch fix/a, commit unknown"}},
+		"server lines, exit code of something else": {"git push -q origin fix/a; true", 0, "remote: goose: no migrations to run. current version: 7\n",
+			[]string{"git push result unknown (no answer from git in the output): branch fix/a, commit unknown"}},
+		"server lines, failed": {"make && git push -q origin fix/a", 2, "remote: goose: no migrations to run. current version: 7\n",
+			[]string{"git push result unknown (no answer from git in the output): branch fix/a, commit unknown", "git: remote: goose: no migrations to run. current version: 7", "command failed, exit code 2: make && git push -q origin fix/a"}},
 		"refused": {"git push origin feat/a", 1, refusedOutput,
 			[]string{"git push refused: branch feat/a, commit unknown", "git: ! [rejected] feat/a -> feat/a (fetch first)", "git: error: failed to push some refs to 'https://git.example/x.git'"}},
 		"refused in a pipe that succeeds": {"git push origin nope 2>&1 | tail -5", 0, "error: src refspec nope does not match any\nerror: failed to push some refs to 'origin'\n",
@@ -286,6 +295,14 @@ func TestFailedCommands(t *testing.T) {
 	r.CommandEnded("4", Result{Failed: true, Exit: exit(9)})
 	run(r, "5", strings.Repeat("ä", 500), 1, "")
 	run(r, "6", "echo "+strings.Repeat("x", maxCommandBytes), 1, "")
+	r.Command("7", "sleep 240; tail -3 /tmp/ci.log")
+	r.CommandEnded("7", Result{Failed: true, Output: "<error>Command timed out after 2m 0s</error>"})
+	r.Command("8", "sleep 600")
+	r.CommandEnded("8", Result{Failed: true, Output: "partial\nCommand killed: output file exceeded 1 GB"})
+	r.Command("9", "make")
+	r.CommandEnded("9", Result{Failed: true, Reason: "stopped"})
+	run(r, "10", "sleep 999", 124, "exit_code: 124 (timed out after 10m0s)\n")
+	run(r, "11", "go test ./...", 1, "--- FAIL: TestX\n    x_test.go:9: command timed out\n")
 	r.CommandEnded("never started", Result{Failed: true})
 	want := []string{
 		"command failed, exit code 1: go test ./...",
@@ -293,6 +310,11 @@ func TestFailedCommands(t *testing.T) {
 		"command failed, exit code 9: (command unknown)",
 		"command failed, exit code 1: " + strings.Repeat("ä", 199) + "…",
 		"command failed, exit code 1: (not shown: longer than 256 KiB)",
+		"command failed, timed out: sleep 240; tail -3 /tmp/ci.log",
+		"command failed, stopped: sleep 600",
+		"command failed, stopped: make",
+		"command failed, exit code 124 (timed out): sleep 999",
+		"command failed, exit code 1: go test ./...",
 	}
 	if got := texts(t, out.String()); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("got\n%s", strings.Join(got, "\n"))

@@ -204,7 +204,7 @@ func TestWorkerRecordOnSIGTERMWithStubbornAgent(t *testing.T) {
 	requireLines(t, recordLines(logs)[2:],
 		"git push, result unknown (it had not ended): branch feat/late, commit unknown",
 		workrecord.StartLine,
-		"no final message; the last text the agent wrote (unfinished):",
+		"last text the agent wrote:",
 		"| Pushed with [redacted], all tests pass.",
 		workrecord.EndLine)
 }

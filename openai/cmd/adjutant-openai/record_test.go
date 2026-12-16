@@ -159,7 +159,7 @@ func TestWorkerRecordOnSIGTERMInACommand(t *testing.T) {
 	requireLines(t, recordLines(logs),
 		"git push, result unknown (it had not ended): branch hang, commit unknown",
 		workrecord.StartLine,
-		"no final message; the last text the agent wrote (unfinished):", "| Pushing now.",
+		"last text the agent wrote:", "| Pushing now.",
 		workrecord.EndLine)
 }
 
