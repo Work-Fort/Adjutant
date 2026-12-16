@@ -231,7 +231,7 @@ func TestOneShotWorkerExitsOnlyAfterHandIn(t *testing.T) {
 			if tc.turns > 1 && !strings.Contains(w.prompts[1], "reminder 1 of 5") {
 				t.Errorf("second prompt %q", w.prompts[1])
 			}
-			if strings.HasPrefix(tc.hooks, "ok") && !strings.HasSuffix(tc.hooks, "timeout") && stdout != fmt.Sprintf("answer %d", tc.turns) {
+			if stdout != "" {
 				t.Errorf("stdout %q", stdout)
 			}
 		}

@@ -5,11 +5,8 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
-	"io"
 	"log"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/Work-Fort/Adjutant/openai/internal/config"
@@ -43,6 +40,8 @@ func openWorkerJobs(cfg config.Config, env []string, record *workrecord.Recorder
 		Started:     func(j jobs.Job) { record.Command(jobRecordID(j), j.Command) },
 		Ended:       func(j jobs.Job) { recordJob(record, j) },
 		Logf:        logf,
+		// The agent chooses the names, and Flow keeps the log.
+		LogIDsOnly: true,
 	})
 	var err error
 	w.srv, err = drain.Serve(cfg.DrainSocket, nil, drain.WorkerRefusal, map[string]drain.Handler{jobs.Action: w.manager.Handle})
@@ -88,8 +87,8 @@ const maxWorkerReprompts = 5
 // turn of the conversation. The exit code is 0 once the item was
 // handed in, or on SIGTERM/SIGINT teardown, worker.ExitSignIn if the provider
 // refused the credentials, and 1 on any other failure. The agent's last answer
-// goes to stdout.
-func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt string, background *workerJobs, record *workrecord.Recorder, stdout io.Writer, turn func(context.Context, string) (string, error)) int {
+// is only in the record: Flow also keeps stdout, where nothing would filter it.
+func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt string, background *workerJobs, record *workrecord.Recorder, turn func(context.Context, string) (string, error)) int {
 	logf := func(format string, args ...any) { log.Printf("adjutant-openai: worker: "+format, args...) }
 	flowOpts := worker.Options{
 		FlowBin:    cfg.FlowBin,
@@ -135,23 +134,13 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt string
 	}
 	logf("executing work item %s (step=%s, timeout=%s)", itemID, startStep, cfg.WorkerTimeout)
 
-	lastReply := ""
-	defer func() {
-		if lastReply != "" {
-			_, _ = fmt.Fprintln(stdout, lastReply)
-		}
-	}()
-
 	// One time limit for the whole worker, however many turns it takes.
 	workCtx, cancel := context.WithTimeout(ctx, cfg.WorkerTimeout)
 	defer cancel()
 	for reprompts := 0; ; {
 		record.TurnStarted()
-		reply, err := turn(workCtx, prompt)
+		_, err := turn(workCtx, prompt)
 		record.TurnEnded(err == nil)
-		if reply = strings.TrimSpace(reply); reply != "" {
-			lastReply = reply
-		}
 		if ctx.Err() != nil {
 			return shutdown()
 		}
@@ -166,10 +155,10 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt string
 		case failureReason(err) == drain.ReasonSignIn:
 			record.Finish()
 			// The last line has no provider output.
-			logf("the provider answered: %s", healthDetail(cfg, err))
+			logf("the provider answered: %s", record.Filter(healthDetail(cfg, err)))
 			return exit(worker.ExitSignIn, "the provider rejected the sign-in or API key; work item %s was NOT handed in; exiting with code %d", itemID, worker.ExitSignIn)
 		case err != nil:
-			return exit(1, "turn failed; work item %s was NOT handed in: %v", itemID, err)
+			return exit(1, "turn failed; work item %s was NOT handed in: %s", itemID, record.Filter(err.Error()))
 		case stepErr != nil:
 			return exit(1, "cannot tell whether work item %s was handed in; exiting with an error: %v", itemID, stepErr)
 		}

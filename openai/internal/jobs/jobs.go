@@ -90,6 +90,7 @@ type Options struct {
 	// job is complete but Close still waits for it.
 	Started, Ended func(Job)
 	Logf           func(string, ...any)
+	LogIDsOnly     bool // keep the names of jobs, which the agent chooses, out of the log
 }
 
 // Manager owns the background jobs. It is safe for concurrent use.
@@ -215,7 +216,7 @@ func (m *Manager) Start(name, command string, timeout time.Duration) (Job, error
 		m.saveLocked()
 		return Job{}, fmt.Errorf("start job: %w", err)
 	}
-	m.opts.Logf("jobs: started %s (timeout %s)", e.label(), timeout)
+	m.opts.Logf("jobs: started %s (timeout %s)", m.logLabel(e.Job), timeout)
 	if m.opts.Started != nil {
 		m.opts.Started(e.Job)
 	}
@@ -226,6 +227,14 @@ func (m *Manager) Start(name, command string, timeout time.Duration) (Job, error
 		}
 	})
 	return e.Job, nil
+}
+
+// logLabel names a job in the log.
+func (m *Manager) logLabel(j Job) string {
+	if m.opts.LogIDsOnly {
+		return j.ID
+	}
+	return j.label()
 }
 
 // wait records the end of e, queues its notice and returns the job.
@@ -260,7 +269,7 @@ func (m *Manager) wait(ctx context.Context, e *entry, cmd *exec.Cmd, out *logFil
 	default:
 		e.State, e.Exit = Failed, fmt.Sprint(err)
 	}
-	m.opts.Logf("jobs: %s %s after %s", e.label(), e.result(), e.duration())
+	m.opts.Logf("jobs: %s %s after %s", m.logLabel(e.Job), e.result(), e.duration())
 	m.saveLocked()
 	if !e.Reported && e.State != Interrupted {
 		// Saved by the inbox before the job is marked; a crash in between

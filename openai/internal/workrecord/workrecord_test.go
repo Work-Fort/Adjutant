@@ -348,7 +348,7 @@ func TestLimits(t *testing.T) {
 					t.Error("the cut is not marked")
 				}
 				if commands == 120 {
-					if n := strings.Count(out.String(), lateNotice); n != 1 {
+					if n := strings.Count(out.String(), failedNotice); n != 1 {
 						t.Errorf("%d notices", n)
 					}
 					if !has(got, "entries were left out") || !has(got, "cmd-119 ") {
@@ -360,6 +360,77 @@ func TestLimits(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// The push before the hand-in is what a lead looks for.
+func TestPushAfterManyFailedCommands(t *testing.T) {
+	long := strings.Repeat("ü", maxCommandChars)
+	for name, tc := range map[string]struct{ output, want, last string }{
+		"accepted": {acceptedOutput, "git push accepted: branch feat/a, commit 2222222", ""},
+		"refused":  {refusedOutput, "git push refused: branch feat/a, commit unknown", "git: error: failed to push some refs"},
+		"refused with long lines": {strings.Repeat("remote: "+long+"\n", 5) + refusedOutput,
+			"git push refused: branch feat/a, commit unknown", "git: "},
+	} {
+		for _, command := range []string{"false", "cmd " + long} {
+			r, out := newTest(t, Options{})
+			r.TurnStarted()
+			for range 200 {
+				run(r, "x", command, 1, "")
+			}
+			before := len(out.String())
+			if spare := maxLiveBytes - before; spare < pushBytes || strings.Count(out.String(), "\n") > maxLiveLines-pushLines {
+				t.Fatalf("%s: failed commands left only %d bytes", name, spare)
+			}
+			run(r, "y", "git push origin feat/a", 1, tc.output)
+			live := out.String()
+			got := texts(t, live[before:])
+			if !has(got, tc.want) || !has(got, tc.last) {
+				t.Errorf("%s: the push was not printed live:\n%s", name, live)
+			}
+			if strings.HasPrefix(name, "refused with") && strings.HasPrefix(command, "cmd") && !has(got, "more lines left out)") {
+				t.Errorf("%s: git's lines were not shortened:\n%s", name, live)
+			}
+			run(r, "z", "false", 1, "") // still left out
+			if out.String() != live {
+				t.Errorf("%s: a failed command was printed after the limit", name)
+			}
+			for range 30 {
+				run(r, "y", "git push origin feat/a", 1, tc.output)
+			}
+			live = out.String()
+			if len(live) > maxLiveBytes || strings.Count(live, "\n") > maxLiveLines {
+				t.Errorf("%s: %d bytes, %d lines", name, len(live), strings.Count(live, "\n"))
+			}
+			if strings.Count(live, failedNotice) != 1 || strings.Count(live, lateNotice) != 1 {
+				t.Errorf("%s: want each notice once:\n%s", name, live)
+			}
+			r.Text(strings.Repeat("a line\n", 2000))
+			r.Finish()
+			if lines := texts(t, out.String()); len(out.String()) > maxBytes || len(lines) > maxLines || !has(lines, "entries were left out, the last") || lines[len(lines)-1] != EndLine {
+				t.Errorf("%s: %d bytes, %d lines in total", name, len(out.String()), len(lines))
+			}
+		}
+	}
+}
+
+func TestFilterWithoutRecord(t *testing.T) {
+	r, out := newTest(t, Options{Off: true})
+	r.AddSecrets([]string{"known-value"}, nil)
+	r.TurnStarted()
+	r.Text("x")
+	run(r, "1", "git push", 1, refusedOutput)
+	r.TurnEnded(true)
+	r.Finish()
+	if out.String() != "" {
+		t.Errorf("printed although it is off:\n%s", out)
+	}
+	if got := r.Filter("a known-value TOKEN=x"); got != "a "+hidden+" TOKEN="+hidden {
+		t.Errorf("%q", got)
+	}
+	r = New(Options{Redact: func(string) string { panic("boom") }})
+	if got := r.Filter("secret text"); strings.Contains(got, "text") {
+		t.Errorf("%q", got)
 	}
 }
 

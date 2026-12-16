@@ -16,12 +16,11 @@ import (
 // redactRecord is replaced by tests.
 var redactRecord = network.Redact
 
-// newWorkRecord returns the record of a worker, or nil if it is turned off.
+// newWorkRecord returns the record of a worker. If it is turned off, it prints
+// nothing and only filters what else goes to the log.
 func newWorkRecord(cfg config.Config) *workrecord.Recorder {
-	if !cfg.WorkerRecord {
-		return nil
-	}
 	record := workrecord.New(workrecord.Options{
+		Off:       !cfg.WorkerRecord,
 		Prefix:    "adjutant-openai: worker: record: ",
 		Workspace: cfg.Workspace,
 		Redact:    redactRecord,

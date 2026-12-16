@@ -37,6 +37,8 @@ work() {
   say 'Working on it.'
   tool t1 'curl -H \"X-Api-Key: sk-ant-api-test\" x; exit 3' failed '\u0060\u0060\u0060\nExit code 3\nSECRET-OUTPUT\n\u0060\u0060\u0060'
   tool t2 'git push origin feat/widget' completed '\u0060\u0060\u0060console\nTo x\n   1111111..2222222  feat/widget -> feat/widget\n\u0060\u0060\u0060'
+  echo "Unexpected case: {\"text\":\"the password is ${FAKE_SECRET:-}\"} sk-ant-api-test" >&2
+  say "${FAKE_SECRET:+The password is $FAKE_SECRET. }"
   say 'Pushed with sk-ant-api-test, '
   say 'all tests pass.'
 }

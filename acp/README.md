@@ -275,14 +275,16 @@ record: | Everything is pushed. Handing in.
 record: ===== worker record: end =====
 ```
 
-- **While it works:** one entry for each `git push` and each failed command, when the command ends. An entry has the first line of the command (at most 200 characters) and its exit code, never its output. Only git's own result lines of a push are printed. Further entries after 7 KiB are left out, and the last 5 of them follow at the end.
+- **While it works:** one entry for each `git push` and each failed command, when the command ends. An entry has the first line of the command (at most 200 characters) and its exit code, never its output. Only git's own result lines of a push are printed. These entries take at most 7 KiB and 60 lines, of which 2 KiB and 15 lines are kept for pushes, so many failed commands cannot hide the push before a hand-in. Further entries are left out, and the last 5 of them follow at the end.
 - **At the end:** the agent's final message (at most 4 KiB, without its middle if it is longer), and `No git push was run` if that is so. If the worker was stopped in the middle of a turn, which is normal after a hand-in, it is the last text the agent wrote, marked as unfinished. Every line of it starts with `| `.
 - **When:** on every exit once the worker has started to fetch its item, and if the sign-in is refused or missing. It comes before the last log line. On `SIGTERM` it is printed at once, before the runner stops the agent. A push that is still running then has an unknown result.
 - **Limits:** at most 12 KiB and 120 lines in total.
 - **Exit codes:** `agy` reports them. `claude-agent-acp` only names them in the text of a failed command; a command that was refused has the exit code `unknown`. Commands of subagents and in the background count too.
 - **Not seen:** a push inside a script or a git alias. "Accepted" and "refused" come from git's output; without it, the entry says that the result is unknown.
 
-**Secrets** are removed before anything is cut: the values the runner knows (its keys, tokens and credential files, also earlier values after a rotation, and variables with `KEY`, `TOKEN`, `SECRET`, `PASSW` or `CREDENTIAL` in their name), user names and passwords in URLs, authorization headers, `--password x` and `TOKEN=x` forms, and known key formats. **Remaining risk:** a secret in an unknown format that the agent writes in its own message or in the first line of a failed command cannot be recognised. Known values shorter than 6 characters are not looked for either. If that is not acceptable, set `ADJUTANT_WORKER_RECORD=0`.
+**Secrets** are removed before anything is cut: the values the runner knows (its keys, tokens and credential files, also earlier values after a rotation, and variables with `KEY`, `TOKEN`, `SECRET`, `PASSW` or `CREDENTIAL` in their name), user names and passwords in URLs, authorization headers, forms such as `TOKEN=x`, `**Token:** x`, `--password x`, `docker login -p x` and `echo x | docker login --password-stdin`, signed URLs, Slack webhooks, and known key formats. In sentences ("the password is x") and tables, only values that look like a secret are removed: letters and digits, with at least 12 characters in sentences and 6 in tables. **Remaining risk:** a secret in an unknown format that the agent writes in its own message or in the first line of a failed command cannot always be recognised. Known values shorter than 6 characters are not looked for either. If that is not acceptable, set `ADJUTANT_WORKER_RECORD=0`.
+
+The agent's own log (stderr) and provider errors go to the worker's log, too, because they explain failures. In a worker they always pass the same filter, also with `ADJUTANT_WORKER_RECORD=0`.
 
 ## Provider test (`--check`)
 

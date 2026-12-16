@@ -75,6 +75,50 @@ func TestWorkerRecordCanBeTurnedOff(t *testing.T) {
 	}
 }
 
+// Flow keeps everything a worker prints, so no output may have what the agent
+// wrote without the filter.
+func TestWorkerOutputHasNoSecrets(t *testing.T) {
+	const secret = "Xq7Lm2Rt9Kp4Wz8Nc3"
+	for _, on := range []string{"1", "0"} {
+		path := filepath.Join(t.TempDir(), "output")
+		file, err := os.Create(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stdout, stderr := os.Stdout, os.Stderr
+		os.Stdout, os.Stderr = file, file
+		code, _, logs := runWorkerE2E(t, newWorkerHarness(t, "work", map[string]string{"ADJUTANT_WORKER_RECORD": on, "FAKE_SECRET": secret}))
+		os.Stdout, os.Stderr = stdout, stderr
+		log.SetOutput(os.Stderr)
+		_ = file.Close()
+		output := readLog(t, path)
+		if code != 0 || !strings.Contains(output, `Unexpected case: {"text":"the password is [redacted]"} [redacted]`) {
+			t.Errorf("record %s: exit code %d; output:\n%s", on, code, output)
+		}
+		if all := output + logs; strings.Contains(all, secret) || strings.Contains(all, "sk-ant-api-test") {
+			t.Errorf("record %s: secret in the output:\n%s", on, all)
+		}
+		if said := strings.Contains(logs, "| The password is [redacted]. Pushed with"); said != (on == "1") {
+			t.Errorf("record %s: log:\n%s", on, logs)
+		}
+	}
+}
+
+func TestAgentLog(t *testing.T) {
+	var out bytes.Buffer
+	l := &agentLog{w: &out, record: workrecord.New(workrecord.Options{Off: true})}
+	for _, p := range []string{"a\n\nTOK", "EN=abc", "def\n", strings.Repeat("x", maxAgentLine), "TOKEN=abc", "\nb\nthe end"} {
+		if n, err := l.Write([]byte(p)); n != len(p) || err != nil {
+			t.Errorf("Write: %d, %v", n, err)
+		}
+	}
+	l.Flush()
+	l.Flush()
+	if want := "a\n\nTOKEN=[redacted]\n(a line of the agent's log with more than 64 KiB was left out)\nb\nthe end\n"; out.String() != want {
+		t.Errorf("%q", out.String())
+	}
+}
+
 func TestWorkerRecordFailureKeepsExitCode(t *testing.T) {
 	saved := redactRecord
 	redactRecord = func(string) string { panic("boom") }

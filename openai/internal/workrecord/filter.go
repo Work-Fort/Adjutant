@@ -28,19 +28,31 @@ const (
 )
 
 // secretName matches names of variables, flags and fields with a secret value.
-const secretName = `(?:password|passwd|passphrase|secret|token|credential|api[_-]?key|access[_-]?key|private[_-]?key|auth[_-]?key|signing[_-]?key|encryption[_-]?key)`
+const secretName = `(?:password|passwd|passphrase|secret|token|credential|api[ _-]?key|access[ _-]?key|private[ _-]?key|auth[ _-]?key|signing[ _-]?key|encryption[ _-]?key)`
 
 // value is what can follow such a name: a word of a shell or of JSON. After a
 // quoted part, punctuation ends it; an open quote goes up to the next space.
 const (
 	quoted = `"(?:[^"\\]|\\.)*"|'[^']*'`
-	value  = `(?:(?:` + quoted + `)(?:` + quoted + `|\\.|[^\s"'\\,;)}\]])*` +
+	value  = "(?:`[^`\n]+`|" + `(?:` + quoted + `)(?:` + quoted + `|\\.|[^\s"'\\,;)}\]])*` +
 		`|(?:\\.|[^\s"'\\])(?:` + quoted + `|\\.|[^\s"'\\])*(?:["'][^\s"';,)}\]]\S*)?` +
 		`|["']\S*)`
+	// markup is what Markdown or HTML can put around a name or a value.
+	markup = `(?:[*_~]|</?[a-z]+>)*`
+	// part is a piece of one shell command, up to a pipe or the next command.
+	part = `(?:` + quoted + `|\\(?:.|\n)|[^\n;&|])`
+	// readsSecret are options of commands that read a secret from stdin.
+	readsSecret = `--(?:password-stdin|with-token|token-stdin|passphrase-fd|pass-stdin)\b`
 )
 
 // closing is the end of quotes that began before the name.
-var closing = regexp.MustCompile(`^["'](?:[\s;,)}\]]|$)`)
+var closing = regexp.MustCompile("^[\"'`]" + `(?:[\s;,)}\]]|$)`)
+
+// option is "--name x".
+var option = regexp.MustCompile(`(?i)((?:^|\s)--?[\w-]*` + secretName + `[\w-]*[ \t]+)` + value)
+
+// readsStdin finds readsSecret in a match of option.
+var readsStdin = regexp.MustCompile(`^\s*` + readsSecret + `[ \t]+\S+$`)
 
 // Patterns of secrets whose value is not known, applied in this order.
 var formats = []struct {
@@ -56,15 +68,26 @@ var formats = []struct {
 	{regexp.MustCompile(`(?i)((?:authorization|cookie|[a-z0-9-]*(?:api-key|apikey|auth-token|access-token|private-token|auth-key|secret|password)[a-z0-9-]*)\\?["']?[ \t]*:[ \t]*\\?["']?)[^\s"'][^\n"']*`), "${1}" + hidden},
 	{regexp.MustCompile(`(?i)\b(bearer[ \t]+)[A-Za-z0-9._~+/=-]{6,}`), "${1}" + hidden},
 	{regexp.MustCompile(`(?i)\b(basic[ \t]+)[A-Za-z0-9+/=_-]{16,}`), "${1}" + hidden},
-	// NAME=x, name: x, "name": "x", --name=x
-	{regexp.MustCompile(`(?i)([\w.-]*` + secretName + `[\w.-]*\\?["']?[ \t]*(?::=|=|:)[ \t]*)` + value), "${1}" + hidden},
+	// NAME=x, name: x, "name": "x", --name=x, **name:** x, `name`: `x`
+	{regexp.MustCompile(`(?i)([\w.-]*` + secretName + "[\\w.-]*(?:\\\\?[\"'`]|[*_~]|</?[a-z]+>)*" + `[ \t]*(?::=|=|:)` + markup + `[ \t]*` + markup + `)` + value), "${1}" + hidden},
 	{regexp.MustCompile(`(\b\w*(?:KEY|PASS|PWD|PW|CREDENTIALS)=)` + value), "${1}" + hidden},
-	{regexp.MustCompile(`(?i)([?&](?:key|sig|signature|auth|code)=)[^&\s"'<>]+`), "${1}" + hidden},
+	{regexp.MustCompile(`(?i)([?&](?:amp;)?(?:[\w.%-]*(?:key|signature|token|secret)|sig|auth|code)=)[^&\s"'<>]+`), "${1}" + hidden},
+	// What a command reads as a secret: echo x | docker login --password-stdin
+	{regexp.MustCompile(`(\b(?:echo|printf)[ \t]+(?:-[neE]+[ \t]+)*)` + part + `+(\|(?:` + part + `|\|)*` + readsSecret + `)`), "${1}" + hidden + " ${2}"},
+	{regexp.MustCompile(`(` + readsSecret + part + `*?<<<[ \t]*)` + value), "${1}" + hidden},
+	{regexp.MustCompile(`(` + readsSecret + part + `*?<[ \t]*<\([ \t]*(?:echo|printf)[ \t]+)[^\n)]+`), "${1}" + hidden},
+	{regexp.MustCompile(`(<<<[ \t]*)` + value + `(` + part + `*` + readsSecret + `)`), "${1}" + hidden + "${2}"},
+	{regexp.MustCompile(`(` + readsSecret + `(?:[^\n]*[^<\n])?<<-?[ \t]*["']?\w+[^\n]*\n)[^\n]+`), "${1}" + hidden},
 	// --name x
-	{regexp.MustCompile(`(?i)((?:^|\s)--?[\w-]*` + secretName + `[\w-]*[ \t]+)` + value), "${1}" + hidden},
+	{option, "${1}" + hidden},
 	{regexp.MustCompile(`((?:^|\s)(?:-u|-U|--user|--proxy-user)(?:[ \t]*=?[ \t]*))(?:"[^"\n]*:[^"\n]*"|'[^'\n]*:[^'\n]*'|[^\s:"']+:\S+)`), "${1}" + hidden},
 	{regexp.MustCompile(`(\bsshpass[ \t]+-p[ \t]*)` + value), "${1}" + hidden},
+	{regexp.MustCompile(`(\b(?:(?:docker|podman|buildah|skopeo|nerdctl|helm|oras|az)\b` + part + `*?\slogin|mongo\w*)\b` + part + `*?\s-p(?:[ \t]+|=)?)` + value), "${1}" + hidden},
+	{regexp.MustCompile(`(\b(?:mysql|mariadb)[\w-]*\b` + part + `*?\s-p)` + value), "${1}" + hidden},
+	{regexp.MustCompile(`(\b(?:redis|valkey|keydb)-cli\b` + part + `*?\s(?:-a|--pass)(?:[ \t]+|=)?)` + value), "${1}" + hidden},
+	{regexp.MustCompile(`(?i)(\b(?:(?:config|configure)[ \t]+set|git[ \t]+config)(?:[ \t]+--?[\w=-]+)*[ \t]+[^\s"']*` + secretName + `[^\s"']*[ \t]+)` + value), "${1}" + hidden},
 	// Known formats.
+	{regexp.MustCompile(`(hooks\.slack(?:-gov)?\.com/(?:services|workflows|triggers)/|discord(?:app)?\.com/api/webhooks/|api\.telegram\.org/(?:file/)?bot)` + "[^\\s\"'`<>)|]+"), "${1}" + hidden},
 	{regexp.MustCompile(`(?:sfk|hvk|flk)_[A-Za-z0-9_-]{4,}`), hidden},
 	{regexp.MustCompile(`(?:gh[a-z]_|github_pat_|glpat-|npm_|xox[a-z]-)[A-Za-z0-9_-]{10,}`), hidden},
 	{regexp.MustCompile(`(^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{6,}`), "${1}" + hidden},
@@ -74,8 +97,12 @@ var formats = []struct {
 }
 
 func hideFormats(s string) string {
+	s = hideInTables(hideInProse(s))
 	for _, f := range formats {
 		s = f.re.ReplaceAllStringFunc(s, func(match string) string {
+			if f.re == option && readsStdin.MatchString(match) {
+				return match // the next word is not its value
+			}
 			with := f.re.ReplaceAllString(match, f.with)
 			// Hidden before: what follows the quote is not part of the value.
 			if rest, ok := strings.CutPrefix(match, with); ok && closing.MatchString(rest) {
@@ -85,6 +112,100 @@ func hideFormats(s string) string {
 		})
 	}
 	return s
+}
+
+// verb is a word between a name and its value.
+const verb = `is|was|are|be|been|equals|now|currently|still|set|reset|changed|updated|rotated|to`
+
+// inProse finds a name and the word that a sentence gives as its value:
+// "the password is x", "password `x`", "token for CI: x", also on the next line
+// or in a code block. The word is only hidden if it looks like a secret.
+var inProse = regexp.MustCompile(`(?i)(?:^|[^\w/.-])([\w-]*` + secretName + `[\w-]*)` +
+	"[\"'`*_~):\\]]*(?:(?:[ \\t]+[a-z'()-]+[,:]?){0,5}?[ \\t]*" +
+	"(?:\\b(?:" + verb + ")(?:[ \\t]+(?:" + verb + "))*\\b[ \\t]*[:=]?|:=|[:=,/–—→]|-+>?))?" +
+	"(?:[ \\t*_~(\\[]|</?[a-z]+>)*(?:\\n\\s*(?:```[a-z]*\\s+|[-*>][ \\t]+)?)?" +
+	"(`[^`\\n]+`|\"[^\"\\n]+\"|'[^'\\n]+'|[^\\s\"'`<>|]+)")
+
+// beforeName finds "x is the password".
+var beforeName = regexp.MustCompile("(?i)([^\\s\"'`<>|*]{12,})[\"'`*_]*[ \\t]+(?:is|was|as)[ \\t]+(?:(?:the|a|my|your|our|its|new)[ \\t]+){0,2}[\"'`*_]*[\\w-]*" + secretName)
+
+func hideInProse(s string) string {
+	s = beforeName.ReplaceAllStringFunc(s, func(match string) string {
+		word := beforeName.FindStringSubmatch(match)[1]
+		if !looksSecret(word, 12) {
+			return match
+		}
+		return hidden + match[len(word):]
+	})
+	var out strings.Builder
+	for {
+		m := inProse.FindStringSubmatchIndex(s)
+		if m == nil {
+			return out.String() + s
+		}
+		word := strings.TrimRight(strings.Trim(s[m[4]:m[5]], "\"'`"), ".,;:)]*")
+		if m[4] == m[3] || !looksSecret(word, 12) {
+			// The word itself can be the name that the value belongs to.
+			out.WriteString(s[:m[3]])
+			s = s[m[3]:]
+			continue
+		}
+		start := m[4] + strings.Index(s[m[4]:m[5]], word)
+		out.WriteString(s[:start] + hidden)
+		s = s[start+len(word):]
+	}
+}
+
+// mixed is a run of letters and digits as they are in a key.
+var mixed = regexp.MustCompile(`[A-Za-z0-9]{8,}`)
+
+// looksSecret tells whether a word has letters and digits and at least n
+// characters, and is not a path or a file name.
+func looksSecret(word string, n int) bool {
+	both := func(s string) bool {
+		return strings.ContainsAny(s, "0123456789") && strings.IndexFunc(s, unicode.IsLetter) >= 0
+	}
+	if len(word) < n || !both(word) || strings.ContainsAny(word, " \t") {
+		return false
+	}
+	return !strings.ContainsAny(word, "/.") || slices.ContainsFunc(mixed.FindAllString(word, -1), both)
+}
+
+// secretCell is a cell of a Markdown table that names a secret.
+var secretCell = regexp.MustCompile(`(?i)^(?:[\w-]+ ){0,3}[\w-]*` + secretName + `[\w-]*(?: [\w()-]+){0,2}:?$`)
+
+// hideInTables hides the cells of Markdown tables that have a secret's name
+// before them or at the top of their column.
+func hideInTables(s string) string {
+	if !strings.Contains(s, "|") {
+		return s
+	}
+	var head []bool // the columns with a secret; nil outside of a table
+	lines := strings.Split(s, "\n")
+	for i, line := range lines {
+		if !strings.HasPrefix(strings.TrimSpace(line), "|") {
+			head = nil
+			continue
+		}
+		cells := strings.Split(line, "|")
+		first := head == nil
+		if first {
+			head = make([]bool, len(cells))
+		}
+		named := false
+		for j, cell := range cells {
+			text := strings.Trim(cell, " *_~`\"'")
+			switch {
+			case secretCell.MatchString(text):
+				named = true
+				head[min(j, len(head)-1)] = head[min(j, len(head)-1)] || first
+			case (named || j < len(head) && head[j]) && looksSecret(text, minSecret):
+				cells[j] = strings.Replace(cell, text, hidden, 1)
+			}
+		}
+		lines[i] = strings.Join(cells, "|")
+	}
+	return strings.Join(lines, "\n")
 }
 
 // escapes are terminal codes: CSI, OSC and other strings, and short ones.
@@ -115,6 +236,7 @@ type secrets struct {
 	reading sync.Mutex // held while files are read
 
 	mu       sync.Mutex
+	read     time.Time // when the files were last read
 	files    []string
 	known    map[string]bool
 	replacer *strings.Replacer // nil if it must be built again
@@ -175,6 +297,16 @@ func (s *secrets) hide(text string) string {
 	return replacer.Replace(text)
 }
 
+// refreshAfter is refresh, unless the last one was less than age ago.
+func (s *secrets) refreshAfter(age time.Duration) {
+	s.mu.Lock()
+	recent := time.Since(s.read) < age
+	s.mu.Unlock()
+	if !recent {
+		s.refresh(refreshWait)
+	}
+}
+
 // refresh reads the environment and the credential files again, for at most
 // limit. A read that takes longer goes on in the background.
 func (s *secrets) refresh(limit time.Duration) {
@@ -198,6 +330,7 @@ func (s *secrets) refresh(limit time.Duration) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		s.learn(values)
+		s.read = time.Now()
 	}()
 	timer := time.NewTimer(limit)
 	defer timer.Stop()

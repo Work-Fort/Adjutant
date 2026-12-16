@@ -197,6 +197,49 @@ func TestWorkerRecordOnSIGTERMIsQuick(t *testing.T) {
 	}
 }
 
+// Flow keeps everything a worker prints, so no output may have what the agent
+// wrote without the filter.
+func TestWorkerOutputHasNoSecrets(t *testing.T) {
+	const secret = "Xq7Lm2Rt9Kp4Wz8Nc3"
+	for _, on := range []string{"1", "0"} {
+		for name, last := range map[string]func(setStep func(string), w http.ResponseWriter){
+			"handed in": func(setStep func(string), w http.ResponseWriter) {
+				setStep("stp_df_local_review")
+				answer(w, "Done. **Token:** "+secret)
+			},
+			"provider error": func(_ func(string), w http.ResponseWriter) {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = fmt.Fprintf(w, `{"error":{"message":"invalid message: the password is %s"}}`, secret)
+			},
+		} {
+			for _, args := range [][]string{nil, {"--prompt-file", "-"}} {
+				_, code, stdout, logs := runWorkerArgs(t, args, map[string]string{"ADJUTANT_WORKER_RECORD": on}, func(n int, setStep func(string), w http.ResponseWriter, _ *http.Request) {
+					if n == 1 {
+						if code, _, errOut := bg("--name", secret, "--", "true"); code != 0 {
+							t.Errorf("adjutant bg: %s", errOut)
+						}
+						answer(w, "The password is "+secret, "echo "+secret+" | docker login --password-stdin; tr a-z A-Z <<< x; printf '"+secret[:9]+"'; echo '"+secret[9:]+"'; exit 1")
+						return
+					}
+					last(setStep, w)
+				})
+				if wantCode := map[string]int{"handed in": 0, "provider error": 1}[name]; code != wantCode {
+					t.Errorf("%s: exit code %d", name, code)
+				}
+				if stdout != "" {
+					t.Errorf("%s, record %s: stdout %q", name, on, stdout)
+				}
+				if strings.Contains(logs, secret) || !strings.Contains(logs, "jobs: started ") {
+					t.Errorf("%s, record %s: log:\n%s", name, on, logs)
+				}
+				if said := strings.Contains(logs, workrecord.StartLine); said != (on == "1") {
+					t.Errorf("%s, record %s: log:\n%s", name, on, logs)
+				}
+			}
+		}
+	}
+}
+
 func TestWorkerRecordCanBeTurnedOff(t *testing.T) {
 	_, code, _, logs := runItemWorker(t, map[string]string{"ADJUTANT_WORKER_RECORD": "0"}, func(n int, setStep func(string), w http.ResponseWriter, _ *http.Request) {
 		if n == 1 {

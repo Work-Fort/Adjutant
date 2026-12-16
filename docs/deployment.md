@@ -43,8 +43,8 @@ This guide defines the runtime authentication, secret-handling, and container mo
 Flow workers of both variants print a short record of the agent's work to their log: git pushes and failed commands as they happen, and the agent's final message at the end. `grep 'record: '` finds it. It is at most 12 KiB, and on `SIGTERM` it is printed at once, so a short stop time is enough. See [acp/README.md](../acp/README.md#record-of-the-work).
 
 - **Who can read it:** everybody who can read the worker's log. Flow keeps the end of the log for some days after the item closes.
-- **Secrets:** known values and known formats are removed, and command output is not printed. **Remaining risk:** a secret in an unknown format that the agent writes in its own message or in the first line of a failed command cannot be recognised.
-- **Off switch:** `ADJUTANT_WORKER_RECORD=0`.
+- **Secrets:** known values and known formats are removed, and command output is not printed. **Remaining risk:** a secret in an unknown format that the agent writes in its own message or in the first line of a failed command cannot always be recognised.
+- **Off switch:** `ADJUTANT_WORKER_RECORD=0`. Agent logs and provider errors in the worker's log are filtered in any case, and `adjutant-openai` workers do not print the agent's last answer to stdout.
 - **Final message:** a Flow version that reads the log before it asks the worker to stop usually misses the end part. The pushes and failed commands from before the hand-in are in the log anyway.
 
 ## Company Proxy and Extra Certificates

@@ -34,7 +34,7 @@ func TestWorkerFetchesItsWorkItem(t *testing.T) {
 		time.Sleep(500 * time.Millisecond) // for the state report
 		handInOn(1)(n, setStep, w, r)
 	})
-	if code != 0 || len(w.prompts) != 1 || stdout != "answer 1" || !strings.Contains(lastLine(logs), handedIn) {
+	if code != 0 || len(w.prompts) != 1 || stdout != "" || !strings.Contains(lastLine(logs), handedIn) {
 		t.Fatalf("exit code %d after %d turns, stdout %q; log:\n%s", code, len(w.prompts), stdout, logs)
 	}
 	for _, want := range []string{"- **Work item:** `wi_1`", "- **Instance:** `ins_1`", "- **Instance name:** `widget-sdlc`", "Build the widget.", "add tests", "trn_df_review"} {
@@ -120,7 +120,7 @@ func TestWorkerOnAnthropic(t *testing.T) {
 		"ADJUTANT_PROVIDER":               "anthropic",
 		"ADJUTANT_ANTHROPIC_API_KEY_FILE": key,
 	}, handInOn(2))
-	if code != 0 || len(w.prompts) != 2 || stdout != "answer 2" || w.auth != "sk-ant-api-test" {
+	if code != 0 || len(w.prompts) != 2 || stdout != "" || w.auth != "sk-ant-api-test" {
 		t.Fatalf("exit code %d after %d turns, stdout %q, key sent: %t; log:\n%s", code, len(w.prompts), stdout, w.auth != "", logs)
 	}
 	if !strings.Contains(w.systems[0], defaultWorkerBootstrapPrompt) || !strings.Contains(w.prompts[0], "Build the widget.") || !strings.Contains(w.prompts[1], "reminder 1 of 5") {

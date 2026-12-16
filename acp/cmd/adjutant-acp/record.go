@@ -3,14 +3,17 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/Work-Fort/Adjutant/acp/internal/config"
@@ -21,12 +24,11 @@ import (
 // redactRecord is replaced by tests.
 var redactRecord = network.Redact
 
-// newWorkRecord returns the record of a worker, or nil if it is turned off.
+// newWorkRecord returns the record of a worker. If it is turned off, it prints
+// nothing and only filters what else goes to the log.
 func newWorkRecord(cfg config.Config) *workrecord.Recorder {
-	if !cfg.WorkerRecord {
-		return nil
-	}
 	return workrecord.New(workrecord.Options{
+		Off:       !cfg.WorkerRecord,
 		Prefix:    "adjutant-acp: worker: record: ",
 		Workspace: cfg.Workspace,
 		Redact:    redactRecord,
@@ -43,6 +45,60 @@ func addRecordSecrets(record *workrecord.Recorder, cfg config.Config) {
 			cfg.GeminiTokenFile, cfg.AgyTokenPath(), cfg.AuthSentinel,
 			cfg.GitTokenFile, cfg.GitSSHKeyFile, cfg.HiveTLS.KeyFile,
 		})
+}
+
+// maxAgentLine is how long a line of the agent's log can be.
+const maxAgentLine = 64 << 10
+
+// agentLog passes the log (stderr) of a worker's agent on without secrets. It
+// can have text of the agent: claude-agent-acp prints whole messages of a kind
+// it does not know.
+type agentLog struct {
+	w      io.Writer
+	record *workrecord.Recorder
+
+	mu      sync.Mutex
+	buf     []byte
+	tooLong bool // the current line; the rest of it is dropped
+}
+
+// Write never fails, so that the agent is not stopped by a closed log.
+func (l *agentLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	written := len(p)
+	for len(p) > 0 {
+		line, rest, ended := bytes.Cut(p, []byte("\n"))
+		p = rest
+		// Cutting a line could hide a part of a secret from the filter.
+		if l.tooLong = l.tooLong || len(l.buf)+len(line) > maxAgentLine; l.tooLong {
+			l.buf = nil
+		} else {
+			l.buf = append(l.buf, line...)
+		}
+		if ended {
+			l.endLine()
+		}
+	}
+	return written, nil
+}
+
+// Flush writes an unfinished last line.
+func (l *agentLog) Flush() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.tooLong || len(l.buf) > 0 {
+		l.endLine()
+	}
+}
+
+func (l *agentLog) endLine() {
+	line := l.record.Filter(string(l.buf))
+	if l.tooLong {
+		line = fmt.Sprintf("(a line of the agent's log with more than %d KiB was left out)", maxAgentLine>>10)
+	}
+	_, _ = io.WriteString(l.w, line+"\n")
+	l.buf, l.tooLong = l.buf[:0], false
 }
 
 // maxReadTools bounds the tool calls an updateReader follows at a time.

@@ -36,6 +36,10 @@ const (
 	maxLateBytes = 1 << 10 // the left-out entries at the end
 	maxLate      = 5
 
+	// The part of the live limits that only pushes can use.
+	pushBytes = 2 << 10
+	pushLines = 15
+
 	maxMessageBytes = 4 << 10 // of the final message, without prefixes
 	maxCommandChars = 200
 	maxGitLineChars = 200
@@ -51,6 +55,7 @@ const (
 
 const (
 	logTimeBytes = len("2006/01/02 15:04:05 ") + 1 // and the line end
+	failedNotice = "the limit for failed commands is reached; further ones are left out, the last of them follow at the end"
 	lateNotice   = "the limit for entries is reached; further ones are left out, the last of them follow at the end"
 )
 
@@ -67,6 +72,8 @@ func Enabled(value string) bool {
 type Options struct {
 	Prefix    string // of every line, after the time
 	Workspace string // where commands run unless they say otherwise
+	// Off turns the record off. Only AddSecrets and Filter still work.
+	Off bool
 	// Redact, if set, is applied in addition to the filter of this package.
 	Redact func(string) string
 }
@@ -91,6 +98,9 @@ type Recorder struct {
 	lines     int
 	open      []*command // oldest first
 	pushed    bool
+	pushUsed  budget // by live entries of pushes
+	failedOut bool   // failed commands are left out
+	allOut    bool   // pushes, too
 	leftOut   int
 	late      [][]string
 	running   bool // a turn
@@ -98,6 +108,8 @@ type Recorder struct {
 	text      message
 	lastText  message // the last one that is not empty, before text
 }
+
+type budget struct{ bytes, lines int }
 
 // command is one that has not ended.
 type command struct {
@@ -110,6 +122,8 @@ type command struct {
 func New(opts Options) *Recorder {
 	return &Recorder{opts: opts, overhead: logTimeBytes + len(opts.Prefix)}
 }
+
+func (r *Recorder) off() bool { return r == nil || r.opts.Off }
 
 // guard keeps a failure of the record away from the worker. The cause is not
 // logged, because it could contain what was to be filtered.
@@ -133,7 +147,7 @@ func (r *Recorder) AddSecrets(values, files []string) {
 
 // TurnStarted notes that the agent was prompted.
 func (r *Recorder) TurnStarted() {
-	if r == nil {
+	if r.off() {
 		return
 	}
 	r.mu.Lock()
@@ -144,7 +158,7 @@ func (r *Recorder) TurnStarted() {
 
 // TurnEnded notes the end of a turn; ok means that the agent ended it itself.
 func (r *Recorder) TurnEnded(ok bool) {
-	if r == nil {
+	if r.off() {
 		return
 	}
 	r.mu.Lock()
@@ -154,7 +168,7 @@ func (r *Recorder) TurnEnded(ok bool) {
 
 // Text adds to the agent's current message.
 func (r *Recorder) Text(s string) {
-	if r == nil || s == "" {
+	if r.off() || s == "" {
 		return
 	}
 	r.mu.Lock()
@@ -165,7 +179,7 @@ func (r *Recorder) Text(s string) {
 
 // ToolCalled notes a tool call, which ends the agent's current message.
 func (r *Recorder) ToolCalled() {
-	if r == nil {
+	if r.off() {
 		return
 	}
 	r.mu.Lock()
@@ -192,7 +206,7 @@ func (r *Recorder) nextText() {
 // Command notes a command that the agent runs. It can be called again for the
 // same id once the text is known; "" means unknown.
 func (r *Recorder) Command(id, text string) {
-	if r == nil {
+	if r.off() {
 		return
 	}
 	defer r.guard()
@@ -222,7 +236,7 @@ func (r *Recorder) Command(id, text string) {
 
 // CommandEnded notes the end of a command and prints it if it pushed or failed.
 func (r *Recorder) CommandEnded(id string, res Result) {
-	if r == nil {
+	if r.off() {
 		return
 	}
 	defer r.guard()
@@ -240,16 +254,20 @@ func (r *Recorder) CommandEnded(id string, res Result) {
 		failed = *res.Exit != 0
 	}
 	// Not under the lock: until it is printed, the command counts as running.
-	var entries [][]string
+	type entry struct {
+		lines []string
+		push  bool
+	}
+	var entries []entry
 	if failed || len(pushes) > 0 {
 		r.secrets.refresh(refreshWait)
 		explained := false
 		for _, e := range r.describePushes(pushes, res) {
-			entries = append(entries, e.lines)
+			entries = append(entries, entry{e.lines, true})
 			explained = explained || e.explains
 		}
 		if failed && !explained {
-			entries = append(entries, []string{r.describeFailure(text, res.Exit)})
+			entries = append(entries, entry{[]string{r.describeFailure(text, res.Exit)}, false})
 		}
 	}
 
@@ -265,7 +283,7 @@ func (r *Recorder) CommandEnded(id string, res Result) {
 		}
 	}
 	for _, e := range entries {
-		r.entry(e)
+		r.entry(e.lines, e.push)
 	}
 }
 
@@ -281,7 +299,7 @@ func (r *Recorder) find(id string) *command {
 // abandon prints the pushes of a command whose end was not seen.
 func (r *Recorder) abandon(c *command) {
 	for _, p := range c.pushes {
-		r.entry([]string{"git push, result unknown (it had not ended): " + r.describeTarget(p, "")})
+		r.entry([]string{"git push, result unknown (it had not ended): " + r.describeTarget(p, "")}, true)
 	}
 }
 
@@ -307,25 +325,62 @@ func (r *Recorder) commandLine(text string) string {
 }
 
 // entry prints one live entry, or keeps it for the end if the limit is reached.
-func (r *Recorder) entry(lines []string) {
-	size := 0
-	for _, l := range lines {
-		size += len(l) + r.overhead
+// Failed commands reach it earlier, because the push before a hand-in matters
+// more than they do.
+func (r *Recorder) entry(lines []string, push bool) {
+	// There is always room left for the notices that were not printed yet.
+	room := budget{maxLiveBytes - r.bytes - len(lateNotice) - r.overhead, maxLiveLines - r.lines - 1}
+	if !r.failedOut {
+		room.bytes -= len(failedNotice) + r.overhead
+		room.lines--
 	}
-	// There is always room left for the notice.
-	notice := len(lateNotice) + r.overhead
-	if r.leftOut == 0 && r.bytes+size+notice <= maxLiveBytes && r.lines+len(lines) < maxLiveLines {
+	if !push {
+		room.bytes -= max(pushBytes-r.pushUsed.bytes, 0)
+		room.lines -= max(pushLines-r.pushUsed.lines, 0)
+	}
+	fits := func(lines []string) bool {
+		return r.size(lines) <= room.bytes && len(lines) <= room.lines
+	}
+	if push && !r.allOut && !fits(lines) {
+		// The result matters more than all of git's lines.
+		for n := len(lines) - 1; n > 0; n-- {
+			short := append(lines[:n:n], fmt.Sprintf("git: (%d more lines left out)", len(lines)-n))
+			if fits(short) {
+				lines = short
+				break
+			}
+		}
+	}
+	if !r.allOut && (push || !r.failedOut) && fits(lines) {
 		r.print(lines...)
+		if push {
+			r.pushUsed.bytes += r.size(lines)
+			r.pushUsed.lines += len(lines)
+		}
 		return
 	}
-	if r.leftOut == 0 {
+	switch {
+	case push && !r.allOut:
+		r.allOut = true
 		r.print(lateNotice)
+	case !r.allOut && !r.failedOut:
+		r.failedOut = true
+		r.print(failedNotice)
 	}
 	r.leftOut++
-	r.late = append(r.late, lines)
+	r.late = append(r.late, lines[:min(len(lines), 2)])
 	if len(r.late) > maxLate {
 		r.late = r.late[1:]
 	}
+}
+
+// size returns how many bytes of the log lines take.
+func (r *Recorder) size(lines []string) int {
+	n := 0
+	for _, l := range lines {
+		n += len(l) + r.overhead
+	}
+	return n
 }
 
 func (r *Recorder) print(lines ...string) {
@@ -339,7 +394,7 @@ func (r *Recorder) print(lines ...string) {
 // Finish prints the end part. Nothing is printed after it. It does not wait for
 // anything but the printing, and later calls only wait for the first one.
 func (r *Recorder) Finish() {
-	if r == nil {
+	if r.off() {
 		return
 	}
 	r.finish.Do(func() {
@@ -368,9 +423,7 @@ func (r *Recorder) printLate() {
 	// The newest ones that fit.
 	first, size, count := len(r.late), 0, 0
 	for first > 0 {
-		for _, l := range r.late[first-1] {
-			size += len(l) + r.overhead
-		}
+		size += r.size(r.late[first-1])
 		if size+100+r.overhead > maxLateBytes {
 			break
 		}
@@ -529,6 +582,21 @@ func cutChars(s string, n int) string {
 
 // fakeMarker finds what could pass for StartLine or EndLine.
 var fakeMarker = regexp.MustCompile(`(?i)=+\s*worker record`)
+
+// Filter removes the secrets from a text that the worker logs besides the
+// record, such as an error of the provider. It also works with Options.Off.
+func (r *Recorder) Filter(s string) (out string) {
+	if r == nil {
+		return s
+	}
+	defer func() {
+		if recover() != nil {
+			out = "(not shown: the filter failed)"
+		}
+	}()
+	r.secrets.refreshAfter(time.Second)
+	return r.filter(s)
+}
 
 // filter cleans a complete text and removes the secrets. Only what it returns
 // may be cut and printed.
