@@ -32,6 +32,25 @@ requests alike); the runner's in-memory history is not changed. Invalid values (
 > that relied on that (for example a Kimi K2 thinking model with tool calls) must set
 > `ADJUTANT_OPENAI_ECHO_REASONING_CONTENT=true`.
 
+## Reasoning effort and budget
+
+`reasoning_budget_tokens` is not part of OpenAI's API. The runner sends it only to endpoints other than OpenAI and Azure
+OpenAI, and only when no effort is set. To control reasoning on OpenAI, or on any endpoint that takes the standard
+`reasoning_effort`, set the effort:
+
+```sh
+ADJUTANT_PROVIDER=openai-compatible
+ADJUTANT_OPENAI_BASE_URL=https://api.openai.com/v1
+ADJUTANT_REASONING_EFFORT=medium          # normal turns; unset = the model's default
+ADJUTANT_COMPACT_REASONING_EFFORT=low     # compaction and handoff summaries; unset = the model's default
+```
+
+The names are `none`, `minimal`, `low`, `medium`, `high`, `xhigh` and `max`. Each model accepts a subset
+([OpenAI's reasoning guide](https://developers.openai.com/api/docs/guides/reasoning)); the runner sends the name
+unchanged and does not convert a budget into an effort. In Hive, use `settings.reasoning_effort` and
+`settings.compact_reasoning_effort`. The full rules are in the
+[runner README](../openai/README.md#reasoning-effort-and-budget).
+
 ## Novita (Kimi K2)
 
 [Novita](https://novita.ai/models/model-detail/moonshotai-kimi-k2-thinking) serves Moonshot's Kimi K2 models on an

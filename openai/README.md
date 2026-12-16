@@ -40,8 +40,10 @@ Minimal, container-native Go runtime (`CGO_ENABLED=0`) built on `registry.fedora
 | `ADJUTANT_WORKSPACE` | no | `/workspace` | Working directory for `bash` tool and Git repo |
 | `ADJUTANT_CONTEXT_WINDOW` | no | `102400` | Context window size in tokens (Hive `settings.context_window` overrides, including a window discovered by [`models --push`](#model-catalog-cli-adjutant-openai-models)) |
 | `ADJUTANT_COMPACT_THRESHOLD` | no | `0.75` | Fraction of `ADJUTANT_CONTEXT_WINDOW` triggering proactive compaction, greater than `0` and at most `1` (Hive `settings.compact_threshold` overrides) |
-| `ADJUTANT_REASONING_BUDGET_TOKENS` | no | `4096` | Normal-turn thinking budget (`0` omits field); with `google` mapped to `reasoning_effort` (`≤1024` low, `≤8192` medium, else high) |
+| `ADJUTANT_REASONING_BUDGET_TOKENS` | no | `4096` | Normal-turn thinking budget (`0` omits field). Never sent to OpenAI or Azure OpenAI, see [Reasoning](#reasoning-effort-and-budget); with `google` mapped to `reasoning_effort` (`≤1024` low, `≤8192` medium, else high) |
 | `ADJUTANT_COMPACT_REASONING_BUDGET_TOKENS` | no | `512` | Compaction-turn thinking budget (keeps KV prefix cache active) |
+| `ADJUTANT_REASONING_EFFORT` | no | — | Normal-turn `reasoning_effort`, sent instead of the budget: `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max` (Hive `settings.reasoning_effort` overrides). See [Reasoning](#reasoning-effort-and-budget) |
+| `ADJUTANT_COMPACT_REASONING_EFFORT` | no | — | The same for compaction and handoff summaries (Hive `settings.compact_reasoning_effort` overrides) |
 | `ADJUTANT_COMPACT_MAX_BYTES` | no | `8192` | Max summary size before issuing a shorter-summary retry |
 | `FLOW_WORK_ITEM_ID` | no | — | Runs the runner as a one-shot [Flow worker](#flow-work-items) for this work item, with the item as its prompt or with `--prompt-file` |
 | `FLOW_INSTANCE_ID` | no | item's `instance_id` | Flow instance shown in the prompt of such a worker |
@@ -265,7 +267,7 @@ After every turn (success, redirect/cancel, idle or prompt timeout, error — an
 
 ## Hive profile
 
-When `HIVE_URL` is set and provisioning returns a `profile` object (Hive `wi_f750ab27`), it is authoritative over env: `provider`, `harness`, `model`, `base_url`, `credential_ref` (read from `ADJUTANT_SECRETS_DIR/<ref>`) and `settings` (`context_window`, `compact_threshold`, `max_output_tokens`, `temperature`, `top_p`, `echo_reasoning_content`, `extra_body`) replace their env counterparts. For `openai-compatible`, a profile without `credential_ref` is keyless (no `Authorization` header). A profile whose `runtime` is not `adjutant-openai`, or with an invalid provider/harness/`base_url`/`credential_ref`/`extra_body`/`compact_threshold`/`max_output_tokens`, cannot be used, and neither can one whose secret file is missing. The runner then stays up without working: it logs the reason, posts one Sharkfin notice per `profile_revision`, reports the reason in `adjutant drain --status --json`, and retries every 5 to 30 seconds until the profile or the mount is corrected. With `--prompt-file`, and for `models`, it exits instead: `2` for an invalid profile, `1` for a missing secret. A [Flow worker](#flow-work-items) without `--prompt-file` exits `2` for both. Without `ADJUTANT_EXPECTED_RUNTIME`, the profile's `runtime` decides, not the runtime of the Hive agent record. `base_url` and `credential_ref` are never logged, put in the system prompt, or published to Sharkfin. Live switching on `profile_revision` / `restart_requested_revision` is handled by the supervisor (`wi_35d4a65b`).
+When `HIVE_URL` is set and provisioning returns a `profile` object (Hive `wi_f750ab27`), it is authoritative over env: `provider`, `harness`, `model`, `base_url`, `credential_ref` (read from `ADJUTANT_SECRETS_DIR/<ref>`) and `settings` (`context_window`, `compact_threshold`, `max_output_tokens`, `temperature`, `top_p`, `echo_reasoning_content`, `reasoning_effort`, `compact_reasoning_effort`, `extra_body`) replace their env counterparts. For `openai-compatible`, a profile without `credential_ref` is keyless (no `Authorization` header). A profile whose `runtime` is not `adjutant-openai`, or with an invalid provider/harness/`base_url`/`credential_ref`/`extra_body`/`compact_threshold`/`max_output_tokens`/`reasoning_effort`/`compact_reasoning_effort`, cannot be used, and neither can one whose secret file is missing. The runner then stays up without working: it logs the reason, posts one Sharkfin notice per `profile_revision`, reports the reason in `adjutant drain --status --json`, and retries every 5 to 30 seconds until the profile or the mount is corrected. With `--prompt-file`, and for `models`, it exits instead: `2` for an invalid profile, `1` for a missing secret. A [Flow worker](#flow-work-items) without `--prompt-file` exits `2` for both. Without `ADJUTANT_EXPECTED_RUNTIME`, the profile's `runtime` decides, not the runtime of the Hive agent record. `base_url` and `credential_ref` are never logged, put in the system prompt, or published to Sharkfin. Live switching on `profile_revision` / `restart_requested_revision` is handled by the supervisor (`wi_35d4a65b`).
 
 ### Output limit (`settings.max_output_tokens`)
 
@@ -273,7 +275,22 @@ A positive integer; there is no env counterpart for `openai-loop`. When unset, `
 
 - **Request field:** `max_tokens`, except on OpenAI and Azure OpenAI, which get `max_completion_tokens` (OpenAI deprecated `max_tokens` and its reasoning models reject it). If another endpoint rejects `max_tokens` in favour of `max_completion_tokens`, the request is resent with that field and the choice is remembered. A `max_tokens` or `max_completion_tokens` key in `extra_body` wins.
 - **Fitting the window:** many providers count input plus output against the context window, and some advertise an output limit as large as the window. Each request's limit is therefore lowered to the room left in `context_window` after the estimated prompt, but not below 4096 tokens (less on windows under 64k). If even that does not fit, the endpoint's overflow error triggers compaction.
-- **Compaction requests** are limited to 16384 tokens plus `ADJUTANT_COMPACT_REASONING_BUDGET_TOKENS`. The compaction trigger itself does not change.
+- **Compaction requests** are limited to 16384 tokens plus `ADJUTANT_COMPACT_REASONING_BUDGET_TOKENS`, or plus at least 9216 when no numeric budget governs the reasoning (an effort is set, or the endpoint is OpenAI or Azure OpenAI). The compaction trigger itself does not change.
+
+### Reasoning effort and budget
+
+`openai-loop` sends at most one reasoning control per request, chosen by endpoint and never by model name:
+
+| Endpoint | No effort set | Effort set |
+|---|---|---|
+| OpenAI (`api.openai.com` and regional hosts), Azure OpenAI (`*.openai.azure.com`) | Nothing; the model's default applies. The numeric budget is never sent, even if set explicitly or in `extra_body` | `reasoning_effort` |
+| Other `openai-compatible` endpoints | `reasoning_budget_tokens` | `reasoning_effort` instead of the budget |
+| `google` | `reasoning_effort` mapped from the budget | `reasoning_effort` as set |
+
+- Normal turns use `ADJUTANT_REASONING_EFFORT`, compaction and handoff summaries `ADJUTANT_COMPACT_REASONING_EFFORT`. Neither falls back to the other.
+- The value is sent as given. Each model accepts only some of the names and the provider rejects the others, so check the model's documentation. A name outside the list is a configuration error.
+- A `reasoning_effort` key in `extra_body` wins for every request, normal and compaction. On other `openai-compatible` endpoints, so does a `reasoning_budget_tokens` key.
+- `anthropic-loop` ignores both settings; use `ADJUTANT_ANTHROPIC_EFFORT`.
 
 ## Native Anthropic (`harness=anthropic-loop`)
 

@@ -4,10 +4,12 @@ package loop
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
 
+	"github.com/Work-Fort/Adjutant/openai/internal/config"
 	"github.com/Work-Fort/Adjutant/openai/internal/llm"
 )
 
@@ -116,5 +118,40 @@ func TestOutputLimitUnsetIsOmitted(t *testing.T) {
 		if req.MaxOutputTokens != 0 {
 			t.Fatalf("request %d: limit %d, want unset", i, req.MaxOutputTokens)
 		}
+	}
+}
+
+func TestCompactOutputLimitReasoningReserve(t *testing.T) {
+	const unbudgeted = compactMaxOutputTokens + compactUnbudgetedReasoningTokens
+	for _, tc := range []struct {
+		name string
+		set  func(*config.Config)
+		want int
+	}{
+		{"budget sent", func(*config.Config) {}, compactMaxOutputTokens + 512},
+		{"effort", func(c *config.Config) { c.CompactReasoningEffort = "low" }, unbudgeted},
+		{"turn effort only", func(c *config.Config) { c.ReasoningEffort = "low" }, compactMaxOutputTokens + 512},
+		{"extra_body effort", func(c *config.Config) {
+			c.ExtraBody = map[string]json.RawMessage{"reasoning_effort": json.RawMessage(`"low"`)}
+		}, unbudgeted},
+		{"native OpenAI", func(c *config.Config) { c.OpenAIBaseURL = "https://api.openai.com/v1" }, unbudgeted},
+		{"native OpenAI, zero budget", func(c *config.Config) {
+			c.OpenAIBaseURL, c.CompactReasoningBudgetTokens = "https://api.openai.com/v1", 0
+		}, unbudgeted},
+		{"larger configured budget", func(c *config.Config) {
+			c.CompactReasoningEffort, c.CompactReasoningBudgetTokens = "high", 20000
+		}, compactMaxOutputTokens + 20000},
+		{"anthropic ignores effort", func(c *config.Config) {
+			c.Harness, c.CompactReasoningEffort = config.HarnessAnthropicLoop, "low"
+		}, compactMaxOutputTokens + 512},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := testConfig()
+			cfg.ContextWindow, cfg.MaxOutputTokens = 200000, 100000
+			tc.set(&cfg)
+			if got := NewRunner(nil, "m", "s", cfg, nil, nil).compactOutputLimit(nil); got != tc.want {
+				t.Fatalf("got %d, want %d", got, tc.want)
+			}
+		})
 	}
 }

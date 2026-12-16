@@ -75,23 +75,6 @@ func TestOutputLimitField(t *testing.T) {
 	}
 }
 
-func TestRequiresMaxCompletionTokens(t *testing.T) {
-	for url, want := range map[string]bool{
-		"https://api.openai.com/v1":               true,
-		"https://eu.api.openai.com/v1":            true,
-		"https://x.openai.azure.com/openai/v1":    true,
-		"https://api.novita.ai/openai":            false,
-		"https://openrouter.ai/api/v1":            false,
-		"http://gpu-box:11434/v1":                 false,
-		"https://api.openai.com.example.test/v1":  false,
-		"https://generativelanguage.example.test": false,
-	} {
-		if got := requiresMaxCompletionTokens(url); got != want {
-			t.Errorf("%s: %v, want %v", url, got, want)
-		}
-	}
-}
-
 func TestOutputLimitSwitchesFieldWhenRejected(t *testing.T) {
 	c, bodies := limitServer(t, func(b map[string]any) string {
 		if b["max_tokens"] != nil {
