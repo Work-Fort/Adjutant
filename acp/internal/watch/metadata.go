@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"strings"
 	"time"
 	"unicode"
@@ -139,7 +138,7 @@ func (p *MetadataPublisher) Publish(ctx context.Context, m Metadata) {
 	p.published = "" // it may have arrived
 	switch {
 	case ctx.Err() != nil: // shutting down
-	case errors.Is(err, errUnsupported):
+	case permanent(err):
 		p.stopped = true
 		p.Logf("sharkfin: agent metadata is not published until the next start: %v", err)
 	case !p.failing:

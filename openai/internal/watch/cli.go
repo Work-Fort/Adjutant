@@ -15,8 +15,19 @@ import (
 // errUnsupported marks a CLI or server that does not know the called feature.
 var errUnsupported = errors.New("not supported by this sharkfin CLI or server")
 
+// errForbidden marks a call that Sharkfin's policy refuses for this identity.
+// An expired or wrong key (401) is not this: it may be fixed while running.
+var errForbidden = errors.New("forbidden by sharkfin policy for this identity")
+
+// permanent tells whether trying the same call again is pointless until the
+// next start.
+func permanent(err error) bool {
+	return errors.Is(err, errUnsupported) || errors.Is(err, errForbidden)
+}
+
 // runCLI runs one short sharkfin command, for at most timeout. The error has
-// the CLI's message, and wraps errUnsupported when trying again is pointless.
+// the CLI's message, and wraps errUnsupported or errForbidden when trying
+// again is pointless.
 func runCLI(ctx context.Context, sharkfinBin string, timeout time.Duration, args ...string) error {
 	if sharkfinBin == "" {
 		sharkfinBin = "sharkfin"
@@ -39,6 +50,11 @@ func runCLI(ctx context.Context, sharkfinBin string, timeout time.Duration, args
 		if strings.Contains(msg, s) {
 			err = errUnsupported
 		}
+	}
+	// The CLI prints e.g. "request failed (403 Forbidden): {"error": "forbidden
+	// by policy"}"; the server also says "permission denied by policy: write".
+	if strings.Contains(msg, "(403 Forbidden)") && strings.Contains(msg, "by policy") {
+		err = errForbidden
 	}
 	return fmt.Errorf("%s %s: %w (%s)", sharkfinBin, args[0], err, msg)
 }
