@@ -2,7 +2,7 @@
 
 # adjutant-tools-updater
 
-`ghcr.io/work-fort/adjutant-tools-updater` (built on `registry.fedoraproject.org/fedora-minimal:45` + Node.js 22) installs and updates external agent CLIs (`claude`, `agy`, `claude-agent-acp`, `voidable` and `sharkfin`) into a shared volume (`ADJUTANT_TOOLS_DIR`, default `/opt/workfort/tools`) so the public Adjutant runtime images (`adjutant-acp`, `adjutant-openai`) stay 100% free of proprietary binaries.
+`ghcr.io/work-fort/adjutant-tools-updater` (built on `registry.fedoraproject.org/fedora-minimal:45` + Node.js 22) installs and updates external agent CLIs (`claude`, `agy`, `claude-agent-acp`, `voidable` and `sharkfin`; opt-in `hive`, `flow`, `combine`, `nexus` and `allot-push`) into a shared volume (`ADJUTANT_TOOLS_DIR`, default `/opt/workfort/tools`) so the public Adjutant runtime images (`adjutant-acp`, `adjutant-openai`) stay 100% free of proprietary binaries.
 
 ## Layout & Atomic Updates
 
@@ -14,6 +14,10 @@
 │   ├── agy              -> ../agy/current/agy
 │   ├── voidable         -> ../voidable/current/voidable
 │   ├── sharkfin         -> ../sharkfin/current/sharkfin
+│   ├── hive             -> ../hive/current/hive           (opt-in)
+│   ├── flow             -> ../flow/current/flow           (opt-in)
+│   ├── combine          -> ../combine/current/combine     (opt-in)
+│   ├── nexus            -> ../nexus/current/nexus         (opt-in)
 │   └── allot-push       -> ../allot-push/current/allot-push   (opt-in)
 ├── claude/
 ├── claude-agent-acp/
@@ -29,6 +33,18 @@
 ├── sharkfin/
 │   ├── current -> versions/<ver>
 │   └── versions/<ver>/sharkfin
+├── hive/
+│   ├── current -> versions/<ver>
+│   └── versions/<ver>/hive
+├── flow/
+│   ├── current -> versions/<ver>
+│   └── versions/<ver>/flow
+├── combine/
+│   ├── current -> versions/<ver>
+│   └── versions/<ver>/combine
+├── nexus/
+│   ├── current -> versions/<ver>
+│   └── versions/<ver>/nexus
 └── allot-push/
     ├── current -> versions/<ver>
     └── versions/<ver>/allot-push
@@ -45,6 +61,7 @@
 | `TOOLS_ENABLED` | `claude,agy,claude-agent-acp,voidable,sharkfin` | Comma/space-separated handlers under `TOOLS_HANDLERS_DIR` |
 | `UPDATE_INTERVAL` | `0` | Seconds between cycles (`0` = run once and exit) |
 | `TOOLS_FAIL_ON_ERROR` | `0` | When `UPDATE_INTERVAL > 0`, set `1` to exit on cycle error |
+| `TOOLS_LOCK_TIMEOUT` | `300` | Seconds to wait for another run on the same folder to finish (see [One run per folder](#one-run-per-folder)) |
 | `ADJUTANT_PROXY_FILE` | — | File with `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` for all downloads. See [Company proxy and extra certificates](../docs/deployment.md#company-proxy-and-extra-certificates) |
 | `ADJUTANT_EXTRA_CA_FILE` | — | PEM certificates to trust in addition to the normal ones |
 | `TOOLS_HANDLERS_DIR` | `/usr/local/lib/adjutant-tools-updater/tools` | Directory of `<tool>.sh` scripts |
@@ -68,6 +85,30 @@
 | `SHARKFIN_RELEASES_URL` | `https://github.com/work-fort/sharkfin/releases` | Release download base |
 | `SHARKFIN_API_URL` | `https://api.github.com/repos/work-fort/sharkfin/releases/latest` | Latest-release lookup (`.tag_name`) |
 | `SHARKFIN_ARCH` | `uname -m` | Architecture override |
+| `HIVE_VERSION` | `""` (latest) | Pin a release (`0.28.0` or `v0.28.0`); unset resolves `releases/latest` |
+| `HIVE_DOWNLOAD_URL` | `""` | Override artifact URL (`.xz`, tarball or raw binary); requires `HIVE_DOWNLOAD_SHA256` |
+| `HIVE_DOWNLOAD_SHA256` | `""` | Expected SHA-256 for `HIVE_DOWNLOAD_URL` |
+| `HIVE_RELEASES_URL` | `https://github.com/work-fort/hive/releases` | Release download base |
+| `HIVE_API_URL` | `https://api.github.com/repos/work-fort/hive/releases/latest` | Latest-release lookup (`.tag_name`) |
+| `HIVE_ARCH` | `uname -m` | Architecture override |
+| `FLOW_VERSION` | `""` (latest) | Pin a release (`0.41.3` or `v0.41.3`); unset resolves `releases/latest` |
+| `FLOW_DOWNLOAD_URL` | `""` | Override artifact URL (`.xz`, tarball or raw binary); requires `FLOW_DOWNLOAD_SHA256` |
+| `FLOW_DOWNLOAD_SHA256` | `""` | Expected SHA-256 for `FLOW_DOWNLOAD_URL` |
+| `FLOW_RELEASES_URL` | `https://github.com/work-fort/flow/releases` | Release download base |
+| `FLOW_API_URL` | `https://api.github.com/repos/work-fort/flow/releases/latest` | Latest-release lookup (`.tag_name`) |
+| `FLOW_ARCH` | `uname -m` | Architecture override |
+| `COMBINE_VERSION` | `""` (latest) | Pin a release (`0.13.0` or `v0.13.0`); unset resolves `releases/latest` |
+| `COMBINE_DOWNLOAD_URL` | `""` | Override artifact URL (`.xz`, tarball or raw binary); requires `COMBINE_DOWNLOAD_SHA256` |
+| `COMBINE_DOWNLOAD_SHA256` | `""` | Expected SHA-256 for `COMBINE_DOWNLOAD_URL` |
+| `COMBINE_RELEASES_URL` | `https://github.com/work-fort/combine/releases` | Release download base |
+| `COMBINE_API_URL` | `https://api.github.com/repos/work-fort/combine/releases/latest` | Latest-release lookup (`.tag_name`) |
+| `COMBINE_ARCH` | `uname -m` | Architecture override |
+| `NEXUS_VERSION` | `""` (latest) | Pin a release (`0.42.0` or `v0.42.0`); unset resolves `releases/latest` |
+| `NEXUS_DOWNLOAD_URL` | `""` | Override artifact URL (tarball, `.xz` or raw binary); requires `NEXUS_DOWNLOAD_SHA256` |
+| `NEXUS_DOWNLOAD_SHA256` | `""` | Expected SHA-256 for `NEXUS_DOWNLOAD_URL` |
+| `NEXUS_RELEASES_URL` | `https://github.com/work-fort/nexus/releases` | Release download base |
+| `NEXUS_API_URL` | `https://api.github.com/repos/work-fort/nexus/releases/latest` | Latest-release lookup (`.tag_name`) |
+| `NEXUS_ARCH` | `uname -m` | Architecture override |
 | `ALLOT_PUSH_DOWNLOAD_URL` | `""` | Optional `allot-push` tarball (`.tar.gz`/`.tgz`/`.tar.xz`) or raw binary URL |
 | `ALLOT_PUSH_DOWNLOAD_SHA256` | `""` | Optional expected SHA-256 hex digest for `ALLOT_PUSH_DOWNLOAD_URL` (mismatch aborts without touching `current`) |
 | `ALLOT_PUSH_SOURCE_BIN` | `/host-tools/allot-push` | Fallback read-only seed path when no download URL is set |
@@ -83,16 +124,29 @@
 
 Google's installer picks the build for the machine (`amd64` or `arm64`) and checks its SHA-512. It also edits shell profiles, so it runs with a scratch `HOME` that is deleted afterwards. When a download, checksum or update fails, the installed version stays as it was.
 
-### `voidable` and `sharkfin`
+### `voidable`, `sharkfin`, `hive`, `flow`, `combine` and `nexus`
 
-`tools/voidable.sh` and `tools/sharkfin.sh` install the latest (or pinned) GitHub release for `linux/amd64` or `linux/arm64` (chosen by `uname -m`):
+`tools/voidable.sh`, `tools/sharkfin.sh`, `tools/hive.sh`, `tools/flow.sh`, `tools/combine.sh` and `tools/nexus.sh` install the latest (or pinned) GitHub release for `linux/amd64` or `linux/arm64` (chosen by `uname -m`):
 
 | Tool | Release | Asset | Checksums |
 |---|---|---|---|
 | `voidable` | `VoidableUI/Voidable` | `voidable_linux_<arch>.tar.gz` | `checksums.txt` |
 | `sharkfin` | `work-fort/sharkfin` | `sharkfin-linux-<arch>.xz` | `SHA256SUMS` |
+| `hive` (opt-in) | `work-fort/hive` | `hive-linux-<arch>.xz` | `SHA256SUMS` |
+| `flow` (opt-in) | `work-fort/flow` | `flow-linux-<arch>.xz` | `SHA256SUMS` |
+| `combine` (opt-in) | `work-fort/combine` | `combine-linux-<arch>.xz` | `SHA256SUMS` |
+| `nexus` (opt-in) | `work-fort/nexus` | `nexus-linux-<arch>.tar.xz` | `SHA256SUMS` |
 
 The asset's SHA-256 must match its entry in the release checksum file; a mismatch or missing entry aborts without touching `current`. With `<TOOL>_DOWNLOAD_URL`, `<TOOL>_DOWNLOAD_SHA256` is mandatory. When the resolved version equals the installed `current`, the handler exits 0 without downloading. Version directories use the release tag without the leading `v` (or the binary's `--version` for URL overrides). The latest-release lookup uses the unauthenticated GitHub API (60 requests/hour per IP); pin `<TOOL>_VERSION` or keep `UPDATE_INTERVAL` long on shared egress.
+
+`hive`, `flow`, `combine` and `nexus` are not in the default `TOOLS_ENABLED`; opt in by listing them, for example at image build time with pinned versions:
+
+```sh
+TOOLS_ENABLED=hive,flow,combine,nexus HIVE_VERSION=0.28.0 FLOW_VERSION=0.41.3 \
+  COMBINE_VERSION=0.13.0 NEXUS_VERSION=0.42.0 adjutant-tools-updater
+```
+
+The `nexus` tarball also contains the `nexus-*` host helpers and `nexus.service`; only the `nexus` binary is installed.
 
 ### `allot-push` (opt-in)
 
@@ -146,9 +200,13 @@ Each run writes `$ADJUTANT_TOOLS_DIR/tools-updater-result.json` for programs tha
   The last two are recognized from what the programs print, so a tool can also fail there with its general reason.
 - `finished_at` at the top is `null` until the run ends. If the container has stopped and it is still `null`, the run was interrupted.
 - To retry one tool, run the updater again with only that tool in `TOOLS_ENABLED`.
-- Run one updater at a time on a tools folder: two runs overwrite each other's file.
+- A run that waited too long for the lock (see below) marks every selected tool `failed` with the reason `another tools-updater run held <folder>/.updater.lock for more than <n>s`.
 
-The exit code does not depend on this file: with `UPDATE_INTERVAL=0` it is the number of tools that failed, and `2` if the proxy or certificate file cannot be used.
+The exit code does not depend on this file: with `UPDATE_INTERVAL=0` it is the number of tools that failed, and `2` if the proxy or certificate file cannot be used or the lock was not free in time.
+
+## One run per folder
+
+Two updater runs never work on the same tools folder at once. Each cycle holds an exclusive lock (`flock`) on `$ADJUTANT_TOOLS_DIR/.updater.lock` from its first result to its last; with `UPDATE_INTERVAL`, the lock is released while the updater sleeps. A second run waits up to `TOOLS_LOCK_TIMEOUT` seconds (`0` = do not wait) for the lock, then fails without installing anything. With `UPDATE_INTERVAL`, a cycle that could not get the lock counts as a failed cycle (retried after the interval, or exit with `TOOLS_FAIL_ON_ERROR=1`). The lock is per folder: runs on different folders do not wait for each other. Handlers do not inherit the lock, so a process they leave running does not keep it.
 
 A handler sets the reason by writing one line to the file named in `$TOOLS_REASON_FILE` before a step that can fail. Without it, the reason is the handler's exit code.
 

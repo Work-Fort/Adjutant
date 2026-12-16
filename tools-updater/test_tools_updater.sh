@@ -482,6 +482,127 @@ SHARKFIN_ARCH=amd64 "${SHARKFIN_SH}" "${tools_plain}"
 [ -L "${tools_plain}/bin/sharkfin" ]
 [ "$("${tools_plain}/bin/sharkfin" --version)" = "sharkfin version v0.59.0 (amd64)" ]
 
+# 7d. hive / flow / combine (.xz) and nexus (.tar.xz) from work-fort releases
+make_workfort_release() {
+  # $1 tool, $2 version
+  local tool="$1" ver="$2" rel="${WORK}/rel_$1" arch dir stage
+  dir="${rel}/download/v${ver}"
+  mkdir -p "${dir}"
+  : > "${dir}/SHA256SUMS"
+  for arch in amd64 arm64; do
+    if [ "${tool}" = nexus ]; then
+      stage="${WORK}/nstage_${ver}_${arch}/nexus-linux-${arch}"
+      mkdir -p "${stage}"
+      write_cli "${stage}/nexus" "nexus ${ver} (${arch})"
+      write_cli "${stage}/nexus-dns" "nexus-dns ${ver}"
+      printf '[Unit]\n' > "${stage}/nexus.service"
+      tar -cJf "${dir}/nexus-linux-${arch}.tar.xz" -C "$(dirname "${stage}")" "$(basename "${stage}")"
+      (cd "${dir}" && sha256sum "nexus-linux-${arch}.tar.xz" >> SHA256SUMS)
+    else
+      write_cli "${dir}/${tool}-linux-${arch}" "${tool} version v${ver} (${arch})"
+      xz -c "${dir}/${tool}-linux-${arch}" > "${dir}/${tool}-linux-${arch}.xz"
+      rm -f "${dir}/${tool}-linux-${arch}"
+      (cd "${dir}" && sha256sum "${tool}-linux-${arch}.xz" >> SHA256SUMS)
+    fi
+  done
+  printf '{"tag_name":"v%s"}\n' "${ver}" > "${rel}/latest.json"
+}
+
+for wf_tool in hive flow combine nexus; do
+  wf_sh="${SCRIPT_DIR}/tools/${wf_tool}.sh"
+  wf_up=$(printf '%s' "${wf_tool}" | tr '[:lower:]' '[:upper:]')
+  wf_rel="${WORK}/rel_${wf_tool}"
+  wf_dir="${WORK}/tools_${wf_tool}"
+  if [ "${wf_tool}" = nexus ]; then wf_ext=tar.xz; else wf_ext=xz; fi
+  wf_out() {
+    if [ "${wf_tool}" = nexus ]; then echo "nexus $1 ($2)"; else echo "${wf_tool} version v$1 ($2)"; fi
+  }
+  export "${wf_up}_RELEASES_URL=file://${wf_rel}" "${wf_up}_API_URL=file://${wf_rel}/latest.json"
+
+  # Latest install, relative symlinks, 0755
+  make_workfort_release "${wf_tool}" 1.0.0
+  env "${wf_up}_ARCH=x86_64" "${wf_sh}" "${wf_dir}"
+  [ "$("${wf_dir}/bin/${wf_tool}" --version)" = "$(wf_out 1.0.0 amd64)" ]
+  [ "$(readlink "${wf_dir}/${wf_tool}/current")" = "versions/1.0.0" ]
+  [ "$(readlink "${wf_dir}/bin/${wf_tool}")" = "../${wf_tool}/current/${wf_tool}" ]
+  [ "$(stat -c '%a' "${wf_dir}/${wf_tool}/versions/1.0.0/${wf_tool}")" = "755" ]
+  no_stage_leak "${wf_dir}/${wf_tool}"
+  if [ "${wf_tool}" = nexus ]; then
+    # Only the nexus binary is installed, not the helpers in the tarball
+    [ "$(ls "${wf_dir}/nexus/versions/1.0.0")" = "nexus" ]
+    [ ! -e "${wf_dir}/bin/nexus-dns" ]
+  fi
+
+  # Same version again: skip without downloading
+  mv "${wf_rel}/download/v1.0.0" "${wf_rel}/download/v1.0.0.off"
+  env "${wf_up}_ARCH=amd64" "${wf_sh}" "${wf_dir}"
+  mv "${wf_rel}/download/v1.0.0.off" "${wf_rel}/download/v1.0.0"
+
+  # New latest picks the arm64 asset; old version kept
+  make_workfort_release "${wf_tool}" 1.1.0
+  env "${wf_up}_ARCH=aarch64" "${wf_sh}" "${wf_dir}"
+  [ "$("${wf_dir}/bin/${wf_tool}" --version)" = "$(wf_out 1.1.0 arm64)" ]
+  [ -x "${wf_dir}/${wf_tool}/versions/1.0.0/${wf_tool}" ]
+
+  # Pinned version, with and without the leading v
+  env "${wf_up}_VERSION=v1.0.0" "${wf_up}_ARCH=amd64" "${wf_sh}" "${wf_dir}"
+  [ "$(readlink "${wf_dir}/${wf_tool}/current")" = "versions/1.0.0" ]
+  env "${wf_up}_VERSION=1.1.0" "${wf_up}_ARCH=amd64" "${wf_sh}" "${wf_dir}"
+  [ "$("${wf_dir}/bin/${wf_tool}" --version)" = "$(wf_out 1.1.0 amd64)" ]
+
+  # Tampered asset vs SHA256SUMS is refused; current untouched
+  make_workfort_release "${wf_tool}" 1.2.0
+  printf 'tampered' >> "${wf_rel}/download/v1.2.0/${wf_tool}-linux-amd64.${wf_ext}"
+  expect_fail "${wf_tool} checksum mismatch" env "${wf_up}_ARCH=amd64" "${wf_sh}" "${wf_dir}"
+  [ "$(readlink "${wf_dir}/${wf_tool}/current")" = "versions/1.1.0" ]
+  [ ! -e "${wf_dir}/${wf_tool}/versions/1.2.0" ]
+  no_stage_leak "${wf_dir}/${wf_tool}"
+
+  # Asset missing from SHA256SUMS is refused
+  make_workfort_release "${wf_tool}" 1.2.1
+  sed -i '/linux-amd64/d' "${wf_rel}/download/v1.2.1/SHA256SUMS"
+  expect_fail "${wf_tool} missing checksum entry" env "${wf_up}_ARCH=amd64" "${wf_sh}" "${wf_dir}"
+  [ "$(readlink "${wf_dir}/${wf_tool}/current")" = "versions/1.1.0" ]
+
+  # Unsupported architecture and unresolvable latest are refused
+  expect_fail "${wf_tool} unsupported arch" env "${wf_up}_ARCH=riscv64" "${wf_sh}" "${wf_dir}"
+  expect_fail "${wf_tool} unresolvable latest" env "${wf_up}_API_URL=file://${WORK}/missing.json" \
+    "${wf_sh}" "${wf_dir}"
+  [ "$(readlink "${wf_dir}/${wf_tool}/current")" = "versions/1.1.0" ]
+
+  # URL override: SHA-256 required, bad SHA rejected, good SHA installs
+  # (version taken from `<tool> --version`)
+  wf_asset="${wf_rel}/download/v1.0.0/${wf_tool}-linux-amd64.${wf_ext}"
+  wf_sha=$(sha256sum "${wf_asset}" | awk '{print $1}')
+  expect_fail "${wf_tool} URL without SHA" env "${wf_up}_DOWNLOAD_URL=file://${wf_asset}" "${wf_sh}" "${wf_dir}"
+  expect_fail "${wf_tool} URL bad SHA" env "${wf_up}_DOWNLOAD_URL=file://${wf_asset}" \
+    "${wf_up}_DOWNLOAD_SHA256=0000000000000000000000000000000000000000000000000000000000000000" \
+    "${wf_sh}" "${wf_dir}"
+  [ "$(readlink "${wf_dir}/${wf_tool}/current")" = "versions/1.1.0" ]
+  env "${wf_up}_DOWNLOAD_URL=file://${wf_asset}" "${wf_up}_DOWNLOAD_SHA256=${wf_sha}" "${wf_sh}" "${wf_dir}"
+  [ "$(readlink "${wf_dir}/${wf_tool}/current")" = "versions/1.0.0" ]
+done
+
+# 7e. entrypoint with the opt-in work-fort tools enabled
+tools_wf="${WORK}/tools_wf"
+ADJUTANT_TOOLS_DIR="${tools_wf}" \
+  TOOLS_HANDLERS_DIR="${SCRIPT_DIR}/tools" \
+  TOOLS_ENABLED="hive,flow,combine,nexus" \
+  UPDATE_INTERVAL=0 \
+  HIVE_ARCH=amd64 FLOW_ARCH=amd64 COMBINE_ARCH=amd64 NEXUS_ARCH=amd64 \
+  HIVE_VERSION=1.1.0 FLOW_VERSION=1.1.0 COMBINE_VERSION=v1.1.0 NEXUS_VERSION=1.1.0 \
+  "${ENTRYPOINT}"
+[ "$("${tools_wf}/bin/hive" --version)" = "hive version v1.1.0 (amd64)" ]
+[ "$("${tools_wf}/bin/flow" --version)" = "flow version v1.1.0 (amd64)" ]
+[ "$("${tools_wf}/bin/combine" --version)" = "combine version v1.1.0 (amd64)" ]
+[ "$("${tools_wf}/bin/nexus" --version)" = "nexus 1.1.0 (amd64)" ]
+wf_states=$(jq -r '[.tools[] | select(.name == ("hive", "flow", "combine", "nexus")) | "\(.name)=\(.state)=\(.version)"] | join(",")' \
+  "${tools_wf}/tools-updater-result.json")
+if [ "${wf_states}" != "hive=installed=1.1.0,flow=installed=1.1.0,combine=installed=1.1.0,nexus=installed=1.1.0" ]; then
+  echo "FAIL: unexpected work-fort tool results: ${wf_states}" >&2
+  exit 1
+fi
+
 # --- 8. agy.sh first install with Google's installer (fake, offline) ---
 # Stands in for https://antigravity.google/cli/install.sh: same --dir flag, and
 # like the real one it edits a shell profile in HOME.
@@ -631,6 +752,56 @@ rm -f "${result9}"
 mkdir "${result9}"
 check_eq "$(run9 VER=1.1.0 TOOLS_ENABLED=two)" "0"
 check_eq "$(find "${tools9}" -maxdepth 1 -name '.tools-updater-*')" ""
+
+# --- 9b. One run per folder: the lock on .updater.lock ---
+tools9l="${WORK}/tools9l"
+lock9="${WORK}/lock9"
+mkdir -p "${lock9}"
+# Logs its start and end, and waits (at most 30s) until it may finish
+write_handler slow "echo \"start \${TAG}\" >> \"${lock9}/log\"; touch \"${lock9}/started-\${TAG}\"
+n=0; while [ ! -e \"${lock9}/release\" ] && [ \"\${n}\" -lt 300 ]; do sleep 0.1; n=\$((n + 1)); done
+echo \"end \${TAG}\" >> \"${lock9}/log\""
+run9l() {
+  env ADJUTANT_TOOLS_DIR="${tools9l}" TOOLS_HANDLERS_DIR="${handlers9}" UPDATE_INTERVAL=0 \
+    TOOLS_ENABLED=slow "$@" "${ENTRYPOINT}" 2>/dev/null
+}
+# wait_for <file>: at most 10s
+wait_for() {
+  local n=0
+  while [ ! -e "$1" ] && [ "${n}" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
+  [ -e "$1" ] || { echo "FAIL: $1 did not appear" >&2; exit 1; }
+}
+
+run9l TAG=a & pid_a=$!
+wait_for "${lock9}/started-a"
+# A second run waits for the lock, then fails with the reason and exit code 2
+rc=0
+start=$(date +%s)
+run9l TAG=b TOOLS_LOCK_TIMEOUT=1 || rc=$?
+check_eq "${rc}" "2"
+if [ $(( $(date +%s) - start )) -lt 1 ]; then
+  echo "FAIL: the second run did not wait for the lock" >&2
+  exit 1
+fi
+check_eq "$(result "${tools9l}" slow)" \
+  "failed|null|another tools-updater run held ${tools9l}/.updater.lock for more than 1s"
+[ ! -e "${lock9}/started-b" ]
+# A run with time to spare waits and starts after the first one has finished
+run9l TAG=c TOOLS_LOCK_TIMEOUT=30 & pid_c=$!
+sleep 1
+[ ! -e "${lock9}/started-c" ] || { echo "FAIL: two runs on one folder at once" >&2; exit 1; }
+touch "${lock9}/release"
+rc=0; wait "${pid_a}" || rc=$?
+check_eq "${rc}" "0"
+rc=0; wait "${pid_c}" || rc=$?
+check_eq "${rc}" "0"
+check_eq "$(tr '\n' ' ' < "${lock9}/log")" "start a end a start c end c "
+jq -e '.tools[0].reason == null and (.finished_at | fromdate)' "${tools9l}/tools-updater-result.json" >/dev/null
+# A run on another folder does not wait; a bad timeout is refused
+run9l TAG=d ADJUTANT_TOOLS_DIR="${WORK}/tools9l2" TOOLS_LOCK_TIMEOUT=0
+rc=0
+run9l TAG=e TOOLS_LOCK_TIMEOUT=soon || rc=$?
+check_eq "${rc}" "2"
 
 # claude.sh: the version comes from the versions/ link; a failed installer
 # download is a failure even though the installer is piped into bash

@@ -14,6 +14,7 @@ NETWORK_SCRIPT="${TOOLS_NETWORK_SCRIPT:-/usr/local/lib/adjutant-tools-updater/ne
 TOOLS_ENABLED="${TOOLS_ENABLED:-claude,agy,claude-agent-acp,voidable,sharkfin}"
 UPDATE_INTERVAL="${UPDATE_INTERVAL:-0}"
 TOOLS_FAIL_ON_ERROR="${TOOLS_FAIL_ON_ERROR:-0}"
+TOOLS_LOCK_TIMEOUT="${TOOLS_LOCK_TIMEOUT:-300}"
 
 export ADJUTANT_TOOLS_DIR="${TOOLS_DIR}"
 
@@ -189,7 +190,46 @@ network_reason() {
   fi
 }
 
+# Only one updater works on a tools folder at a time: each cycle holds an
+# exclusive lock on LOCK_FILE (file descriptor 9), and waits at most
+# TOOLS_LOCK_TIMEOUT seconds for another run to release it.
+LOCK_FILE="${TOOLS_DIR}/.updater.lock"
+lock_timed_out=0
+
+open_lock() {
+  if ! { exec 9>>"${LOCK_FILE}"; } 2>/dev/null && ! { exec 9<"${LOCK_FILE}"; } 2>/dev/null; then
+    echo "tools-updater: cannot open the lock file ${LOCK_FILE}" >&2
+    exit 2
+  fi
+}
+
+# Report every selected tool as failed because the lock was not free in time.
+lock_failed() {
+  local i reason="another tools-updater run held ${LOCK_FILE} for more than ${TOOLS_LOCK_TIMEOUT}s"
+  local -a tools=()
+  read -r -d '' -a tools <<<"${TOOLS_ENABLED//,/ }" || true
+  start_results "${tools[@]}"
+  for i in "${!tools[@]}"; do
+    finish_tool "${i}" failed "$(installed_version "${tools[i]}")" "${reason}"
+  done
+  update_results --arg now "$(now)" '.finished_at = $now'
+  echo "tools-updater: ${reason}; nothing was installed or updated" >&2
+}
+
 run_once() {
+  local rc=0
+  lock_timed_out=0
+  if ! flock -x -w "${TOOLS_LOCK_TIMEOUT}" 9; then
+    lock_timed_out=1
+    lock_failed
+    return 1
+  fi
+  run_cycle || rc=$?
+  flock -u 9 || true
+  return "${rc}"
+}
+
+run_cycle() {
   local tool handler before after state rc reason
   local log="${WORK_DIR}/output"
   local failures=0
@@ -226,7 +266,7 @@ run_once() {
     [ -z "${TOOLS_REASON_FILE}" ] || : > "${TOOLS_REASON_FILE}" || true
 
     rc=0
-    "${handler}" "${TOOLS_DIR}" 2>&1 | hide_proxy | tee "${log}" >&2 || rc=${PIPESTATUS[0]}
+    "${handler}" "${TOOLS_DIR}" 9>&- 2>&1 | hide_proxy | tee "${log}" >&2 || rc=${PIPESTATUS[0]}
     after=$(installed_version "${tool}")
     if [ "${rc}" -ne 0 ]; then
       echo "tools-updater: handler failed for ${tool}" >&2
@@ -259,11 +299,21 @@ if ! [[ "${UPDATE_INTERVAL}" =~ ^[0-9]+$ ]]; then
   exit 2
 fi
 
+if ! [[ "${TOOLS_LOCK_TIMEOUT}" =~ ^[0-9]+$ ]]; then
+  echo "tools-updater: TOOLS_LOCK_TIMEOUT must be a non-negative integer (seconds), got '${TOOLS_LOCK_TIMEOUT}'" >&2
+  exit 2
+fi
+
+open_lock
 setup_network
 
 if [ "${UPDATE_INTERVAL}" -eq 0 ]; then
-  run_once
-  exit $?
+  rc=0
+  run_once || rc=$?
+  if [ "${lock_timed_out}" -eq 1 ]; then
+    exit 2
+  fi
+  exit "${rc}"
 fi
 
 while [ "${stop_requested}" -eq 0 ]; do
