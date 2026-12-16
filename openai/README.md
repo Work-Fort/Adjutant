@@ -409,6 +409,32 @@ The runner reads the item's current step after every turn. If the item is still 
 
 The last log line says which.
 
+## Provider test (`--check`)
+
+`adjutant-openai --check` (or `adjutant check`) sends one tiny request, prints the result and exits. For a local model, this also proves that the container reaches it:
+
+```sh
+docker run --rm <same options as for a worker> ghcr.io/work-fort/adjutant-openai:<version> --check
+```
+
+It uses the same environment as a worker, with the Hive profile if `HIVE_URL` is set. Flow, Sharkfin and Git are not needed: their variables can be set and are ignored, and so are the other `HIVE_*` variables without `HIVE_URL`. The request goes through the same client as at runtime, with the same tools, reasoning settings and output limit, so a model without tool support or a refused setting gives `failed` if the endpoint rejects it. Tool calls are not run. An answer cut off by the output limit is `ok`.
+
+One JSON line goes to stdout, for example `{"result":"ok","provider":"openai-compatible","harness":"openai-loop","model":"qwen3"}`. `provider`, `harness` and `model` are `""` if the configuration does not tell them. The log on stderr gives the reason in words. Neither contains provider output, the base URL or a secret.
+
+| Exit code | `result` | Meaning |
+|---|---|---|
+| `0` | `ok` | The model answered |
+| `1` | `failed` | Any other failure, such as a refused tool or setting, or a base URL that is not a model API. Also `SIGTERM`/`SIGINT`, and Hive not answering |
+| `2` | `failed` | Invalid configuration or command line |
+| `77` | `sign_in_rejected` | The API key was refused, its file is missing or empty, or the provider needs a key and none is set |
+| `78` | `model_not_found` | The provider does not know the model, or does not offer it to the account |
+| `79` | `unreachable` | No connection to the provider: DNS, connection, TLS or certificate |
+| `80` | `limit_reached` | Rate limit, used-up quota or credit, or an overloaded provider |
+| `81` | `tool_missing` | Not used by this image |
+| `82` | `timeout` | The time limit was reached, also if the host never answers |
+
+The time limit is 60 seconds in total, changed with `--check-timeout <duration>`. Requests are not retried, so a limit is reported at once. Nothing is written to `ADJUTANT_STATE_DIR` or the workspace, so the request is not in the [token usage log](#token-usage-log).
+
 ## Building & Testing
 
 ```sh

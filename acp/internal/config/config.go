@@ -192,6 +192,15 @@ func (c *Config) ApplyWorkerOverrides(workItem, instance string) {
 	}
 }
 
+// ErrNoKey marks a configuration whose API key file cannot be read or is empty.
+var ErrNoKey = errors.New("no API key")
+
+// keyError makes errors.Is find ErrNoKey without changing the message.
+type keyError struct{ error }
+
+func (e keyError) Unwrap() error        { return e.error }
+func (e keyError) Is(target error) bool { return target == ErrNoKey }
+
 // Load reads Config from the process environment.
 func Load() (Config, error) {
 	return LoadFromLookup(os.LookupEnv)
@@ -224,7 +233,7 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 
 	anthropicAPIKey, err := resolveSecret(getenv("ANTHROPIC_API_KEY_FILE"), getenv("ANTHROPIC_API_KEY"))
 	if err != nil {
-		return Config{}, fmt.Errorf("anthropic api key: %w", err)
+		return Config{}, keyError{fmt.Errorf("anthropic api key: %w", err)}
 	}
 	if strings.HasPrefix(anthropicAPIKey, "sk-ant-oat") {
 		return Config{}, errors.New("ANTHROPIC_API_KEY holds a Claude subscription OAuth token (sk-ant-oat...); provide a Console API key or use CLAUDE_CONFIG_DIR /login instead")

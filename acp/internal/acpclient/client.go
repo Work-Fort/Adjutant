@@ -42,6 +42,8 @@ type Client struct {
 	once        sync.Once
 	cancelGrace time.Duration
 
+	refusePermissions atomic.Bool
+
 	readDone chan struct{} // closed when the agent's output ended
 	readErr  error         // valid after readDone
 	exited   chan struct{} // closed when the process was reaped
@@ -127,6 +129,20 @@ type rpcEnvelope struct {
 // and GIT_TERMINAL_PROMPT=0 so headless ACP agents never block on keyring or terminal prompts. Variables
 // named in dropEnv are not inherited.
 func Start(bin string, args []string, workDir string, extraEnv []string, dropEnv ...string) (*Client, error) {
+	return start(bin, args, workDir, extraEnv, dropEnv, os.Stderr)
+}
+
+// StartForCheck is Start for a provider test: the agent's log is dropped, and
+// requests for a permission are refused.
+func StartForCheck(bin string, args []string, workDir string, extraEnv []string, dropEnv ...string) (*Client, error) {
+	c, err := start(bin, args, workDir, extraEnv, dropEnv, nil)
+	if c != nil {
+		c.refusePermissions.Store(true)
+	}
+	return c, err
+}
+
+func start(bin string, args []string, workDir string, extraEnv, dropEnv []string, stderr *os.File) (*Client, error) {
 	cmd := exec.Command(bin, args...)
 	if workDir != "" {
 		cmd.Dir = workDir
@@ -141,7 +157,9 @@ func Start(bin string, args []string, workDir string, extraEnv []string, dropEnv
 		"GIT_CONFIG_NOSYSTEM=1",
 	)
 	cmd.Env = env
-	cmd.Stderr = os.Stderr
+	if stderr != nil {
+		cmd.Stderr = stderr
+	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
 	stdin, err := cmd.StdinPipe()
@@ -271,9 +289,17 @@ func (c *Client) AgentVersion() string { return c.agentVersion }
 
 // NewSession opens a new ACP session rooted at cwd and returns its sessionId.
 func (c *Client) NewSession(ctx context.Context, cwd string) (string, error) {
+	return c.NewSessionWithMeta(ctx, cwd, nil)
+}
+
+// NewSessionWithMeta is NewSession with the agent-specific _meta, if not nil.
+func (c *Client) NewSessionWithMeta(ctx context.Context, cwd string, meta map[string]any) (string, error) {
 	params := map[string]any{
 		"cwd":        cwd,
 		"mcpServers": []any{},
+	}
+	if meta != nil {
+		params["_meta"] = meta
 	}
 	raw, err := c.call(ctx, "session/new", params, "", 0)
 	if err != nil {
@@ -396,14 +422,16 @@ func (c *Client) CancelSession(sessionID string) error {
 }
 
 // Close terminates the ACP subprocess group gracefully, escalating to SIGKILL after 5s.
-func (c *Client) Close() error {
+func (c *Client) Close() error { return c.terminate(5 * time.Second) }
+
+func (c *Client) terminate(grace time.Duration) error {
 	var closeErr error
 	c.once.Do(func() {
 		_ = c.stdin.Close()
 		signalProcessGroup(c.cmd.Process, syscall.SIGTERM)
 		select {
 		case <-c.exited:
-		case <-time.After(5 * time.Second):
+		case <-time.After(grace):
 			signalProcessGroup(c.cmd.Process, syscall.SIGKILL)
 			<-c.exited
 		}
@@ -585,7 +613,10 @@ func (c *Client) await(ctx context.Context, idleTimeout time.Duration, activity,
 
 func (c *Client) handleServerRequest(env rpcEnvelope) error {
 	if env.Method == "session/request_permission" {
-		outcome := selectPermissionOutcome(env.Params)
+		outcome := map[string]any{"outcome": "cancelled"}
+		if !c.refusePermissions.Load() {
+			outcome = selectPermissionOutcome(env.Params)
+		}
 		return c.writeJSON(map[string]any{
 			"jsonrpc": "2.0",
 			"id":      json.RawMessage(env.ID),

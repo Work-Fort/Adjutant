@@ -18,6 +18,9 @@ import (
 // ErrProfile marks a Hive profile this runner cannot use as it is.
 var ErrProfile = errors.New("invalid hive profile")
 
+// ErrNoBinary marks a profile whose agent is not installed.
+var ErrNoBinary = errors.New("no binary")
+
 // RuntimeName is the Hive profile `runtime` served by this binary.
 const RuntimeName = "adjutant-acp"
 
@@ -107,7 +110,7 @@ func (c *Config) ApplyProfile(p *Profile) error {
 	}
 	c.resolveAgent()
 	if info, err := os.Stat(c.ACPBin); err != nil || info.IsDir() {
-		return fmt.Errorf("harness %q is not available: no binary at %s", harness, c.ACPBin)
+		return fmt.Errorf("harness %q is not available: %w at %s", harness, ErrNoBinary, c.ACPBin)
 	}
 
 	if m := strings.TrimSpace(p.Model); m != "" {

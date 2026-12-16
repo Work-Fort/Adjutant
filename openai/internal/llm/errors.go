@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -18,6 +19,7 @@ import (
 // (e.g. RESOURCE_EXHAUSTED) and google.rpc details such as RetryInfo.
 type apiError struct {
 	Code    any    `json:"code"`
+	Type    any    `json:"type"`
 	Message string `json:"message"`
 	Status  string `json:"status"`
 	Details []struct {
@@ -31,6 +33,7 @@ type providerError struct {
 	api        string // API named in the message ("" = chat completion)
 	status     int
 	code       string
+	errType    string
 	apiStatus  string
 	message    string
 	retryAfter time.Duration
@@ -114,15 +117,64 @@ func (e *providerError) retryable() bool {
 // https://developers.openai.com/siwc/token-sharing-open-source/errors-and-recovery
 const codePlanUsageLimit = "subscription_sharing_usage_limit_exceeded"
 
-// Is makes errors.Is find ErrUnauthorized and ErrNoCredit.
+// Is makes errors.Is find ErrUnauthorized, ErrNoCredit and ErrModelNotFound.
 func (e *providerError) Is(target error) bool {
 	switch target {
 	case ErrUnauthorized:
 		return e.unauthorized()
 	case ErrNoCredit:
 		return e.status == http.StatusPaymentRequired || e.code == "402"
+	case ErrModelNotFound:
+		return e.modelNotFound()
 	}
 	return false
+}
+
+// modelNotFoundText finds an unknown model in the message of an endpoint that
+// has no error code for it: "model 'x' not found" (Ollama), "The model `x` does
+// not exist." (vLLM), "Model Not Exist" (DeepSeek), "x is not a valid model ID"
+// and "No endpoints found for x" (OpenRouter).
+var modelNotFoundText = regexp.MustCompile(`(?i)\bmodels?\b.{0,160}?\b(?:not found|not exist|doesn't exist)\b|\b(?:invalid|unknown|no such) model\b|\bnot a valid model\b|^no endpoints found for\b`)
+
+// modelNotFound reports whether the endpoint does not know the model. A 404
+// alone does not say so: the path of the base URL can also be wrong.
+func (e *providerError) modelNotFound() bool {
+	for _, code := range []string{e.code, e.errType} {
+		switch strings.ToLower(code) {
+		case "model_not_found", "invalid_model", "deploymentnotfound":
+			return true
+		}
+	}
+	switch e.status {
+	case 0, http.StatusBadRequest, http.StatusNotFound, http.StatusUnprocessableEntity:
+		return modelNotFoundText.MatchString(e.message)
+	}
+	return false
+}
+
+// statusError adds the HTTP status of an answer to an error.
+type statusError struct {
+	error
+	status int
+}
+
+func (e *statusError) Unwrap() error { return e.error }
+
+// WithHTTPStatus returns err with the HTTP status of the provider's answer.
+func WithHTTPStatus(err error, status int) error { return &statusError{err, status} }
+
+// HTTPStatus returns the HTTP status of the error answer in err, or 0 if there
+// is none.
+func HTTPStatus(err error) int {
+	var se *statusError
+	if errors.As(err, &se) {
+		return se.status
+	}
+	var pe *providerError
+	if errors.As(err, &pe) {
+		return pe.status
+	}
+	return 0
 }
 
 // unauthorized reports whether the credentials were refused. A 403 alone does
@@ -179,7 +231,7 @@ func classifyHTTPError(status int, body string, retryAfter time.Duration) error 
 	if apiErr := extractAPIError([]byte(body)); apiErr != nil {
 		return classifyAPIError(status, apiErr, retryAfter)
 	}
-	return classifyErrorMessage(status, "", "", strings.TrimSpace(body), retryAfter)
+	return classifyErrorMessage(status, "", "", "", strings.TrimSpace(body), retryAfter)
 }
 
 func classifyAPIError(status int, apiErr *apiError, retryAfter time.Duration) error {
@@ -196,10 +248,11 @@ func classifyAPIError(status int, apiErr *apiError, retryAfter time.Duration) er
 	if apiErr.Code != nil {
 		code = fmt.Sprint(apiErr.Code)
 	}
-	return classifyErrorMessage(status, code, apiErr.Status, strings.TrimSpace(apiErr.Message), retryAfter)
+	errType, _ := apiErr.Type.(string)
+	return classifyErrorMessage(status, code, errType, apiErr.Status, strings.TrimSpace(apiErr.Message), retryAfter)
 }
 
-func classifyErrorMessage(status int, code, apiStatus, msg string, retryAfter time.Duration) error {
+func classifyErrorMessage(status int, code, errType, apiStatus, msg string, retryAfter time.Duration) error {
 	lower := strings.ToLower(code + " " + msg)
 	if status == http.StatusRequestEntityTooLarge ||
 		strings.Contains(lower, "context_length_exceeded") ||
@@ -212,7 +265,7 @@ func classifyErrorMessage(status int, code, apiStatus, msg string, retryAfter ti
 		strings.Contains(lower, "exceeds the maximum number of tokens") {
 		return fmt.Errorf("%w: HTTP %d: %s", ErrContextOverflow, status, msg)
 	}
-	return &providerError{status: status, code: code, apiStatus: apiStatus, message: msg, retryAfter: retryAfter}
+	return &providerError{status: status, code: code, errType: errType, apiStatus: apiStatus, message: msg, retryAfter: retryAfter}
 }
 
 // ParseRetryAfter parses a Retry-After header (delta-seconds or HTTP-date).

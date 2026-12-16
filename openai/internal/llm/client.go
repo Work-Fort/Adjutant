@@ -35,6 +35,14 @@ var ErrUnauthorized = errors.New("provider refused the credentials")
 // ErrRateLimited it is not retried.
 var ErrNoCredit = errors.New("provider account has no credit")
 
+// ErrModelNotFound indicates the provider does not know the model, or does not
+// offer it to the account.
+var ErrModelNotFound = errors.New("model not found")
+
+// ErrOutputLimit indicates that a Responses API answer was cut off by its
+// output limit. The other clients report that as finish reason "length".
+var ErrOutputLimit = errors.New("response incomplete")
+
 // Provider identifiers (aligned with config.Provider* and Sharkfin metadata).
 const (
 	ProviderOpenAICompatible = config.ProviderOpenAICompatible

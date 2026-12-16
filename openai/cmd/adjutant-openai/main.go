@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Adjutant/openai/internal/anthropic"
+	"github.com/Work-Fort/Adjutant/openai/internal/check"
 	"github.com/Work-Fort/Adjutant/openai/internal/config"
 	"github.com/Work-Fort/Adjutant/openai/internal/cron"
 	"github.com/Work-Fort/Adjutant/openai/internal/drain"
@@ -68,6 +69,9 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == cron.Action {
 		os.Exit(cron.RunCLI(os.Args[2:], os.Getenv, os.Stdout, os.Stderr))
 	}
+	if len(os.Args) > 1 && os.Args[1] == check.Command {
+		os.Exit(run(append([]string{"--" + check.Command}, os.Args[2:]...), os.Stdin, os.Stdout))
+	}
 	if code, handled := drain.Dispatch(os.Args, os.Getenv, os.Stdout, os.Stderr); handled {
 		os.Exit(code)
 	}
@@ -83,15 +87,30 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 
 	fs := flag.NewFlagSet("adjutant-openai", flag.ContinueOnError)
 	promptFile := fs.String("prompt-file", "", "Run one prompt turn from file path ('-' for stdin) and exit")
+	checkFlag := fs.Bool(check.Command, false, "Test the provider with one tiny request, print the result as JSON and exit")
+	checkTimeout := fs.Duration("check-timeout", check.DefaultTimeout, "Time limit for --check in total")
+	usageError := func() int {
+		if *checkFlag || check.Requested(args) {
+			check.Report{Result: check.Failed}.Write(stdout)
+		}
+		return 2
+	}
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
-		return 2
+		return usageError()
 	}
 	if fs.NArg() > 0 {
 		log.Printf("adjutant-openai: unexpected positional arguments: %v", fs.Args())
-		return 2
+		return usageError()
+	}
+	if *checkFlag {
+		if *checkTimeout <= 0 {
+			log.Printf("adjutant-openai: --check-timeout must be positive")
+			return usageError()
+		}
+		return runCheck(*checkTimeout, stdout)
 	}
 
 	var oneShotPrompt string

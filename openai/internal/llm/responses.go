@@ -351,7 +351,10 @@ func (o responseObject) result(limited bool) (ChatResponse, error) {
 		if reason == "max_output_tokens" && !limited {
 			// Also the reason when the context window is full, the only limit
 			// of a request without its own.
-			return resp, fmt.Errorf("%w: response incomplete (%s)", ErrContextOverflow, reason)
+			return resp, fmt.Errorf("%w: %w (%s)", ErrContextOverflow, ErrOutputLimit, reason)
+		}
+		if reason == "max_output_tokens" {
+			return resp, fmt.Errorf("%w (%s)", ErrOutputLimit, reason)
 		}
 		return resp, fmt.Errorf("response incomplete (%s)", reason)
 	}
