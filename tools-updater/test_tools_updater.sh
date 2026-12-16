@@ -774,17 +774,23 @@ wait_for() {
 
 run9l TAG=a & pid_a=$!
 wait_for "${lock9}/started-a"
-# A second run waits for the lock, then fails with the reason and exit code 2
+# A second run waits for the lock, then fails with exit code 2 and the reason in
+# the log; the result file stays the lock holder's (byte for byte)
+cp "${tools9l}/tools-updater-result.json" "${lock9}/result-before"
 rc=0
 start=$(date +%s)
-run9l TAG=b TOOLS_LOCK_TIMEOUT=1 || rc=$?
+env ADJUTANT_TOOLS_DIR="${tools9l}" TOOLS_HANDLERS_DIR="${handlers9}" UPDATE_INTERVAL=0 \
+  TOOLS_ENABLED=slow TAG=b TOOLS_LOCK_TIMEOUT=1 "${ENTRYPOINT}" 2>"${lock9}/log-b" || rc=$?
 check_eq "${rc}" "2"
 if [ $(( $(date +%s) - start )) -lt 1 ]; then
   echo "FAIL: the second run did not wait for the lock" >&2
   exit 1
 fi
-check_eq "$(result "${tools9l}" slow)" \
-  "failed|null|another tools-updater run held ${tools9l}/.updater.lock for more than 1s"
+cmp -s "${lock9}/result-before" "${tools9l}/tools-updater-result.json" \
+  || { echo "FAIL: a run without the lock changed the result file" >&2; exit 1; }
+check_eq "$(result "${tools9l}" slow)" "running|null|null"
+grep -qF "another tools-updater run held ${tools9l}/.updater.lock for more than 1s" "${lock9}/log-b" \
+  || { echo "FAIL: the lock timeout is not in the log" >&2; exit 1; }
 [ ! -e "${lock9}/started-b" ]
 # A run with time to spare waits and starts after the first one has finished
 run9l TAG=c TOOLS_LOCK_TIMEOUT=30 & pid_c=$!
@@ -803,6 +809,62 @@ rc=0
 run9l TAG=e TOOLS_LOCK_TIMEOUT=soon || rc=$?
 check_eq "${rc}" "2"
 
+# --- 9c. TOOLS_KEEP_VERSIONS prunes old versions/ entries ---
+tools9k="${WORK}/tools9k"
+write_handler kept "$(install_body kept)"
+run9k() {
+  env ADJUTANT_TOOLS_DIR="${tools9k}" TOOLS_HANDLERS_DIR="${handlers9}" UPDATE_INTERVAL=0 \
+    TOOLS_ENABLED=kept "$@" "${ENTRYPOINT}" 2>/dev/null
+}
+versions9k() { find "${tools9k}/kept/versions" -mindepth 1 -maxdepth 1 -printf '%f\n' | sort -V | tr '\n' ' '; }
+# Unset and 0 keep everything (the default)
+t=1700000000
+for v in 1.0.0 1.1.0 1.2.0 1.3.0; do
+  run9k VER="${v}"
+  t=$((t + 60)); touch -d "@${t}" "${tools9k}/kept/versions/${v}"
+done
+run9k VER=1.4.0 TOOLS_KEEP_VERSIONS=0
+check_eq "$(versions9k)" "1.0.0 1.1.0 1.2.0 1.3.0 1.4.0 "
+# Install order, not version order, decides what is oldest: make 1.0.0 newer
+# than 1.1.0 and 1.2.0
+touch -d "@$((t + 30))" "${tools9k}/kept/versions/1.0.0"
+mkdir "${tools9k}/kept/versions/.partial"
+run9k VER=1.5.0 TOOLS_KEEP_VERSIONS=3
+check_eq "$(versions9k)" ".partial 1.0.0 1.4.0 1.5.0 "
+check_eq "$(readlink "${tools9k}/kept/current")" "versions/1.5.0"
+check_eq "$(result "${tools9k}" kept)" "updated|1.5.0|null"
+# n >= 2 keeps the previous version even when others were installed later
+t=$((t + 600))
+touch -d "@${t}" "${tools9k}/kept/versions/1.0.0"
+run9k VER=1.6.0 TOOLS_KEEP_VERSIONS=2
+check_eq "$(versions9k)" ".partial 1.5.0 1.6.0 "
+# The version current points to is never removed, even when it is the oldest
+# (here the handler installs nothing and points current back at 1.5.0)
+touch -d "@$((t + 900))" "${tools9k}/kept/versions/1.6.0"
+write_handler kept "ln -sfn versions/1.5.0 \"\$1/kept/current\""
+run9k TOOLS_KEEP_VERSIONS=1
+check_eq "$(result "${tools9k}" kept)" "updated|1.5.0|null"
+check_eq "$(versions9k)" ".partial 1.5.0 "
+"${tools9k}/bin/kept"
+# A failed handler prunes nothing
+write_handler kept "$(install_body kept); exit 3"
+rc=0; run9k VER=1.7.0 TOOLS_KEEP_VERSIONS=1 || rc=$?
+check_eq "${rc}" "1"
+check_eq "$(versions9k)" ".partial 1.5.0 1.7.0 "
+# A bad value is refused before anything runs
+rc=0; run9k VER=1.8.0 TOOLS_KEEP_VERSIONS=two || rc=$?
+check_eq "${rc}" "2"
+[ ! -e "${tools9k}/kept/versions/1.8.0" ]
+# A real handler: voidable keeps current and the previous release
+tools9v="${WORK}/tools9v"
+for v in 0.30.0 0.31.0 0.32.0; do
+  make_voidable_release "${v}"
+  env ADJUTANT_TOOLS_DIR="${tools9v}" UPDATE_INTERVAL=0 TOOLS_ENABLED=voidable VOIDABLE_ARCH=amd64 \
+    TOOLS_HANDLERS_DIR="${SCRIPT_DIR}/tools" TOOLS_KEEP_VERSIONS=2 "${ENTRYPOINT}" 2>/dev/null
+done
+check_eq "$(find "${tools9v}/voidable/versions" -mindepth 1 -maxdepth 1 -printf '%f\n' | sort -V | tr '\n' ' ')" \
+  "0.31.0 0.32.0 "
+check_eq "$("${tools9v}/bin/voidable" --version)" "voidable 0.32.0 (embedded manifest: @voidable/ui 0.32.0)"
 # claude.sh: the version comes from the versions/ link; a failed installer
 # download is a failure even though the installer is piped into bash
 tools9c="${WORK}/tools9c"

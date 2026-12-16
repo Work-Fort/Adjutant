@@ -15,6 +15,7 @@ TOOLS_ENABLED="${TOOLS_ENABLED:-claude,agy,claude-agent-acp,voidable,sharkfin}"
 UPDATE_INTERVAL="${UPDATE_INTERVAL:-0}"
 TOOLS_FAIL_ON_ERROR="${TOOLS_FAIL_ON_ERROR:-0}"
 TOOLS_LOCK_TIMEOUT="${TOOLS_LOCK_TIMEOUT:-300}"
+TOOLS_KEEP_VERSIONS="${TOOLS_KEEP_VERSIONS:-0}"
 
 export ADJUTANT_TOOLS_DIR="${TOOLS_DIR}"
 
@@ -203,17 +204,10 @@ open_lock() {
   fi
 }
 
-# Report every selected tool as failed because the lock was not free in time.
+# The lock was not free in time. The result file belongs to the run that holds
+# the lock, so it is left alone: only the log says what happened.
 lock_failed() {
-  local i reason="another tools-updater run held ${LOCK_FILE} for more than ${TOOLS_LOCK_TIMEOUT}s"
-  local -a tools=()
-  read -r -d '' -a tools <<<"${TOOLS_ENABLED//,/ }" || true
-  start_results "${tools[@]}"
-  for i in "${!tools[@]}"; do
-    finish_tool "${i}" failed "$(installed_version "${tools[i]}")" "${reason}"
-  done
-  update_results --arg now "$(now)" '.finished_at = $now'
-  echo "tools-updater: ${reason}; nothing was installed or updated" >&2
+  echo "tools-updater: another tools-updater run held ${LOCK_FILE} for more than ${TOOLS_LOCK_TIMEOUT}s; nothing was installed or updated" >&2
 }
 
 run_once() {
@@ -227,6 +221,46 @@ run_once() {
   run_cycle || rc=$?
   flock -u 9 || true
   return "${rc}"
+}
+
+# With TOOLS_KEEP_VERSIONS=<n> (n > 0), delete all but n entries of
+# <tool>/versions/. Kept first: the version that <tool>/current points to, then
+# (n >= 2) the previous version <before>, then the most recently installed
+# ones. Tools whose current link does not point into versions/ (claude) are
+# left alone. Runs under the lock; problems only cause a warning.
+# Usage: prune_versions <tool> <version before the handler ran>
+prune_versions() {
+  local tool="$1" before="$2" tool_dir="${TOOLS_DIR}/$1" link current name
+  local -a keep=() others=()
+  [ "${TOOLS_KEEP_VERSIONS}" -gt 0 ] || return 0
+  [ -d "${tool_dir}/versions" ] || return 0
+  link=$(readlink "${tool_dir}/current" 2>/dev/null || true)
+  [[ "${link}" =~ ^versions/([^/]+)$ ]] || return 0
+  current="${BASH_REMATCH[1]}"
+  [ -d "${tool_dir}/versions/${current}" ] || return 0
+
+  keep=("${current}")
+  if [ "${TOOLS_KEEP_VERSIONS}" -ge 2 ] && [ -n "${before}" ] && [ "${before}" != "${current}" ] \
+      && [ -d "${tool_dir}/versions/${before}" ]; then
+    keep+=("${before}")
+  fi
+  # Newest first by modification time (installing a version writes into its
+  # directory); hidden entries are never touched.
+  while IFS= read -r -d '' name; do
+    name="${name#* }"
+    [[ " ${keep[*]} " == *" ${name} "* ]] && continue
+    others+=("${name}")
+  done < <(find "${tool_dir}/versions" -mindepth 1 -maxdepth 1 ! -name '.*' -printf '%T@ %f\0' 2>/dev/null \
+    | sort -z -t ' ' -k1,1nr -k2,2Vr)
+
+  for name in "${others[@]:$((TOOLS_KEEP_VERSIONS - ${#keep[@]}))}"; do
+    [ "${name}" = "${current}" ] && continue
+    if rm -rf -- "${tool_dir}/versions/${name}"; then
+      echo "tools-updater: removed ${tool} ${name} (TOOLS_KEEP_VERSIONS=${TOOLS_KEEP_VERSIONS})" >&2
+    else
+      echo "tools-updater: warning: could not remove ${tool_dir}/versions/${name}" >&2
+    fi
+  done
 }
 
 run_cycle() {
@@ -282,6 +316,7 @@ run_cycle() {
     else
       state=unchanged
     fi
+    prune_versions "${tool}" "${before}"
     finish_tool "${i}" "${state}" "${after}" ""
   done
 
@@ -303,6 +338,12 @@ if ! [[ "${TOOLS_LOCK_TIMEOUT}" =~ ^[0-9]+$ ]]; then
   echo "tools-updater: TOOLS_LOCK_TIMEOUT must be a non-negative integer (seconds), got '${TOOLS_LOCK_TIMEOUT}'" >&2
   exit 2
 fi
+
+if ! [[ "${TOOLS_KEEP_VERSIONS}" =~ ^[0-9]+$ ]]; then
+  echo "tools-updater: TOOLS_KEEP_VERSIONS must be a non-negative integer, got '${TOOLS_KEEP_VERSIONS}'" >&2
+  exit 2
+fi
+TOOLS_KEEP_VERSIONS=$((10#${TOOLS_KEEP_VERSIONS}))
 
 open_lock
 setup_network
