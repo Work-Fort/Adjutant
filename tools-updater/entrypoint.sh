@@ -121,7 +121,7 @@ start_results() {
     --args -- "$@" "${skipped[@]}"
 }
 
-# Text that must not get into the log: the proxy's address and password.
+# Text that must not get into the log: the proxy's address and credentials.
 hidden=()
 
 # Copy stdin to stdout without the hidden text.

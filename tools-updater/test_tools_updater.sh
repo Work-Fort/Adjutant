@@ -744,6 +744,19 @@ check_eq "$(sed -n 's/^NODE_EXTRA_CA_CERTS=//p' "${net}/env")" "${net}/ca.pem"
 # The normal certificates stay
 [ "$(grep -c BEGIN "${net}/env.pem")" -gt 1 ]
 
+# A user name without a password can be an access token
+cat > "${handlers9}/print.sh" <<'EOF'
+#!/usr/bin/env bash
+printf 'printed %s.\n' "${HTTPS_PROXY}" tok%40en tok@en dG9rQGVuOg== >&2
+EOF
+chmod 0755 "${handlers9}/print.sh"
+for userinfo in tok%40en tok%40en:; do
+  printf 'HTTPS_PROXY=http://%s@a.example:3128\n' "${userinfo}" > "${net}/token.env"
+  check_eq "$(run10 "${WORK}/tools10-token" TOOLS_HANDLERS_DIR="${handlers9}" TOOLS_ENABLED=print \
+    ADJUTANT_PROXY_FILE="${net}/token.env")" "0"
+  check_eq "$(grep -c 'printed \[proxy\]\.$' "${net}/log")" "4"
+done
+
 # Files that cannot be used: nothing runs, also when the other file is good
 refuse10() {
   local dir="${WORK}/tools10-refused"

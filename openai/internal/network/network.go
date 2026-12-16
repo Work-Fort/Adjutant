@@ -353,20 +353,28 @@ func writeCerts(dir, name string, certs [][]byte) (string, error) {
 	return path, os.Rename(tmp.Name(), path)
 }
 
-// secretForms returns every form in which a proxy URL's address and password can
-// show up in the output of a program.
+// secretForms returns every form in which a proxy URL's address and credentials
+// can show up in the output of a program. The user name alone is only one of them
+// without a password, because then it can be an access token.
 func secretForms(raw string) []string {
 	u, err := url.Parse(raw)
 	if raw == "" || err != nil {
 		return nil
 	}
 	forms := []string{raw, u.Host, u.Hostname(), strings.ToLower(u.Hostname())}
-	if password, ok := u.User.Password(); ok {
+	user := u.User.Username()
+	password, _ := u.User.Password()
+	if user != "" || password != "" {
 		_, rest, _ := strings.Cut(raw, "://")
 		userinfo, _, _ := strings.Cut(rest, "@")
-		_, encoded, _ := strings.Cut(userinfo, ":")
-		plain := u.User.Username() + ":" + password
-		forms = append(forms, userinfo, encoded, password, plain, base64.StdEncoding.EncodeToString([]byte(plain)))
+		encodedUser, encodedPassword, _ := strings.Cut(userinfo, ":")
+		plain := user + ":" + password
+		forms = append(forms, userinfo, plain, base64.StdEncoding.EncodeToString([]byte(plain)))
+		if password != "" {
+			forms = append(forms, encodedPassword, password)
+		} else {
+			forms = append(forms, encodedUser, user)
+		}
 	}
 	return slices.DeleteFunc(forms, func(s string) bool { return s == "" })
 }

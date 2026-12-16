@@ -22,6 +22,8 @@ func ProviderTransport(tc *tls.Config) http.RoundTripper {
 	return &providerTransport{&http.Transport{
 		Proxy:           http.ProxyFromEnvironment,
 		TLSClientConfig: tc,
+		// With a TLSClientConfig, Go only uses HTTP/2 when asked to.
+		ForceAttemptHTTP2: true,
 		OnProxyConnectResponse: func(_ context.Context, _ *url.URL, _ *http.Request, resp *http.Response) error {
 			if resp.StatusCode != http.StatusOK {
 				return refused(resp.StatusCode)

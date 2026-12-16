@@ -58,7 +58,7 @@ NO_PROXY=intranet.example
 - **Certificates:** the runner writes the normal and the extra ones to `$ADJUTANT_STATE_DIR/network/ca-bundle.pem` and points OpenSSL, Go, curl, Python and git to it. Node.js programs and Claude Code get the extra file in `NODE_EXTRA_CA_CERTS`. CA files that were already set in `SSL_CERT_FILE`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`, `GIT_SSL_CAINFO` or `NODE_EXTRA_CA_CERTS` stay trusted.
 - **WorkFort services keep their own CA settings** (`HIVE_CA_CERT` and so on). For git, a `GIT_SSL_CAINFO` from before stays the only CA for their hosts.
 - **TLS 1.2** is accepted from LLM providers, because some inspecting proxies do not speak 1.3. Hive still needs 1.3.
-- **Logs:** the proxy's address and password are replaced by `[proxy]`, also in the output of the agent program. The agent itself can read the password, because its commands use the proxy.
+- **Logs:** the proxy's address and password are replaced by `[proxy]`, also in the output of the agent program. Without a password, the user name is replaced too, because it can be an access token. The agent itself can read the password, because its commands use the proxy.
 - **Not supported:** proxies that are chosen by a script (PAC) or need a Windows sign-in.
 
 ## Liveness Endpoint (`/livez`)

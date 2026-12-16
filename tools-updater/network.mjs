@@ -42,13 +42,15 @@ function parseProxy(name, raw) {
   if (!parts) throw invalid;
   const [, userinfo = '', host, port = ''] = parts;
   const colon = userinfo.indexOf(':');
-  const encoded = colon < 0 ? '' : userinfo.slice(colon + 1);
+  const encodedUser = colon < 0 ? userinfo : userinfo.slice(0, colon);
+  const encodedPassword = colon < 0 ? '' : userinfo.slice(colon + 1);
   try {
     new URL(raw);
-    const plain = decodeURIComponent(userinfo);
-    const password = decodeURIComponent(encoded);
+    const plain = `${decodeURIComponent(encodedUser)}:${decodeURIComponent(encodedPassword)}`;
+    // Without a password, the user name can be an access token.
+    const secret = encodedPassword || encodedUser;
     return [raw, host + port, host, host.replace(/[[\]]/g, ''), host.toLowerCase(),
-      ...(encoded ? [userinfo, encoded, plain, password, Buffer.from(plain).toString('base64')] : [])];
+      ...(secret ? [userinfo, plain, secret, decodeURIComponent(secret), Buffer.from(plain).toString('base64')] : [])];
   } catch {
     throw invalid;
   }

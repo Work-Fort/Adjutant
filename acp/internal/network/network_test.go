@@ -329,3 +329,28 @@ func TestRedactLines(t *testing.T) {
 		}
 	})
 }
+
+// Without a password, the user name can be an access token.
+func TestRedactUserWithoutPassword(t *testing.T) {
+	networktest.InChild(t, func() {
+		for _, userinfo := range []string{"tok%40en", "tok%40en:"} {
+			t.Setenv(ProxyFileEnv, networktest.WriteFile(t, "HTTPS_PROXY=http://"+userinfo+"@proxy.corp.example:3128"))
+			if err := Setup(); err != nil {
+				t.Fatal(err)
+			}
+			for _, secret := range []string{"http://" + userinfo + "@proxy.corp.example:3128", "tok%40en", "tok@en", "dG9rQGVuOg=="} {
+				if got := Redact("a " + secret + " b"); got != "a [proxy] b" {
+					t.Errorf("%s: %q became %q", userinfo, secret, got)
+				}
+			}
+		}
+		// An empty user name must not hide anything else.
+		t.Setenv(ProxyFileEnv, networktest.WriteFile(t, "HTTPS_PROXY=http://@proxy.corp.example:3128"))
+		if err := Setup(); err != nil {
+			t.Fatal(err)
+		}
+		if got := Redact("a: b"); got != "a: b" {
+			t.Errorf("got %q", got)
+		}
+	})
+}
