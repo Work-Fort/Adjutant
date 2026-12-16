@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Fail if the runtime images bundle different Sharkfin, Hive, Combine or Flow versions"
+set -euo pipefail
+
+cd "$(dirname "$0")/../../.."
+
+failed=0
+for tool in SHARKFIN HIVE COMBINE FLOW; do
+  expected=""
+  for file in acp/Dockerfile acp-media/Dockerfile openai/Dockerfile; do
+    image="$(sed -n "s/^ARG ${tool}_IMAGE=//p" "$file")"
+    if [ -z "$image" ]; then
+      echo "::error file=${file}::${file} does not set ${tool}_IMAGE" >&2
+      failed=1
+    elif [ -z "$expected" ]; then
+      expected="$image"
+      echo "$image"
+    elif [ "$image" != "$expected" ]; then
+      echo "::error file=${file}::${file} bundles ${image}, but acp/Dockerfile bundles ${expected}" >&2
+      failed=1
+    fi
+  done
+done
+exit "$failed"

@@ -39,6 +39,8 @@ mise run openai:build          # build adjutant-openai:local
 mise run acp:test              # run acp unit tests
 mise run acp:build             # build adjutant-acp:local
 mise run acp-media:build       # build adjutant-acp-media:local
+mise run check:bundled-tools   # check that all images bundle the same Sharkfin, Hive, Combine and Flow
+mise run check:image -- adjutant-acp:local   # print the bundled versions and test the state folders of a built image
 mise run tools-updater:test    # run tools-updater offline tests
 mise run tools-updater:build   # build adjutant-tools-updater:local
 ```
@@ -48,13 +50,13 @@ mise run tools-updater:build   # build adjutant-tools-updater:local
 `anthropic-sdk-go` with default parallelism can run a 2 GB VM out of memory. Existing `GOFLAGS`/`GOGC` values win;
 `ADJUTANT_LOW_RAM=1` forces the low-RAM settings and `ADJUTANT_LOW_RAM=0` turns them off.
 
-Runtime variants pull the Sharkfin, Hive, Combine, and Flow binaries directly from their GHCR release images during `docker build` on top of `registry.fedoraproject.org/fedora-minimal:45`. Override any source image if needed:
+Runtime variants pull the Sharkfin, Hive, Combine, and Flow binaries directly from their GHCR release images during `docker build` on top of `registry.fedoraproject.org/fedora-minimal:45`. The versions are the `ARG` lines at the top of `acp/Dockerfile`, `acp-media/Dockerfile` and `openai/Dockerfile`; change them in all three together (CI fails if they differ). Override any source image if needed:
 
 ```sh
-SHARKFIN_IMAGE=ghcr.io/work-fort/sharkfin:v0.44.0 \
-HIVE_IMAGE=ghcr.io/work-fort/hive:v0.11.4 \
-COMBINE_IMAGE=ghcr.io/work-fort/combine:v0.2.1 \
-FLOW_IMAGE=ghcr.io/work-fort/flow:v0.13.0 \
+SHARKFIN_IMAGE=ghcr.io/work-fort/sharkfin:v0.69.1 \
+HIVE_IMAGE=ghcr.io/work-fort/hive:v0.24.1 \
+COMBINE_IMAGE=ghcr.io/work-fort/combine:v0.12.5 \
+FLOW_IMAGE=ghcr.io/work-fort/flow:v0.36.0 \
 mise run acp:build
 ```
 

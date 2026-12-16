@@ -54,6 +54,9 @@ jobs:
             .mise/tasks/tools-updater/* \
             .mise/tasks/check/*
 
+      - name: Check that all images bundle the same tools
+        run: bash .mise/tasks/check/bundled-tools
+
       - name: Test tools-updater
         run: ./tools-updater/test_tools_updater.sh
 
@@ -110,13 +113,11 @@ jobs:
             runner: ubuntu-latest
             context: .
             file: ./acp-media/Dockerfile
-            smoke: true
           - variant: acp-media
             platform: linux/arm64
             runner: ubuntu-24.04-arm
             context: .
             file: ./acp-media/Dockerfile
-            smoke: true
           - variant: tools-updater
             platform: linux/amd64
             runner: ubuntu-latest
@@ -139,14 +140,18 @@ jobs:
           context: ${{ matrix.context }}
           file: ${{ matrix.file }}
           platforms: ${{ matrix.platform }}
-          load: ${{ matrix.smoke == true }}
+          load: ${{ matrix.variant != 'tools-updater' }}
           push: false
           tags: adjutant-${{ matrix.variant }}:ci
           cache-from: type=gha,scope=${{ matrix.variant }}-${{ matrix.platform }}
           cache-to: type=gha,scope=${{ matrix.variant }}-${{ matrix.platform }},mode=max
 
+      - name: Smoke test bundled tools and state folders
+        if: matrix.variant != 'tools-updater'
+        run: bash .mise/tasks/check/image adjutant-${{ matrix.variant }}:ci
+
       - name: Smoke test acp-media image
-        if: matrix.smoke == true
+        if: matrix.variant == 'acp-media'
         run: |
           docker run --rm --entrypoint bash adjutant-acp-media:ci -c '
             set -euo pipefail
@@ -165,9 +170,5 @@ jobs:
             resvg --version
             uv --version
             python3 -c "import cairo; print(cairo.cairo_version_string())"
-            sharkfin --version
-            hive --version
-            combine --version
-            flow --help >/dev/null
             adjutant drain --help
           '

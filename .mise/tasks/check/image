@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Smoke test a built runtime image: bundled tool versions and state folders"
+#USAGE arg "<image>" help="image to test, e.g. adjutant-acp:local"
+set -euo pipefail
+
+image="${1:-${usage_image:?usage: check/image <image>}}"
+
+# shellcheck disable=SC2016 # expanded in the container
+script='
+  set -euo pipefail
+  for tool in sharkfin hive combine flow; do
+    "$tool" --version
+  done
+  for dir in /state/claude /state/gemini; do
+    got="$(stat -c "%u:%g %a" "$dir")"
+    if [ "$got" != "1000:1000 700" ]; then
+      echo "$dir is $got, expected 1000:1000 700" >&2
+      exit 1
+    fi
+    touch "$dir/.write-test"
+    rm "$dir/.write-test"
+  done
+  echo "state folders OK (user $(id -u):$(id -g))"
+'
+
+echo "== ${image}"
+docker run --rm --entrypoint bash "$image" -c "$script"
+echo "== ${image} with new volumes on the state folders"
+docker run --rm -v /state/claude -v /state/gemini --entrypoint bash "$image" -c "$script"
