@@ -1106,6 +1106,21 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 		return code
 	}
 
+	// Mentions of the worker's Sharkfin identity and its direct messages wait
+	// for the end of each turn. The follower ends with the worker.
+	follower := startWorkerFollower(ctx, cfg)
+	defer follower.Stop()
+	// messages are the waiting messages that no turn has taken yet.
+	messages := ""
+	takeMessages := func(handedIn bool) string {
+		msgs, dropped := follower.Take()
+		if text := watch.FormatMessages(follower.Identity(), msgs, dropped, handedIn); text != "" {
+			log.Printf("adjutant-acp: worker: giving the agent %d Sharkfin message(s)", len(msgs))
+			messages = strings.TrimSpace(messages + "\n\n" + text)
+		}
+		return messages
+	}
+
 	flowOpts := worker.Options{
 		FlowBin:    cfg.FlowBin,
 		WorkItemID: cfg.FlowWorkItemID,
@@ -1127,6 +1142,9 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 	flowOpts.WorkItemID = itemID
 	itemPrompt := worker.FormatPrompt(wc)
 	log.Printf("adjutant-acp: worker: executing work item %s (instance=%s, step=%s, timeout=%s)", itemID, wc.Item.InstanceID, startStep, cfg.WorkerTimeout)
+	if follower != nil {
+		itemPrompt = watch.FollowerNote(follower.Identity()) + "\n\n" + itemPrompt
+	}
 
 	shutdown := func() int {
 		return exit(0, "shutdown signal received; stopping without having seen work item %s handed in", itemID)
@@ -1212,6 +1230,35 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 	// warnDue tells that a turn or a wait ended because the warning is due.
 	warnDue := func() bool { return !warner.Sent() && workCtx.Err() == nil && warnCtx.Err() != nil }
 
+	// answerMessages gives the agent the waiting messages in turns of their
+	// own before the worker exits, checking for new ones after each turn, for
+	// at most maxMessageRounds turns and within the worker timeout.
+	answerMessages := func() {
+		for round := 1; ; round++ {
+			text := takeMessages(true)
+			if text == "" {
+				return
+			}
+			if round > maxMessageRounds || workCtx.Err() != nil {
+				log.Printf("adjutant-acp: worker: exiting with Sharkfin messages the agent did not get (after %d turn(s) for them)", round-1)
+				return
+			}
+			log.Printf("adjutant-acp: worker: giving the agent a turn to answer its Sharkfin messages before exiting (%d/%d)", round, maxMessageRounds)
+			started := time.Now()
+			record.TurnStarted()
+			err := s.prompt(workCtx, text, cfg.IdleTurnTimeout)
+			record.TurnEnded(err == nil)
+			runPromptDone(ctx, cfg, agentName, time.Since(started), workerTurnStatus(ctx, workCtx, err))
+			if !sessionKept(err) || ctx.Err() != nil {
+				if ctx.Err() == nil {
+					log.Printf("adjutant-acp: worker: the turn for Sharkfin messages failed: %s", record.Filter(err.Error()))
+				}
+				return
+			}
+			messages = ""
+		}
+	}
+
 	reminder := ""       // why the agent is prompted again
 	reprompts := 0       // reminders sent
 	newSession := true   // the session does not know the work item yet
@@ -1246,15 +1293,18 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 			return exit(1, "session start failed: %s", record.Filter(err.Error()))
 		}
 
-		promptText := reminder
+		promptText := strings.TrimSpace(takeMessages(false) + "\n\n" + reminder)
 		if newSession {
-			promptText = strings.TrimSpace(s.bootstrap() + "\n\n---\n\n" + itemPrompt + "\n\n" + reminder)
+			promptText = strings.TrimSpace(s.bootstrap() + "\n\n---\n\n" + itemPrompt + "\n\n" + promptText)
 		}
 		promptText = warner.Add(promptText)
 		started := time.Now()
 		record.TurnStarted()
 		err := s.prompt(turnCtx(), promptText, cfg.IdleTurnTimeout)
 		record.TurnEnded(err == nil)
+		if sessionKept(err) {
+			messages = "" // the agent has them; else they go with the next prompt
+		}
 		// Flush usage after every turn, including on SIGTERM (hook is detached from ctx).
 		runPromptDone(ctx, cfg, agentName, time.Since(started), workerTurnStatus(ctx, workCtx, err))
 		newSession = false
@@ -1270,6 +1320,12 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 				return shutdown()
 			}
 			if stepErr == nil && worker.HandedIn(startStep, step) {
+				if sessionKept(err) {
+					answerMessages()
+					if ctx.Err() != nil {
+						return shutdown()
+					}
+				}
 				return exit(0, "work item %s handed in (step %s -> %s); exiting", itemID, startStep, step)
 			}
 			if err != nil {
@@ -1317,6 +1373,10 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 
 		if err == nil {
 			if reprompts == maxWorkerReprompts {
+				answerMessages()
+				if ctx.Err() != nil {
+					return shutdown()
+				}
 				return exit(1, "work item %s was NOT handed in: still at step %s after %d reminders; exiting with an error", itemID, step, reprompts)
 			}
 			reprompts++
@@ -1346,6 +1406,34 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 			return shutdown()
 		}
 	}
+}
+
+// maxMessageRounds bounds the turns a worker gets to answer Sharkfin messages
+// after its work item turn, before it exits.
+const maxMessageRounds = 5
+
+// startWorkerFollower starts following the Sharkfin messages for the worker's
+// own identity, the one its sharkfin CLI uses. Without one, it logs that and
+// returns nil. It never uses the role handle (ADJUTANT_SHARKFIN_HANDLE).
+func startWorkerFollower(ctx context.Context, cfg config.Config) *watch.Follower {
+	// The agent runs its sharkfin CLI in the workspace: look there first, so
+	// that the follower listens as the identity the agent sends as.
+	cwd, _ := os.Getwd()
+	identity, source := watch.WorkerIdentity(os.Getenv, cfg.Workspace, cwd)
+	if identity == "" {
+		log.Printf("adjutant-acp: worker: no Sharkfin identity found (SHARKFIN_IDENTITY, .sharkfin/config.yaml, SHARKFIN_CLIENT_CERT); Sharkfin mentions are not followed")
+		return nil
+	}
+	log.Printf("adjutant-acp: worker: following Sharkfin mentions of @%s and direct messages (identity from %s)", identity, source)
+	return watch.StartFollower(ctx, watch.FollowerOptions{
+		SharkfinBin: cfg.SharkfinBin,
+		Identity:    identity,
+		Dir:         cfg.Workspace,
+		WorkItemID:  cfg.FlowWorkItemID,
+		Logf: func(format string, args ...any) {
+			log.Printf("adjutant-acp: worker: "+format, args...)
+		},
+	})
 }
 
 // exitSignInRefused ends a worker whose sign-in or API key the provider

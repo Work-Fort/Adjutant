@@ -270,7 +270,7 @@ After every turn, prompted or [self-started](#self-started-turns) (success, redi
 When `FLOW_WORK_ITEM_ID` (or `--work-item <id>`) is set, as Flow `v0.13.0`'s `spawn_worker` runtime hook does for ephemeral `worker-<wi>` VMs, the runner performs the usual boot stages (Hive provisioning, auth gate, credential sync, workspace sync, Claude settings) and then:
 
 1. Fetches the item with `flow items get <id> --json` (required; bounded retry), plus best-effort `flow items history` (rework/rejection reasons) and `flow instances get` (name, template, Combine repo).
-2. Never claims a Sharkfin handle or starts `sharkfin watch`. It only reports its [turn state](#turn-state-in-sharkfin).
+2. Never claims a Sharkfin handle or uses the saved watch state. It reports its [turn state](#turn-state-in-sharkfin), and gives the agent the [mentions and direct messages](#sharkfin-mentions-and-direct-messages) of its Sharkfin identity after each turn.
 3. Sends one ACP prompt: a worker-specific bootstrap preamble, Hive provisioning, and the formatted work item with instructions to branch, implement, run CI, push to Combine and finish with `flow items transition <id> --transition trn_df_review`.
 4. Runs the `prompt_done` hook after every turn, including when `SIGTERM` (Flow `teardown_worker`) interrupts it.
 5. Reads the item's current step after every turn. Once it left In Progress, the item is handed in and the worker exits.
@@ -294,6 +294,17 @@ A worker waits at most 30 seconds in total for a sign-in file that is missing or
 ### Git author
 
 A worker needs a git author to commit. If one is configured, the runner changes nothing: any of `GIT_AUTHOR_NAME`/`GIT_COMMITTER_NAME` in the environment (such as an instance's runtime env) or `user.name` that git reads in the workspace (any scope) counts for the name, and likewise `GIT_AUTHOR_EMAIL`/`GIT_COMMITTER_EMAIL` or `user.email` for the email. Whichever of the two is missing, the runner sets at worker start in the agent's environment, so its shell commands get it: `GIT_AUTHOR_NAME` and `GIT_COMMITTER_NAME` to the worker's agent name (`ADJUTANT_AGENT_NAME`, or the name from Hive; the Sharkfin identity it sends with, such as `combine-dev`), and `GIT_AUTHOR_EMAIL` and `GIT_COMMITTER_EMAIL` to `<name>@users.noreply.invalid`. The log then says `no git author configured; committing as <name> <<email>>`. The runner's own [save](#time-limit-warning-last-turn-and-saved-work) commits as the same author.
+
+### Sharkfin mentions and direct messages
+
+A worker is reachable on Sharkfin while it runs, under the Sharkfin identity its `sharkfin` CLI uses (`<project>-dev` in live configs, the same name as `ADJUTANT_AGENT_NAME`). The runner finds it like the CLI: `SHARKFIN_IDENTITY`, the `identity` of the first `.sharkfin/config.yaml` from the workspace (`ADJUTANT_WORKSPACE`, where the agent runs its `sharkfin` CLI) upwards, then from the runner's working directory upwards, the subject CN of `SHARKFIN_CLIENT_CERT`, then `identity` in `$XDG_CONFIG_HOME/sharkfin/config.yaml` (default `~/.config/sharkfin`). It never uses `ADJUTANT_SHARKFIN_HANDLE`: that is the Lead's role handle, which workers never claim and whose mentions they never get.
+
+- **Following:** from the start of the worker, `sharkfin watch --no-state --format json` runs in the workspace with a cursor of its own, from the time it starts; messages sent more than 30 seconds before the follower started are skipped (and logged), in case the CLI replays older ones. It never reads or moves the saved watch state of the identity, which other workers and the Lead share. It stops with the worker (`SIGTERM`, at most 2 seconds), also when the VM is slow to go down.
+- **What reaches the agent:** direct messages, and messages in channels the identity's default watches cover that mention `@<identity>` itself. The worker's own messages, and messages that name work items (`wi_…`) but not the worker's own, are left out: these are for another worker of the same identity.
+- **When:** messages wait for the end of the current turn and then go with the next prompt, with `#<channel>#<seq>`, sender and time, so the agent can answer with `sharkfin send <channel>`. The first prompt tells the agent its identity and how to answer.
+- **Before exit:** once the item is handed in, also when that happened in the turn, and before a worker that was not handed in after its reminders exits, the agent gets turns of their own for the waiting messages, at most 5 and within `ADJUTANT_WORKER_TIMEOUT`, checking for new ones after each turn. `SIGTERM` ends this at once like any turn.
+- **Failures:** a `sharkfin watch` that fails is started again with a doubling wait (1 to 30 seconds), at most 6 times in a row; a refusal (`403`) or an unknown command is not retried. Either way the worker only logs it and goes on with its work item.
+- **Without an identity** (no Sharkfin configuration at all), the runner logs that once and follows nothing, as before. The [turn state](#turn-state-in-sharkfin) is reported as before in both cases.
 
 ### Time limit: warning, last turn and saved work
 

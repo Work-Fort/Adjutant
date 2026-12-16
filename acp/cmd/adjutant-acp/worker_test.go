@@ -14,7 +14,10 @@ import (
 // sign-in), errfirst (error then ok on the
 // next process), idle (silent until session/cancel), sigterm (SIGTERM the
 // runner mid-turn), never (end the turn without handing in), slow (the same
-// after 400ms), second (hand in on the second prompt), errlate (hand in, then
+// after 400ms), second (hand in on the second prompt), mention (Sharkfin
+// messages $FAKE_SF_SEND arrive mid-turn, then hand in; $FAKE_SF_SEND2 arrive
+// in the next turn), mentionlate (the same without handing in, which the second
+// prompt does), errlate (hand in, then
 // fail), work (report some work, then hand in), stubborn (the same with a push that does not
 // end, then SIGTERM the runner and ignore everything), signout (remove $FAKE_SIGN_IN like a sign-out in another container, and
 // say so like Claude Code), flowdown (end the turn, after which flow fails), bgtask (end the turn
@@ -28,6 +31,9 @@ refused='{"code":-32000,"message":"auth expired, key sk-ant-api-LEAK"}'
 update() { printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess_w","update":%s}}\n' "$1"; }
 end_turn() { printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"; }
 hand_in() { echo stp_df_local_review > "$FAKE_STEP_FILE"; }
+# sf_send has the fake sharkfin watch print the messages in file $1, and waits
+# until it has.
+sf_send() { cp "$1" "$FAKE_SF_MSGS.tmp" && mv "$FAKE_SF_MSGS.tmp" "$FAKE_SF_MSGS"; sleep 0.5; }
 # work reports a message, a push, two failed commands and the final message.
 work() {
   say() { update '{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"'"$1"'"}}'; }
@@ -78,6 +84,11 @@ while IFS= read -r line; do
           rm -f "$FAKE_SIGN_IN"
           printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32603,"message":"Internal error","data":{"details":"Not logged in · Please run /login"}}}\n' "$id" ;;
         flowdown) echo down > "$FAKE_STEP_FILE"; end_turn ;;
+        mention)
+          if [ "$count" -eq 1 ]; then sf_send "$FAKE_SF_SEND"; hand_in
+          elif [ "$count" -eq 2 ] && [ -n "${FAKE_SF_SEND2:-}" ]; then sf_send "$FAKE_SF_SEND2"; fi
+          end_turn ;;
+        mentionlate) if [ "$count" -eq 1 ]; then sf_send "$FAKE_SF_SEND"; else hand_in; fi; end_turn ;;
         bgtask)
           update '{"sessionUpdate":"async_task_spawned","asyncTaskId":"t1","taskType":"shell","name":"run the tests"}'
           end_turn
@@ -196,6 +207,9 @@ func newWorkerHarness(t *testing.T, mode string, extraEnv map[string]string) wor
 		"ALLOT_HUB_URL":                    "",
 		"FLOW_WORK_ITEM_ID":                "",
 		"FLOW_INSTANCE_ID":                 "",
+		"SHARKFIN_IDENTITY":                "",
+		"SHARKFIN_CLIENT_CERT":             "",
+		"XDG_CONFIG_HOME":                  filepath.Join(root, "xdg"),
 	}
 	for k, v := range extraEnv {
 		env[k] = v
