@@ -30,7 +30,7 @@ func requireWorker(t *testing.T, h workerHarness, wantCode, wantPrompts int, wan
 	if code != wantCode || len(prompts) != wantPrompts {
 		t.Fatalf("exit code %d with %d prompts, want %d with %d; log:\n%s", code, len(prompts), wantCode, wantPrompts, logs)
 	}
-	if last := lines[len(lines)-1]; !strings.Contains(last, wantLog) {
+	if last := lines[len(lines)-1]; !strings.Contains(last, wantLog) || wantCode == 77 && strings.Contains(last, "auth expired") {
 		t.Fatalf("last log line %q, want %q", last, wantLog)
 	}
 	if got := strings.Join(strings.Fields(strings.NewReplacer("prompt_done", "", "agent-worker-test", "").Replace(readLog(t, h.hookLog))), " "); got != wantHooks {

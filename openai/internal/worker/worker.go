@@ -18,6 +18,11 @@ import (
 	"time"
 )
 
+// ExitSignIn is the exit code of a worker that stopped because the provider
+// refused its sign-in or API key, or because its sign-in is missing (EX_NOPERM
+// of sysexits.h). A new worker fails the same way until someone fixes that.
+const ExitSignIn = 77
+
 // callTimeout bounds each individual flow CLI invocation.
 const callTimeout = 30 * time.Second
 

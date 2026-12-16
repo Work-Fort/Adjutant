@@ -245,11 +245,16 @@ When `FLOW_WORK_ITEM_ID` (or `--work-item <id>`) is set, as Flow `v0.13.0`'s `sp
 |---|---|---|
 | `0` | The item was handed in | `handed in (step ... -> ...); exiting` |
 | `0` | `SIGTERM`/`SIGINT` teardown | `shutdown signal received` |
-| `1` | Not handed in after 5 reminders, idle timeout, `ADJUTANT_WORKER_TIMEOUT` or a failed prompt | `NOT handed in` |
+| `1` | Not handed in after 5 reminders, idle timeout, `ADJUTANT_WORKER_TIMEOUT`, or a prompt that failed for any reason but the sign-in, such as a provider limit | `NOT handed in` |
 | `1` | The step could not be read after a turn | `cannot tell whether work item` |
 | `1` | The item could not be fetched, or no session could be started | `fetch work item ... failed`, `session start failed` |
+| `2` | The Hive agent record is for another runtime (or an invalid command line, with a usage message) | `hive bootstrap failed` |
+| `77` | The provider rejected the sign-in or API key (reason `sign_in`), in a turn or when starting a session | `the provider rejected the sign-in or API key` |
+| `77` | The shared credential file is missing or empty when the worker copies it | `the sign-in is missing` |
 
-With shared credentials, a failed turn is re-synced and retried once, as in daemon mode.
+With shared credentials, a failed turn or a session refused for its sign-in is re-synced and retried once, and only then ends the worker. A worker whose item was handed in exits `0`, also if that turn is then rejected. The last log line of exit code `77` contains no provider output; the line before it has the provider's answer with secrets removed.
+
+A worker still waits for a sign-in that is not there yet (`ADJUTANT_AUTH_SENTINEL`, or the `credential_ref` of a Hive profile), without a time limit of its own.
 
 ## Interactive Headless Auth (`agy`)
 

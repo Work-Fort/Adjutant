@@ -10,16 +10,19 @@ import (
 )
 
 // fakeWorkerACP answers initialize/session/new and handles session/prompt per
-// FAKE_ACP_MODE: ok (hand the item in), error, errfirst (error then ok on the
+// FAKE_ACP_MODE: ok (hand the item in), error ($FAKE_ACP_ERROR, or a refused
+// sign-in), errfirst (error then ok on the
 // next process), idle (silent until session/cancel), sigterm (SIGTERM the
 // runner mid-turn), never (end the turn without handing in), slow (the same
 // after 400ms), second (hand in on the second prompt), errlate (hand in, then
 // fail), flowdown (end the turn, after which flow fails), bgtask (end the turn
 // with a background task; its end starts a turn that hands in) and bghang (the
-// same with a task that never ends; hand in on the second prompt).
+// same with a task that never ends; hand in on the second prompt). The first
+// $FAKE_ACP_REFUSED_STARTS sessions are refused for their sign-in.
 const fakeWorkerACP = `#!/usr/bin/env bash
 set -uo pipefail
 pending=""
+refused='{"code":-32000,"message":"auth expired, key sk-ant-api-LEAK"}'
 update() { printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess_w","update":%s}}\n' "$1"; }
 end_turn() { printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"; }
 hand_in() { echo stp_df_local_review > "$FAKE_STEP_FILE"; }
@@ -35,6 +38,10 @@ while IFS= read -r line; do
     *'"method":"initialize"'*)
       printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id" ;;
     *'"method":"session/new"'*)
+      echo x >> "$FAKE_PROMPT_LOG.sessions"
+      if [ "$(wc -l < "$FAKE_PROMPT_LOG.sessions")" -le "${FAKE_ACP_REFUSED_STARTS:-0}" ]; then
+        printf '{"jsonrpc":"2.0","id":%s,"error":%s}\n' "$id" "$refused"; continue
+      fi
       printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"sess_w"}}\n' "$id" ;;
     *'"method":"session/cancel"'*)
       reply_cancelled ;;
@@ -66,7 +73,7 @@ while IFS= read -r line; do
             update '{"sessionUpdate":"async_task_spawned","asyncTaskId":"t1","taskType":"shell","name":"dev server"}'
           fi
           end_turn ;;
-        error) printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"auth expired"}}\n' "$id" ;;
+        error) printf '{"jsonrpc":"2.0","id":%s,"error":%s}\n' "$id" "${FAKE_ACP_ERROR:-$refused}" ;;
         idle) pending="$id" ;;
         sigterm) pending="$id"; kill -TERM "$PPID" ;;
       esac
@@ -122,6 +129,8 @@ func newWorkerHarness(t *testing.T, mode string, extraEnv map[string]string) wor
 
 	env := map[string]string{
 		"FAKE_ACP_MODE":                    mode,
+		"FAKE_ACP_ERROR":                   "",
+		"FAKE_ACP_REFUSED_STARTS":          "",
 		"FAKE_PROMPT_LOG":                  h.promptLog,
 		"FAKE_FLOW_LOG":                    h.flowLog,
 		"FAKE_FLOW_FAIL":                   "",
@@ -254,7 +263,7 @@ func TestWorkerModeSIGTERMMidTurnExitsZeroAndFlushesHook(t *testing.T) {
 }
 
 func TestWorkerModePromptErrorExitsOne(t *testing.T) {
-	h := newWorkerHarness(t, "error", nil)
+	h := newWorkerHarness(t, "error", map[string]string{"FAKE_ACP_ERROR": `{"code":-32603,"message":"boom"}`})
 	if code := runWithArgs(t, "--work-item", "wi_e2e"); code != 1 {
 		t.Fatalf("exit code %d, want 1", code)
 	}

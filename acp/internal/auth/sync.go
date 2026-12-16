@@ -10,6 +10,9 @@ import (
 	"path/filepath"
 )
 
+// ErrNoCredentials means that a credential file to copy is missing or empty.
+var ErrNoCredentials = errors.New("no credentials")
+
 // WriteFileAtomic creates parent directories (0700), writes data to a temporary
 // file in the destination directory with perm mode, fsyncs, and atomically renames
 // it onto dst (replacing any existing regular file or symlink without following links).
@@ -65,11 +68,14 @@ func SyncFileAtomic(src, dst string, perm os.FileMode) (bool, error) {
 	}
 
 	srcData, err := os.ReadFile(cleanSrc)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, fmt.Errorf("%w: %w", ErrNoCredentials, err)
+	}
 	if err != nil {
 		return false, fmt.Errorf("read %s: %w", cleanSrc, err)
 	}
 	if len(srcData) == 0 {
-		return false, fmt.Errorf("%w: %s", errors.New("credential file is empty"), cleanSrc)
+		return false, fmt.Errorf("%w: credential file is empty: %s", ErrNoCredentials, cleanSrc)
 	}
 
 	return writeIfChanged(cleanDst, srcData, perm)
