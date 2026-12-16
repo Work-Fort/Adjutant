@@ -62,6 +62,7 @@
 | `UPDATE_INTERVAL` | `0` | Seconds between cycles (`0` = run once and exit) |
 | `TOOLS_FAIL_ON_ERROR` | `0` | When `UPDATE_INTERVAL > 0`, set `1` to exit on cycle error |
 | `TOOLS_LOCK_TIMEOUT` | `300` | Seconds to wait for another run on the same folder to finish (see [One run per folder](#one-run-per-folder)) |
+| `TOOLS_KEEP_VERSIONS` | `0` | Keep at most this many entries in each `<tool>/versions/` (`0` = keep all). See [Old versions](#old-versions) |
 | `ADJUTANT_PROXY_FILE` | — | File with `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` for all downloads. See [Company proxy and extra certificates](../docs/deployment.md#company-proxy-and-extra-certificates) |
 | `ADJUTANT_EXTRA_CA_FILE` | — | PEM certificates to trust in addition to the normal ones |
 | `TOOLS_HANDLERS_DIR` | `/usr/local/lib/adjutant-tools-updater/tools` | Directory of `<tool>.sh` scripts |
@@ -200,7 +201,7 @@ Each run writes `$ADJUTANT_TOOLS_DIR/tools-updater-result.json` for programs tha
   The last two are recognized from what the programs print, so a tool can also fail there with its general reason.
 - `finished_at` at the top is `null` until the run ends. If the container has stopped and it is still `null`, the run was interrupted.
 - To retry one tool, run the updater again with only that tool in `TOOLS_ENABLED`.
-- A run that waited too long for the lock (see below) marks every selected tool `failed` with the reason `another tools-updater run held <folder>/.updater.lock for more than <n>s`.
+- A run that waited too long for the lock (see below) does not touch this file, which belongs to the run that holds the lock; it only logs `another tools-updater run held <folder>/.updater.lock for more than <n>s` and exits with code `2`.
 
 The exit code does not depend on this file: with `UPDATE_INTERVAL=0` it is the number of tools that failed, and `2` if the proxy or certificate file cannot be used or the lock was not free in time.
 
@@ -209,6 +210,16 @@ The exit code does not depend on this file: with `UPDATE_INTERVAL=0` it is the n
 Two updater runs never work on the same tools folder at once. Each cycle holds an exclusive lock (`flock`) on `$ADJUTANT_TOOLS_DIR/.updater.lock` from its first result to its last; with `UPDATE_INTERVAL`, the lock is released while the updater sleeps. A second run waits up to `TOOLS_LOCK_TIMEOUT` seconds (`0` = do not wait) for the lock, then fails without installing anything. With `UPDATE_INTERVAL`, a cycle that could not get the lock counts as a failed cycle (retried after the interval, or exit with `TOOLS_FAIL_ON_ERROR=1`). The lock is per folder: runs on different folders do not wait for each other. Handlers do not inherit the lock, so a process they leave running does not keep it.
 
 A handler sets the reason by writing one line to the file named in `$TOOLS_REASON_FILE` before a step that can fail. Without it, the reason is the handler's exit code.
+
+## Old versions
+
+By default every version stays in `<tool>/versions/`. With `TOOLS_KEEP_VERSIONS=<n>` (`n > 0`), each time a tool's handler finishes without an error, the updater deletes the oldest entries of that tool's `versions/` until `n` are left. It always keeps:
+
+1. the version that `<tool>/current` points to;
+2. when `n >= 2`, the version that was current before this run (the one to go back to);
+3. then the most recently installed others (by the modification time of their folder, not by version number).
+
+This applies to every tool with the `<tool>/current -> versions/<ver>` layout (`agy`, `claude-agent-acp`, `voidable`, `sharkfin`, `hive`, `flow`, `combine`, `nexus`, `allot-push`). `claude` manages its own versions and is never pruned; nor is a tool whose `current` link is missing or does not point into `versions/`. Entries starting with `.` are left alone. Pruning happens under the [lock](#one-run-per-folder); a version that cannot be deleted only causes a warning in the log. A program already running from a deleted version keeps the files it has open, but can fail when it loads more (such as `claude-agent-acp`'s Node.js modules), and `TOOLS_KEEP_VERSIONS=1` leaves nothing to roll back to; prefer `2` or more. A value that is not a whole number stops the updater with exit code `2` before anything runs.
 
 ## Usage
 
