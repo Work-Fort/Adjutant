@@ -93,7 +93,7 @@ func TestWorkerFetch(t *testing.T) {
 		{"retried", map[string]string{"FAKE_FLOW_FAILS": "2"}, 0, 1, 6, "ok\n", handedIn},
 		{"unavailable", map[string]string{"FAKE_FLOW_ERROR": "API 503: unavailable"}, 1, 0, 3, "", "fetch work item wi_1 failed"},
 		{"refused", map[string]string{"FAKE_FLOW_ERROR": "API 404: not found"}, 1, 0, 1, "", "fetch work item wi_1 failed"},
-		{"stopped", map[string]string{"FAKE_FLOW_TERM": "1"}, 0, 0, 1, "", "shutdown signal received"},
+		{"stopped", map[string]string{"FAKE_FLOW_TERM": "1"}, 0, 0, 1, "", "stopped by a shutdown signal"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w, code, _, logs := runItemWorker(t, tc.env, handInOn(1))

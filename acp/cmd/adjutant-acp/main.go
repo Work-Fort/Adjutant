@@ -1045,7 +1045,7 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 	log.Printf("adjutant-acp: worker: executing work item %s (instance=%s, step=%s, timeout=%s)", itemID, wc.Item.InstanceID, startStep, cfg.WorkerTimeout)
 
 	shutdown := func() int {
-		return exit(0, "shutdown signal received; stopping without having seen work item %s handed in", itemID)
+		return exit(0, "stopped by a shutdown signal (normal after a hand-in); work item %s", itemID)
 	}
 
 	// resync gets the shared credentials again before the one retry. It returns
