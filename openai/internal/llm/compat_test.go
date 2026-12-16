@@ -95,6 +95,46 @@ func TestKimiReasoningContentRoundTripWhenEchoEnabled(t *testing.T) {
 	}
 }
 
+// Chat Completions requires content in a tool message, even if it is empty. An
+// assistant message with only tool calls leaves it out.
+func TestEmptyContentSentOnlyForToolMessages(t *testing.T) {
+	for _, echo := range []bool{false, true} {
+		var bodies []string
+		srv := sseServer(t, novitaFixture(t, "kimi_k2_thinking_tool_call.sse"), &bodies)
+		c, err := NewClient(srv.URL, "k", config.TLSConfig{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.SetEchoReasoningContent(echo)
+		// The extra body makes the client encode the request a second time.
+		c.SetExtraBody(map[string]json.RawMessage{"top_k": json.RawMessage("1")})
+		if _, err := c.Complete(context.Background(), ChatRequest{Model: "m", Messages: []Message{
+			{Role: "user", Content: "hi"},
+			{Role: "assistant", ReasoningContent: "thoughts", ToolCalls: []ToolCall{{ID: "c1", Type: "function", Function: FunctionCall{Name: "bash", Arguments: "{}"}}}},
+			{Role: "tool", ToolCallID: "c1"},
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		msgs := requestMessages(t, bodies[0])
+		if content, ok := msgs[1]["content"]; ok {
+			t.Errorf("echo=%v: assistant message has content %v", echo, content)
+		}
+		if want := map[string]any{"role": "tool", "tool_call_id": "c1", "content": ""}; !reflect.DeepEqual(msgs[2], want) {
+			t.Errorf("echo=%v: tool message = %v, want %v", echo, msgs[2], want)
+		}
+	}
+}
+
+func TestResponsesSendsEmptyToolOutput(t *testing.T) {
+	got, err := json.Marshal(responsesInput([]Message{{Role: "tool", ToolCallID: "c1"}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `[{"type":"function_call_output","call_id":"c1","output":""}]`; string(got) != want {
+		t.Errorf("input = %s, want %s", got, want)
+	}
+}
+
 // Endpoints such as DeepSeek's deepseek-reasoner reject reasoning_content in
 // requests with HTTP 400, so the echo is opt-in and off by default.
 func TestReasoningContentNotSentByDefault(t *testing.T) {
