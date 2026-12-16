@@ -811,7 +811,8 @@ func run() (exitCode int) {
 		}
 		retrying := !resumeOnly && kept.Held()
 		// Reminders that fired, also those missed while the runner was down. They
-		// are not messages: never kept for a retry, never searched for mentions.
+		// are not messages: never searched for mentions and not part of the kept
+		// messages, but sent again with a retry (see below).
 		notices := noticeInbox.Next()
 		if burst == "" && notices == "" && !resumeOnly && !retrying {
 			live.Idle()
