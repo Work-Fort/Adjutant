@@ -1,0 +1,542 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Package workrecord prints a short record of what the agent of a Flow worker
+// did to the log, so that a lead can see why a hand-in looks wrong: git pushes
+// and failed commands as they happen, and the agent's final message at the end.
+//
+// The record must never harm the worker: it is bounded, does not use the
+// network, and a failure in it is only logged. The methods of a nil Recorder do
+// nothing.
+package workrecord
+
+import (
+	"fmt"
+	"log"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+)
+
+// EnvName is the variable that turns the record off with "0".
+const EnvName = "ADJUTANT_WORKER_RECORD"
+
+// The first and the last line of the end part.
+const (
+	StartLine = "===== worker record: start ====="
+	EndLine   = "===== worker record: end ====="
+)
+
+// Limits of the output. They include the log prefix of every line.
+const (
+	maxBytes     = 12 << 10
+	maxLines     = 120
+	maxLiveBytes = 7 << 10
+	maxLiveLines = 60
+	maxLateBytes = 1 << 10 // the left-out entries at the end
+	maxLate      = 5
+
+	maxMessageBytes = 4 << 10 // of the final message, without prefixes
+	maxCommandChars = 200
+	maxGitLineChars = 200
+)
+
+// Limits of what is kept in memory.
+const (
+	maxOpen         = 64
+	maxCommandBytes = 256 << 10
+	maxOutputBytes  = 64 << 10
+	maxTextBytes    = 128 << 10 // of the head and of the tail of a message
+)
+
+const (
+	logTimeBytes = len("2006/01/02 15:04:05 ") + 1 // and the line end
+	lateNotice   = "the limit for entries is reached; further ones are left out, the last of them follow at the end"
+)
+
+// Enabled tells whether a value of EnvName leaves the record on.
+func Enabled(value string) bool {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "0", "false", "no", "off":
+		return false
+	}
+	return true
+}
+
+// Options configures a Recorder.
+type Options struct {
+	Prefix    string // of every line, after the time
+	Workspace string // where commands run unless they say otherwise
+	// Redact, if set, is applied in addition to the filter of this package.
+	Redact func(string) string
+}
+
+// Result is how a command ended.
+type Result struct {
+	Exit   *int // nil if unknown
+	Failed bool // reported as failed; implied by an Exit other than 0
+	Output string
+}
+
+// Recorder collects and prints the record. It is safe for concurrent use.
+type Recorder struct {
+	opts     Options
+	overhead int // bytes of a log line besides its text
+	secrets  secrets
+	finish   sync.Once
+
+	mu        sync.Mutex
+	done      bool
+	bytes     int
+	lines     int
+	open      []*command // oldest first
+	pushed    bool
+	leftOut   int
+	late      [][]string
+	running   bool // a turn
+	completed bool // the last turn ended by itself
+	text      message
+	lastText  message // the last one that is not empty, before text
+}
+
+// command is one that has not ended.
+type command struct {
+	id     string
+	text   string
+	pushes []push
+}
+
+// New returns a Recorder that prints to the standard logger.
+func New(opts Options) *Recorder {
+	return &Recorder{opts: opts, overhead: logTimeBytes + len(opts.Prefix)}
+}
+
+// guard keeps a failure of the record away from the worker. The cause is not
+// logged, because it could contain what was to be filtered.
+func (r *Recorder) guard() {
+	if recover() != nil {
+		defer func() { _ = recover() }()
+		log.Printf("%sthe record could not be written", r.opts.Prefix)
+	}
+}
+
+// AddSecrets adds values, and files with credentials, that must not be printed.
+// The files are read again later, because credentials can be rotated.
+func (r *Recorder) AddSecrets(values, files []string) {
+	if r == nil {
+		return
+	}
+	defer r.guard()
+	r.secrets.add(values, files)
+	r.secrets.refresh(2 * time.Second)
+}
+
+// TurnStarted notes that the agent was prompted.
+func (r *Recorder) TurnStarted() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.nextText()
+	r.running, r.completed = true, false
+}
+
+// TurnEnded notes the end of a turn; ok means that the agent ended it itself.
+func (r *Recorder) TurnEnded(ok bool) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.running, r.completed = false, ok
+}
+
+// Text adds to the agent's current message.
+func (r *Recorder) Text(s string) {
+	if r == nil || s == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.resume()
+	r.text.add(s)
+}
+
+// ToolCalled notes a tool call, which ends the agent's current message.
+func (r *Recorder) ToolCalled() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.resume()
+	r.nextText()
+}
+
+// resume notices a turn that the agent started by itself.
+func (r *Recorder) resume() {
+	if !r.running {
+		r.nextText()
+		r.running, r.completed = true, false
+	}
+}
+
+func (r *Recorder) nextText() {
+	if !r.text.blank() {
+		r.lastText = r.text
+	}
+	r.text = message{}
+}
+
+// Command notes a command that the agent runs. It can be called again for the
+// same id once the text is known; "" means unknown.
+func (r *Recorder) Command(id, text string) {
+	if r == nil {
+		return
+	}
+	defer r.guard()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.done {
+		return
+	}
+	c := r.find(id)
+	if c == nil {
+		if len(r.open) == maxOpen {
+			r.abandon(r.open[0])
+			r.open = r.open[1:]
+		}
+		c = &command{id: id}
+		r.open = append(r.open, c)
+	}
+	if text == "" || text == c.text {
+		return
+	}
+	c.text = text
+	c.pushes = r.findPushes(text)
+	for _, p := range c.pushes {
+		r.pushed = r.pushed || !p.dryRun
+	}
+}
+
+// CommandEnded notes the end of a command and prints it if it pushed or failed.
+func (r *Recorder) CommandEnded(id string, res Result) {
+	if r == nil {
+		return
+	}
+	defer r.guard()
+	r.mu.Lock()
+	c := r.find(id)
+	if c == nil || r.done {
+		r.mu.Unlock()
+		return
+	}
+	text, pushes := c.text, c.pushes
+	r.mu.Unlock()
+
+	failed := res.Failed
+	if res.Exit != nil {
+		failed = *res.Exit != 0
+	}
+	// Not under the lock: until it is printed, the command counts as running.
+	var entries [][]string
+	if failed || len(pushes) > 0 {
+		r.secrets.refresh(refreshWait)
+		explained := false
+		for _, e := range r.describePushes(pushes, res) {
+			entries = append(entries, e.lines)
+			explained = explained || e.explains
+		}
+		if failed && !explained {
+			entries = append(entries, []string{r.describeFailure(text, res.Exit)})
+		}
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.done {
+		return
+	}
+	for i, o := range r.open {
+		if o == c {
+			r.open = append(r.open[:i:i], r.open[i+1:]...)
+			break
+		}
+	}
+	for _, e := range entries {
+		r.entry(e)
+	}
+}
+
+func (r *Recorder) find(id string) *command {
+	for _, c := range r.open {
+		if c.id == id {
+			return c
+		}
+	}
+	return nil
+}
+
+// abandon prints the pushes of a command whose end was not seen.
+func (r *Recorder) abandon(c *command) {
+	for _, p := range c.pushes {
+		r.entry([]string{"git push, result unknown (it had not ended): " + r.describeTarget(p, "")})
+	}
+}
+
+func (r *Recorder) describeFailure(text string, exit *int) string {
+	code := "unknown"
+	if exit != nil {
+		code = fmt.Sprint(*exit)
+	}
+	return "command failed, exit code " + code + ": " + r.commandLine(text)
+}
+
+// commandLine returns the first line of a command.
+func (r *Recorder) commandLine(text string) string {
+	switch {
+	case strings.TrimSpace(text) == "":
+		return "(command unknown)"
+	case len(text) > maxCommandBytes:
+		// Cutting before the filter could hide a secret from it.
+		return fmt.Sprintf("(not shown: longer than %d KiB)", maxCommandBytes>>10)
+	}
+	line, _, _ := strings.Cut(strings.TrimSpace(r.filter(text)), "\n")
+	return cutChars(line, maxCommandChars)
+}
+
+// entry prints one live entry, or keeps it for the end if the limit is reached.
+func (r *Recorder) entry(lines []string) {
+	size := 0
+	for _, l := range lines {
+		size += len(l) + r.overhead
+	}
+	// There is always room left for the notice.
+	notice := len(lateNotice) + r.overhead
+	if r.leftOut == 0 && r.bytes+size+notice <= maxLiveBytes && r.lines+len(lines) < maxLiveLines {
+		r.print(lines...)
+		return
+	}
+	if r.leftOut == 0 {
+		r.print(lateNotice)
+	}
+	r.leftOut++
+	r.late = append(r.late, lines)
+	if len(r.late) > maxLate {
+		r.late = r.late[1:]
+	}
+}
+
+func (r *Recorder) print(lines ...string) {
+	for _, l := range lines {
+		log.Print(r.opts.Prefix + l)
+		r.bytes += len(l) + r.overhead
+		r.lines++
+	}
+}
+
+// Finish prints the end part. Nothing is printed after it. It does not wait for
+// anything but the printing, and later calls only wait for the first one.
+func (r *Recorder) Finish() {
+	if r == nil {
+		return
+	}
+	r.finish.Do(func() {
+		defer r.guard()
+		r.secrets.refresh(refreshWait)
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.done = true
+		for _, c := range r.open {
+			r.abandon(c)
+		}
+		r.print(StartLine)
+		r.printLate()
+		if !r.pushed {
+			r.print("No git push was run")
+		}
+		r.printMessage()
+		r.print(EndLine)
+	})
+}
+
+func (r *Recorder) printLate() {
+	if r.leftOut == 0 {
+		return
+	}
+	// The newest ones that fit.
+	first, size, count := len(r.late), 0, 0
+	for first > 0 {
+		for _, l := range r.late[first-1] {
+			size += len(l) + r.overhead
+		}
+		if size+100+r.overhead > maxLateBytes {
+			break
+		}
+		first--
+		count++
+	}
+	r.print(fmt.Sprintf("%d entries were left out, the last %d of them:", r.leftOut, count))
+	for _, e := range r.late[first:] {
+		r.print(e...)
+	}
+}
+
+func (r *Recorder) printMessage() {
+	text, title := r.text, "final message:"
+	if r.running || !r.completed || text.blank() {
+		title = "no final message; the last text the agent wrote (unfinished):"
+		if text.blank() {
+			text = r.lastText
+		}
+	}
+	var lines []string
+	if !text.blank() {
+		lines = r.messageLines(text)
+	}
+	if len(lines) == 0 {
+		r.print("no final message: the agent wrote no text")
+		return
+	}
+	r.print(title)
+	const mark = "| " // no line of the message can pass for one of the record
+	room := maxBytes - r.bytes - len(EndLine) - r.overhead
+	for _, l := range cutMiddle(lines, maxMessageBytes, room, maxLines-r.lines-1, r.overhead+len(mark)) {
+		r.print(mark + l)
+	}
+}
+
+// messageLines filters the whole message and splits it into lines.
+func (r *Recorder) messageLines(m message) []string {
+	text := r.filter(string(m.head))
+	if m.tail != nil {
+		// A secret can be split where the middle was dropped, so the text next
+		// to it is dropped too.
+		const edge = 4 << 10
+		tail := r.filter(string(m.tail))
+		text = strings.ToValidUTF8(text[:max(len(text)-edge, 0)], "") +
+			"\n[... the middle of a very long message was not kept ...]\n" +
+			strings.ToValidUTF8(tail[min(edge, len(tail)):], "")
+	}
+	var lines []string
+	blank := true
+	for _, l := range strings.Split(strings.TrimSpace(text), "\n") {
+		l = strings.TrimRight(l, " ")
+		if l == "" && blank {
+			continue
+		}
+		blank = l == ""
+		lines = append(lines, l)
+	}
+	return lines
+}
+
+// message is a text of which only the start and the end are kept if it is long.
+type message struct{ head, tail []byte }
+
+func (m *message) add(s string) {
+	if m.tail == nil && len(m.head)+len(s) <= maxTextBytes {
+		m.head = append(m.head, s...)
+		return
+	}
+	if m.tail == nil {
+		n := maxTextBytes - len(m.head)
+		m.head = append(m.head, s[:n]...)
+		m.tail = []byte{}
+		s = s[n:]
+	}
+	m.tail = append(m.tail, s...)
+	if len(m.tail) > 2*maxTextBytes {
+		m.tail = append([]byte{}, m.tail[len(m.tail)-maxTextBytes:]...)
+	}
+}
+
+func (m *message) blank() bool {
+	return m.tail == nil && strings.TrimSpace(string(m.head)) == ""
+}
+
+// cutMiddle drops lines, and parts of lines, from the middle until the text has
+// at most maxText bytes, and at most room bytes if every line takes overhead
+// more.
+func cutMiddle(lines []string, maxText, room, count, overhead int) []string {
+	text, total := 0, 0
+	for _, l := range lines {
+		text += len(l) + 1
+		total += len(l) + overhead
+	}
+	if text <= maxText && total <= room && len(lines) <= count {
+		return lines
+	}
+	const omitted = "[... %d bytes left out ...]"
+	maxText -= len(omitted) + 10
+	room -= len(omitted) + 10 + overhead
+	count--
+	if count < 2 || room < 2*overhead {
+		return nil
+	}
+
+	// take returns lines from one end, with at most half of everything.
+	take := func(lines []string, fromEnd bool) (out []string, size int) {
+		text, room, count := maxText/2, room/2, count/2
+		for len(lines) > 0 && len(out) < count {
+			i := 0
+			if fromEnd {
+				i = len(lines) - 1
+			}
+			l := lines[i]
+			fits := min(text-1, room-overhead)
+			if len(l) > fits {
+				if fits >= 20 {
+					if fromEnd {
+						l = strings.ToValidUTF8(l[len(l)-fits:], "")
+					} else {
+						l = strings.ToValidUTF8(l[:fits], "")
+					}
+					out = append(out, l)
+					size += len(l)
+				}
+				break
+			}
+			out = append(out, l)
+			size += len(l) + 1
+			text -= len(l) + 1
+			room -= len(l) + overhead
+			if fromEnd {
+				lines = lines[:i]
+			} else {
+				lines = lines[1:]
+			}
+		}
+		return out, size
+	}
+	head, headSize := take(lines, false)
+	tail, tailSize := take(lines, true)
+	out := append(head, fmt.Sprintf(omitted, max(text-headSize-tailSize, 0)))
+	for i := len(tail) - 1; i >= 0; i-- {
+		out = append(out, tail[i])
+	}
+	return out
+}
+
+// cutChars shortens a line to n characters.
+func cutChars(s string, n int) string {
+	if r := []rune(s); len(r) > n {
+		return string(r[:n-1]) + "…"
+	}
+	return s
+}
+
+// fakeMarker finds what could pass for StartLine or EndLine.
+var fakeMarker = regexp.MustCompile(`(?i)=+\s*worker record`)
+
+// filter cleans a complete text and removes the secrets. Only what it returns
+// may be cut and printed.
+func (r *Recorder) filter(s string) string {
+	s = clean(s)
+	if r.opts.Redact != nil {
+		s = r.opts.Redact(s)
+	}
+	s = hideFormats(r.secrets.hide(s))
+	return fakeMarker.ReplaceAllString(s, "(worker record)")
+}

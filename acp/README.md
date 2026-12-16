@@ -56,6 +56,7 @@ Because `agy` (`antigravity-cli`) and `claude-agent-acp` (via `@anthropic-ai/cla
 | `FLOW_INSTANCE_ID` | no | item's `instance_id` | Flow instance for worker mode (overridden by `--flow-instance`) |
 | `ADJUTANT_WORKER_TIMEOUT` | no | `45m` | Hard cap on all turns of a worker together (replaces `ADJUTANT_PROMPT_TIMEOUT`; `ADJUTANT_IDLE_TURN_TIMEOUT` still applies to each turn) |
 | `ADJUTANT_WORKER_TASK_WAIT` | no | `10m` | How long a worker whose turn ended waits for the agent's background tasks before it reminds the agent to continue |
+| `ADJUTANT_WORKER_RECORD` | no | on | `0` turns off the [record of the work](#record-of-the-work) that a Flow worker prints to its log |
 | `ADJUTANT_FLOW_BIN` | no | `flow` | Flow CLI used to fetch the work item (inherits `FLOW_*` mTLS/token env; nothing secret in argv) |
 | `ADJUTANT_FLOW_RETRY_ATTEMPTS` / `ADJUTANT_FLOW_RETRY_INTERVAL` | no | `5` / `2s` | Bounded retry for `flow items get`: at the start on transport/5xx errors (4xx fails fast), after a turn on every error |
 
@@ -258,6 +259,30 @@ When `FLOW_WORK_ITEM_ID` (or `--work-item <id>`) is set, as Flow `v0.13.0`'s `sp
 With shared credentials, a failed turn or a session refused for its sign-in is re-synced and retried once, and only then ends the worker. A worker whose item was handed in exits `0`, also if that turn is then rejected. The last log line of exit code `77` contains no provider output; the line before it has the provider's answer with secrets removed.
 
 A worker waits at most 30 seconds in total for a sign-in file that is missing or empty (`ADJUTANT_AUTH_SENTINEL` or its default, a shared credential file, or the sign-in of a [Hive profile](#hive-profile)), and then exits `77`. That covers a file that is being replaced, but not a sign-out: workers that share a sign-in folder all end. `SIGTERM` during the wait gives `0`. Persistent agents wait without a limit.
+
+### Record of the work
+
+A worker prints to its log what the agent did, so that a lead can see why a hand-in looks wrong. Every line starts with `adjutant-acp: worker: record: `, so `grep 'record: '` finds all of them:
+
+```
+record: command failed, exit code 1: go test ./...
+record: git push refused: branch feat/x, commit 1a2b3c4
+record: git: ! [rejected]        feat/x -> feat/x (fetch first)
+record: git push accepted: branch feat/x, commit 5d6e7f8
+record: ===== worker record: start =====
+record: no final message; the last text the agent wrote (unfinished):
+record: | Everything is pushed. Handing in.
+record: ===== worker record: end =====
+```
+
+- **While it works:** one entry for each `git push` and each failed command, when the command ends. An entry has the first line of the command (at most 200 characters) and its exit code, never its output. Only git's own result lines of a push are printed. Further entries after 7 KiB are left out, and the last 5 of them follow at the end.
+- **At the end:** the agent's final message (at most 4 KiB, without its middle if it is longer), and `No git push was run` if that is so. If the worker was stopped in the middle of a turn, which is normal after a hand-in, it is the last text the agent wrote, marked as unfinished. Every line of it starts with `| `.
+- **When:** on every exit once the worker has started to fetch its item, and if the sign-in is refused or missing. It comes before the last log line. On `SIGTERM` it is printed at once, before the runner stops the agent. A push that is still running then has an unknown result.
+- **Limits:** at most 12 KiB and 120 lines in total.
+- **Exit codes:** `agy` reports them. `claude-agent-acp` only names them in the text of a failed command; a command that was refused has the exit code `unknown`. Commands of subagents and in the background count too.
+- **Not seen:** a push inside a script or a git alias. "Accepted" and "refused" come from git's output; without it, the entry says that the result is unknown.
+
+**Secrets** are removed before anything is cut: the values the runner knows (its keys, tokens and credential files, also earlier values after a rotation, and variables with `KEY`, `TOKEN`, `SECRET`, `PASSW` or `CREDENTIAL` in their name), user names and passwords in URLs, authorization headers, `--password x` and `TOKEN=x` forms, and known key formats. **Remaining risk:** a secret in an unknown format that the agent writes in its own message or in the first line of a failed command cannot be recognised. Known values shorter than 6 characters are not looked for either. If that is not acceptable, set `ADJUTANT_WORKER_RECORD=0`.
 
 ## Provider test (`--check`)
 

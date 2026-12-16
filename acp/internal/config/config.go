@@ -17,6 +17,7 @@ import (
 	"github.com/Work-Fort/Adjutant/acp/internal/drain"
 	"github.com/Work-Fort/Adjutant/acp/internal/hook"
 	"github.com/Work-Fort/Adjutant/acp/internal/livez"
+	"github.com/Work-Fort/Adjutant/acp/internal/workrecord"
 )
 
 // TLSConfig holds optional PEM paths for TLS server verification and mTLS client auth.
@@ -173,6 +174,7 @@ type Config struct {
 	FlowBin           string
 	WorkerTimeout     time.Duration
 	WorkerTaskWait    time.Duration
+	WorkerRecord      bool // print a record of the agent's work (default true)
 	FlowRetryAttempts int
 	FlowRetryInterval time.Duration
 }
@@ -335,6 +337,7 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		FlowBin:           envString(getenv, "ADJUTANT_FLOW_BIN", "flow"),
 		WorkerTimeout:     envDuration(getenv, "ADJUTANT_WORKER_TIMEOUT", 45*time.Minute),
 		WorkerTaskWait:    envDuration(getenv, "ADJUTANT_WORKER_TASK_WAIT", 10*time.Minute),
+		WorkerRecord:      workrecord.Enabled(getenv(workrecord.EnvName)),
 		FlowRetryAttempts: envInt(getenv, "ADJUTANT_FLOW_RETRY_ATTEMPTS", 5),
 		FlowRetryInterval: envDuration(getenv, "ADJUTANT_FLOW_RETRY_INTERVAL", 2*time.Second),
 	}

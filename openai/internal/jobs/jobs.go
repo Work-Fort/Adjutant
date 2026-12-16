@@ -86,7 +86,10 @@ type Options struct {
 	Notify func(string)
 	// Refuse, if set, returns why no job may start now, or "".
 	Refuse func() string
-	Logf   func(string, ...any)
+	// Started and Ended, if set, are told about each job. Ended runs when the
+	// job is complete but Close still waits for it.
+	Started, Ended func(Job)
+	Logf           func(string, ...any)
 }
 
 // Manager owns the background jobs. It is safe for concurrent use.
@@ -213,12 +216,20 @@ func (m *Manager) Start(name, command string, timeout time.Duration) (Job, error
 		return Job{}, fmt.Errorf("start job: %w", err)
 	}
 	m.opts.Logf("jobs: started %s (timeout %s)", e.label(), timeout)
-	m.wg.Go(func() { m.wait(ctx, e, cmd, out) })
+	if m.opts.Started != nil {
+		m.opts.Started(e.Job)
+	}
+	m.wg.Go(func() {
+		job := m.wait(ctx, e, cmd, out)
+		if m.opts.Ended != nil {
+			m.opts.Ended(job)
+		}
+	})
 	return e.Job, nil
 }
 
-// wait records the end of e and queues its notice.
-func (m *Manager) wait(ctx context.Context, e *entry, cmd *exec.Cmd, out *logFile) {
+// wait records the end of e, queues its notice and returns the job.
+func (m *Manager) wait(ctx context.Context, e *entry, cmd *exec.Cmd, out *logFile) Job {
 	err := cmd.Wait()
 	timedOut := errors.Is(ctx.Err(), context.DeadlineExceeded)
 	e.stop()
@@ -260,6 +271,7 @@ func (m *Manager) wait(ctx context.Context, e *entry, cmd *exec.Cmd, out *logFil
 	m.pruneLocked()
 	m.saveLocked()
 	close(e.done)
+	return e.Job
 }
 
 // List returns the known jobs, oldest first.

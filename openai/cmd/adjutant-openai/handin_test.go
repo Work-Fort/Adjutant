@@ -223,6 +223,7 @@ func TestOneShotWorkerExitsOnlyAfterHandIn(t *testing.T) {
 			if last := logs[strings.LastIndexByte(logs, '\n')+1:]; !strings.Contains(last, tc.lastLog) {
 				t.Errorf("last log line %q, want %q", last, tc.lastLog)
 			}
+			requireRecord(t, logs)
 			hooks, _ := os.ReadFile(filepath.Join(w.dir, "hook.log"))
 			if got := strings.Join(strings.Fields(string(hooks)), " "); got != tc.hooks {
 				t.Errorf("hooks %q, want %q", got, tc.hooks)

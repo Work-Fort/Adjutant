@@ -15,7 +15,8 @@ import (
 // next process), idle (silent until session/cancel), sigterm (SIGTERM the
 // runner mid-turn), never (end the turn without handing in), slow (the same
 // after 400ms), second (hand in on the second prompt), errlate (hand in, then
-// fail), signout (remove $FAKE_SIGN_IN like a sign-out in another container, and
+// fail), work (report some work, then hand in), stubborn (the same with a push that does not
+// end, then SIGTERM the runner and ignore everything), signout (remove $FAKE_SIGN_IN like a sign-out in another container, and
 // say so like Claude Code), flowdown (end the turn, after which flow fails), bgtask (end the turn
 // with a background task; its end starts a turn that hands in) and bghang (the
 // same with a task that never ends; hand in on the second prompt). The first
@@ -27,6 +28,18 @@ refused='{"code":-32000,"message":"auth expired, key sk-ant-api-LEAK"}'
 update() { printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess_w","update":%s}}\n' "$1"; }
 end_turn() { printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"; }
 hand_in() { echo stp_df_local_review > "$FAKE_STEP_FILE"; }
+# work reports a message, a push, two failed commands and the final message.
+work() {
+  say() { update '{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"'"$1"'"}}'; }
+  tool() { update '{"sessionUpdate":"tool_call","toolCallId":"'"$1"'","name":"Bash","kind":"execute","status":"pending","title":"Terminal"}'
+    update '{"sessionUpdate":"tool_call_update","toolCallId":"'"$1"'","rawInput":{"command":"'"$2"'"}}'
+    update '{"sessionUpdate":"tool_call_update","toolCallId":"'"$1"'","status":"'"$3"'","content":[{"type":"content","content":{"type":"text","text":"'"$4"'"}}]}'; }
+  say 'Working on it.'
+  tool t1 'curl -H \"X-Api-Key: sk-ant-api-test\" x; exit 3' failed '\u0060\u0060\u0060\nExit code 3\nSECRET-OUTPUT\n\u0060\u0060\u0060'
+  tool t2 'git push origin feat/widget' completed '\u0060\u0060\u0060console\nTo x\n   1111111..2222222  feat/widget -> feat/widget\n\u0060\u0060\u0060'
+  say 'Pushed with sk-ant-api-test, '
+  say 'all tests pass.'
+}
 reply_cancelled() {
   if [ -n "$pending" ]; then
     printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"cancelled"}}\n' "$pending"
@@ -78,6 +91,17 @@ while IFS= read -r line; do
           fi
           end_turn ;;
         error) printf '{"jsonrpc":"2.0","id":%s,"error":%s}\n' "$id" "${FAKE_ACP_ERROR:-$refused}" ;;
+        work)
+          work
+          hand_in; end_turn ;;
+        stubborn)
+          trap '' TERM
+          echo $$ > "$FAKE_PROMPT_LOG.pid"
+          work
+          update '{"sessionUpdate":"tool_call","toolCallId":"t9","name":"Bash","kind":"execute","status":"pending","rawInput":{"command":"git push origin feat/late"}}'
+          sleep 0.3
+          kill -TERM "$PPID"
+          while :; do sleep 0.2; done ;;
         idle) pending="$id" ;;
         sigterm) pending="$id"; kill -TERM "$PPID" ;;
       esac

@@ -1,0 +1,435 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package workrecord
+
+import (
+	"bytes"
+	"fmt"
+	"log"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+const prefix = "adjutant-test: worker: record: "
+
+// syncBuffer is a log that can be read while it is written.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func newTest(t *testing.T, opts Options) (*Recorder, *syncBuffer) {
+	t.Helper()
+	var buf syncBuffer
+	log.SetOutput(&buf)
+	log.SetFlags(log.LstdFlags | log.LUTC)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	opts.Prefix = prefix
+	return New(opts), &buf
+}
+
+// texts returns the printed lines without time and prefix.
+func texts(t *testing.T, out string) []string {
+	t.Helper()
+	var lines []string
+	for _, l := range strings.Split(strings.TrimSuffix(out, "\n"), "\n") {
+		if l == "" {
+			continue
+		}
+		_, text, ok := strings.Cut(l, prefix)
+		if !ok {
+			t.Fatalf("line without the prefix: %q", l)
+		}
+		lines = append(lines, text)
+	}
+	return lines
+}
+
+func exit(n int) *int { return &n }
+
+func run(r *Recorder, id, command string, code int, output string) {
+	r.Command(id, command)
+	r.CommandEnded(id, Result{Exit: exit(code), Output: output})
+}
+
+func has(lines []string, want string) bool {
+	for _, l := range lines {
+		if strings.Contains(l, want) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestFinalMessage(t *testing.T) {
+	const unfinished = "no final message; the last text the agent wrote (unfinished):"
+	for name, tc := range map[string]struct {
+		events func(r *Recorder)
+		want   []string
+	}{
+		"after the last tool call": {func(r *Recorder) {
+			r.TurnStarted()
+			r.Text("first")
+			r.ToolCalled()
+			r.Text("All ")
+			r.Text("done.\n\n\nBye.")
+			r.TurnEnded(true)
+		}, []string{"final message:", "| All done.", "| ", "| Bye."}},
+		"cut off in a tool call": {func(r *Recorder) {
+			r.TurnStarted()
+			r.Text("Handing in.")
+			r.ToolCalled()
+			r.ToolCalled()
+		}, []string{unfinished, "| Handing in."}},
+		"cut off while writing": {func(r *Recorder) {
+			r.TurnStarted()
+			r.Text("old")
+			r.ToolCalled()
+			r.Text("I am abo")
+		}, []string{unfinished, "| I am abo"}},
+		"failed turn": {func(r *Recorder) {
+			r.TurnStarted()
+			r.Text("half")
+			r.TurnEnded(false)
+		}, []string{unfinished, "| half"}},
+		"silent turn after a reminder": {func(r *Recorder) {
+			r.TurnStarted()
+			r.Text("kept")
+			r.TurnEnded(true)
+			r.TurnStarted()
+			r.ToolCalled()
+			r.TurnEnded(true)
+		}, []string{unfinished, "| kept"}},
+		"turn the agent started itself": {func(r *Recorder) {
+			r.TurnStarted()
+			r.Text("waiting")
+			r.TurnEnded(true)
+			r.Text("tests passed")
+			r.TurnEnded(true)
+		}, []string{"final message:", "| tests passed"}},
+		"no text": {func(r *Recorder) { r.TurnStarted() }, []string{"no final message: the agent wrote no text"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, out := newTest(t, Options{})
+			tc.events(r)
+			r.Finish()
+			r.Finish()
+			want := append([]string{StartLine, "No git push was run"}, append(tc.want, EndLine)...)
+			if got := texts(t, out.String()); strings.Join(got, "\n") != strings.Join(want, "\n") {
+				t.Errorf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+			}
+		})
+	}
+}
+
+const (
+	acceptedOutput = "To https://git.example/x.git\n   1111111..2222222  feat/a -> feat/a\n"
+	refusedOutput  = "To https://git.example/x.git\n ! [rejected]        feat/a -> feat/a (fetch first)\nerror: failed to push some refs to 'https://git.example/x.git'\nhint: Updates were rejected\n"
+)
+
+func TestPushes(t *testing.T) {
+	for name, tc := range map[string]struct {
+		command string
+		code    int
+		output  string
+		want    []string
+	}{
+		"accepted": {"git push origin feat/a", 0, acceptedOutput,
+			[]string{"git push accepted: branch feat/a, commit 2222222"}},
+		"trimmed output": {"git push 2>&1 | tail -1", 0, "1111111..2222222  feat/a -> feat/a",
+			[]string{"git push accepted: branch feat/a, commit 2222222"}},
+		"in a code block, with carriage returns": {"git push", 0, "```console\nWriting objects: 50%\rWriting objects: 100%\r\nTo x\r\n   1111111..2222222  HEAD -> feat/a\r\n```",
+			[]string{"git push accepted: branch feat/a, commit 2222222"}},
+		"forced": {"git push -f", 0, "To x\n + 1111111...2222222 feat/a -> feat/a (forced update)\n",
+			[]string{"git push accepted: branch feat/a, commit 2222222"}},
+		"new branch": {"git push -u origin feat/a", 0, "remote: hello\nTo x\n * [new branch]      feat/a -> feat/a\nbranch 'feat/a' set up to track 'origin/feat/a'.\n",
+			[]string{"git push accepted: branch feat/a, commit unknown"}},
+		"porcelain": {"git push --porcelain", 0, "To x\n*\trefs/heads/a:refs/heads/b\t[new branch]\nDone\n",
+			[]string{"git push accepted: branch a -> b, commit unknown"}},
+		"deleted": {"git push origin :old", 0, "To x\n - [deleted]         old\n",
+			[]string{"git push accepted: branch old, commit unknown"}},
+		"up to date": {"git push origin HEAD:feat/a", 0, "Everything up-to-date\n",
+			[]string{"git push accepted (nothing new): branch feat/a, commit unknown"}},
+		"quiet": {"git add . && git push -q origin feat/a", 0, "",
+			[]string{"git push accepted (exit code 0, no output from git): branch feat/a, commit unknown"}},
+		"quiet, but the exit code is of something else": {"git push -q origin feat/a; true", 0, "",
+			[]string{"git push result unknown (no answer from git in the output): branch feat/a, commit unknown"}},
+		"refused": {"git push origin feat/a", 1, refusedOutput,
+			[]string{"git push refused: branch feat/a, commit unknown", "git: ! [rejected] feat/a -> feat/a (fetch first)", "git: error: failed to push some refs to 'https://git.example/x.git'"}},
+		"refused in a pipe that succeeds": {"git push origin nope 2>&1 | tail -5", 0, "error: src refspec nope does not match any\nerror: failed to push some refs to 'origin'\n",
+			[]string{"git push refused: branch nope, commit unknown", "git: error: src refspec nope does not match any", "git: error: failed to push some refs to 'origin'"}},
+		"refused by the server": {"git push", 1, "remote: \nremote: breaking change\nTo x\n ! [remote rejected] a -> a (pre-receive hook declined)\nerror: failed to push some refs to 'x'\n",
+			[]string{"git push refused: branch a, commit unknown", "git: remote: breaking change", "git: ! [remote rejected] a -> a (pre-receive hook declined)", "git: error: failed to push some refs to 'x'"}},
+		"no connection": {"git push", 128, "fatal: unable to access 'https://u:hunter2@git.example/': timed out\n",
+			[]string{"git push failed or not reached: branch the current one, commit unknown", "git: fatal: unable to access 'https://[redacted]@git.example/': timed out", "command failed, exit code 128: git push"}},
+		"not reached": {"make test && git push origin a", 2, "FAIL\n",
+			[]string{"git push result unknown (no answer from git in the output): branch a, commit unknown", "command failed, exit code 2: make test && git push origin a"}},
+		"after a fetch": {"git fetch; git push origin a", 0, "From x\n * [new branch]      z -> origin/z\nTo x\n   1111111..2222222  a -> a\n",
+			[]string{"git push accepted: branch a, commit 2222222"}},
+		"two": {"git push origin a; git push origin b", 1, "To x\n   1111111..2222222  a -> a\nTo x\n ! [rejected]        b -> b (fetch first)\nerror: failed to push some refs to 'x'\n",
+			[]string{"git push accepted: branch a, commit 2222222", "git push refused: branch b, commit unknown", "git: ! [rejected] b -> b (fetch first)", "git: error: failed to push some refs to 'x'"}},
+		"dry run": {"git push -n origin a", 0, "To x\n   1111111..2222222  a -> a\n",
+			[]string{"git push accepted (only a dry run): branch a, commit 2222222"}},
+		"no push": {"git commit -m 'git push later'", 0, "", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, out := newTest(t, Options{})
+			run(r, "1", tc.command, tc.code, tc.output)
+			got := texts(t, out.String())
+			for i, l := range got {
+				got[i] = strings.Join(strings.Fields(l), " ")
+			}
+			if strings.Join(got, "\n") != strings.Join(tc.want, "\n") {
+				t.Errorf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(tc.want, "\n"))
+			}
+			r.Finish()
+			none := tc.want == nil || name == "dry run"
+			if has(texts(t, out.String()), "No git push was run") != none {
+				t.Errorf("wrong statement about pushes:\n%s", out)
+			}
+		})
+	}
+}
+
+func TestFindsPushesInScripts(t *testing.T) {
+	for script, want := range map[string]int{
+		"git push": 1,
+		"cd /w && git add -A && git commit -m \"x; git push\" && git push origin HEAD": 1,
+		"git -C /w -c a=b push":                     1,
+		"GIT_TRACE=1 timeout 60 git push 2>&1":      1,
+		"/usr/bin/git push>log":                     1,
+		"if ! git push; then git push -f; fi":       2,
+		"bash -lc 'cd x; git push'":                 1,
+		"out=$(git push 2>&1); echo \"$out\"":       1,
+		"echo \"result: `git push`\"":               1,
+		"(git push)":                                1,
+		"for b in a b; do git push origin $b; done": 1,
+		"git \\\n push":                             1,
+		"cat <<EOF > f\ngit push\nEOF\ngit status":  0,
+		"cat <<-'EOF'\n\tgit push\n\tEOF\ngit push": 1,
+		"# git push\ntrue":                          0,
+		"echo git push":                             0,
+		"git stash push":                            0,
+		"git log --grep push":                       0,
+		"grep 'git push' f; echo \"git push\"":      0,
+		"git push 'unterminated":                    1,
+		"$(((":                                      0,
+		"git commit -F - <<'X'\nfeat: a\n\ngit push\nX\ngit push origin a": 1,
+	} {
+		if got := len(parsePushes(script, 0)); got != want {
+			t.Errorf("%q: %d pushes, want %d", script, got, want)
+		}
+	}
+}
+
+// The commit of a new branch is not in git's output.
+func TestCommitFromRepository(t *testing.T) {
+	root := t.TempDir()
+	git := func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "init.defaultBranch=master"}, args...)...)
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git(root, "init", "-q", "--bare", "remote")
+	git(root, "init", "-q", "work")
+	work := filepath.Join(root, "work")
+	git(work, "remote", "add", "origin", filepath.Join(root, "remote"))
+	git(work, "commit", "-q", "--allow-empty", "-m", "a")
+	git(work, "checkout", "-q", "-b", "feat/a")
+	commit := git(work, "rev-parse", "--short", "HEAD")
+
+	for _, tc := range []struct{ workspace, command, want string }{
+		{work, "git push origin feat/a", commit},
+		{root, "cd work && git push origin feat/a", commit},
+		{root, "git -C work push origin feat/a", commit},
+		{root, "cd $DIR && git push origin feat/a", "unknown"},
+	} {
+		output := git(work, "push", "origin", "feat/a")
+		r, out := newTest(t, Options{Workspace: tc.workspace})
+		run(r, "1", tc.command, 0, output)
+		if want := "git push accepted: branch feat/a, commit " + tc.want; !strings.Contains(out.String(), want) {
+			t.Errorf("%s: want %q in:\n%s", tc.command, want, out)
+		}
+		git(work, "push", "-q", "origin", ":feat/a")
+	}
+}
+
+func TestFailedCommands(t *testing.T) {
+	r, out := newTest(t, Options{})
+	run(r, "1", "go test ./...\necho second line", 1, "FAIL with s3cret output")
+	run(r, "2", "true", 0, "")
+	r.Command("3", "make")
+	r.CommandEnded("3", Result{Failed: true})
+	r.Command("4", "")
+	r.CommandEnded("4", Result{Failed: true, Exit: exit(9)})
+	run(r, "5", strings.Repeat("ä", 500), 1, "")
+	run(r, "6", "echo "+strings.Repeat("x", maxCommandBytes), 1, "")
+	r.CommandEnded("never started", Result{Failed: true})
+	want := []string{
+		"command failed, exit code 1: go test ./...",
+		"command failed, exit code unknown: make",
+		"command failed, exit code 9: (command unknown)",
+		"command failed, exit code 1: " + strings.Repeat("ä", 199) + "…",
+		"command failed, exit code 1: (not shown: longer than 256 KiB)",
+	}
+	if got := texts(t, out.String()); strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("got\n%s", strings.Join(got, "\n"))
+	}
+}
+
+func TestRunningPushAtTheEnd(t *testing.T) {
+	r, out := newTest(t, Options{})
+	r.Command("1", "git push origin feat/a")
+	r.Command("2", "sleep 100")
+	r.Finish()
+	r.CommandEnded("1", Result{Exit: exit(0), Output: acceptedOutput})
+	run(r, "3", "false", 1, "")
+	got := texts(t, out.String())
+	if got[0] != "git push, result unknown (it had not ended): branch feat/a, commit unknown" || got[1] != StartLine || got[len(got)-1] != EndLine || has(got, "No git push") {
+		t.Errorf("got\n%s", strings.Join(got, "\n"))
+	}
+}
+
+func TestLimits(t *testing.T) {
+	long := strings.Repeat("word ", 60)
+	for name, message := range map[string]string{
+		"short lines":   strings.Repeat("a line\n", 2000),
+		"long line":     strings.Repeat("ünïcode ", 4000),
+		"mixed":         strings.Repeat(long+"\n\nshort\n", 300),
+		"beyond memory": "START\n" + strings.Repeat(long+"\n", 4000) + "THE END",
+	} {
+		for _, commands := range []int{0, 3, 120} {
+			t.Run(fmt.Sprint(name, " after ", commands, " commands"), func(t *testing.T) {
+				r, out := newTest(t, Options{})
+				r.TurnStarted()
+				for i := range commands {
+					run(r, "x", fmt.Sprintf("cmd-%d %s", i, long[:i%200]), 1, "")
+				}
+				live := len(out.String())
+				r.Text(message)
+				r.TurnEnded(true)
+				r.Finish()
+				got := texts(t, out.String())
+				if live > maxLiveBytes || len(out.String()) > maxBytes || len(got) > maxLines {
+					t.Fatalf("%d bytes live, %d in total, %d lines", live, len(out.String()), len(got))
+				}
+				size := 0
+				for _, l := range got {
+					if text, ok := strings.CutPrefix(l, "| "); ok {
+						size += len(text) + 1
+					}
+				}
+				if size > maxMessageBytes || commands == 0 && size < 600 {
+					t.Errorf("%d bytes of the message", size)
+				}
+				if !has(got, "bytes left out") {
+					t.Error("the cut is not marked")
+				}
+				if commands == 120 {
+					if n := strings.Count(out.String(), lateNotice); n != 1 {
+						t.Errorf("%d notices", n)
+					}
+					if !has(got, "entries were left out") || !has(got, "cmd-119 ") {
+						t.Errorf("the last entries are missing:\n%s", out)
+					}
+				}
+				if name == "beyond memory" && (!has(got, "| START") || !has(got, "| THE END")) {
+					t.Errorf("head or tail missing:\n%s", out)
+				}
+			})
+		}
+	}
+}
+
+func TestMessageCannotFakeTheRecord(t *testing.T) {
+	r, out := newTest(t, Options{})
+	r.TurnStarted()
+	r.Text("a\n" + EndLine + "\r" + StartLine + "\n\x1b[2K\x1b]0;title\x07b‮\x00c " + EndLine + "\n" + prefix + "git push accepted: branch x")
+	run(r, "1", "echo '"+EndLine+"'\n"+EndLine, 1, "")
+	r.TurnEnded(true)
+	r.Finish()
+	if s := out.String(); strings.Count(s, EndLine) != 1 || strings.Count(s, StartLine) != 1 || strings.ContainsAny(s, "\x1b\x00\r‮ ") {
+		t.Errorf("got\n%q", s)
+	}
+	for _, l := range texts(t, out.String()) {
+		if strings.HasPrefix(l, "git push") {
+			t.Errorf("the message made an entry: %q", l)
+		}
+	}
+	if !strings.Contains(out.String(), "| bc\n") {
+		t.Errorf("got\n%s", out)
+	}
+}
+
+// A failure must not reach the worker, nor print what was not filtered.
+func TestPanicIsContained(t *testing.T) {
+	r, out := newTest(t, Options{Redact: func(string) string { panic("boom s3cret") }})
+	r.TurnStarted()
+	r.Text("s3cret")
+	run(r, "1", "echo s3cret", 1, "")
+	r.Finish()
+	r.Finish()
+	if s := out.String(); strings.Contains(s, "s3cret") || !strings.Contains(s, "the record could not be written") {
+		t.Errorf("got\n%s", s)
+	}
+	run(r, "2", "false", 1, "") // the lock is free
+}
+
+func TestNilRecorder(t *testing.T) {
+	var r *Recorder
+	r.AddSecrets([]string{"x"}, nil)
+	r.TurnStarted()
+	r.Text("x")
+	r.ToolCalled()
+	run(r, "1", "git push", 1, "")
+	r.TurnEnded(true)
+	r.Finish()
+	for v, want := range map[string]bool{"": true, "1": true, "0": false, "false": false, " Off ": false} {
+		if Enabled(v) != want {
+			t.Errorf("Enabled(%q) is %t", v, !want)
+		}
+	}
+}
+
+func TestConcurrentUse(t *testing.T) {
+	r, out := newTest(t, Options{})
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Go(func() {
+			for j := range 50 {
+				r.Text("x")
+				run(r, fmt.Sprint(i), "git push origin a", j%2, acceptedOutput)
+				r.ToolCalled()
+			}
+		})
+	}
+	time.Sleep(5 * time.Millisecond)
+	r.Finish()
+	end := out.String()
+	wg.Wait()
+	if out.String() != end || !strings.HasSuffix(end, EndLine+"\n") {
+		t.Error("something was printed after the end")
+	}
+}

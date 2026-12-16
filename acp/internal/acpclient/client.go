@@ -58,10 +58,11 @@ type Client struct {
 	agentVersion string       // from initialize; "" if not reported
 	stopReason   string       // of the last successful PromptWithSent
 
-	stateMu sync.Mutex
-	calls   map[string]*pendingCall // by request id
-	turns   turnTracker
-	session sessionModel
+	stateMu  sync.Mutex
+	onUpdate func(params json.RawMessage) // see SetUpdateFunc
+	calls    map[string]*pendingCall      // by request id
+	turns    turnTracker
+	session  sessionModel
 }
 
 // pendingCall is a request waiting for its response.
@@ -247,6 +248,9 @@ func (c *Client) dispatch(env rpcEnvelope) {
 		c.turns.observe(c, env.Method, env.Params)
 		if env.Method == "session/update" {
 			c.session.observeUpdate(env.Params)
+			if c.onUpdate != nil {
+				c.onUpdate(env.Params)
+			}
 		}
 		return
 	}
@@ -259,6 +263,15 @@ func (c *Client) dispatch(env rpcEnvelope) {
 		}
 		close(call.done)
 	}
+}
+
+// SetUpdateFunc registers fn for the parameters of every session/update, in and
+// between turns. It runs on the goroutine that reads the agent's output, so it
+// must be quick and must not use the Client.
+func (c *Client) SetUpdateFunc(fn func(params json.RawMessage)) {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	c.onUpdate = fn
 }
 
 // forgetLocked removes a call that was answered or given up.

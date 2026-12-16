@@ -17,6 +17,7 @@ import (
 	"github.com/Work-Fort/Adjutant/openai/internal/drain"
 	"github.com/Work-Fort/Adjutant/openai/internal/hook"
 	"github.com/Work-Fort/Adjutant/openai/internal/network"
+	"github.com/Work-Fort/Adjutant/openai/internal/workrecord"
 )
 
 // TLSConfig holds optional PEM paths for TLS server verification and mTLS client auth.
@@ -326,6 +327,7 @@ type Config struct {
 	FlowRetryInterval time.Duration
 	WorkerTimeout     time.Duration
 	WorkerTaskWait    time.Duration // for background jobs after a turn
+	WorkerRecord      bool          // print a record of the agent's work (default true)
 
 	// Schedules (`adjutant cron`): how many may exist (<= 0 disables them),
 	// shortest time between two firings of one, and prompt size.
@@ -576,6 +578,7 @@ func parse(lookup func(string) (string, bool)) (Config, error) {
 		FlowRetryInterval: envDuration(getenv, "ADJUTANT_FLOW_RETRY_INTERVAL", 2*time.Second),
 		WorkerTimeout:     envDuration(getenv, "ADJUTANT_WORKER_TIMEOUT", 45*time.Minute),
 		WorkerTaskWait:    envDuration(getenv, "ADJUTANT_WORKER_TASK_WAIT", 10*time.Minute),
+		WorkerRecord:      workrecord.Enabled(getenv(workrecord.EnvName)),
 
 		CronMaxSchedules:   envInt(getenv, "ADJUTANT_CRON_MAX_SCHEDULES", 10),
 		CronMinInterval:    envPositiveDuration(getenv, "ADJUTANT_CRON_MIN_INTERVAL", 5*time.Minute),
