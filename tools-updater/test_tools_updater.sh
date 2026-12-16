@@ -482,4 +482,202 @@ SHARKFIN_ARCH=amd64 "${SHARKFIN_SH}" "${tools_plain}"
 [ -L "${tools_plain}/bin/sharkfin" ]
 [ "$("${tools_plain}/bin/sharkfin" --version)" = "sharkfin version v0.59.0 (amd64)" ]
 
+# --- 8. agy.sh first install with Google's installer (fake, offline) ---
+# Stands in for https://antigravity.google/cli/install.sh: same --dir flag, and
+# like the real one it edits a shell profile in HOME.
+fake_google="${WORK}/google-install.sh"
+cat > "${fake_google}" <<'EOF'
+#!/bin/bash
+set -euo pipefail
+[ "$1" = "--dir" ] && [ "$#" -eq 2 ]
+case "${FAKE_GOOGLE:-ok}" in
+  checksum) echo "Security Halt: The downloaded payload checksum does not match the manifest." >&2; exit 1 ;;
+  network) echo "Fatal: Failed to download release package from https://user:hunter2@example.invalid/agy" >&2; exit 1 ;;
+  broken) echo "Fatal: token=hunter2" >&2; exit 1 ;;
+  empty) exit 0 ;;
+esac
+echo "export PATH=agy" >> "${HOME}/.bashrc"
+printf '#!/usr/bin/env bash\n[ "${1:-}" != "--version" ] || echo 1.5.31\n' > "$2/agy"
+chmod +x "$2/agy"
+EOF
+home8="${WORK}/home8"
+mkdir -p "${home8}"
+
+# $1 tools folder, then VAR=value settings
+run_agy() {
+  local dir="$1"
+  shift
+  env HOME="${home8}" ADJUTANT_TOOLS_DIR="${dir}" TOOLS_HANDLERS_DIR="${SCRIPT_DIR}/tools" \
+    TOOLS_ENABLED=agy UPDATE_INTERVAL=0 AGY_SOURCE_BIN="${WORK}/missing" \
+    AGY_INSTALLER_URL="file://${fake_google}" "$@" "${ENTRYPOINT}"
+}
+
+# result <tools folder> <tool> -> "state|version|reason"
+result() {
+  jq -r --arg name "$2" '.tools[] | select(.name == $name) | "\(.state)|\(.version)|\(.reason)"' \
+    "$1/tools-updater-result.json"
+}
+
+check_eq() {
+  if [ "$1" != "$2" ]; then
+    echo "FAIL: got '$1', expected '$2'" >&2
+    exit 1
+  fi
+}
+
+tools8="${WORK}/tools8"
+run_agy "${tools8}"
+check_eq "$("${tools8}/bin/agy" --version)" "1.5.31"
+check_eq "$(readlink "${tools8}/agy/current")" "versions/1.5.31"
+check_eq "$(stat -c '%a' "${tools8}/agy/versions/1.5.31/agy")" "755"
+check_eq "$(result "${tools8}" agy)" "installed|1.5.31|null"
+check_eq "$(ls -A "${home8}")" ""
+no_stage_leak "${tools8}/agy"
+
+# An installed version updates itself; the installer is not used again
+run_agy "${tools8}" AGY_INSTALLER_URL="file://${WORK}/missing"
+check_eq "$(result "${tools8}" agy)" "unchanged|1.5.31|null"
+
+# AGY_SOURCE_BIN and AGY_DOWNLOAD_URL win over Google's installer
+run_agy "${WORK}/tools8_seed" AGY_SOURCE_BIN="${host2}/agy" AGY_INSTALLER_URL="file://${WORK}/missing"
+check_eq "$(result "${WORK}/tools8_seed" agy)" "installed|1.5.28|null"
+run_agy "${WORK}/tools8_url" AGY_DOWNLOAD_URL="file://${pkg3}/agy-1.6.0.tar.gz" \
+  AGY_DOWNLOAD_SHA256="${good_sha}" AGY_INSTALLER_URL="file://${WORK}/missing"
+check_eq "$(result "${WORK}/tools8_url" agy)" "installed|1.6.0|null"
+
+# A failed download leaves the installed version untouched
+expect_fail "agy download over an installed version" \
+  run_agy "${tools8}" AGY_DOWNLOAD_URL="file://${WORK}/missing?token=hunter2"
+check_eq "$(result "${tools8}" agy)" "failed|1.5.31|could not download agy"
+check_eq "$("${tools8}/bin/agy" --version)" "1.5.31"
+no_stage_leak "${tools8}/agy"
+
+# Failed first installs: a clear reason, and nothing from the installer's output
+fail8() {
+  local dir="${WORK}/tools8_fail"
+  rm -rf "${dir}"
+  expect_fail "agy first install ($1)" run_agy "${dir}" "$1"
+  check_eq "$(result "${dir}" agy)" "failed|null|$2"
+  [ ! -e "${dir}/bin/agy" ]
+  no_stage_leak "${dir}/agy"
+  if grep -q hunter2 "${dir}/tools-updater-result.json"; then
+    echo "FAIL: secret in the result file" >&2
+    exit 1
+  fi
+}
+fail8 FAKE_GOOGLE=checksum "the checksum of the download does not match"
+fail8 FAKE_GOOGLE=network "could not download agy from Google"
+fail8 FAKE_GOOGLE=broken "Google's agy installer failed"
+fail8 FAKE_GOOGLE=empty "Google's agy installer left no agy program"
+fail8 AGY_INSTALLER_URL="file://${WORK}/missing" "could not download Google's agy installer"
+
+# --- 9. Result file: progress, every state, exit codes ---
+tools9="${WORK}/tools9"
+handlers9="${WORK}/handlers9"
+mkdir -p "${handlers9}"
+
+write_handler() {
+  printf '#!/usr/bin/env bash\nset -eu\n%s\n' "$2" > "${handlers9}/$1.sh"
+  chmod 0755 "${handlers9}/$1.sh"
+}
+# Installs version $VER_<tool> the way the real handlers do
+install_body() {
+  printf '%s\n' "mkdir -p \"\$1/$1/versions/\$VER\"" \
+    "printf '#!/bin/sh\\n' > \"\$1/$1/versions/\$VER/$1\"; chmod 0755 \"\$1/$1/versions/\$VER/$1\"" \
+    "ln -sfn \"versions/\$VER\" \"\$1/$1/current\"; ln -sfn \"../$1/current/$1\" \"\$1/bin/$1\""
+}
+write_handler one "cp \"\$1/tools-updater-result.json\" \"${WORK}/during.json\"; $(install_body one)"
+write_handler two "$(install_body two)"
+write_handler quiet "exit 7"
+write_handler other "exit 0"
+
+run9() {
+  local rc=0
+  env ADJUTANT_TOOLS_DIR="${tools9}" TOOLS_HANDLERS_DIR="${handlers9}" UPDATE_INTERVAL=0 "$@" \
+    "${ENTRYPOINT}" 2>/dev/null || rc=$?
+  echo "${rc}"
+}
+
+# Exit code = number of failures, as before; commas, spaces and newlines separate
+check_eq "$(run9 VER=1.0.0 TOOLS_ENABLED=$'one, quiet\nnope Bad!')" "3"
+result9="${tools9}/tools-updater-result.json"
+check_eq "$(jq -r '.tools | map(.name) | join(" ")' "${result9}")" "one quiet nope Bad! other two"
+check_eq "$(result "${tools9}" one)" "installed|1.0.0|null"
+check_eq "$(result "${tools9}" quiet)" "failed|null|the handler stopped with exit code 7"
+check_eq "$(result "${tools9}" nope)" "failed|null|this updater has no handler for the tool"
+check_eq "$(result "${tools9}" 'Bad!')" "failed|null|not a valid tool name"
+check_eq "$(result "${tools9}" two)" "skipped|null|not selected in TOOLS_ENABLED"
+check_eq "$(stat -c '%a' "${result9}")" "644"
+jq -e '.schema == 1 and (.started_at | fromdate) and (.finished_at | fromdate)' "${result9}" >/dev/null
+
+# While the first tool is being installed
+check_eq "$(jq -r '"\(.finished_at) " + ([.tools[] | .state] | join(" "))' "${WORK}/during.json")" \
+  "null running pending pending pending skipped skipped"
+
+# A retry with one tool replaces the file and still shows what is installed
+check_eq "$(run9 VER=1.0.0 TOOLS_ENABLED=two)" "0"
+check_eq "$(result "${tools9}" one)" "skipped|1.0.0|not selected in TOOLS_ENABLED"
+check_eq "$(result "${tools9}" two)" "installed|1.0.0|null"
+check_eq "$(run9 VER=1.1.0 TOOLS_ENABLED=one,two)" "0"
+check_eq "$(result "${tools9}" one)" "updated|1.1.0|null"
+check_eq "$(run9 VER=1.1.0 TOOLS_ENABLED=one)" "0"
+check_eq "$(result "${tools9}" one)" "unchanged|1.1.0|null"
+
+# No temporary files stay behind
+check_eq "$(find "${tools9}" -maxdepth 1 -name '.tools-updater-*')" ""
+
+# A result file that cannot be written does not change the exit code
+rm -f "${result9}"
+mkdir "${result9}"
+check_eq "$(run9 VER=1.1.0 TOOLS_ENABLED=two)" "0"
+check_eq "$(find "${tools9}" -maxdepth 1 -name '.tools-updater-*')" ""
+
+# claude.sh: the version comes from the versions/ link; a failed installer
+# download is a failure even though the installer is piped into bash
+tools9c="${WORK}/tools9c"
+run_claude() {
+  env ADJUTANT_TOOLS_DIR="${tools9c}" TOOLS_HANDLERS_DIR="${SCRIPT_DIR}/tools" \
+    TOOLS_ENABLED=claude UPDATE_INTERVAL=0 CLAUDE_INSTALL_CMD="$1" "${ENTRYPOINT}"
+}
+expect_fail "claude installer download" run_claude "curl -fsSL file://${WORK}/missing | bash"
+check_eq "$(result "${tools9c}" claude)" "failed|null|Claude Code's installer could not be downloaded or failed"
+run_claude "${WORK}/stubs/install-claude.sh"
+check_eq "$(result "${tools9c}" claude)" "installed|2.1.0|null"
+
+# --- 10. check/no-vendor-tools over all layers of a docker save archive ---
+check_image="${SCRIPT_DIR}/../.mise/tasks/check/no-vendor-tools"
+
+# fake_image <name> <file in layer 1> <file in layer 2>
+fake_image() {
+  local dir="${WORK}/image_$1" n=0 file
+  shift
+  rm -rf "${dir}"
+  mkdir -p "${dir}/out"
+  for file in "$@"; do
+    n=$((n + 1))
+    mkdir -p "${dir}/l${n}/state/claude" "$(dirname "${dir}/l${n}/${file}")"
+    : > "${dir}/l${n}/${file}"
+    tar -czf "${dir}/out/l${n}.tar" -C "${dir}/l${n}" .
+  done
+  printf '[{"Layers":["l1.tar","l2.tar"]}]\n' > "${dir}/out/manifest.json"
+  tar -cf "${dir}.tar" -C "${dir}/out" .
+}
+
+fake_image good usr/local/lib/adjutant-tools-updater/tools/claude-agent-acp.sh usr/lib64/python3.14/antigravity.py
+"${check_image}" "${WORK}/image_good.tar"
+for bad in usr/bin/claude opt/agy usr/lib/node_modules/@anthropic-ai/sdk/index.js \
+  home/agent/.local/share/claude/versions/2.1.0 usr/share/antigravity/app usr/bin/copilot tmp/agy.tar.gz; do
+  # In the first layer: a later layer does not hide it
+  fake_image bad "${bad}" usr/bin/ok
+  expect_fail "image check with ${bad}" "${check_image}" "${WORK}/image_bad.tar"
+done
+# A missing layer or an empty layer list fails instead of passing
+fake_image torn usr/bin/ok usr/bin/ok
+rm "${WORK}/image_torn/out/l2.tar"
+tar -cf "${WORK}/image_torn.tar" -C "${WORK}/image_torn/out" .
+expect_fail "image check with a missing layer" "${check_image}" "${WORK}/image_torn.tar"
+printf '[{"Layers":[]}]\n' > "${WORK}/image_torn/out/manifest.json"
+tar -cf "${WORK}/image_torn.tar" -C "${WORK}/image_torn/out" .
+expect_fail "image check without layers" "${check_image}" "${WORK}/image_torn.tar"
+
 echo "PASS: tools-updater tests"

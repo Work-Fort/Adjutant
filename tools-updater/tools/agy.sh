@@ -4,7 +4,9 @@ set -euo pipefail
 
 # Installs or updates the agy ACP binary into <TOOLS_DIR>/agy/versions/<ver>/agy
 # and atomically swaps <TOOLS_DIR>/agy/current and <TOOLS_DIR>/bin/agy so
-# running containers never hit ETXTBSY or broken symlinks.
+# running containers never hit ETXTBSY or broken symlinks. The binary comes from
+# the first of: AGY_DOWNLOAD_URL, AGY_SOURCE_BIN, the installed version (which
+# then updates itself), Google's own installer.
 umask 0022
 
 TOOLS_DIR="${1:-${ADJUTANT_TOOLS_DIR:-/opt/workfort/tools}}"
@@ -13,7 +15,45 @@ AGY_DIR="${TOOLS_DIR}/agy"
 VERSIONS_DIR="${AGY_DIR}/versions"
 SOURCE_BIN="${AGY_SOURCE_BIN:-/host-tools/agy}"
 SELF_UPDATE="${AGY_SELF_UPDATE:-auto}"
+INSTALLER_URL="${AGY_INSTALLER_URL:-https://antigravity.google/cli/install.sh}"
 
+# The result file shows this text as the reason when the next step fails. Keep
+# it fixed text: no URLs, paths from the environment or program output.
+step() {
+  [ -z "${TOOLS_REASON_FILE:-}" ] || printf '%s\n' "$1" > "${TOOLS_REASON_FILE}" || true
+}
+
+# Google's installer picks the build for this machine, checks its SHA-512 and
+# then runs `agy install`, which edits shell profiles: give it a scratch HOME.
+install_from_google() {
+  local installer="${stage_dir}/install.sh" log="${stage_dir}/install.log"
+  local scratch_home="${stage_dir}/home" out_dir="${stage_dir}/google"
+
+  echo "tools-updater[agy]: installing with ${INSTALLER_URL}" >&2
+  step "could not download Google's agy installer"
+  curl -fsSL "${INSTALLER_URL}" -o "${installer}"
+
+  step "Google's agy installer failed"
+  mkdir -p "${scratch_home}" "${out_dir}"
+  if ! HOME="${scratch_home}" bash "${installer}" --dir "${out_dir}" 2>&1 | tee "${log}" >&2; then
+    if grep -qi 'checksum does not match' "${log}"; then
+      step "the checksum of the download does not match"
+    elif grep -qi 'unsupported architecture' "${log}"; then
+      step "this processor architecture is not supported"
+    elif grep -qiE 'could not connect|failed to download' "${log}"; then
+      step "could not download agy from Google"
+    fi
+    return 1
+  fi
+  if [ ! -f "${out_dir}/agy" ]; then
+    echo "tools-updater[agy]: Google's installer left no agy binary" >&2
+    step "Google's agy installer left no agy program"
+    return 1
+  fi
+  mv -f "${out_dir}/agy" "${staged_bin}"
+}
+
+step "could not write to the tools folder"
 mkdir -p "${TOOLS_DIR}" "${BIN_DIR}" "${AGY_DIR}" "${VERSIONS_DIR}"
 chmod 0755 "${TOOLS_DIR}" "${BIN_DIR}" "${AGY_DIR}" "${VERSIONS_DIR}"
 
@@ -29,12 +69,15 @@ seeded=0
 if [ -n "${AGY_DOWNLOAD_URL:-}" ]; then
   echo "tools-updater[agy]: downloading ${AGY_DOWNLOAD_URL}" >&2
   dl_file="${stage_dir}/artifact"
+  step "could not download agy"
   curl -fsSL "${AGY_DOWNLOAD_URL}" -o "${dl_file}"
 
   if [ -n "${AGY_DOWNLOAD_SHA256:-}" ]; then
+    step "the checksum of the download does not match"
     printf '%s  %s\n' "${AGY_DOWNLOAD_SHA256}" "${dl_file}" | sha256sum -c - >/dev/null
   fi
 
+  step "could not unpack the agy download"
   case "${AGY_DOWNLOAD_URL}" in
     *.tar.gz|*.tgz)
       mkdir -p "${stage_dir}/extract"
@@ -63,18 +106,20 @@ if [ -n "${AGY_DOWNLOAD_URL:-}" ]; then
   seeded=1
 elif [ -f "${SOURCE_BIN}" ]; then
   echo "tools-updater[agy]: seeding from ${SOURCE_BIN}" >&2
+  step "could not copy agy from the host"
   cp -f "${SOURCE_BIN}" "${staged_bin}"
   seeded=1
 elif [ -x "${AGY_DIR}/current/agy" ]; then
   echo "tools-updater[agy]: staging existing ${AGY_DIR}/current/agy for update" >&2
   cp -f "${AGY_DIR}/current/agy" "${staged_bin}"
 else
-  echo "tools-updater[agy]: no AGY_DOWNLOAD_URL, no ${SOURCE_BIN}, and no existing ${AGY_DIR}/current/agy" >&2
-  exit 1
+  install_from_google
+  seeded=1
 fi
 
 chmod 0755 "${staged_bin}"
 
+step "agy could not update itself"
 case "${SELF_UPDATE}" in
   0|false|no)
     ;;
@@ -96,11 +141,13 @@ case "${SELF_UPDATE}" in
     chmod 0755 "${staged_bin}"
     ;;
   *)
+    step "AGY_SELF_UPDATE is not valid"
     echo "tools-updater[agy]: invalid AGY_SELF_UPDATE='${SELF_UPDATE}' (expected auto|0|1)" >&2
     exit 2
     ;;
 esac
 
+step "could not write the new version to the tools folder"
 raw_ver=$("${staged_bin}" --version 2>/dev/null | head -n1 | awk '{for(i=1;i<=NF;i++) if($i ~ /^[0-9]/){print $i; exit}}' || true)
 ver=$(printf '%s' "${raw_ver}" | tr -cd 'A-Za-z0-9._-')
 if [ -z "${ver}" ]; then

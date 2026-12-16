@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Fail if any layer of a built image contains vendor programs (Claude Code, agy, Copilot)"
+#USAGE arg "<image>" help="image to check, e.g. adjutant-acp:local, or a .tar file written by docker save"
+set -euo pipefail
+export LC_ALL=C
+
+# We must not distribute these programs: they are installed on the user's
+# machine by tools-updater. Every layer counts, because a file that a later
+# layer deletes is still in the published image.
+#
+# A file is refused when any part of its path has one of these names as a whole
+# word. That covers install folders (claude/versions/2.1.0), npm packages
+# (@anthropic-ai/...) and archives (agy.tar.gz). Empty folders are fine.
+vendor='(^|[^a-z0-9])(claude|anthropic|agy|antigravity|copilot)([^a-z0-9]|$)'
+# Our own update scripts, and Python's "import antigravity" joke module.
+allowed='^(usr/local/lib/adjutant-tools-updater/tools/[a-z0-9-]+\.sh|usr/lib(64)?/python3\.[0-9]+/(__pycache__/)?antigravity(\.cpython-[0-9]+(\.opt-[12])?)?\.pyc?)$'
+
+image="${1:-${usage_image:?usage: check/no-vendor-tools <image | docker-save.tar>}}"
+
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+if [ -f "$image" ]; then
+  archive="$image"
+else
+  archive="$work/image.tar"
+  docker save -o "$archive" "$image"
+fi
+mkdir "$work/image"
+tar -xf "$archive" -C "$work/image"
+
+jq -r '.[].Layers[]' "$work/image/manifest.json" > "$work/layers"
+if [ ! -s "$work/layers" ]; then
+  echo "no layers found in ${image}" >&2
+  exit 1
+fi
+
+failed=0
+while IFS= read -r layer; do
+  # A layer that cannot be listed must fail the check, not pass it.
+  tar -tf "$work/image/$layer" > "$work/raw"
+  sed 's#^\./##' "$work/raw" > "$work/files"
+  found="$(grep -v '/$' "$work/files" | grep -iE "$vendor" | grep -vE "$allowed" || true)"
+  if [ -n "$found" ]; then
+    echo "::error::${image} contains vendor programs in layer ${layer}:" >&2
+    head -n 20 <<<"$found" >&2
+    failed=1
+  fi
+done < "$work/layers"
+
+if [ "$failed" -eq 0 ]; then
+  echo "no vendor programs in the $(wc -l < "$work/layers") layers of ${image}"
+fi
+exit "$failed"

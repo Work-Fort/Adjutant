@@ -11,6 +11,13 @@ INSTALL_ROOT="${TOOLS_DIR}/claude"
 BIN_DIR="${TOOLS_DIR}/bin"
 INSTALL_CMD="${CLAUDE_INSTALL_CMD:-curl -fsSL https://claude.ai/install.sh | bash}"
 
+# The result file shows this text as the reason when the next step fails. Keep
+# it fixed text: no URLs, paths from the environment or program output.
+step() {
+  [ -z "${TOOLS_REASON_FILE:-}" ] || printf '%s\n' "$1" > "${TOOLS_REASON_FILE}" || true
+}
+
+step "could not write to the tools folder"
 mkdir -p "${TOOLS_DIR}" "${INSTALL_ROOT}" "${INSTALL_ROOT}/.local/bin" "${BIN_DIR}"
 chmod 0755 "${TOOLS_DIR}" "${INSTALL_ROOT}" "${INSTALL_ROOT}/.local" "${INSTALL_ROOT}/.local/bin" "${BIN_DIR}"
 
@@ -28,12 +35,16 @@ find_claude_bin() {
 existing_bin=""
 if existing_bin=$(find_claude_bin); then
   echo "tools-updater[claude]: running self-update via ${existing_bin}" >&2
+  step "Claude Code could not update itself"
   HOME="${INSTALL_ROOT}" "${existing_bin}" update
 else
   echo "tools-updater[claude]: bootstrapping Claude Code into ${INSTALL_ROOT}" >&2
-  HOME="${INSTALL_ROOT}" bash -c "${INSTALL_CMD}"
+  step "Claude Code's installer could not be downloaded or failed"
+  # pipefail: without it a failed download of the installer looks like success.
+  HOME="${INSTALL_ROOT}" bash -o pipefail -c "${INSTALL_CMD}"
 fi
 
+step "the installer left no claude program"
 installed_bin=""
 if ! installed_bin=$(find_claude_bin); then
   echo "tools-updater[claude]: claude binary not found under ${INSTALL_ROOT}" >&2
@@ -46,6 +57,7 @@ if [ ! -f "${resolved_bin}" ]; then
   exit 1
 fi
 
+step "could not write the new version to the tools folder"
 # Ensure all directories/files stay world-readable and executable under NFS root_squash.
 chmod -R a+rX "${INSTALL_ROOT}"
 chmod 0755 "${installed_bin}" "${resolved_bin}"

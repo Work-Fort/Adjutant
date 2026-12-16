@@ -127,6 +127,22 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # Same inputs and builder as the push below, which then reuses these layers.
+      - name: Build image for the vendor program check
+        uses: docker/build-push-action@v7
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
+          platforms: ${{ matrix.platform }}
+          build-args: ${{ matrix.variant != 'tools-updater' && format('ADJUTANT_VERSION={0}', needs.tag.outputs.new_tag) || '' }}
+          load: true
+          push: false
+          tags: adjutant-${{ matrix.variant }}:release-check
+          cache-from: type=gha,scope=${{ matrix.variant }}-${{ matrix.platform }}
+
+      - name: Check that no layer contains vendor programs
+        run: bash .mise/tasks/check/no-vendor-tools adjutant-${{ matrix.variant }}:release-check
+
       - name: Build and push by digest
         id: build
         uses: docker/build-push-action@v7

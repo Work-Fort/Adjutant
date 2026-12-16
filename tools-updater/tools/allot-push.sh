@@ -16,6 +16,13 @@ AP_DIR="${TOOLS_DIR}/allot-push"
 VERSIONS_DIR="${AP_DIR}/versions"
 SOURCE_BIN="${ALLOT_PUSH_SOURCE_BIN:-/host-tools/allot-push}"
 
+# The result file shows this text as the reason when the next step fails. Keep
+# it fixed text: no URLs, paths from the environment or program output.
+step() {
+  [ -z "${TOOLS_REASON_FILE:-}" ] || printf '%s\n' "$1" > "${TOOLS_REASON_FILE}" || true
+}
+
+step "could not write to the tools folder"
 mkdir -p "${TOOLS_DIR}" "${BIN_DIR}" "${AP_DIR}" "${VERSIONS_DIR}"
 chmod 0755 "${TOOLS_DIR}" "${BIN_DIR}" "${AP_DIR}" "${VERSIONS_DIR}"
 
@@ -42,15 +49,18 @@ extract_from_archive() {
 if [ -n "${ALLOT_PUSH_DOWNLOAD_URL:-}" ]; then
   echo "tools-updater[allot-push]: downloading ${ALLOT_PUSH_DOWNLOAD_URL}" >&2
   dl_file="${stage_dir}/artifact"
+  step "could not download allot-push"
   curl -fsSL "${ALLOT_PUSH_DOWNLOAD_URL}" -o "${dl_file}"
 
   if [ -n "${ALLOT_PUSH_DOWNLOAD_SHA256:-}" ]; then
+    step "the checksum of the download does not match"
     if ! printf '%s  %s\n' "${ALLOT_PUSH_DOWNLOAD_SHA256}" "${dl_file}" | sha256sum -c - >/dev/null 2>&1; then
       echo "tools-updater[allot-push]: SHA-256 mismatch for downloaded artifact" >&2
       exit 1
     fi
   fi
 
+  step "could not unpack the allot-push download"
   case "${ALLOT_PUSH_DOWNLOAD_URL}" in
     *.tar.gz|*.tgz) extract_from_archive -xzf "${dl_file}" ;;
     *.tar.xz)       extract_from_archive -xJf "${dl_file}" ;;
@@ -58,11 +68,13 @@ if [ -n "${ALLOT_PUSH_DOWNLOAD_URL:-}" ]; then
   esac
 elif [ -f "${SOURCE_BIN}" ]; then
   echo "tools-updater[allot-push]: seeding from ${SOURCE_BIN}" >&2
+  step "could not copy allot-push from the host"
   cp -f "${SOURCE_BIN}" "${staged_bin}"
 elif [ -x "${AP_DIR}/current/allot-push" ]; then
   echo "tools-updater[allot-push]: no new source; keeping ${AP_DIR}/current/allot-push" >&2
   exit 0
 else
+  step "no source to install allot-push from"
   echo "tools-updater[allot-push]: no ALLOT_PUSH_DOWNLOAD_URL, no ${SOURCE_BIN}, and no existing ${AP_DIR}/current/allot-push" >&2
   exit 1
 fi
@@ -75,6 +87,7 @@ if [ -z "${ver}" ]; then
   ver="sha256-$(sha256sum "${staged_bin}" | awk '{print substr($1,1,12)}')"
 fi
 
+step "could not write the new version to the tools folder"
 dest_dir="${VERSIONS_DIR}/${ver}"
 mkdir -p "${dest_dir}"
 chmod 0755 "${dest_dir}"
