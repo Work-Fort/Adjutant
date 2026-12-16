@@ -81,8 +81,9 @@ type Boot struct {
 	Error string
 	// Reason is the health reason for Error (default ReasonStartFailed).
 	Reason Reason
-	// AwaitingSignIn is true if Error is that the sign-in files are missing
-	// (ErrNoSignIn). A restart would not bring them.
+	// AwaitingSignIn is true while the sign-in files are missing. With an Error
+	// (ErrNoSignIn) that is why a start failed; without one the runner waits for
+	// them before the first start. A restart would not bring them.
 	AwaitingSignIn bool
 }
 
@@ -223,6 +224,51 @@ func (c *Controller) Hold(ctx context.Context, persist func() error) {
 		case <-ctx.Done():
 		case <-changed:
 		case <-retry:
+		}
+	}
+}
+
+// HoldBoot completes every drain that is requested while the runner boots, when
+// there is no turn to finish and no message to save. The caller boots meanwhile
+// and calls WaitRunning before steps that a drain should pause. It must call end
+// before the turn loop takes over with Hold, and before BeforeDrained has
+// anything to do. end returns once no drain is in progress or ctx is done.
+func (c *Controller) HoldBoot(ctx context.Context) (end func()) {
+	ending, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		for ctx.Err() == nil {
+			changed := c.Changed()
+			if c.Active() {
+				c.Hold(ctx, func() error { return nil })
+				continue
+			}
+			select {
+			case <-ctx.Done():
+			case <-changed:
+			case <-ending:
+				return
+			}
+		}
+	}()
+	return sync.OnceFunc(func() {
+		close(ending)
+		<-done
+	})
+}
+
+// WaitRunning waits until no drain is in progress. It returns false if ctx
+// ended during a drain: the runner was stopped as planned.
+func (c *Controller) WaitRunning(ctx context.Context) bool {
+	for {
+		changed := c.Changed()
+		if !c.Active() {
+			return true
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-changed:
 		}
 	}
 }

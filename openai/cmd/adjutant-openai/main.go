@@ -137,12 +137,13 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		ctl           *drain.Controller
 		beforeDrained func(context.Context) // set once the turn loop exists
 		drainServer   *drain.Server
+		endBoot       func()                       // unset for one-shot runs
 		jobManager    atomic.Pointer[jobs.Manager] // nil until jobs can be started
 		cronManager   atomic.Pointer[cron.Manager] // nil until schedules run
 	)
 	defer func() { drainServer.Close() }()
-	// openDrain starts answering `adjutant drain`: once the runner can work, or
-	// earlier if its profile cannot be used.
+	// openDrain starts answering `adjutant drain`. It is called again later in
+	// case another runner still had the socket.
 	openDrain := func() {
 		if drainServer != nil {
 			return
@@ -186,20 +187,32 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 			reportState()
 		}
 	} else {
-		cfg, prov, code = loadConfig(ctx, configCode)
+		if cfg, code = loadConfig(configCode); code != 0 {
+			return code
+		}
+		ctl = drain.NewController(drain.Options{
+			IdleTimeout: cfg.DrainIdleTimeout,
+			BeforeDrained: func(ctx context.Context) {
+				if beforeDrained != nil {
+					beforeDrained(ctx)
+				}
+			},
+			Logf: logf,
+		})
+		live.SetController(ctl)
+		openDrain()
+		endBoot = ctl.HoldBoot(ctx)
+		defer func() {
+			// A drained runner does not exit on its own, also if a boot step fails.
+			if booting && code != 0 && !ctl.WaitRunning(ctx) {
+				log.Printf("adjutant-openai: shutting down")
+				code = 0
+			}
+		}()
+		prov, code = bootstrapFromHive(ctx, cfg)
 		if code == 0 {
 			reportState() // idle, also while a profile cannot be used
 			metadata = &watch.MetadataPublisher{SharkfinBin: cfg.SharkfinBin, Logf: logf}
-			ctl = drain.NewController(drain.Options{
-				IdleTimeout: cfg.DrainIdleTimeout,
-				BeforeDrained: func(ctx context.Context) {
-					if beforeDrained != nil {
-						beforeDrained(ctx)
-					}
-				},
-				Logf: logf,
-			})
-			live.SetController(ctl)
 			cfg, prov, code = applyProfileOrWait(ctx, cfg, prov, ctl, func() {
 				openDrain()
 				// Remove what an earlier run left there: no model is in use.
@@ -209,6 +222,9 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 	}
 	if code != 0 {
 		return code
+	}
+	if !oneShot {
+		ctl.WaitRunning(ctx)
 	}
 	if ctx.Err() != nil {
 		log.Printf("adjutant-openai: shutting down")
@@ -232,6 +248,10 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 	if err := workspace.Sync(ctx, cfg.Workspace, cfg.GitRepo, cfg.GitBranch, cfg.StateDir, cfg.GitSSHKeyFile, cfg.GitTokenFile); err != nil {
 		log.Printf("adjutant-openai: workspace sync failed: %v", err)
 		return 1
+	}
+	if !oneShot && !ctl.WaitRunning(ctx) {
+		log.Printf("adjutant-openai: shutting down")
+		return 0
 	}
 
 	bashEnv, err := workspace.GitEnv(cfg.StateDir, cfg.GitSSHKeyFile, cfg.GitTokenFile)
@@ -399,6 +419,8 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 			return summary, err
 		}
 	}
+	endBoot() // from here on the main loop completes drains
+	booting = false
 	beforeDrained = func(ctx context.Context) {
 		if cfg.HandoffTimeout <= 0 {
 			return
@@ -652,7 +674,11 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 // exit status (2 = configuration error, do not restart-loop); exitCode gives
 // the one of a configuration error.
 func resolveConfig(ctx context.Context, exitCode func(error) int) (config.Config, hive.ProvisioningResponse, int) {
-	base, prov, code := loadConfig(ctx, exitCode)
+	var prov hive.ProvisioningResponse
+	base, code := loadConfig(exitCode)
+	if code == 0 {
+		prov, code = bootstrapFromHive(ctx, base)
+	}
 	if code != 0 {
 		return base, prov, code
 	}
@@ -664,25 +690,32 @@ func resolveConfig(ctx context.Context, exitCode func(error) int) (config.Config
 	return cfg, prov, 0
 }
 
-// loadConfig loads the unresolved env config and the Hive provisioning.
-func loadConfig(ctx context.Context, exitCode func(error) int) (config.Config, hive.ProvisioningResponse, int) {
-	var prov hive.ProvisioningResponse
+// loadConfig loads the unresolved env config. A failure is logged and returns a
+// non-zero exit code.
+func loadConfig(exitCode func(error) int) (config.Config, int) {
 	cfg, err := config.LoadUnresolved()
 	if err != nil {
 		log.Printf("adjutant-openai: config error: %v", err)
-		return cfg, prov, exitCode(err)
+		return cfg, exitCode(err)
 	}
-	if cfg.HiveURL != "" {
-		prov, err = fetchProvisioning(ctx, cfg, cfg.HiveRetryAttempts)
-		if err != nil {
-			log.Printf("adjutant-openai: hive bootstrap failed: %v", err)
-			if errors.Is(err, hive.ErrRuntimeMismatch) {
-				return cfg, prov, 2
-			}
-			return cfg, prov, 1
+	return cfg, 0
+}
+
+// bootstrapFromHive gets the provisioning, which is empty without Hive. A
+// failure is logged and returns a non-zero exit code.
+func bootstrapFromHive(ctx context.Context, cfg config.Config) (hive.ProvisioningResponse, int) {
+	if cfg.HiveURL == "" {
+		return hive.ProvisioningResponse{}, 0
+	}
+	prov, err := fetchProvisioning(ctx, cfg, cfg.HiveRetryAttempts)
+	if err != nil {
+		log.Printf("adjutant-openai: hive bootstrap failed: %v", err)
+		if errors.Is(err, hive.ErrRuntimeMismatch) {
+			return prov, 2
 		}
+		return prov, 1
 	}
-	return cfg, prov, 0
+	return prov, 0
 }
 
 func configExitCode(err error) int {

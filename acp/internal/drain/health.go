@@ -15,7 +15,8 @@ const (
 	ReasonStarting Reason = "starting"
 	// ReasonStartFailed means the agent, or a later session, did not start.
 	ReasonStartFailed Reason = "start_failed"
-	// ReasonSignIn means the provider refused the agent's credentials.
+	// ReasonSignIn means the provider refused the agent's credentials, or the
+	// runner waits for them before the first start.
 	ReasonSignIn Reason = "sign_in"
 	// ReasonProviderLimit means a rate limit, a used-up quota or an overload.
 	ReasonProviderLimit Reason = "provider_limit"
@@ -26,6 +27,10 @@ const (
 // ErrNoSignIn marks an agent that cannot start because its sign-in files are
 // not there yet.
 var ErrNoSignIn = errors.New("no credentials")
+
+// awaitingSignInDetail is the health detail while the runner waits for sign-in
+// files before the first start.
+const awaitingSignInDetail = "waiting for the sign-in file"
 
 // maxPromptFailures is how many prompts in a row must fail before the agent is
 // unhealthy. A sign-in failure counts at once.
@@ -114,7 +119,9 @@ func (c *Controller) bootChangedLocked(wasReady bool) {
 		}
 		c.unhealthyLocked(reason, b.Error)
 		failing = reason == ReasonStartFailed && !b.AwaitingSignIn
-	case c.health.Healthy:
+	case b.AwaitingSignIn:
+		c.unhealthyLocked(ReasonSignIn, awaitingSignInDetail)
+	default:
 		c.unhealthyLocked(ReasonStarting, "")
 	}
 	c.trackStartLocked(failing)

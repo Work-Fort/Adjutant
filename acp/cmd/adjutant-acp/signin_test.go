@@ -237,7 +237,7 @@ func TestPersistentSignInWait(t *testing.T) {
 			putSignIn(t, file)
 			h.waitFor("ready", func() bool {
 				_, out, _ := drainCLI("--status", "--json")
-				return strings.Contains(out, `"state":"running"`) && !strings.Contains(out, `"error"`)
+				return strings.Contains(out, `"ready":true`)
 			})
 		})
 	}

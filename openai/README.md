@@ -123,13 +123,13 @@ adjutant drain --status   # prints exactly one word: running, draining or draine
 adjutant drain --cancel   # return to normal work
 ```
 
-Exit codes: `0` with the state on stdout; `1` with a message on stderr when the runner is unreachable (including while it is still booting) or refuses; `2` for usage errors.
+Exit codes: `0` with the state on stdout; `1` with a message on stderr when the runner is unreachable or refuses; `2` for usage errors. The runner answers from early in its boot, so `running` does not mean that the agent has started: use `ready` below for that.
 
 `--json` prints an object instead, for example `{"state":"running","since":"...","profile_revision":7,"ready":true,"healthy":true}`:
 
 - `profile_revision`: the [Hive profile](#hive-profile) revision this process applied at boot; `0` when there is no profile and the environment is used.
 - `ready`: `true` once the runner can take turns with that configuration. A model that the provider refuses only shows in the first turn.
-- `error`: only while the runner cannot start on its configuration: a short reason without secrets. `ready` is then `false`. The runner also answers, and can be drained, in this state.
+- `error`: only while the runner cannot start on its configuration: a short reason without secrets. `ready` is then `false`. The runner also answers, and can be drained, in this state. While it is still starting, `ready` is `false` and there is no `error`.
 - `healthy`: always present. Whether the agent gets work done. It is only reported and changes nothing in the runner, and `ready` and `error` do not depend on it. It becomes `false` while `ready` is `false`, after a sign-in failure, and after 3 failed prompts in a row. After a failed start it is `true` again as soon as the runner is ready. After failed prompts only a completed turn makes it `true`.
 
 When `healthy` is `false`:
@@ -151,6 +151,7 @@ The reason and detail are those of the latest failure. Retries of one request (`
 
 - **Current turn:** always finishes, including its `prompt_done` hook. An urgent human `@mention` is not injected into it.
 - **Drained:** the runner stays up but idle and keeps its Sharkfin role handle. It does not exit, because a restart policy of `always` would boot the old image.
+- **During boot,** while it waits for Hive or for `git clone`, there is no turn to finish, so a drain completes at once. The boot pauses before its next step and goes on after `--cancel`. If a step fails meanwhile, the runner exits only after the drain has ended.
 - **Not stopped in time:** after `ADJUTANT_DRAIN_IDLE_TIMEOUT` the runner cancels the drain and resumes work.
 - **`SIGTERM`/`SIGINT`:** still stop the runner immediately, cutting off an active turn. While drained it exits `0` within seconds.
 - **Workers:** With `FLOW_WORK_ITEM_ID` set, every form of the command is refused. Other one-shot `--prompt-file` runs have no control socket.

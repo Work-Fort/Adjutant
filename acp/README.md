@@ -86,13 +86,13 @@ adjutant drain --status   # prints exactly one word: running, draining or draine
 adjutant drain --cancel   # return to normal work
 ```
 
-Exit codes: `0` with the state on stdout; `1` with a message on stderr when the runner is unreachable (including while it is still booting) or refuses; `2` for usage errors.
+Exit codes: `0` with the state on stdout; `1` with a message on stderr when the runner is unreachable or refuses; `2` for usage errors. The runner answers from early in its boot, so `running` does not mean that the agent has started: use `ready` below for that.
 
 `--json` prints an object instead, for example `{"state":"running","since":"...","profile_revision":7,"ready":true,"healthy":true}`:
 
 - `profile_revision`: the [Hive profile](#hive-profile) revision this process applied at boot; `0` when there is no profile and the environment is used.
 - `ready`: `true` once the agent session started with that configuration. The runner starts it at boot, without waiting for a message. It stays `true` if a later session fails.
-- `error`: only while the runner cannot start on its configuration: a short reason without secrets. `ready` is then `false`. The runner also answers, and can be drained, in this state.
+- `error`: only while the runner cannot start on its configuration: a short reason without secrets. `ready` is then `false`. The runner also answers, and can be drained, in this state. While it is still starting or waits for a sign-in without a Hive profile, `ready` is `false` and there is no `error`.
 - `healthy`: always present. Whether the agent gets work done. It is only reported and changes nothing in the runner, and `ready` and `error` do not depend on it. It becomes `false` while `ready` is `false`, after a sign-in failure, after 3 failed prompts in a row, and when a later session does not start. After a first start that failed, it is `true` again as soon as the agent is ready. After any other failure only a completed turn makes it `true`, not a new session.
 
 When `healthy` is `false`:
@@ -101,9 +101,9 @@ When `healthy` is `false`:
 
   | Value | Meaning |
   | --- | --- |
-  | `starting` | No start of the agent has succeeded or failed yet |
+  | `starting` | No start of the agent has succeeded or failed yet, and it does not wait for a sign-in |
   | `start_failed` | The agent, or a later session, did not start |
-  | `sign_in` | The provider refused the credentials |
+  | `sign_in` | The provider refused the credentials, or an agent without a [Hive profile](#hive-profile) waits for its sign-in file (`ADJUTANT_AUTH_SENTINEL`) |
   | `provider_limit` | Rate limit, used-up quota or credit, or overload |
   | `prompt_failed` | Prompts fail for any other reason, including idle and prompt timeouts |
 
@@ -115,6 +115,7 @@ The reason and detail are those of the latest failure. A prompt that is retried 
 - **Current turn:** always finishes, including its `prompt_done` hook. An urgent human `@mention` does not cancel it.
 - **[Self-started turns](#self-started-turns):** a drain also waits for a turn the agent started by itself. It does not wait for background tasks. If one ends after the last turn and wakes the agent, the runner cancels that turn right away, so `drained` stays true.
 - **Drained:** the runner stays up but idle and keeps its Sharkfin role handle. It does not exit, because a restart policy of `always` would boot the old image.
+- **During boot,** while it waits for Hive, for the sign-in file or for `git clone`, there is no turn to finish, so a drain completes at once. The boot pauses before its next step and goes on after `--cancel`. If a step fails meanwhile, the runner exits only after the drain has ended.
 - **Not stopped in time:** after `ADJUTANT_DRAIN_IDLE_TIMEOUT` the runner cancels the drain and resumes work.
 - **`SIGTERM`/`SIGINT`:** still stop the runner immediately, cutting off an active turn. While drained it exits `0` within seconds.
 - **Workers:** Ephemeral Flow workers (`FLOW_WORK_ITEM_ID` or `--work-item`) refuse every form of the command.
@@ -143,7 +144,7 @@ With `ADJUTANT_HEALTH_ADDR` set, for example to `:17990`, the runner answers `GE
 | `503` | `stuck` | The main loop has made no progress for 45 minutes by default, see below |
 | `200` | `ok` | Everything else, including `starting`, `sign_in`, `provider_limit`, `prompt_failed`, a long turn, draining and drained |
 
-- **During boot:** it listens from process start and answers `200` while the runner waits for Hive or for sign-in files. With a Hive profile that means a credential file that is missing or empty in its mounted folder; `adjutant drain --status --json` shows this as `start_failed` too. A folder that is not mounted does count as a failed start.
+- **During boot:** it listens from process start and answers `200` while the runner waits for Hive or for sign-in files. `adjutant drain --status --json` shows a missing sign-in file as `sign_in`. With a Hive profile, that means a credential file that is missing or empty in its mounted folder, and it is shown as `start_failed`. A folder that is not mounted does count as a failed start.
 - **Drain:** attempts to start the agent pause during a drain, so the 5 minutes begin again when it is cancelled. A last turn that is stuck is still reported, because that drain would never finish.
 - **Access:** there is no authentication, so the body is only ever one of these words. `:17990` listens on all interfaces, which a check from the VM host needs. Do not expose the port any further.
 - **Address not usable:** logged once; the runner works without the endpoint.
