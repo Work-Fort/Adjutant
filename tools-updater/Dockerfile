@@ -22,6 +22,7 @@ RUN microdnf install -y --nodocs --setopt=install_weak_deps=0 \
       nodejs \
       nodejs-npm \
       tar \
+      util-linux-core \
       xz \
     && microdnf clean all \
     && rm -rf /var/cache/dnf /var/cache/yum \

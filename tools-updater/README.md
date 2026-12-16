@@ -61,6 +61,7 @@
 | `TOOLS_ENABLED` | `claude,agy,claude-agent-acp,voidable,sharkfin` | Comma/space-separated handlers under `TOOLS_HANDLERS_DIR` |
 | `UPDATE_INTERVAL` | `0` | Seconds between cycles (`0` = run once and exit) |
 | `TOOLS_FAIL_ON_ERROR` | `0` | When `UPDATE_INTERVAL > 0`, set `1` to exit on cycle error |
+| `TOOLS_LOCK_TIMEOUT` | `300` | Seconds to wait for another run on the same folder to finish (see [One run per folder](#one-run-per-folder)) |
 | `ADJUTANT_PROXY_FILE` | — | File with `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` for all downloads. See [Company proxy and extra certificates](../docs/deployment.md#company-proxy-and-extra-certificates) |
 | `ADJUTANT_EXTRA_CA_FILE` | — | PEM certificates to trust in addition to the normal ones |
 | `TOOLS_HANDLERS_DIR` | `/usr/local/lib/adjutant-tools-updater/tools` | Directory of `<tool>.sh` scripts |
@@ -199,9 +200,13 @@ Each run writes `$ADJUTANT_TOOLS_DIR/tools-updater-result.json` for programs tha
   The last two are recognized from what the programs print, so a tool can also fail there with its general reason.
 - `finished_at` at the top is `null` until the run ends. If the container has stopped and it is still `null`, the run was interrupted.
 - To retry one tool, run the updater again with only that tool in `TOOLS_ENABLED`.
-- Run one updater at a time on a tools folder: two runs overwrite each other's file.
+- A run that waited too long for the lock (see below) marks every selected tool `failed` with the reason `another tools-updater run held <folder>/.updater.lock for more than <n>s`.
 
-The exit code does not depend on this file: with `UPDATE_INTERVAL=0` it is the number of tools that failed, and `2` if the proxy or certificate file cannot be used.
+The exit code does not depend on this file: with `UPDATE_INTERVAL=0` it is the number of tools that failed, and `2` if the proxy or certificate file cannot be used or the lock was not free in time.
+
+## One run per folder
+
+Two updater runs never work on the same tools folder at once. Each cycle holds an exclusive lock (`flock`) on `$ADJUTANT_TOOLS_DIR/.updater.lock` from its first result to its last; with `UPDATE_INTERVAL`, the lock is released while the updater sleeps. A second run waits up to `TOOLS_LOCK_TIMEOUT` seconds (`0` = do not wait) for the lock, then fails without installing anything. With `UPDATE_INTERVAL`, a cycle that could not get the lock counts as a failed cycle (retried after the interval, or exit with `TOOLS_FAIL_ON_ERROR=1`). The lock is per folder: runs on different folders do not wait for each other. Handlers do not inherit the lock, so a process they leave running does not keep it.
 
 A handler sets the reason by writing one line to the file named in `$TOOLS_REASON_FILE` before a step that can fail. Without it, the reason is the handler's exit code.
 

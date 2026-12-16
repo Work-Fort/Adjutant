@@ -753,6 +753,56 @@ mkdir "${result9}"
 check_eq "$(run9 VER=1.1.0 TOOLS_ENABLED=two)" "0"
 check_eq "$(find "${tools9}" -maxdepth 1 -name '.tools-updater-*')" ""
 
+# --- 9b. One run per folder: the lock on .updater.lock ---
+tools9l="${WORK}/tools9l"
+lock9="${WORK}/lock9"
+mkdir -p "${lock9}"
+# Logs its start and end, and waits (at most 30s) until it may finish
+write_handler slow "echo \"start \${TAG}\" >> \"${lock9}/log\"; touch \"${lock9}/started-\${TAG}\"
+n=0; while [ ! -e \"${lock9}/release\" ] && [ \"\${n}\" -lt 300 ]; do sleep 0.1; n=\$((n + 1)); done
+echo \"end \${TAG}\" >> \"${lock9}/log\""
+run9l() {
+  env ADJUTANT_TOOLS_DIR="${tools9l}" TOOLS_HANDLERS_DIR="${handlers9}" UPDATE_INTERVAL=0 \
+    TOOLS_ENABLED=slow "$@" "${ENTRYPOINT}" 2>/dev/null
+}
+# wait_for <file>: at most 10s
+wait_for() {
+  local n=0
+  while [ ! -e "$1" ] && [ "${n}" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
+  [ -e "$1" ] || { echo "FAIL: $1 did not appear" >&2; exit 1; }
+}
+
+run9l TAG=a & pid_a=$!
+wait_for "${lock9}/started-a"
+# A second run waits for the lock, then fails with the reason and exit code 2
+rc=0
+start=$(date +%s)
+run9l TAG=b TOOLS_LOCK_TIMEOUT=1 || rc=$?
+check_eq "${rc}" "2"
+if [ $(( $(date +%s) - start )) -lt 1 ]; then
+  echo "FAIL: the second run did not wait for the lock" >&2
+  exit 1
+fi
+check_eq "$(result "${tools9l}" slow)" \
+  "failed|null|another tools-updater run held ${tools9l}/.updater.lock for more than 1s"
+[ ! -e "${lock9}/started-b" ]
+# A run with time to spare waits and starts after the first one has finished
+run9l TAG=c TOOLS_LOCK_TIMEOUT=30 & pid_c=$!
+sleep 1
+[ ! -e "${lock9}/started-c" ] || { echo "FAIL: two runs on one folder at once" >&2; exit 1; }
+touch "${lock9}/release"
+rc=0; wait "${pid_a}" || rc=$?
+check_eq "${rc}" "0"
+rc=0; wait "${pid_c}" || rc=$?
+check_eq "${rc}" "0"
+check_eq "$(tr '\n' ' ' < "${lock9}/log")" "start a end a start c end c "
+jq -e '.tools[0].reason == null and (.finished_at | fromdate)' "${tools9l}/tools-updater-result.json" >/dev/null
+# A run on another folder does not wait; a bad timeout is refused
+run9l TAG=d ADJUTANT_TOOLS_DIR="${WORK}/tools9l2" TOOLS_LOCK_TIMEOUT=0
+rc=0
+run9l TAG=e TOOLS_LOCK_TIMEOUT=soon || rc=$?
+check_eq "${rc}" "2"
+
 # claude.sh: the version comes from the versions/ link; a failed installer
 # download is a failure even though the installer is piped into bash
 tools9c="${WORK}/tools9c"
