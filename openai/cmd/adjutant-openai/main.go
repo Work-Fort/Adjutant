@@ -298,7 +298,12 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		}
 	}
 	promptName, promptProv := agentName, prov
-	memoryBudget := hive.MemoryBudget{Agent: cfg.HiveMemoryMaxBytes, Team: cfg.HiveTeamMemoryMaxBytes}
+	memoryBudget := hive.MemoryBudget{
+		Org:     cfg.HiveOrgMemoryMaxBytes,
+		Team:    cfg.HiveTeamMemoryMaxBytes,
+		Project: cfg.HiveProjectMemoryMaxBytes,
+		Agent:   cfg.HiveMemoryMaxBytes,
+	}
 	systemPrompt := func() string {
 		if fetchItem {
 			return composeWorkerSystemPrompt(promptName, promptProv, memoryBudget)

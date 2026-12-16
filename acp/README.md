@@ -45,6 +45,8 @@ Because `agy` (`antigravity-cli`) and `claude-agent-acp` (via `@anthropic-ai/cla
 | `HIVE_TOKEN_FILE` / `HIVE_TOKEN` | no | — | Optional Hive Bearer token (`HIVE_CLIENT_CERT/KEY`, `HIVE_CA_CERT` for TLS 1.3 mTLS) |
 | `ADJUTANT_HIVE_MEMORY_MAX_BYTES` | no | `16384` | Max bytes of Hive memory documents hydrated inline on session start (`<= 0` for unlimited) |
 | `ADJUTANT_HIVE_TEAM_MEMORY_MAX_BYTES` | no | `8192` | Max bytes of Hive team memory documents hydrated inline on session start, separate from agent memory (`<= 0` for unlimited) |
+| `ADJUTANT_HIVE_ORG_MEMORY_MAX_BYTES` | no | `8192` | Max bytes of Hive organization memory documents hydrated inline on session start, a separate budget (`<= 0` for unlimited) |
+| `ADJUTANT_HIVE_PROJECT_MEMORY_MAX_BYTES` | no | `8192` | Max bytes of Hive project memory documents hydrated inline on session start, a separate budget (`<= 0` for unlimited) |
 | `ADJUTANT_DRAIN_IDLE_TIMEOUT` | no | `15m` | How long a [drained](#graceful-drain-adjutant-drain) runner waits to be stopped before it cancels the drain and resumes work (`<= 0` disables) |
 | `ADJUTANT_DRAIN_SOCKET` | no | `<state-dir>/run/adjutant-drain.sock` | Control socket used by `adjutant drain`. Keep it out of `ADJUTANT_WORKSPACE`; Unix limits the path to 107 bytes |
 | `ADJUTANT_HEALTH_ADDR` | no | — (off) | Listen address of the [`/livez` endpoint](#liveness-endpoint-livez), for example `:17990` |

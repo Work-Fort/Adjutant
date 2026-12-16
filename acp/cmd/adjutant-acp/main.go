@@ -286,7 +286,12 @@ func run() (exitCode int) {
 		return 0, true
 	}
 
-	memoryBudget := hive.MemoryBudget{Agent: cfg.HiveMemoryMaxBytes, Team: cfg.HiveTeamMemoryMaxBytes}
+	memoryBudget := hive.MemoryBudget{
+		Org:     cfg.HiveOrgMemoryMaxBytes,
+		Team:    cfg.HiveTeamMemoryMaxBytes,
+		Project: cfg.HiveProjectMemoryMaxBytes,
+		Agent:   cfg.HiveMemoryMaxBytes,
+	}
 	compose := func(name string, p hive.ProvisioningResponse) string {
 		if cfg.WorkerMode() {
 			return composeWorkerBootstrapPrompt(name, p, memoryBudget)

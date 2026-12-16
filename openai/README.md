@@ -31,6 +31,8 @@ Minimal, container-native Go runtime (`CGO_ENABLED=0`) built on `registry.fedora
 | `HIVE_TOKEN_FILE` / `HIVE_TOKEN` | no | — | Optional Hive Bearer token (`HIVE_CLIENT_CERT/KEY`, `HIVE_CA_CERT` for mTLS, falling back to `ADJUTANT_TLS_*`; a configured CA is the only one trusted) |
 | `ADJUTANT_HIVE_MEMORY_MAX_BYTES` | no | `16384` | Max bytes of Hive memory documents hydrated inline in the system prompt (`<= 0` for unlimited) |
 | `ADJUTANT_HIVE_TEAM_MEMORY_MAX_BYTES` | no | `8192` | Max bytes of Hive team memory documents hydrated inline in the system prompt, separate from agent memory (`<= 0` for unlimited) |
+| `ADJUTANT_HIVE_ORG_MEMORY_MAX_BYTES` | no | `8192` | Max bytes of Hive organization memory documents hydrated inline in the system prompt, a separate budget (`<= 0` for unlimited) |
+| `ADJUTANT_HIVE_PROJECT_MEMORY_MAX_BYTES` | no | `8192` | Max bytes of Hive project memory documents hydrated inline in the system prompt, a separate budget (`<= 0` for unlimited) |
 | `SHARKFIN_DAEMON` | no | — | Passed through to `sharkfin` CLI (`https://...` with `SHARKFIN_CLIENT_*` or `SHARKFIN_CREDENTIALS_FILE` / `.sharkfin/`) |
 | `ADJUTANT_AGENT_NAME` | no | `adjutant-openai` | Identity name used in bootstrap prompt when `HIVE_URL` is unset (overridden by Hive `.Name` when set) |
 | `ADJUTANT_SHARKFIN_HANDLE` | no | auto (`agent-<project>-<runtime>`) | Override Sharkfin role handle claimed once at boot (`sharkfin handle claim <h>`) and released on `SIGTERM`; set to empty string (`""`) to skip |

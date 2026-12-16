@@ -10,15 +10,17 @@ import (
 )
 
 // MemoryBudget caps the inline bytes of each memory section. A value <= 0 means
-// unlimited. The budgets are independent: team memory never displaces agent
-// memory.
+// unlimited. The budgets are independent: no memory level displaces another.
 type MemoryBudget struct {
-	Agent int
-	Team  int
+	Org     int
+	Team    int
+	Project int
+	Agent   int
 }
 
 // FormatProvisioning formats Hive base prompts, active assignment, root-to-leaf
-// role instructions, and bounded team and agent memory documents from a Hive
+// role instructions, and bounded organization, team, project and agent memory
+// documents (broadest first) from a Hive
 // provisioning payload. Base prompts render first so global and runtime
 // guardrails take precedence. It returns an empty string when the payload has
 // no base prompts, assignment, role documents, or memory.
@@ -35,7 +37,17 @@ func FormatProvisioning(resp ProvisioningResponse, budget MemoryBudget) string {
 	if section := formatRoles(resp.Roles); section != "" {
 		sections = append(sections, section)
 	}
+	if section := formatMemory("Organization Memory", resp.OrgMemory, budget.Org); section != "" {
+		sections = append(sections, section)
+	}
 	if section := formatMemory("Team Memory", resp.TeamMemory, budget.Team); section != "" {
+		sections = append(sections, section)
+	}
+	projectHeading := "Project Memory"
+	if project := strings.TrimSpace(resp.Agent.Project); project != "" {
+		projectHeading += " (" + project + ")"
+	}
+	if section := formatMemory(projectHeading, resp.ProjectMemory, budget.Project); section != "" {
 		sections = append(sections, section)
 	}
 	if section := formatMemory("Agent Memory", resp.Memory, budget.Agent); section != "" {
@@ -201,7 +213,7 @@ func formatMemoryEntry(doc Document, trimmedContent string) string {
 	return heading + "\n\n" + trimmedContent
 }
 
-// formatAttribution describes who wrote a team memory document and when it last
+// formatAttribution describes who wrote a shared memory document and when it last
 // changed. It returns an empty string for documents without an author or editor,
 // such as agent memory. Hive sends agent IDs, which are shown as they are.
 func formatAttribution(doc Document) string {
