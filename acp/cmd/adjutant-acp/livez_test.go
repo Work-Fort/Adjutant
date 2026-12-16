@@ -78,7 +78,8 @@ func burnCPU(t *testing.T) {
 }
 
 func TestLivezDuringLongTurnUnderLoad(t *testing.T) {
-	h := startDaemon(t, map[string]string{"ADJUTANT_HEALTH_ADDR": livezAddr(t)})
+	// The checks below are slow on a busy machine: the idle timeout must not end the turn first.
+	h := startDaemon(t, map[string]string{"ADJUTANT_HEALTH_ADDR": livezAddr(t), "ADJUTANT_IDLE_TURN_TIMEOUT": "5m"})
 	requireLivez(t, "ok")
 	h.hold()
 	h.deliver("1.msg", "[#x#1] a (agent): build")
