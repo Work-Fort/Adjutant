@@ -24,6 +24,7 @@ import (
 	"github.com/Work-Fort/Adjutant/acp/internal/config"
 	"github.com/Work-Fort/Adjutant/acp/internal/cron"
 	"github.com/Work-Fort/Adjutant/acp/internal/drain"
+	"github.com/Work-Fort/Adjutant/acp/internal/gitauthor"
 	"github.com/Work-Fort/Adjutant/acp/internal/handoff"
 	"github.com/Work-Fort/Adjutant/acp/internal/hive"
 	"github.com/Work-Fort/Adjutant/acp/internal/hook"
@@ -268,6 +269,7 @@ func run() (exitCode int) {
 		record = newWorkRecord(cfg)
 	}
 	var procEnv []string
+	var author gitauthor.Author // of a worker
 	// setup does everything before the first session for the current cfg.
 	setup := func() (code int, ok bool) {
 		addRecordSecrets(record, cfg)
@@ -304,6 +306,10 @@ func run() (exitCode int) {
 		}
 
 		procEnv = append([]string{}, gitEnv...)
+		if cfg.WorkerMode() {
+			author = workerAuthor(ctx, cfg.Workspace, agentName, gitEnv)
+			procEnv = append(procEnv, author.Env...)
+		}
 		agentEnv, err := prepareAgent(cfg)
 		if err != nil {
 			log.Printf("adjutant-acp: %v", err)
@@ -546,6 +552,7 @@ func run() (exitCode int) {
 		return runWorker(ctx, cfg, agentName, workerSession{
 			signIn:    signIn,
 			record:    record,
+			author:    author,
 			bootstrap: func() string { return bootstrap },
 			ensure:    ensureSession,
 			close:     closeSession,
@@ -1053,11 +1060,24 @@ func firstPrompt(bootstrap string, resume bool, burst string) string {
 	return out
 }
 
+// workerAuthor is the git author of a worker. If the VM has none (no
+// GIT_AUTHOR_*/GIT_COMMITTER_* variable and no user.name/user.email that git
+// reads in the workspace), its Env makes the agent commit as agentName, so
+// that its first commit does not fail.
+func workerAuthor(ctx context.Context, dir, agentName string, gitEnv []string) gitauthor.Author {
+	a := gitauthor.Resolve(ctx, dir, agentName, append(os.Environ(), gitEnv...))
+	if len(a.Env) > 0 {
+		log.Printf("adjutant-acp: worker: no git author configured; committing as %s <%s>", a.Name, a.Email)
+	}
+	return a
+}
+
 // workerSession abstracts the ACP session closures used by runWorker.
 type workerSession struct {
 	bootstrap func() string
 	signIn    *signInWait
 	record    *workrecord.Recorder
+	author    gitauthor.Author // the workspace commits are made as
 	ensure    func() error
 	close     func()
 	prompt    func(ctx context.Context, text string, idle time.Duration) error
@@ -1147,7 +1167,7 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 		if ctx.Err() != nil {
 			return shutdown()
 		}
-		res := wrapup.Save(ctx, wrapup.Options{Dir: cfg.Workspace, ItemID: itemID, Branch: itemBranch, Secret: record.Secret})
+		res := wrapup.Save(ctx, wrapup.Options{Dir: cfg.Workspace, ItemID: itemID, Branch: itemBranch, Secret: record.Secret, Name: s.author.Name, Email: s.author.Email})
 		if ctx.Err() != nil {
 			return shutdown()
 		}

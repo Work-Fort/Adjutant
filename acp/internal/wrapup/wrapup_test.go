@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -202,5 +203,27 @@ func TestSaveIsBounded(t *testing.T) {
 	}
 	if d := time.Since(start); d > 10*time.Second {
 		t.Errorf("took %s", d)
+	}
+}
+
+func TestSaveCommitsAsWorkerWithoutAuthor(t *testing.T) {
+	work, bare := clone(t)
+	gitT(t, work, "config", "--unset", "user.name")
+	gitT(t, work, "config", "--unset", "user.email")
+	write(t, work, "a.txt", "two\n")
+	env := slices.DeleteFunc(os.Environ(), func(kv string) bool {
+		return strings.HasPrefix(kv, "GIT_AUTHOR_") || strings.HasPrefix(kv, "GIT_COMMITTER_") || strings.HasPrefix(kv, "EMAIL=")
+	})
+	res := Save(context.Background(), Options{
+		Dir: work, ItemID: "wi_1", Branch: "feat/x", Secret: noSecret,
+		Env:  append(env, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"),
+		Name: "combine-dev", Email: "combine-dev@users.noreply.invalid",
+	})
+	if !res.Pushed {
+		t.Fatalf("%+v", res)
+	}
+	want := "combine-dev <combine-dev@users.noreply.invalid> combine-dev <combine-dev@users.noreply.invalid>"
+	if got := gitT(t, bare, "log", "-1", "--format=%an <%ae> %cn <%ce>", "wip/wi_1"); got != want {
+		t.Errorf("author %q, want %q", got, want)
 	}
 }

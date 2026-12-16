@@ -107,6 +107,10 @@ type Options struct {
 	Secret  func(string) bool
 	Timeout time.Duration // SaveTimeout if 0
 	Env     []string      // of git, os.Environ() if nil
+	// Name and Email are the git author of the commit if git has none: the
+	// worker's (gitauthor.Resolve). "adjutant-worker" if empty.
+	Name  string
+	Email string
 }
 
 // Result is what Save did.
@@ -215,11 +219,18 @@ func Save(ctx context.Context, opts Options) Result {
 
 	if dirty {
 		args := []string{"-c", "commit.gpgsign=false"}
-		if name, _ := g.run("config", "user.name"); strings.TrimSpace(name) == "" {
-			args = append(args, "-c", "user.name=Adjutant worker")
+		name, email := opts.Name, opts.Email
+		if name == "" {
+			name = "adjutant-worker"
 		}
-		if email, _ := g.run("config", "user.email"); strings.TrimSpace(email) == "" {
-			args = append(args, "-c", "user.email=adjutant-worker@users.noreply.invalid")
+		if email == "" {
+			email = name + "@users.noreply.invalid"
+		}
+		if v, _ := g.run("config", "user.name"); strings.TrimSpace(v) == "" {
+			args = append(args, "-c", "user.name="+name)
+		}
+		if v, _ := g.run("config", "user.email"); strings.TrimSpace(v) == "" {
+			args = append(args, "-c", "user.email="+email)
 		}
 		args = append(args, "commit", "-q", "--no-verify", "-m", CommitMessage(opts.ItemID))
 		if _, err := g.run(args...); err != nil {

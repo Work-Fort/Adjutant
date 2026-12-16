@@ -24,6 +24,7 @@ import (
 	"github.com/Work-Fort/Adjutant/openai/internal/config"
 	"github.com/Work-Fort/Adjutant/openai/internal/cron"
 	"github.com/Work-Fort/Adjutant/openai/internal/drain"
+	"github.com/Work-Fort/Adjutant/openai/internal/gitauthor"
 	"github.com/Work-Fort/Adjutant/openai/internal/handoff"
 	"github.com/Work-Fort/Adjutant/openai/internal/hive"
 	"github.com/Work-Fort/Adjutant/openai/internal/hook"
@@ -290,6 +291,11 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 	// Export the canonical provider (Sharkfin agent metadata `provider`, see
 	// wi_85318dd0) to the bash tool; the prompt_done hook receives it too.
 	bashEnv = append(bashEnv, "ADJUTANT_PROVIDER="+cfg.Provider)
+	var author gitauthor.Author // of a worker
+	if flowWorker {
+		author = workerAuthor(ctx, cfg.Workspace, agentName, bashEnv)
+		bashEnv = append(bashEnv, author.Env...)
+	}
 
 	headlessDefault := *promptFile != "" && !cfg.BootstrapFileSet
 	var note *handoff.Keeper // nil (does nothing) without Hive and for one-shot runs
@@ -358,7 +364,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 			runner.SetObserver(&recordObserver{ctx: ctx, record: record})
 			background := openWorkerJobs(cfg, bashEnv, record, logf)
 			defer background.Close()
-			return runFlowWorker(ctx, cfg, workItem, oneShotPrompt, background, record, turn, runner.SetNoticeFunc)
+			return runFlowWorker(ctx, cfg, workItem, oneShotPrompt, author, background, record, turn, runner.SetNoticeFunc)
 		}
 		reply, err := turn(ctx, oneShotPrompt)
 		if err != nil {

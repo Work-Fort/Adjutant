@@ -432,6 +432,10 @@ The runner reads the item's current step after every turn. If the item is still 
 
 The last log line says which.
 
+### Git author
+
+A worker needs a git author to commit. If one is configured, the runner changes nothing: any of `GIT_AUTHOR_NAME`/`GIT_COMMITTER_NAME` in the environment (such as an instance's runtime env) or `user.name` that git reads in the workspace (any scope) counts for the name, and likewise `GIT_AUTHOR_EMAIL`/`GIT_COMMITTER_EMAIL` or `user.email` for the email. Whichever of the two is missing, the runner sets at worker start in the agent's environment, so its shell commands get it: `GIT_AUTHOR_NAME` and `GIT_COMMITTER_NAME` to the worker's agent name (`ADJUTANT_AGENT_NAME`, or the name from Hive; the Sharkfin identity it sends with, such as `combine-dev`), and `GIT_AUTHOR_EMAIL` and `GIT_COMMITTER_EMAIL` to `<name>@users.noreply.invalid`. The log then says `no git author configured; committing as <name> <<email>>`. The runner's own [save](#time-limit-warning-last-turn-and-saved-work) commits as the same author.
+
 ### Time limit: warning, last turn and saved work
 
 `ADJUTANT_WORKER_TIMEOUT` (`45m`) is shared by all turns of a worker. Before and at the limit:
