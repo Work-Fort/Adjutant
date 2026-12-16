@@ -513,3 +513,25 @@ func TestAgentProvider(t *testing.T) {
 		}
 	}
 }
+
+func TestScheduleLimits(t *testing.T) {
+	load := func(env map[string]string) [3]int {
+		t.Helper()
+		cfg, err := LoadFromEnv(func(k string) string { return env[k] })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return [3]int{cfg.CronMaxSchedules, int(cfg.CronMinInterval / time.Second), cfg.CronMaxPromptBytes}
+	}
+	if got := load(map[string]string{}); got != [3]int{10, 300, 8192} {
+		t.Errorf("defaults: %v", got)
+	}
+	if got := load(map[string]string{
+		"ADJUTANT_CRON_MAX_SCHEDULES": "0", "ADJUTANT_CRON_MIN_INTERVAL": "1m", "ADJUTANT_CRON_MAX_PROMPT_BYTES": "100",
+	}); got != [3]int{0, 60, 100} {
+		t.Errorf("overrides: %v", got)
+	}
+	if got := load(map[string]string{"ADJUTANT_CRON_MIN_INTERVAL": "-1m"}); got[1] != 300 {
+		t.Errorf("negative interval: %v", got)
+	}
+}

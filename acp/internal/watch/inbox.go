@@ -8,15 +8,25 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Work-Fort/Adjutant/acp/internal/statefile"
 )
 
 // PendingFile is the file under ADJUTANT_STATE_DIR holding messages that were
 // received but not yet handed to a turn.
 const PendingFile = "pending-messages.json"
+
+// PendingSteerFile is the same for urgent messages waiting to be injected into
+// the active turn.
+const PendingSteerFile = "pending-steers.json"
+
+// PendingJobsFile is the same for the runner's own notices: results of
+// background jobs and reminders of schedules.
+const PendingJobsFile = "pending-jobs.json"
 
 // BurstInbox buffers non-empty Sharkfin message bursts produced by the single
 // background watch loop so bursts are never dropped while a turn is active.
@@ -113,6 +123,14 @@ func (b *BurstInbox) Next() string {
 	return out
 }
 
+// Pending returns all bursts not yet committed, joined by newlines, and leaves
+// them where they are.
+func (b *BurstInbox) Pending() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return strings.Join(slices.Concat(b.offered, b.bursts), "\n")
+}
+
 // Commit drops the bursts returned by Next: they were handed to a turn.
 func (b *BurstInbox) Commit() {
 	b.mu.Lock()
@@ -131,6 +149,27 @@ func (b *BurstInbox) Rollback() {
 	defer b.mu.Unlock()
 	b.bursts = append(b.offered, b.bursts...)
 	b.offered = nil
+}
+
+// Has reports whether a burst starting with prefix still waits for delivery,
+// including one returned by Next but not yet committed.
+func (b *BurstInbox) Has(prefix string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	match := func(burst string) bool { return strings.HasPrefix(burst, prefix) }
+	return slices.ContainsFunc(b.offered, match) || slices.ContainsFunc(b.bursts, match)
+}
+
+// Drop removes the queued bursts starting with prefix. Bursts already returned
+// by Next are kept.
+func (b *BurstInbox) Drop(prefix string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	n := len(b.bursts)
+	b.bursts = slices.DeleteFunc(b.bursts, func(burst string) bool { return strings.HasPrefix(burst, prefix) })
+	if len(b.bursts) != n {
+		b.saveLocked()
+	}
 }
 
 // Drain removes and returns all queued bursts joined by newlines, or "".
@@ -179,31 +218,5 @@ func (b *BurstInbox) writeLocked() error {
 	if err != nil {
 		return err
 	}
-	dir := filepath.Dir(b.path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(dir, ".pending-*") // mode 0600
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name()) // no-op after the rename
-	_, err = tmp.Write(data)
-	if err == nil {
-		err = tmp.Sync()
-	}
-	if closeErr := tmp.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return err
-	}
-	if err := os.Rename(tmp.Name(), b.path); err != nil {
-		return err
-	}
-	if d, err := os.Open(dir); err == nil { // best effort: make the rename durable
-		_ = d.Sync()
-		_ = d.Close()
-	}
-	return nil
+	return statefile.Write(b.path, data)
 }

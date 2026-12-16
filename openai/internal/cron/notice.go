@@ -27,9 +27,17 @@ func (s *Schedule) notice(due, now time.Time) string {
 	if s.Name != "" {
 		fmt.Fprintf(&b, "Name: %s\n", s.Name)
 	}
-	fmt.Fprintf(&b, "Repeats: %s, until you run `adjutant cron rm %s`\nTime: %s\n", s.timing(), s.ID, stamp(due))
-	if now.Sub(due) >= lateAfter {
-		fmt.Fprintf(&b, "Late: the runner was not running then. This one reminder stands for every firing missed until %s.\n", stamp(now))
+	switch {
+	case s.Once():
+		fmt.Fprintf(&b, "Once: this reminder does not repeat and is removed now\nTime: %s\n", stamp(due))
+		if now.Sub(due) >= lateAfter {
+			b.WriteString("Late: the runner was not running then.\n")
+		}
+	default:
+		fmt.Fprintf(&b, "Repeats: %s, until you run `adjutant cron rm %s`\nTime: %s\n", s.timing(), s.ID, stamp(due))
+		if now.Sub(due) >= lateAfter {
+			fmt.Fprintf(&b, "Late: the runner was not running then. This one reminder stands for every firing missed until %s.\n", stamp(now))
+		}
 	}
 	// The prefix keeps the prompt from looking like a message from a channel.
 	prompt := strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(s.Prompt)
@@ -45,6 +53,9 @@ func (s *Schedule) label() string {
 }
 
 func (s *Schedule) timing() string {
+	if s.Once() {
+		return "once"
+	}
 	if s.Expr != "" {
 		return s.Expr + " (UTC)"
 	}

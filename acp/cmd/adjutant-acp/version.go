@@ -2,7 +2,11 @@
 
 package main
 
-import "runtime/debug"
+import (
+	"fmt"
+	"io"
+	"runtime/debug"
+)
 
 // version is the release, set with -ldflags "-X main.version=...".
 var version string
@@ -30,4 +34,20 @@ func adjutantVersion() string {
 		return ""
 	}
 	return commit + dirty
+}
+
+// isVersionCommand reports whether args (without the program name) ask for
+// the version: `adjutant version` or `--version`.
+func isVersionCommand(args []string) bool {
+	return len(args) == 1 && (args[0] == "version" || args[0] == "--version" || args[0] == "-version")
+}
+
+// printVersion writes the release, the same string as adjutant_version in
+// Sharkfin, or "unknown" for a build without one.
+func printVersion(w io.Writer) {
+	v := adjutantVersion()
+	if v == "" {
+		v = "unknown"
+	}
+	fmt.Fprintln(w, v)
 }

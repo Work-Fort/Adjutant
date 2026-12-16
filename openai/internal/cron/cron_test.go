@@ -377,3 +377,241 @@ func TestCLI(t *testing.T) {
 		t.Fatalf("%d schedules left", n)
 	}
 }
+
+func (f *fixture) once(at time.Time, prompt string) Schedule {
+	f.t.Helper()
+	s, err := f.AddOnce("", at, prompt)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return s
+}
+
+func TestOneShotFiresOnceAndIsGone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := open(t, nil)
+		s, err := f.AddOnce("ping", time.Now().Add(10*time.Minute), "look at #flow")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if list := f.List(); len(list) != 1 || !list[0].Once() || !list[0].Next.Equal(list[0].At) {
+			t.Fatalf("got %+v", list)
+		}
+		sleep(10*time.Minute - time.Second)
+		f.take(0)
+		sleep(time.Second)
+		want := noticeHeader + "\nSchedule: " + s.ID + "\nName: ping\nOnce: this reminder does not repeat and is removed now\nTime: 2000-01-01T00:10:00Z\n" +
+			"Your saved prompt:\n| look at #flow\n"
+		if got := f.take(1); got != want {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+		if list := f.List(); len(list) != 0 {
+			t.Fatalf("still listed: %+v", list)
+		}
+		if _, err := f.Remove(s.ID); err == nil {
+			t.Fatal("removed a fired one-time reminder")
+		}
+		sleep(48 * time.Hour)
+		f.take(0)
+		f.Close()
+		f.boot()
+		if n := len(f.List()); n != 0 {
+			t.Fatalf("%d schedules after a restart", n)
+		}
+		sleep(time.Hour)
+		f.take(0)
+	})
+}
+
+func TestOneShotSurvivesRestart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := open(t, nil)
+		f.once(time.Now().Add(time.Hour), "later")
+		f.add(time.Hour, "", "hourly")
+		sleep(30 * time.Minute)
+		f.Close()
+		sleep(time.Minute)
+		f.boot()
+		f.take(0)
+		if n := len(f.List()); n != 2 {
+			t.Fatalf("%d schedules", n)
+		}
+		sleep(29 * time.Minute)
+		if got := f.take(2); !strings.Contains(got, "| later\n") || strings.Contains(got, "Late:") {
+			t.Fatalf("got %q", got)
+		}
+		if list := f.List(); len(list) != 1 || list[0].Once() {
+			t.Fatalf("got %+v", list)
+		}
+	})
+}
+
+func TestMissedOneShotFiresOnceOnBoot(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := open(t, nil)
+		s := f.once(time.Now().Add(time.Hour), "missed")
+		f.Close()
+		sleep(5 * time.Hour)
+		f.boot()
+		if n := len(f.List()); n != 0 {
+			t.Fatalf("%d schedules", n)
+		}
+		// Not delivered yet: another boot does not queue it again.
+		f.Close()
+		f.boot()
+		got := f.take(1)
+		for _, want := range []string{s.ID, "| missed\n", "Time: 2000-01-01T01:00:00Z\n", "Late: the runner was not running then.\n"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("missing %q in %q", want, got)
+			}
+		}
+		sleep(24 * time.Hour)
+		f.take(0)
+	})
+}
+
+// After a crash between queueing the notice and saving the removal, the next
+// boot removes the reminder without queueing it again.
+func TestOneShotQueuedBeforeCrash(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := open(t, nil)
+		f.once(time.Now().Add(time.Hour), "once")
+		saved, err := os.ReadFile(filepath.Join(f.dir, StateFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		sleep(time.Hour)
+		f.Close()
+		if err := os.WriteFile(filepath.Join(f.dir, StateFile), saved, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f.boot()
+		f.take(1)
+		if n := len(f.List()); n != 0 {
+			t.Fatalf("%d schedules", n)
+		}
+	})
+}
+
+func TestOneShotLimits(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := open(t, nil)
+		now := time.Now()
+		for _, at := range []time.Time{now.Add(-time.Hour), now, now.Add(MinLead - time.Second)} {
+			if _, err := f.AddOnce("", at, "p"); err == nil || !strings.Contains(err.Error(), "at least 1m ahead") {
+				t.Errorf("%s: got %v", at, err)
+			}
+		}
+		if _, err := f.AddOnce("", now.Add(time.Hour), " "); err == nil || !strings.Contains(err.Error(), "empty") {
+			t.Errorf("got %v", err)
+		}
+		f.once(now.Add(MinLead), "exactly the minimum")
+		f.once(now.Add(time.Hour), "b")
+		f.add(time.Hour, "", "c")
+		if _, err := f.AddOnce("", now.Add(time.Hour), "d"); err == nil || !strings.Contains(err.Error(), "limit 3") {
+			t.Fatalf("got %v", err)
+		}
+		sleep(MinLead)
+		f.take(1)
+		f.once(time.Now().Add(time.Hour), "fits again")
+	})
+}
+
+func TestOneShotStateFile(t *testing.T) {
+	f := open(t, nil)
+	path := filepath.Join(f.dir, StateFile)
+	f.once(time.Now().Add(time.Hour), "a")
+	want := f.List()[0]
+	f.Close()
+	f.boot()
+	if got := f.List(); len(got) != 1 || got[0] != want {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+	f.Close()
+	bad := `[{"id":"x","next":"2000-01-01T00:00:00Z","at":"2000-01-01T00:00:00Z","every":60000000000}]`
+	if err := os.WriteFile(path, []byte(bad), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.boot()
+	if n := len(f.List()); n != 0 {
+		t.Fatalf("%d schedules", n)
+	}
+}
+
+func TestOneShotCLI(t *testing.T) {
+	f := open(t, nil)
+	getenv := func(k string) string { return map[string]string{"ADJUTANT_STATE_DIR": f.dir}[k] }
+	cli := func(args ...string) (int, string, string) {
+		var out, errOut bytes.Buffer
+		code := RunCLI(args, getenv, &out, &errOut)
+		return code, out.String(), errOut.String()
+	}
+	srv, err := drain.Serve(drain.SocketPath(getenv), nil, "no drain", map[string]drain.Handler{Action: f.Handle})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	start := time.Now().UTC()
+	code, out, errOut := cli("add", "--name", "soon", "--in", "20m", "--", "check", "CI")
+	inID := strings.TrimSpace(out)
+	if code != 0 || !strings.HasPrefix(inID, "cron-") || !strings.Contains(errOut, "Scheduled once at") {
+		t.Fatalf("add --in: %d %q %q", code, out, errOut)
+	}
+	s := f.List()[0]
+	if !s.Once() || s.At.Before(start.Add(20*time.Minute)) || s.At.After(time.Now().Add(20*time.Minute)) || s.Name != "soon" {
+		t.Fatalf("got %+v", s)
+	}
+
+	at := time.Date(2999, 1, 2, 17, 4, 5, 0, time.FixedZone("", 2*3600))
+	code, out, errOut = cli("add", "--at", at.Format(time.RFC3339), "--", "far")
+	atID := strings.TrimSpace(out)
+	if code != 0 || !strings.Contains(errOut, "2999-01-02T15:04:05Z") {
+		t.Fatalf("add --at: %d %q %q", code, out, errOut)
+	}
+	if s := f.List()[1]; !s.At.Equal(at) || s.At.Location() != time.UTC {
+		t.Fatalf("got %+v", s)
+	}
+	code, out, _ = cli("list")
+	if code != 0 || !strings.Contains(out, atID+"  -     once     2999-01-02T15:04:05Z") || !strings.Contains(out, inID) {
+		t.Fatalf("list: %d %q", code, out)
+	}
+	if code, out, _ := cli("rm", atID); code != 0 || out != atID+" removed\n" {
+		t.Fatalf("rm: %d %q", code, out)
+	}
+
+	// Checked by the runner as well, with its own clock.
+	if _, err := f.Handle([]byte(`{"op":"add","in":1000000000,"prompt":"p"}`)); err == nil || !strings.Contains(err.Error(), "at least 1m ahead") {
+		t.Fatalf("got %v", err)
+	}
+	if _, err := f.Handle([]byte(`{"op":"add","in":3600000000000,"at":"2999-01-01T00:00:00Z","prompt":"p"}`)); err == nil {
+		t.Fatal("accepted --in with --at")
+	}
+
+	cliNow = func() time.Time { return time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC) }
+	t.Cleanup(func() { cliNow = time.Now })
+	for _, args := range [][]string{
+		{"add", "--in", "59s", "--", "p"},
+		{"add", "--in", "0", "--", "p"},
+		{"add", "--in", "-5m", "--", "p"},
+		{"add", "--in", "1d", "--", "p"},
+		{"add", "--at", "2029-12-31T23:00:00Z", "--", "p"},
+		{"add", "--at", "2030-01-01T00:00:59Z", "--", "p"},
+		{"add", "--at", "2030-01-01 02:00:00", "--", "p"},
+		{"add", "--at", "tomorrow", "--", "p"},
+		{"add", "--at", "2030-01-01T02:00:00Z"},
+		{"add", "--in", "1h", "--at", "2030-01-01T02:00:00Z", "--", "p"},
+		{"add", "--in", "1h", "--every", "1h", "--", "p"},
+		{"add", "--at", "2030-01-01T02:00:00Z", "--schedule", "0 * * * *", "--", "p"},
+	} {
+		if code, _, _ := cli(args...); code != 2 {
+			t.Errorf("%q: exit code %d, want 2", args, code)
+		}
+	}
+	if n := len(f.List()); n != 1 {
+		t.Fatalf("%d schedules left", n)
+	}
+	if req, err := parseArgs([]string{"add", "--at", "2030-01-01T00:01:00Z", "--", "p"}, cliNow()); err != nil || !req.At.Equal(cliNow().Add(MinLead)) {
+		t.Fatalf("exactly 1m ahead: %+v %v", req, err)
+	}
+}

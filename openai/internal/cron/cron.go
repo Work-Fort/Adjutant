@@ -33,14 +33,18 @@ const (
 	// DefaultMaxWait is how often the wall clock is checked at least. A timer
 	// alone would be late after the clock was set or the VM was paused.
 	DefaultMaxWait = time.Minute
+	// MinLead is how far ahead a one-time reminder must be at least.
+	MinLead = time.Minute
 )
 
-// Schedule is a recurring reminder. Either Every or Expr is set.
+// Schedule is a reminder. Exactly one of Every, Expr and At is set; with At it
+// fires once and is removed then.
 type Schedule struct {
 	ID        string        `json:"id"`
 	Name      string        `json:"name,omitempty"`
 	Every     time.Duration `json:"every,omitempty"`
 	Expr      string        `json:"schedule,omitempty"` // cron expression, UTC
+	At        time.Time     `json:"at,omitzero"`        // one-time reminder
 	Prompt    string        `json:"prompt"`
 	CreatedAt time.Time     `json:"created_at"`
 	Next      time.Time     `json:"next"`
@@ -137,6 +141,9 @@ func (m *Manager) Close() {
 // clock changes.
 func (m *Manager) now() time.Time { return m.opts.Now().UTC().Round(0) }
 
+// Once reports whether the schedule is a one-time reminder.
+func (s *Schedule) Once() bool { return !s.At.IsZero() }
+
 // after returns the first firing after t.
 func (s *Schedule) after(t time.Time) time.Time {
 	if s.expr != nil {
@@ -146,14 +153,30 @@ func (s *Schedule) after(t time.Time) time.Time {
 }
 
 // fireDue queues a notice for every due schedule and returns how long to wait
-// before the next call.
+// before the next call. A one-time reminder is removed once it fired.
 func (m *Manager) fireDue() time.Duration {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	now := m.now()
 	wait, dirty := m.opts.MaxWait, false
+	kept := m.schedules[:0:0]
 	for _, s := range m.schedules {
 		due := s.Next
+		if s.Once() {
+			if now.Before(due) {
+				kept = append(kept, s)
+				wait = min(wait, due.Sub(now))
+				continue
+			}
+			dirty = true
+			// Queued before a crash that kept it from being removed: it fired.
+			if !m.opts.Notices.Has(noticePrefix(s.ID)) {
+				m.opts.Logf("cron: %s fired once and is removed", s.label())
+				m.opts.Notices.Push(s.notice(due, now))
+			}
+			continue
+		}
+		kept = append(kept, s)
 		// All firings missed until now count as this one. Taking an earlier next
 		// also repairs a time saved while the clock was wrong.
 		next := s.after(now)
@@ -173,32 +196,27 @@ func (m *Manager) fireDue() time.Duration {
 		}
 		wait = min(wait, s.Next.Sub(now))
 	}
+	m.schedules = kept
 	if dirty {
 		_ = m.saveLocked()
 	}
 	return wait
 }
 
-// Add saves a new schedule. Exactly one of every and expression must be set.
+// Add saves a new repeating schedule. Exactly one of every and expression must
+// be set.
 func (m *Manager) Add(name string, every time.Duration, expression, prompt string) (Schedule, error) {
-	prompt = strings.TrimSpace(prompt)
-	switch {
-	case m.opts.MaxSchedules <= 0:
-		return Schedule{}, errors.New("schedules are disabled (ADJUTANT_CRON_MAX_SCHEDULES)")
-	case prompt == "":
-		return Schedule{}, errors.New("prompt must not be empty")
-	case len(prompt) > m.opts.MaxPromptBytes:
-		return Schedule{}, fmt.Errorf("prompt is longer than %d bytes; put the details in a file and refer to it", m.opts.MaxPromptBytes)
-	case name != "" && !validName.MatchString(name):
-		return Schedule{}, errors.New("a name has at most 64 characters of A-Z a-z 0-9 . _ - and starts with a letter or digit")
-	case (every != 0) == (expression != ""):
+	prompt, err := m.check(name, prompt)
+	if err != nil {
+		return Schedule{}, err
+	}
+	if (every != 0) == (expression != "") {
 		return Schedule{}, errors.New("give either an interval or a cron expression")
 	}
 	now := m.now()
 	s := &Schedule{ID: newID(), Name: name, Every: every, Expr: expression, Prompt: prompt, CreatedAt: now}
 	gap := every
 	if expression != "" {
-		var err error
 		if s.expr, err = parseExpr(expression); err != nil {
 			return Schedule{}, err
 		}
@@ -210,7 +228,42 @@ func (m *Manager) Add(name string, every time.Duration, expression, prompt strin
 		return Schedule{}, fmt.Errorf("the schedule fires every %s at its shortest; the minimum is %s", gap, m.opts.MinInterval)
 	}
 	s.Next = s.after(now)
+	return m.insert(s)
+}
 
+// AddOnce saves a one-time reminder that fires at the given time, at least
+// MinLead from now, and is removed then.
+func (m *Manager) AddOnce(name string, at time.Time, prompt string) (Schedule, error) {
+	prompt, err := m.check(name, prompt)
+	if err != nil {
+		return Schedule{}, err
+	}
+	now := m.now()
+	at = at.UTC().Round(0)
+	if at.Sub(now) < MinLead {
+		return Schedule{}, fmt.Errorf("a one-time reminder must be at least %s ahead; %s is not", shortDuration(MinLead), stamp(at))
+	}
+	return m.insert(&Schedule{ID: newID(), Name: name, At: at, Prompt: prompt, CreatedAt: now, Next: at})
+}
+
+// check validates what all schedules have and returns the trimmed prompt.
+func (m *Manager) check(name, prompt string) (string, error) {
+	prompt = strings.TrimSpace(prompt)
+	switch {
+	case m.opts.MaxSchedules <= 0:
+		return "", errors.New("schedules are disabled (ADJUTANT_CRON_MAX_SCHEDULES)")
+	case prompt == "":
+		return "", errors.New("prompt must not be empty")
+	case len(prompt) > m.opts.MaxPromptBytes:
+		return "", fmt.Errorf("prompt is longer than %d bytes; put the details in a file and refer to it", m.opts.MaxPromptBytes)
+	case name != "" && !validName.MatchString(name):
+		return "", errors.New("a name has at most 64 characters of A-Z a-z 0-9 . _ - and starts with a letter or digit")
+	}
+	return prompt, nil
+}
+
+// insert saves s within the limit and wakes the timer.
+func (m *Manager) insert(s *Schedule) (Schedule, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if n := len(m.schedules); n >= m.opts.MaxSchedules {
@@ -276,6 +329,10 @@ func (m *Manager) load() {
 		switch {
 		case s == nil || s.ID == "" || s.Next.IsZero():
 			err = errors.New("incomplete schedule")
+		case s.Once():
+			if s.Every != 0 || s.Expr != "" || !s.Next.Equal(s.At) {
+				err = fmt.Errorf("schedule %s has more than one timing", s.ID)
+			}
 		case s.Expr != "":
 			if s.expr, err = parseExpr(s.Expr); err == nil {
 				_, err = s.expr.minGap(s.Next)

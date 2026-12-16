@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -21,6 +22,7 @@ import (
 	"github.com/Work-Fort/Adjutant/acp/internal/auth"
 	"github.com/Work-Fort/Adjutant/acp/internal/check"
 	"github.com/Work-Fort/Adjutant/acp/internal/config"
+	"github.com/Work-Fort/Adjutant/acp/internal/cron"
 	"github.com/Work-Fort/Adjutant/acp/internal/drain"
 	"github.com/Work-Fort/Adjutant/acp/internal/handoff"
 	"github.com/Work-Fort/Adjutant/acp/internal/hive"
@@ -52,6 +54,12 @@ const sessionRetryInterval = 30 * time.Second
 // Waits between retries of kept messages, replaced by tests.
 var retryFirstWait, retryMaxWait = retry.FirstWait, retry.MaxWait
 
+// The clock of schedules, replaced by tests.
+var (
+	cronNow     = time.Now
+	cronMaxWait = cron.DefaultMaxWait
+)
+
 // Notices put before the next prompt of a session whose turn was cut short.
 const (
 	redirectedNotice      = "[Your previous turn was redirected mid-turn by an urgent user message (earlier session context preserved); address it promptly and report current status.]\n\n"
@@ -60,6 +68,13 @@ const (
 )
 
 func main() {
+	if isVersionCommand(os.Args[1:]) {
+		printVersion(os.Stdout)
+		os.Exit(0)
+	}
+	if len(os.Args) > 1 && os.Args[1] == cron.Action {
+		os.Exit(cron.RunCLI(os.Args[2:], os.Getenv, os.Stdout, os.Stderr))
+	}
 	if len(os.Args) > 1 && os.Args[1] == check.Command {
 		os.Args = append([]string{os.Args[0], "--" + check.Command}, os.Args[2:]...)
 		os.Exit(run())
@@ -191,6 +206,7 @@ func run() (exitCode int) {
 	// openDrain starts answering `adjutant drain`. It is called again later in
 	// case another runner still had the socket.
 	var drainServer *drain.Server
+	var cronManager atomic.Pointer[cron.Manager] // nil until schedules run
 	defer func() { drainServer.Close() }()
 	openDrain := func() {
 		if drainServer != nil {
@@ -200,9 +216,19 @@ func run() (exitCode int) {
 		if cfg.WorkerMode() {
 			refusal = drain.WorkerRefusal
 		}
-		srv, err := drain.Serve(cfg.DrainSocket, ctl, refusal)
+		srv, err := drain.Serve(cfg.DrainSocket, ctl, refusal, map[string]drain.Handler{
+			cron.Action: func(payload json.RawMessage) (any, error) {
+				if m := cronManager.Load(); m != nil {
+					return m.Handle(payload)
+				}
+				if cfg.WorkerMode() {
+					return nil, errors.New("one-shot workers have no schedules; finish the work item instead")
+				}
+				return nil, errors.New("the runner is still starting and cannot change schedules yet")
+			},
+		})
 		if err != nil {
-			log.Printf("adjutant-acp: drain control unavailable: %v", err)
+			log.Printf("adjutant-acp: drain control and schedule changes unavailable: %v", err)
 			return
 		}
 		drainServer = srv
@@ -541,6 +567,9 @@ func run() (exitCode int) {
 	claimed := ctx.Err() == nil && watch.ClaimHandle(ctx, cfg.SharkfinBin, sharkfinHandle, log.Printf)
 
 	inbox := watch.OpenBurstInbox(filepath.Join(cfg.StateDir, watch.PendingFile), logf)
+	// The runner's own notices (reminders of schedules) have their own inbox, so
+	// that text in them is never searched for mentions and never preempts a turn.
+	noticeInbox := watch.OpenBurstInbox(filepath.Join(cfg.StateDir, watch.PendingJobsFile), logf)
 	kept := retry.Open(retry.Options{
 		Path:      filepath.Join(cfg.StateDir, retry.File),
 		FirstWait: retryFirstWait,
@@ -605,6 +634,17 @@ func run() (exitCode int) {
 			return p.ShutdownHandoffPrompt, err
 		}, handoffTurn)
 	}
+	schedules := cron.Open(cron.Options{
+		StateDir:       cfg.StateDir,
+		MaxSchedules:   cfg.CronMaxSchedules,
+		MinInterval:    cfg.CronMinInterval,
+		MaxPromptBytes: cfg.CronMaxPromptBytes,
+		Notices:        noticeInbox,
+		Now:            cronNow,
+		MaxWait:        cronMaxWait,
+		Logf:           logf,
+	})
+	cronManager.Store(schedules)
 	openDrain()
 
 	var guard turnGuard
@@ -632,8 +672,10 @@ func run() (exitCode int) {
 			wg.Go(func() { watch.ReleaseHandle(cfg.SharkfinBin, sharkfinHandle, log.Printf) })
 		}
 		watchWG.Wait()
+		schedules.Close()
 		// Saves retry here only if one failed earlier (logged).
 		_ = inbox.Flush()
+		_ = noticeInbox.Flush()
 		_ = kept.Flush()
 		wg.Wait()
 	}()
@@ -708,7 +750,7 @@ func run() (exitCode int) {
 		if ctl.Active() {
 			ctl.Hold(ctx, func() error {
 				live.Progress()
-				err := errors.Join(inbox.Flush(), kept.Flush())
+				err := errors.Join(inbox.Flush(), noticeInbox.Flush(), kept.Flush())
 				if err == nil {
 					live.Idle() // drained
 				}
@@ -768,13 +810,18 @@ func run() (exitCode int) {
 			burst = inbox.Next()
 		}
 		retrying := !resumeOnly && kept.Held()
-		if burst == "" && !resumeOnly && !retrying {
+		// Reminders that fired, also those missed while the runner was down. They
+		// are not messages: never searched for mentions and not part of the kept
+		// messages, but sent again with a retry (see below).
+		notices := noticeInbox.Next()
+		if burst == "" && notices == "" && !resumeOnly && !retrying {
 			live.Idle()
 			select {
 			case <-ctx.Done():
 			case <-drainChanged:
 			case <-client.SelfTurnStarted():
 			case <-inbox.Notify():
+			case <-noticeInbox.Notify():
 			case <-startAgain:
 			}
 			continue
@@ -792,6 +839,9 @@ func run() (exitCode int) {
 		turnBurst := interruptedNotice + burst
 		if retrying {
 			turnBurst = interruptedNotice + kept.Prompt(burst)
+		}
+		if notices != "" {
+			turnBurst = strings.TrimLeft(turnBurst+"\n\n"+notices, "\n")
 		}
 		handed, completed, redirected := false, false, false
 		onSent := func() {
@@ -923,6 +973,13 @@ func run() (exitCode int) {
 			promptFailed(failure)
 		}
 
+		// Reminders are sent again with messages that are kept for a retry; else
+		// the agent has them.
+		if !handed || keep != "" {
+			noticeInbox.Rollback()
+		} else {
+			noticeInbox.Commit()
+		}
 		switch {
 		case !handed:
 			// No session ever received the burst: keep it and try again later.
@@ -935,6 +992,7 @@ func run() (exitCode int) {
 			case <-ctx.Done():
 			case <-drainChanged:
 			case <-inbox.Notify():
+			case <-noticeInbox.Notify():
 			case <-time.After(sessionRetryInterval):
 			}
 		case keep != "":

@@ -137,6 +137,12 @@ type Config struct {
 	// (<= 0 disables the turn).
 	HandoffTimeout time.Duration
 
+	// Schedules (`adjutant cron`): how many may exist (<= 0 disables them),
+	// shortest time between two firings of one, and prompt size.
+	CronMaxSchedules   int
+	CronMinInterval    time.Duration
+	CronMaxPromptBytes int
+
 	GitRepo       string
 	GitBranch     string
 	GitSSHKeyFile string
@@ -314,6 +320,10 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		SelfTurnQuiet:    envDuration(getenv, "ADJUTANT_SELF_TURN_QUIET", acpclient.DefaultSelfTurnQuiet),
 		DrainIdleTimeout: envDuration(getenv, "ADJUTANT_DRAIN_IDLE_TIMEOUT", drain.DefaultIdleTimeout),
 		HandoffTimeout:   envDuration(getenv, "ADJUTANT_HANDOFF_TIMEOUT", 2*time.Minute),
+
+		CronMaxSchedules:   envInt(getenv, "ADJUTANT_CRON_MAX_SCHEDULES", 10),
+		CronMinInterval:    envPositiveDuration(getenv, "ADJUTANT_CRON_MIN_INTERVAL", 5*time.Minute),
+		CronMaxPromptBytes: envInt(getenv, "ADJUTANT_CRON_MAX_PROMPT_BYTES", 8<<10),
 
 		GitRepo:       strings.TrimSpace(getenv("ADJUTANT_GIT_REPO")),
 		GitBranch:     strings.TrimSpace(getenv("ADJUTANT_GIT_BRANCH")),
@@ -530,6 +540,13 @@ func envInt(getenv func(string) string, key string, def int) int {
 		return def
 	}
 	return n
+}
+
+func envPositiveDuration(getenv func(string) string, key string, def time.Duration) time.Duration {
+	if d := envDuration(getenv, key, def); d > 0 {
+		return d
+	}
+	return def
 }
 
 func envDuration(getenv func(string) string, key string, def time.Duration) time.Duration {

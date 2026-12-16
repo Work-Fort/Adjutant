@@ -26,10 +26,13 @@ var (
 	reSleepArg      = regexp.MustCompile(`(?:^|[;&|\s(])sleep\s+(\d+)([smhd]?)\b`)
 	reSharkfinWatch = regexp.MustCompile(`(?:^|[;&|(\n])\s*(?:\S*/)?sharkfin\b([^\n;|&]*)`)
 	reWatchBinary   = regexp.MustCompile(`(?m)(?:^|[;&|(\n])\s*(?:/usr/bin/|/bin/)?watch\s+`)
+
+	reRunnerCall = regexp.MustCompile(`(?:^|[;&|(\n])\s*(?:\S*/)?adjutant(?:-acp)?[ \t]+cron[ \t]`)
 )
 
 // CheckBashCommand rejects unbounded polling loops, excessive sleeps, and
-// in-container sharkfin watch calls before shell execution.
+// in-container sharkfin watch calls before shell execution. The prompt given to
+// `adjutant cron` is only text.
 func CheckBashCommand(command string) error {
 	trimmed := strings.TrimSpace(command)
 	if trimmed == "" {
@@ -39,6 +42,7 @@ func CheckBashCommand(command string) error {
 	sanitized := stripHeredocs(trimmed)
 	sanitized = reCommitMsgDouble.ReplaceAllString(sanitized, "git commit -m <msg>")
 	sanitized = reCommitMsgSingle.ReplaceAllString(sanitized, "git commit -m <msg>")
+	sanitized = stripRunnerCalls(sanitized)
 
 	if reInfiniteWhile.MatchString(sanitized) || reInfiniteFor.MatchString(sanitized) {
 		return errors.New("unbounded infinite shell loop (`while true` / `while :` / `for ((;;))`) is prohibited; check state once or use an explicit finite counter / `timeout`")
@@ -72,6 +76,57 @@ func CheckBashCommand(command string) error {
 	}
 
 	return nil
+}
+
+// stripRunnerCalls removes the arguments of every `adjutant cron` call. Calls
+// containing unquoted parentheses or a command substitution are kept, because
+// the shell runs those parts in the foreground.
+func stripRunnerCalls(s string) string {
+	var out strings.Builder
+	for {
+		loc := reRunnerCall.FindStringIndex(s)
+		if loc == nil {
+			break
+		}
+		end, ok := simpleCommandEnd(s, loc[1])
+		out.WriteString(s[:loc[1]])
+		if !ok {
+			out.WriteString(s[loc[1]:end])
+		}
+		s = s[end:]
+	}
+	out.WriteString(s)
+	return out.String()
+}
+
+// simpleCommandEnd returns the index of the unquoted operator or newline that
+// ends the command whose arguments start at i. ok is false if the arguments
+// run something themselves or a quote is not closed.
+func simpleCommandEnd(s string, i int) (end int, ok bool) {
+	ok = true
+	var quote byte
+	for ; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case quote == '\'':
+			if c == '\'' {
+				quote = 0
+			}
+		case c == '\\':
+			i++
+		case c == '`' || c == '(' && (quote == 0 || s[i-1] == '$'):
+			ok = false
+		case quote == '"':
+			if c == '"' {
+				quote = 0
+			}
+		case c == '\'' || c == '"':
+			quote = c
+		case strings.IndexByte(";&|)\n", c) >= 0:
+			return i, ok
+		}
+	}
+	return len(s), ok && quote == 0
 }
 
 func hasForbiddenSharkfinWatch(argTail string) bool {
