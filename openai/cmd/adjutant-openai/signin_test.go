@@ -72,6 +72,7 @@ func TestWorkerExitCodeOfRefusedKey(t *testing.T) {
 					if last := lastLine(logs); !strings.Contains(last, tc.log) {
 						t.Errorf("last log line %q, want %q", last, tc.log)
 					}
+					requireRecord(t, logs)
 					if strings.Contains(logs, "sk-LEAKED") {
 						t.Errorf("the key was logged:\n%s", logs)
 					}

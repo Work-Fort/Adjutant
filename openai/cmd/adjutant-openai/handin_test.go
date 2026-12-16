@@ -223,6 +223,7 @@ func TestOneShotWorkerExitsOnlyAfterHandIn(t *testing.T) {
 			if last := logs[strings.LastIndexByte(logs, '\n')+1:]; !strings.Contains(last, tc.lastLog) {
 				t.Errorf("last log line %q, want %q", last, tc.lastLog)
 			}
+			requireRecord(t, logs)
 			hooks, _ := os.ReadFile(filepath.Join(w.dir, "hook.log"))
 			if got := strings.Join(strings.Fields(string(hooks)), " "); got != tc.hooks {
 				t.Errorf("hooks %q, want %q", got, tc.hooks)
@@ -230,7 +231,7 @@ func TestOneShotWorkerExitsOnlyAfterHandIn(t *testing.T) {
 			if tc.turns > 1 && !strings.Contains(w.prompts[1], "reminder 1 of 5") {
 				t.Errorf("second prompt %q", w.prompts[1])
 			}
-			if strings.HasPrefix(tc.hooks, "ok") && !strings.HasSuffix(tc.hooks, "timeout") && stdout != fmt.Sprintf("answer %d", tc.turns) {
+			if stdout != "" {
 				t.Errorf("stdout %q", stdout)
 			}
 		}

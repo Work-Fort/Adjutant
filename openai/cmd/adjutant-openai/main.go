@@ -345,9 +345,11 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		}
 		if flowWorker {
 			booting = false
-			background := openWorkerJobs(cfg, bashEnv, logf)
+			record := newWorkRecord(cfg)
+			runner.SetObserver(&recordObserver{ctx: ctx, record: record})
+			background := openWorkerJobs(cfg, bashEnv, record, logf)
 			defer background.Close()
-			return runFlowWorker(ctx, cfg, workItem, oneShotPrompt, background, stdout, turn)
+			return runFlowWorker(ctx, cfg, workItem, oneShotPrompt, background, record, turn)
 		}
 		reply, err := turn(ctx, oneShotPrompt)
 		if err != nil {

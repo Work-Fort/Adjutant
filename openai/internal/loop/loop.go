@@ -59,6 +59,25 @@ type Runner struct {
 	acceptedFn            func()
 	progressFn            func()
 	responseFn            func(llm.ChatResponse)
+	observer              Observer
+}
+
+// Observer is told what the agent does. Its functions run on the goroutine of
+// the turn.
+type Observer interface {
+	// Text is the text of one response.
+	Text(text string)
+	// ToolCalled comes before each tool call.
+	ToolCalled()
+	// CommandStarted and CommandEnded are for the bash tool. result is what the
+	// model gets, starting with "exit_code: N" if the command ran.
+	CommandStarted(command string)
+	CommandEnded(result string)
+}
+
+// SetObserver registers o; nil removes it.
+func (r *Runner) SetObserver(o Observer) {
+	r.observer = o
 }
 
 // SetSystemPromptRefresher registers a callback run after compaction to update
@@ -204,6 +223,9 @@ func (r *Runner) HandleBurst(ctx context.Context, burstText string) (string, err
 			r.measured = measuredPrompt{tokens: resp.Usage.PromptTokens + resp.Usage.CompletionTokens, messages: len(r.history)}
 		}
 
+		if r.observer != nil {
+			r.observer.Text(assistantMsg.Content)
+		}
 		if len(assistantMsg.ToolCalls) == 0 {
 			if r.appendPendingSteer() {
 				continue
@@ -213,6 +235,9 @@ func (r *Runner) HandleBurst(ctx context.Context, burstText string) (string, err
 
 		for _, tc := range assistantMsg.ToolCalls {
 			r.progress()
+			if r.observer != nil {
+				r.observer.ToolCalled()
+			}
 			result := r.runToolCall(ctx, tc)
 			result.Role, result.ToolCallID = "tool", tc.ID
 			r.history = append(r.history, result)
@@ -248,22 +273,32 @@ func (r *Runner) runToolCall(ctx context.Context, tc llm.ToolCall) llm.Message {
 	return llm.Message{Content: r.runTextToolCall(ctx, tc)}
 }
 
+// runBash returns the result of the bash tool.
+func (r *Runner) runBash(ctx context.Context, arguments string) (result string) {
+	var args struct {
+		Command string `json:"command"`
+	}
+	err := json.Unmarshal([]byte(arguments), &args)
+	if r.observer != nil {
+		r.observer.CommandStarted(args.Command)
+		defer func() { r.observer.CommandEnded(result) }()
+	}
+	if err != nil {
+		return fmt.Sprintf("error: invalid bash arguments: %v", err)
+	}
+	if strings.TrimSpace(args.Command) == "" {
+		return "error: command must not be empty"
+	}
+	if err := guard.CheckBashCommand(args.Command); err != nil {
+		return "error: blocked by Adjutant bash guardrail: " + err.Error()
+	}
+	return r.execBash(ctx, args.Command)
+}
+
 func (r *Runner) runTextToolCall(ctx context.Context, tc llm.ToolCall) string {
 	switch tc.Function.Name {
 	case "bash":
-		var args struct {
-			Command string `json:"command"`
-		}
-		if err := json.Unmarshal([]byte(tc.Function.Arguments), &args); err != nil {
-			return fmt.Sprintf("error: invalid bash arguments: %v", err)
-		}
-		if strings.TrimSpace(args.Command) == "" {
-			return "error: command must not be empty"
-		}
-		if err := guard.CheckBashCommand(args.Command); err != nil {
-			return "error: blocked by Adjutant bash guardrail: " + err.Error()
-		}
-		return r.execBash(ctx, args.Command)
+		return r.runBash(ctx, tc.Function.Arguments)
 	case "record_summary":
 		return "summary recorded"
 	default:

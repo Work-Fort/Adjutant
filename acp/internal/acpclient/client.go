@@ -58,10 +58,11 @@ type Client struct {
 	agentVersion string       // from initialize; "" if not reported
 	stopReason   string       // of the last successful PromptWithSent
 
-	stateMu sync.Mutex
-	calls   map[string]*pendingCall // by request id
-	turns   turnTracker
-	session sessionModel
+	stateMu  sync.Mutex
+	onUpdate func(params json.RawMessage) // see SetUpdateFunc
+	calls    map[string]*pendingCall      // by request id
+	turns    turnTracker
+	session  sessionModel
 }
 
 // pendingCall is a request waiting for its response.
@@ -137,6 +138,17 @@ func Start(bin string, args []string, workDir string, extraEnv []string, dropEnv
 	return start(bin, args, workDir, extraEnv, dropEnv, os.Stderr)
 }
 
+// Flusher is a log that holds back the last line until it is complete.
+type Flusher interface {
+	io.Writer
+	Flush()
+}
+
+// StartWithLog is Start with another place for the agent's log.
+func StartWithLog(log Flusher, bin string, args []string, workDir string, extraEnv []string, dropEnv ...string) (*Client, error) {
+	return start(bin, args, workDir, extraEnv, dropEnv, log)
+}
+
 // StartForCheck is Start for a provider test: the agent's log is dropped, and
 // requests for a permission are refused.
 func StartForCheck(bin string, args []string, workDir string, extraEnv []string, dropEnv ...string) (*Client, error) {
@@ -147,7 +159,7 @@ func StartForCheck(bin string, args []string, workDir string, extraEnv []string,
 	return c, err
 }
 
-func start(bin string, args []string, workDir string, extraEnv, dropEnv []string, stderr *os.File) (*Client, error) {
+func start(bin string, args []string, workDir string, extraEnv, dropEnv []string, stderr io.Writer) (*Client, error) {
 	cmd := exec.Command(bin, args...)
 	if workDir != "" {
 		cmd.Dir = workDir
@@ -162,13 +174,12 @@ func start(bin string, args []string, workDir string, extraEnv, dropEnv []string
 		"GIT_CONFIG_NOSYSTEM=1",
 	)
 	cmd.Env = env
-	switch {
-	case stderr == nil:
-	case network.Active():
-		cmd.Stderr = network.RedactLines(stderr)
+	if _, ok := stderr.(Flusher); !ok && stderr != nil && network.Active() {
+		stderr = network.RedactLines(stderr)
+	}
+	cmd.Stderr = stderr
+	if _, ok := stderr.(Flusher); ok {
 		cmd.WaitDelay = stderrWait
-	default:
-		cmd.Stderr = stderr
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
@@ -223,7 +234,7 @@ func (c *Client) readLoop(stdout io.Reader) {
 	if errors.Is(c.exitErr, exec.ErrWaitDelay) {
 		c.exitErr = nil // the agent itself ended normally
 	}
-	if stderr, ok := c.cmd.Stderr.(*network.LineWriter); ok {
+	if stderr, ok := c.cmd.Stderr.(Flusher); ok {
 		stderr.Flush()
 	}
 	close(c.exited)
@@ -247,6 +258,9 @@ func (c *Client) dispatch(env rpcEnvelope) {
 		c.turns.observe(c, env.Method, env.Params)
 		if env.Method == "session/update" {
 			c.session.observeUpdate(env.Params)
+			if c.onUpdate != nil {
+				c.onUpdate(env.Params)
+			}
 		}
 		return
 	}
@@ -259,6 +273,15 @@ func (c *Client) dispatch(env rpcEnvelope) {
 		}
 		close(call.done)
 	}
+}
+
+// SetUpdateFunc registers fn for the parameters of every session/update, in and
+// between turns. It runs on the goroutine that reads the agent's output, so it
+// must be quick and must not use the Client.
+func (c *Client) SetUpdateFunc(fn func(params json.RawMessage)) {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	c.onUpdate = fn
 }
 
 // forgetLocked removes a call that was answered or given up.

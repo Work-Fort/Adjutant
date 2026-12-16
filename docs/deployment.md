@@ -38,6 +38,15 @@ This guide defines the runtime authentication, secret-handling, and container mo
 - **First install:** an empty volume is enough. `claude`, `agy` and `claude-agent-acp` come straight from their vendors; pick tools with `TOOLS_ENABLED`.
 - **Results:** `tools-updater-result.json` in the volume has the state, version and failure reason per tool, also during the run. See [tools-updater/README.md](../tools-updater/README.md#result-file).
 
+## Record of a Flow Worker
+
+Flow workers of both variants print a short record of the agent's work to their log: git pushes and failed commands as they happen, and the agent's final message at the end. `grep 'record: '` finds it. It is at most 12 KiB, and on `SIGTERM` it is printed at once, so a short stop time is enough. See [acp/README.md](../acp/README.md#record-of-the-work).
+
+- **Who can read it:** everybody who can read the worker's log. Flow keeps the end of the log for some days after the item closes.
+- **Secrets:** known values and known formats are removed, and command output is not printed. **Remaining risk:** a secret in an unknown format that the agent writes in its own message or in the first line of a failed command cannot always be recognised.
+- **Off switch:** `ADJUTANT_WORKER_RECORD=0`. Agent logs and provider errors in the worker's log are filtered in any case, and `adjutant-openai` workers do not print the agent's last answer to stdout.
+- **Final message:** a Flow version that reads the log before it asks the worker to stop usually misses the end part. The pushes and failed commands from before the hand-in are in the log anyway.
+
 ## Company Proxy and Extra Certificates
 
 Two files make `adjutant-openai`, `adjutant-acp` and `tools-updater` work in a network with a proxy, or with one that inspects TLS traffic. The variables hold paths, because a proxy URL can contain a password. Flow sets both for its workers.

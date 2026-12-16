@@ -18,6 +18,7 @@ import (
 	"github.com/Work-Fort/Adjutant/acp/internal/hive"
 	"github.com/Work-Fort/Adjutant/acp/internal/profileboot"
 	"github.com/Work-Fort/Adjutant/acp/internal/watch"
+	"github.com/Work-Fort/Adjutant/acp/internal/workrecord"
 )
 
 // fetchProvisioning gets the agent's provisioning. With a profile, the
@@ -118,7 +119,7 @@ func dropSharedAgyToken(token, envShared string) error {
 // waitForEnvAgent checks the env-configured agent and waits for its login, a
 // worker only as long as wait allows. ctl reports the wait. When ok is false,
 // the runner exits with code.
-func waitForEnvAgent(ctx context.Context, cfg config.Config, ctl *drain.Controller, wait *signInWait) (code int, ok bool) {
+func waitForEnvAgent(ctx context.Context, cfg config.Config, ctl *drain.Controller, wait *signInWait, record *workrecord.Recorder) (code int, ok bool) {
 	if info, err := os.Stat(cfg.ACPBin); err != nil || info.IsDir() {
 		log.Printf("adjutant-acp: ACP binary %q missing or not a file (mount it or set ADJUTANT_ACP_BIN): %v", cfg.ACPBin, err)
 		return 1, false
@@ -150,7 +151,7 @@ func waitForEnvAgent(ctx context.Context, cfg config.Config, ctl *drain.Controll
 				log.Printf("adjutant-acp: worker: shutdown signal received while waiting for a sign-in; exiting")
 				return 0, false
 			}
-			return exitNoSignIn(cfg), false
+			return exitNoSignIn(record, cfg), false
 		}
 		return 0, true
 	}
