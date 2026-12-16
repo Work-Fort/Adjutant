@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/Work-Fort/Adjutant/openai/internal/config"
@@ -119,6 +120,20 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt string
 	// turn. Everything after the signal can take longer than the time that is
 	// left, so the record does not wait for it.
 	defer context.AfterFunc(ctx, record.Finish)()
+	// Mentions of the worker's Sharkfin identity and its direct messages wait
+	// for the end of each turn. The follower ends with the worker.
+	follower := startWorkerFollower(ctx, cfg, itemID)
+	defer follower.Stop()
+	// messages are the waiting messages that no turn has taken yet.
+	messages := ""
+	takeMessages := func(handedIn bool) string {
+		msgs, dropped := follower.Take()
+		if text := watch.FormatMessages(follower.Identity(), msgs, dropped, handedIn); text != "" {
+			logf("giving the agent %d Sharkfin message(s)", len(msgs))
+			messages = strings.TrimSpace(messages + "\n\n" + text)
+		}
+		return messages
+	}
 	// exit prints the record and stops the jobs first, so that the reason is the
 	// last log line.
 	exit := func(code int, format string, args ...any) int {
@@ -178,6 +193,9 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt string
 		return exit(1, "fetch work item %s failed: %v", itemID, err)
 	}
 	logf("executing work item %s (step=%s, timeout=%s)", itemID, startStep, cfg.WorkerTimeout)
+	if follower != nil {
+		prompt = watch.FollowerNote(follower.Identity()) + "\n\n" + prompt
+	}
 
 	// One time limit for the whole worker, however many turns it takes.
 	workCtx, cancel := context.WithTimeout(ctx, cfg.WorkerTimeout)
@@ -195,11 +213,38 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt string
 		return text
 	})
 	defer setNotice(nil)
+	// answerMessages gives the agent the waiting messages in turns of their
+	// own before the worker exits, checking for new ones after each turn, for
+	// at most maxMessageRounds turns and within the worker timeout.
+	answerMessages := func() {
+		for round := 1; ; round++ {
+			text := takeMessages(true)
+			if text == "" {
+				return
+			}
+			if round > maxMessageRounds || workCtx.Err() != nil {
+				logf("exiting with Sharkfin messages the agent did not get (after %d turn(s) for them)", round-1)
+				return
+			}
+			logf("giving the agent a turn to answer its Sharkfin messages before exiting (%d/%d)", round, maxMessageRounds)
+			record.TurnStarted()
+			_, err := turn(workCtx, text)
+			record.TurnEnded(err == nil)
+			messages = ""
+			if err != nil {
+				if ctx.Err() == nil {
+					logf("the turn for Sharkfin messages failed: %s", record.Filter(err.Error()))
+				}
+				return
+			}
+		}
+	}
 	for reprompts := 0; ; {
 		if !warner.Sent() && !time.Now().Before(warner.At()) {
 			logf("80%% of the worker timeout (%s) passed; warning the agent", cfg.WorkerTimeout)
 		}
-		prompt = warner.Add(prompt)
+		prompt = warner.Add(strings.TrimSpace(takeMessages(false) + "\n\n" + prompt))
+		messages = "" // a failed turn ends the worker
 		record.TurnStarted()
 		_, err := turn(workCtx, prompt)
 		record.TurnEnded(err == nil)
@@ -211,6 +256,12 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt string
 		case ctx.Err() != nil:
 			return shutdown()
 		case stepErr == nil && worker.HandedIn(startStep, step):
+			if err == nil {
+				answerMessages()
+				if ctx.Err() != nil {
+					return shutdown()
+				}
+			}
 			return exit(0, "work item %s handed in (step %s -> %s); exiting", itemID, startStep, step)
 		case errors.Is(workCtx.Err(), context.DeadlineExceeded):
 			return timedOut()
@@ -247,10 +298,39 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt string
 			prompt = "" // the jobs still run: only the warning, which is not a reminder
 			continue
 		case reprompts == maxWorkerReprompts:
+			answerMessages()
+			if ctx.Err() != nil {
+				return shutdown()
+			}
 			return exit(1, "work item %s was NOT handed in: still at step %s after %d reminders; exiting with an error", itemID, step, reprompts)
 		}
 		reprompts++
 		logf("turn ended but work item %s is still at step %s; prompting the agent to continue (%d/%d)", itemID, step, reprompts, maxWorkerReprompts)
 		prompt = worker.ContinuePrompt(itemID, step, reprompts, maxWorkerReprompts, running)
 	}
+}
+
+// maxMessageRounds bounds the turns a worker gets to answer Sharkfin messages
+// after its work item turn, before it exits.
+const maxMessageRounds = 5
+
+// startWorkerFollower starts following the Sharkfin messages for the worker's
+// own identity, the one its sharkfin CLI uses. Without one, it logs that and
+// returns nil. It never uses the role handle (ADJUTANT_SHARKFIN_HANDLE).
+func startWorkerFollower(ctx context.Context, cfg config.Config, itemID string) *watch.Follower {
+	dir, _ := os.Getwd()
+	identity, source := watch.WorkerIdentity(os.Getenv, dir)
+	if identity == "" {
+		log.Printf("adjutant-openai: worker: no Sharkfin identity found (SHARKFIN_IDENTITY, .sharkfin/config.yaml, SHARKFIN_CLIENT_CERT); Sharkfin mentions are not followed")
+		return nil
+	}
+	log.Printf("adjutant-openai: worker: following Sharkfin mentions of @%s and direct messages (identity from %s)", identity, source)
+	return watch.StartFollower(ctx, watch.FollowerOptions{
+		SharkfinBin: cfg.SharkfinBin,
+		Identity:    identity,
+		WorkItemID:  itemID,
+		Logf: func(format string, args ...any) {
+			log.Printf("adjutant-openai: worker: "+format, args...)
+		},
+	})
 }

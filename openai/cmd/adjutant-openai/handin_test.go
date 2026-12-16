@@ -165,6 +165,9 @@ func runWorkerArgs(t *testing.T, args []string, env map[string]string, onTurn on
 		"ADJUTANT_GIT_REPO":            "",
 		"ADJUTANT_BOOTSTRAP_FILE":      "",
 		"HIVE_URL":                     "",
+		"SHARKFIN_IDENTITY":            "",
+		"SHARKFIN_CLIENT_CERT":         "",
+		"XDG_CONFIG_HOME":              filepath.Join(w.dir, "xdg"),
 	} {
 		t.Setenv(k, v)
 	}
