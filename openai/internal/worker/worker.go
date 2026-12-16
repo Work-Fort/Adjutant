@@ -313,7 +313,7 @@ func FormatPrompt(c Context) string {
 	}
 	b.WriteString("- Implement the specification and run the repository's verification/CI suite (`mise run ...`) until it passes.\n")
 	b.WriteString("- Commit cleanly (no secrets, no internal hostnames) and push the branch to Combine `origin`.\n")
-	fmt.Fprintf(&b, "- If the branch differs from the item fields, update them: `flow items update %s` (`combine_branch` / `base_branch`).\n", it.ID)
+	fmt.Fprintf(&b, "- Flow refuses the hand-in unless the item's `combine_branch` names your pushed branch. If it is not set or differs, set it: `flow items update %s --fields-patch '{\"combine_branch\":\"<branch>\"}'` (keeps the other fields; also set `base_branch` if yours differs).\n", it.ID)
 	fmt.Fprintf(&b, "- Submit for review as your final action: `flow items transition %s --transition trn_df_review`. The VM is torn down right after.\n", it.ID)
 	b.WriteString("- Never approve your own `publish_gate`.\n")
 	return b.String()

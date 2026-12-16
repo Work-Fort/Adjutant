@@ -3,10 +3,11 @@
 # Adjutant ACP runner image with headless Chromium + media toolchain.
 # Build from repository root: docker build -f acp-media/Dockerfile .
 
-ARG SHARKFIN_IMAGE=ghcr.io/work-fort/sharkfin:v0.49.0
-ARG HIVE_IMAGE=ghcr.io/work-fort/hive:v0.11.4
-ARG COMBINE_IMAGE=ghcr.io/work-fort/combine:v0.2.1
-ARG FLOW_IMAGE=ghcr.io/work-fort/flow:v0.11.0
+# Keep these four lines the same in all Dockerfiles (checked by: mise run check:bundled-tools).
+ARG SHARKFIN_IMAGE=ghcr.io/work-fort/sharkfin:v0.69.1
+ARG HIVE_IMAGE=ghcr.io/work-fort/hive:v0.24.1
+ARG COMBINE_IMAGE=ghcr.io/work-fort/combine:v0.12.5
+ARG FLOW_IMAGE=ghcr.io/work-fort/flow:v0.36.0
 ARG RESVG_VERSION=0.51.0
 
 FROM --platform=$BUILDPLATFORM golang:1.26-bookworm AS build
@@ -121,6 +122,9 @@ RUN chmod 755 /usr/local/bin/adjutant-acp /usr/local/bin/sharkfin /usr/local/bin
 # accepts a numeric UID:GID from the image config, so the USER line below must
 # stay numeric. fedora-minimal ships without shadow-utils, so the passwd/group
 # entries are appended idempotently instead of via useradd/groupadd.
+#
+# /state/claude and /state/gemini exist so that Docker gives a new named volume
+# mounted there to this user; without the folder, the volume belongs to root.
 RUN set -eu; \
     if ! grep -q '^agent:' /etc/group; then \
       ! awk -F: '$3 == 1000 { found = 1 } END { exit !found }' /etc/group || { echo "GID 1000 already taken" >&2; exit 1; }; \
@@ -130,9 +134,10 @@ RUN set -eu; \
       ! awk -F: '$3 == 1000 { found = 1 } END { exit !found }' /etc/passwd || { echo "UID 1000 already taken" >&2; exit 1; }; \
       echo 'agent:x:1000:1000:Adjutant agent:/home/agent:/bin/bash' >> /etc/passwd; \
     fi; \
-    mkdir -p /etc/adjutant /home/agent /state /workspace /opt/workfort/tools/bin; \
-    chown 1000:1000 /home/agent /state /workspace; \
-    chmod 0755 /home/agent /state /workspace /etc/adjutant
+    mkdir -p /etc/adjutant /home/agent /state/claude /state/gemini /workspace /opt/workfort/tools/bin; \
+    chown 1000:1000 /home/agent /state /state/claude /state/gemini /workspace; \
+    chmod 0755 /home/agent /state /workspace /etc/adjutant; \
+    chmod 0700 /state/claude /state/gemini
 COPY acp/bootstrap.md /etc/adjutant/bootstrap.md
 RUN chmod 0644 /etc/adjutant/bootstrap.md
 
