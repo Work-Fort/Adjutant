@@ -49,11 +49,19 @@ func applyEffortSetting(dst *string, name string, raw json.RawMessage) error {
 // max_completion_tokens and reasoning_effort, and rejects max_tokens on
 // reasoning models and the non-standard reasoning_budget_tokens.
 func IsNativeOpenAI(baseURL string) bool {
-	u, err := url.Parse(baseURL)
+	return isOpenAI(baseURL) || strings.HasSuffix(urlHost(baseURL), ".openai.azure.com")
+}
+
+// isOpenAI reports whether baseURL is OpenAI itself, including regional hosts.
+func isOpenAI(baseURL string) bool {
+	host := urlHost(baseURL)
+	return host == "api.openai.com" || strings.HasSuffix(host, ".api.openai.com")
+}
+
+func urlHost(rawURL string) string {
+	u, err := url.Parse(rawURL)
 	if err != nil {
-		return false
+		return ""
 	}
-	host := strings.ToLower(u.Hostname())
-	return host == "api.openai.com" || strings.HasSuffix(host, ".api.openai.com") ||
-		strings.HasSuffix(host, ".openai.azure.com")
+	return strings.ToLower(u.Hostname())
 }

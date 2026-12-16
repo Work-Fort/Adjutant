@@ -2,7 +2,21 @@
 
 package llm
 
-import "net/http"
+import (
+	"net/http"
+	"strings"
+)
 
 // SetTransport lets tests answer requests for real provider hosts.
 func (c *Client) SetTransport(rt http.RoundTripper) { c.httpClient.Transport = rt }
+
+// HasEncryptedReasoning reports whether m holds an encrypted reasoning item.
+func HasEncryptedReasoning(m Message) bool {
+	items, _ := m.Native.(responseItems)
+	for _, item := range items {
+		if strings.Contains(string(item), `"encrypted_content"`) {
+			return true
+		}
+	}
+	return false
+}

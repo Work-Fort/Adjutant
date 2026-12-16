@@ -4,9 +4,13 @@
 streaming, `tools`). This page collects per-provider settings for hosted endpoints. For Gemini, use the
 `google` preset instead: see [gemini-api-mode.md](gemini-api-mode.md).
 
+OpenAI itself (`api.openai.com`) uses the Responses API by default instead: see
+[`responses-loop`](../openai/README.md#openai-responses-api-harnessresponses-loop). Set `ADJUTANT_HARNESS` to choose.
+
 The general rules are the same for every provider:
 
-- The runner appends `/chat/completions` to `ADJUTANT_OPENAI_BASE_URL`, so set the base URL **without** that suffix.
+- The runner appends `/chat/completions` (or `/responses`) to `ADJUTANT_OPENAI_BASE_URL`, so set the base URL
+  **without** that suffix.
 - Put the API key in **one `0600` file**, mounted read-only, and point `ADJUTANT_OPENAI_API_KEY_FILE` at it. Never pass
   the key in an env value, on a command line, in a URL, or in a Flow template.
 - Set `ADJUTANT_OPENAI_MODEL` explicitly. It takes precedence over the model configured in Hive.

@@ -58,6 +58,7 @@ type Runner struct {
 	steerFn               func() string
 	acceptedFn            func()
 	progressFn            func()
+	responseFn            func(llm.ChatResponse)
 }
 
 // SetSystemPromptRefresher registers a callback run after compaction to update
@@ -90,9 +91,20 @@ func (r *Runner) progress() {
 	}
 }
 
+// SetResponseFunc registers a callback run for every model response, also for
+// compaction and handoff summaries, and for a failed one that reports usage.
+func (r *Runner) SetResponseFunc(fn func(llm.ChatResponse)) {
+	r.responseFn = fn
+}
+
 func (r *Runner) complete(ctx context.Context, req llm.ChatRequest) (llm.ChatResponse, error) {
 	r.progress()
-	return r.client.Complete(ctx, req)
+	resp, err := r.client.Complete(ctx, req)
+	r.turnUsage.Add(resp.Usage)
+	if r.responseFn != nil && (err == nil || resp.Usage.Reported) {
+		r.responseFn(resp)
+	}
+	return resp, err
 }
 
 func (r *Runner) appendPendingSteer() bool {
@@ -135,12 +147,6 @@ func (r *Runner) LastTurnUsage() llm.Usage {
 	return r.turnUsage
 }
 
-func (r *Runner) addUsage(u llm.Usage) {
-	r.turnUsage.PromptTokens += u.PromptTokens
-	r.turnUsage.CompletionTokens += u.CompletionTokens
-	r.turnUsage.TotalTokens += u.TotalTokens
-}
-
 // History returns a shallow copy of the current conversation history.
 func (r *Runner) History() []llm.Message {
 	out := make([]llm.Message, len(r.history))
@@ -172,7 +178,7 @@ func (r *Runner) HandleBurst(ctx context.Context, burstText string) (string, err
 
 		resp, err := r.completeTurn(ctx)
 		if errors.Is(err, llm.ErrContextOverflow) && len(r.history) > 2 {
-			if compErr := r.Compact(ctx); compErr != nil {
+			if compErr := r.compact(ctx, true); compErr != nil {
 				return "", fmt.Errorf("overflow compaction: %w (original: %v)", compErr, err)
 			}
 			resp, err = r.completeTurn(ctx)
@@ -220,7 +226,7 @@ func (r *Runner) HandleBurst(ctx context.Context, burstText string) (string, err
 }
 
 func (r *Runner) completeTurn(ctx context.Context) (llm.ChatResponse, error) {
-	resp, err := r.complete(ctx, llm.ChatRequest{
+	return r.complete(ctx, llm.ChatRequest{
 		Model:                 r.model,
 		Messages:              r.history,
 		Tools:                 r.tools,
@@ -229,10 +235,6 @@ func (r *Runner) completeTurn(ctx context.Context) (llm.ChatResponse, error) {
 		ReasoningEffort:       r.cfg.ReasoningEffort,
 		MaxOutputTokens:       r.turnOutputLimit(),
 	})
-	if err == nil {
-		r.addUsage(resp.Usage)
-	}
-	return resp, err
 }
 
 func (r *Runner) runToolCall(ctx context.Context, tc llm.ToolCall) string {
@@ -269,6 +271,11 @@ func (r *Runner) Withdraw() {
 // model, system prompt, and tools prefix with CompactReasoningBudgetTokens or
 // CompactReasoningEffort.
 func (r *Runner) Compact(ctx context.Context) error {
+	return r.compact(ctx, false)
+}
+
+// compact is Compact. overflowed says that the history did not fit the window.
+func (r *Runner) compact(ctx context.Context, overflowed bool) error {
 	if len(r.history) <= 1 {
 		return nil
 	}
@@ -284,7 +291,7 @@ func (r *Runner) Compact(ctx context.Context) error {
 		toSummarize = r.history[:len(r.history)-1]
 	}
 
-	summary, err := r.summarize(ctx, toSummarize, compactPrompt, r.cfg.CompactMaxBytes)
+	summary, err := r.summarize(ctx, toSummarize, compactPrompt, r.cfg.CompactMaxBytes, overflowed)
 	if err != nil {
 		return err
 	}
@@ -325,7 +332,7 @@ func (r *Runner) SummarizeForHandoff(ctx context.Context, maxBytes int) (string,
 	if r.cfg.CompactMaxBytes > 0 && r.cfg.CompactMaxBytes < maxBytes {
 		maxBytes = r.cfg.CompactMaxBytes
 	}
-	return r.summarize(ctx, r.history, handoffSummaryPrompt, maxBytes)
+	return r.summarize(ctx, r.history, handoffSummaryPrompt, maxBytes, false)
 }
 
 // SetSystemPrompt replaces the system prompt for subsequent requests.
@@ -334,8 +341,21 @@ func (r *Runner) SetSystemPrompt(prompt string) {
 }
 
 // summarize asks the model for a summary of msgs of at most maxBytes (if > 0).
-func (r *Runner) summarize(ctx context.Context, msgs []llm.Message, prompt string, maxBytes int) (string, error) {
-	compactMsgs := buildCompactInput(msgs)
+//
+// With responses-loop, what the model has already seen stays unchanged: OpenAI
+// drops the reasoning items that follow an edited one, and its prompt cache ends
+// there. Only a history that does not fit the window is shortened like for the
+// other harnesses.
+func (r *Runner) summarize(ctx context.Context, msgs []llm.Message, prompt string, maxBytes int, overflowed bool) (string, error) {
+	keepSeen := r.cfg.Harness == config.HarnessResponsesLoop && !overflowed
+	summary, err := r.summarizeInput(ctx, buildCompactInput(msgs, keepSeen), prompt, maxBytes)
+	if keepSeen && errors.Is(err, llm.ErrContextOverflow) {
+		return r.summarizeInput(ctx, buildCompactInput(msgs, false), prompt, maxBytes)
+	}
+	return summary, err
+}
+
+func (r *Runner) summarizeInput(ctx context.Context, compactMsgs []llm.Message, prompt string, maxBytes int) (string, error) {
 	compactMsgs = append(compactMsgs, llm.Message{
 		Role:    "user",
 		Content: prompt,
@@ -353,7 +373,6 @@ func (r *Runner) summarize(ctx context.Context, msgs []llm.Message, prompt strin
 	if err != nil {
 		return "", fmt.Errorf("compaction request: %w", err)
 	}
-	r.addUsage(resp.Usage)
 
 	summary, err := extractSummary(resp.Message)
 	if err != nil {
@@ -373,7 +392,6 @@ func (r *Runner) summarize(ctx context.Context, msgs []llm.Message, prompt strin
 		if retryErr != nil {
 			return "", fmt.Errorf("compaction shorter-summary retry: %w", retryErr)
 		}
-		r.addUsage(retryResp.Usage)
 		shorter, shortErr := extractSummary(retryResp.Message)
 		if shortErr != nil {
 			return "", fmt.Errorf("compaction shorter-summary retry: %w", shortErr)
@@ -387,8 +405,8 @@ func (r *Runner) summarize(ctx context.Context, msgs []llm.Message, prompt strin
 // by a later assistant message were interpreted by the model and are replaced with
 // compactedToolPlaceholder; uninterpreted recent tool results (e.g. Bash output
 // produced right before compaction) are kept as bounded, UTF-8-safe excerpts so the
-// summary can record them.
-func buildCompactInput(msgs []llm.Message) []llm.Message {
+// summary can record them. keepSeen leaves the interpreted ones unchanged.
+func buildCompactInput(msgs []llm.Message, keepSeen bool) []llm.Message {
 	lastAssistant := -1
 	recentTools := 0
 	for i, msg := range msgs {
@@ -410,7 +428,9 @@ func buildCompactInput(msgs []llm.Message) []llm.Message {
 		copied := msg
 		if copied.Role == "tool" {
 			if i < lastAssistant {
-				copied.Content = compactedToolPlaceholder
+				if !keepSeen {
+					copied.Content = compactedToolPlaceholder
+				}
 			} else {
 				copied.Content = truncateHeadTail(copied.Content, perTool, compactToolOmitted)
 			}

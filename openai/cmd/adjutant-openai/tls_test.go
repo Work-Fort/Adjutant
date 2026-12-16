@@ -48,6 +48,7 @@ func TestClientCATrust(t *testing.T) {
 			trustsSystem bool
 		}{
 			{"openai completion", complete(config.HarnessOpenAILoop), true},
+			{"responses completion", complete(config.HarnessResponsesLoop), true},
 			{"anthropic completion", complete(config.HarnessAnthropicLoop), true},
 			{"openai models", discover(config.HarnessOpenAILoop), true},
 			{"anthropic models", discover(config.HarnessAnthropicLoop), true},

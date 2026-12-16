@@ -31,6 +31,7 @@ import (
 	"github.com/Work-Fort/Adjutant/openai/internal/llm"
 	"github.com/Work-Fort/Adjutant/openai/internal/loop"
 	"github.com/Work-Fort/Adjutant/openai/internal/retry"
+	"github.com/Work-Fort/Adjutant/openai/internal/usagelog"
 	"github.com/Work-Fort/Adjutant/openai/internal/watch"
 	"github.com/Work-Fort/Adjutant/openai/internal/workspace"
 )
@@ -268,6 +269,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 	}
 
 	runner := loop.NewRunner(llmClient, model, systemPrompt(), cfg, bashEnv, nil)
+	runner.SetResponseFunc(usagelog.New(cfg.StateDir, cfg.Provider, cfg.Account, model, logf).Append)
 	if cfg.HiveURL != "" {
 		runner.SetSystemPromptRefresher(func(refreshCtx context.Context) (string, error) {
 			refreshed, refErr := fetchProvisioning(refreshCtx, cfg, 2)
@@ -713,8 +715,8 @@ func applyConfig(base config.Config, profile *config.Profile) (config.Config, er
 }
 
 // newCompleter builds the inference client for cfg.Harness: the Chat
-// Completions client (openai-loop) or the Anthropic Messages API client
-// (anthropic-loop).
+// Completions client (openai-loop), the Responses API client (responses-loop)
+// or the Anthropic Messages API client (anthropic-loop).
 func newCompleter(cfg config.Config) (loop.Completer, error) {
 	if cfg.Harness == config.HarnessAnthropicLoop {
 		return anthropic.NewClient(anthropic.Options{
@@ -732,6 +734,23 @@ func newCompleter(cfg config.Config) (loop.Completer, error) {
 			ExtraBody:   cfg.ExtraBody,
 		})
 	}
+	retry := llm.DefaultRetryPolicy()
+	retry.MaxRetries = cfg.LLMMaxRetries
+	if cfg.LLMRetryMaxDelay > 0 {
+		retry.MaxDelay = cfg.LLMRetryMaxDelay
+	}
+	if cfg.Harness == config.HarnessResponsesLoop {
+		return llm.NewResponsesClient(llm.ResponsesOptions{
+			BaseURL:     cfg.OpenAIBaseURL,
+			APIKey:      cfg.OpenAIAPIKey,
+			TLS:         cfg.OpenAITLS,
+			Retry:       retry,
+			PlanUsage:   cfg.PlanUsage,
+			Temperature: cfg.Temperature,
+			TopP:        cfg.TopP,
+			ExtraBody:   cfg.ExtraBody,
+		})
+	}
 	c, err := llm.NewClient(cfg.OpenAIBaseURL, cfg.OpenAIAPIKey, cfg.OpenAITLS)
 	if err != nil {
 		return nil, err
@@ -740,11 +759,6 @@ func newCompleter(cfg config.Config) (loop.Completer, error) {
 	c.SetEchoReasoningContent(cfg.EchoReasoningContent)
 	c.SetExtraBody(cfg.ExtraBody)
 	c.SetSampling(cfg.Temperature, cfg.TopP)
-	retry := llm.DefaultRetryPolicy()
-	retry.MaxRetries = cfg.LLMMaxRetries
-	if cfg.LLMRetryMaxDelay > 0 {
-		retry.MaxDelay = cfg.LLMRetryMaxDelay
-	}
 	c.SetRetryPolicy(retry)
 	return c, nil
 }

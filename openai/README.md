@@ -9,13 +9,14 @@ Minimal, container-native Go runtime (`CGO_ENABLED=0`) built on `registry.fedora
 | Variable | Required | Default | Purpose |
 |---|---|---|---|
 | `ADJUTANT_PROVIDER` | no | `openai-compatible` | Provider preset: `openai-compatible` (alias `openai`), `google` (Gemini API, see [docs/gemini-api-mode.md](../docs/gemini-api-mode.md)) or `anthropic` (native Messages API, see [Native Anthropic](#native-anthropic-harnessanthropic-loop)). `github-copilot` is reserved and rejected; unknown values exit `2`. Exported to the bash tool and `prompt_done` hook as `ADJUTANT_PROVIDER` |
-| `ADJUTANT_HARNESS` | no | `anthropic-loop` for `anthropic`, else `openai-loop` | Loop wire protocol: `openai-loop` (Chat Completions) or `anthropic-loop` (Messages API; requires `anthropic`) |
+| `ADJUTANT_HARNESS` | no | `anthropic-loop` for `anthropic`, `responses-loop` for OpenAI itself, else `openai-loop` | Loop wire protocol: `openai-loop` (Chat Completions), `responses-loop` (OpenAI Responses API, requires `openai-compatible`; see [OpenAI Responses API](#openai-responses-api-harnessresponses-loop)) or `anthropic-loop` (Messages API; requires `anthropic`) |
+| `ADJUTANT_OPENAI_PLAN_USAGE` | no | `false` | The bearer credential uses a ChatGPT plan: send only what OpenAI accepts for one. Needs `responses-loop` and an `api.openai.com` base URL |
 | `ADJUTANT_CREDENTIAL_REF` | no | — | API key file name under `ADJUTANT_SECRETS_DIR` (`^[a-z0-9][a-z0-9._-]*$`); overrides `*_API_KEY_FILE`. A Hive profile `credential_ref` takes precedence |
 | `ADJUTANT_SECRETS_DIR` | no | `/run/secrets` | Directory `credential_ref` names resolve in |
 | `ADJUTANT_EXTRA_BODY` | no | — | JSON object merged into every inference request (Hive `settings.extra_body` replaces it). `model`, `messages`, `tools` are refused; `stream`/`stream_options` (and `system` for Anthropic) are never overridden |
 | `ADJUTANT_LOCAL_MODE` | no | unset | Scope local mode: rewrite a loopback base URL (`localhost`, `127.0.0.0/8`, `::1`) to the container host gateway. `docker` → `host.docker.internal`, `podman` → `host.containers.internal`, a hostname is used verbatim, any other truthy value auto-detects (Podman when `/run/.containerenv` exists). Unset/`false` = no rewrite |
 | `ADJUTANT_ACCOUNT` | no | — | Hive account name for `adjutant-openai models --push` when Hive has no profile |
-| `ADJUTANT_OPENAI_BASE_URL` | yes (except `google`/`anthropic`, or when a Hive profile sets `base_url`) | `google`: `https://generativelanguage.googleapis.com/v1beta/openai` | Base URL for OpenAI Chat Completions; any `http(s)://host[:port][/path]` (e.g., `http://gpu-box:11434/v1`) |
+| `ADJUTANT_OPENAI_BASE_URL` | yes (except `google`/`anthropic`, or when a Hive profile sets `base_url`) | `google`: `https://generativelanguage.googleapis.com/v1beta/openai` | Base URL of the OpenAI-compatible API, without `/chat/completions` or `/responses`; any `http(s)://host[:port][/path]` (e.g., `http://gpu-box:11434/v1`) |
 | `ADJUTANT_OPENAI_MODEL` | unless `HIVE_URL` sets it | — | Model identifier sent on normal and compaction requests |
 | `ADJUTANT_OPENAI_API_KEY_FILE` | `google`: yes | — | Mode `0600` file containing bearer API key (preferred over env) |
 | `ADJUTANT_GOOGLE_API_KEY_FILE` | no | — | Alias for `ADJUTANT_OPENAI_API_KEY_FILE` when `ADJUTANT_PROVIDER=google` |
@@ -239,7 +240,7 @@ The runner publishes what it really runs on with `sharkfin metadata set`, so tha
 | Key | Value |
 |---|---|
 | `runtime` | `adjutant-openai` |
-| `harness` | `openai-loop` or `anthropic-loop` |
+| `harness` | `openai-loop`, `responses-loop` or `anthropic-loop` |
 | `harness_version` | Never set: the loop is part of the runner |
 | `model` | Model sent to the provider, from the Hive profile, `ADJUTANT_OPENAI_MODEL` or the Hive agent record |
 | `provider` | `openai-compatible`, `google` or `anthropic` |
@@ -265,17 +266,36 @@ After every turn (success, redirect/cancel, idle or prompt timeout, error — an
   - `ADJUTANT_PROVIDER` (`openai-compatible` | `google` | `anthropic`)
   - `ADJUTANT_OPENAI_MODEL`, `ADJUTANT_TURN_PROMPT_TOKENS`, `ADJUTANT_TURN_COMPLETION_TOKENS`, `ADJUTANT_TURN_TOTAL_TOKENS` (summed across every tool step and compaction call of the burst; also in `--prompt-file` mode)
 
+## Token usage log
+
+Every model response adds one JSON line to `usage/<YYYY-MM>.jsonl` (UTC month, mode `0600`) in `ADJUTANT_STATE_DIR`. This includes compaction and handoff summaries, and failed responses for which the provider reports usage.
+
+| Field | Value |
+|---|---|
+| `time` | When the response ended, in UTC |
+| `response_id` | The provider's ID of the response |
+| `session_id` | Random ID of this run of the runner |
+| `provider`, `account`, `model` | `account` is the Hive account name or `ADJUTANT_ACCOUNT` |
+| `input_tokens` | All input tokens, including the cached ones |
+| `cached_input_tokens` | Part of `input_tokens` read from the provider's prompt cache |
+| `output_tokens` | All output tokens, including reasoning |
+| `reasoning_tokens` | Part of `output_tokens` spent on reasoning |
+
+- A value that the provider does not report is left out. `0` always means a reported zero.
+- If a line cannot be written, the error is logged and the turn goes on.
+- The runner never deletes these files.
+
 ## Hive profile
 
 When `HIVE_URL` is set and provisioning returns a `profile` object (Hive `wi_f750ab27`), it is authoritative over env: `provider`, `harness`, `model`, `base_url`, `credential_ref` (read from `ADJUTANT_SECRETS_DIR/<ref>`) and `settings` (`context_window`, `compact_threshold`, `max_output_tokens`, `temperature`, `top_p`, `echo_reasoning_content`, `reasoning_effort`, `compact_reasoning_effort`, `extra_body`) replace their env counterparts. For `openai-compatible`, a profile without `credential_ref` is keyless (no `Authorization` header). A profile whose `runtime` is not `adjutant-openai`, or with an invalid provider/harness/`base_url`/`credential_ref`/`extra_body`/`compact_threshold`/`max_output_tokens`/`reasoning_effort`/`compact_reasoning_effort`, cannot be used, and neither can one whose secret file is missing. The runner then stays up without working: it logs the reason, posts one Sharkfin notice per `profile_revision`, reports the reason in `adjutant drain --status --json`, and retries every 5 to 30 seconds until the profile or the mount is corrected. With `--prompt-file`, and for `models`, it exits instead: `2` for an invalid profile, `1` for a missing secret. A [Flow worker](#flow-work-items) without `--prompt-file` exits `2` for both. Without `ADJUTANT_EXPECTED_RUNTIME`, the profile's `runtime` decides, not the runtime of the Hive agent record. `base_url` and `credential_ref` are never logged, put in the system prompt, or published to Sharkfin. Live switching on `profile_revision` / `restart_requested_revision` is handled by the supervisor (`wi_35d4a65b`).
 
 ### Output limit (`settings.max_output_tokens`)
 
-A positive integer; there is no env counterpart for `openai-loop`. When unset, `openai-loop` sends no limit and `anthropic-loop` uses `ADJUTANT_ANTHROPIC_MAX_TOKENS`.
+A positive integer; there is no env counterpart for `openai-loop` and `responses-loop`. When unset, these two send no limit and `anthropic-loop` uses `ADJUTANT_ANTHROPIC_MAX_TOKENS`.
 
-- **Request field:** `max_tokens`, except on OpenAI and Azure OpenAI, which get `max_completion_tokens` (OpenAI deprecated `max_tokens` and its reasoning models reject it). If another endpoint rejects `max_tokens` in favour of `max_completion_tokens`, the request is resent with that field and the choice is remembered. A `max_tokens` or `max_completion_tokens` key in `extra_body` wins.
+- **Request field:** `responses-loop` sends `max_output_tokens`. `openai-loop` sends `max_tokens`, except on OpenAI and Azure OpenAI, which get `max_completion_tokens` (OpenAI deprecated `max_tokens` and its reasoning models reject it). If another endpoint rejects `max_tokens` in favour of `max_completion_tokens`, the request is resent with that field and the choice is remembered. A `max_tokens` or `max_completion_tokens` key in `extra_body` wins.
 - **Fitting the window:** many providers count input plus output against the context window, and some advertise an output limit as large as the window. Each request's limit is therefore lowered to the room left in `context_window` after the estimated prompt, but not below 4096 tokens (less on windows under 64k). If even that does not fit, the endpoint's overflow error triggers compaction.
-- **Compaction requests** are limited to 16384 tokens plus `ADJUTANT_COMPACT_REASONING_BUDGET_TOKENS`, or plus at least 9216 when no numeric budget governs the reasoning (an effort is set, or the endpoint is OpenAI or Azure OpenAI). The compaction trigger itself does not change.
+- **Compaction requests** are limited to 16384 tokens plus `ADJUTANT_COMPACT_REASONING_BUDGET_TOKENS`, or plus at least 9216 when no numeric budget governs the reasoning (an effort is set, the harness is `responses-loop`, or the endpoint is OpenAI or Azure OpenAI). The compaction trigger itself does not change.
 
 ### Reasoning effort and budget
 
@@ -290,7 +310,27 @@ A positive integer; there is no env counterpart for `openai-loop`. When unset, `
 - Normal turns use `ADJUTANT_REASONING_EFFORT`, compaction and handoff summaries `ADJUTANT_COMPACT_REASONING_EFFORT`. Neither falls back to the other.
 - The value is sent as given. Each model accepts only some of the names and the provider rejects the others, so check the model's documentation. A name outside the list is a configuration error.
 - A `reasoning_effort` key in `extra_body` wins for every request, normal and compaction. On other `openai-compatible` endpoints, so does a `reasoning_budget_tokens` key.
+- `responses-loop` sends the effort as `reasoning.effort` and never a numeric budget. See [OpenAI Responses API](#openai-responses-api-harnessresponses-loop).
 - `anthropic-loop` ignores both settings; use `ADJUTANT_ANTHROPIC_EFFORT`.
+
+## OpenAI Responses API (`harness=responses-loop`)
+
+Runs the same Bash loop over `POST <base_url>/responses`, streamed. OpenAI's newer models need it: since GPT-5.4, Chat Completions has no tool calls with reasoning.
+
+**When it is used:** without a configured harness, for `api.openai.com` and its regional hosts. Everything else keeps `openai-loop`, including Azure OpenAI, which serves the Responses API only in some regions and through its v1 endpoint. A harness set in `ADJUTANT_HARNESS` or the Hive profile always wins (the profile first), so set `openai-loop` to stay on Chat Completions, or `responses-loop` for Azure or a gateway that supports it.
+
+- **Stateless:** requests set `store: false` and carry the whole history. Output items, including encrypted reasoning, go back unchanged and in order. The system prompt is the first `developer` message.
+- **Success** means `response.completed`. A stream that ends without it, or with `response.incomplete`, is an error.
+- **Compaction:** the summary request repeats what the model has already seen without changes, because OpenAI drops reasoning items after an edited item and its prompt cache ends there. If the history does not fit the window, older tool results are replaced by a placeholder, as with the other harnesses. A response cut off without an output limit of its own counts as a full window and starts compaction.
+- **Reasoning effort:** `ADJUTANT_REASONING_EFFORT` and `ADJUTANT_COMPACT_REASONING_EFFORT`. A different effort for compaction can cost the prompt cache of that request, so use the same value if cached input matters more than shorter reasoning.
+- **`extra_body`:** `reasoning` is merged with the configured effort. `reasoning_effort`, `max_tokens` and `max_completion_tokens` are translated, and `reasoning_budget_tokens` is dropped. Other keys are sent as they are, so use Responses names. `model`, `input`, `stream`, `store`, `previous_response_id`, `conversation` and `background` are never overridden. An endpoint that returns encrypted reasoning only on request needs `{"include":["reasoning.encrypted_content"]}`.
+
+**ChatGPT plan (`ADJUTANT_OPENAI_PLAN_USAGE=true`):** for a bearer credential that [uses a ChatGPT plan](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference). The runner then sends its tools as an `additional_tools` input item and leaves out the [fields OpenAI rejects](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations), such as `temperature`, `top_p` and `max_output_tokens`, even if they are configured. A used-up plan (`subscription_sharing_usage_limit_exceeded`) is reported as a quota error without quick retries. The runner does not obtain or refresh such a credential. OpenAI does not document `reasoning.effort` and encrypted reasoning for plan usage; check them with the smoke test below.
+
+```sh
+# optional live check: multi-step Bash task, compaction, next turn; skipped when unset
+ADJUTANT_OPENAI_API_KEY_FILE=/path/to/key ADJUTANT_OPENAI_MODEL=<model> mise run openai:smoke-responses
+```
 
 ## Native Anthropic (`harness=anthropic-loop`)
 
@@ -321,7 +361,7 @@ adjutant-openai models --push             # PUT $HIVE_URL/v1/catalog/accounts/<p
 adjutant-openai models --push --account novita --interval 6h   # periodic refresh until SIGTERM
 ```
 
-- Discovery: `GET <base_url>/models` for `openai-loop` (no `Authorization` header when keyless; Gemini `models/` prefixes stripped), the Models API for `anthropic-loop`.
+- Discovery: `GET <base_url>/models` for `openai-loop` and `responses-loop` (no `Authorization` header when keyless; Gemini `models/` prefixes stripped), the Models API for `anthropic-loop`.
 - Bounded push: IDs are validated (`^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$`), de-duplicated, sorted and capped (`--max`, default 200, hard cap 1000). The body is only `{"models":[{"id","display_name","context_window","default_settings","features"}]}` (empty fields omitted); Hive merges it additively. `base_url`, `credential_ref` and presets are never sent.
 - Context window: `context_window` (tokens) is sent only when the provider's model list reports a limit: `max_input_tokens` (Anthropic), `context_length` (OpenRouter, Moonshot), `context_window` (Groq), `max_model_len` (vLLM), `context_size` (Novita) or `max_context_length` (Mistral). Missing or unusable values (zero, negative, non-integer, above 100M) are omitted and the model is kept; nothing is guessed. Hive keeps the last window it was sent when a later push omits it.
 - Default settings: `default_settings` carries only what the provider reports; nothing is guessed. Null, malformed or out-of-range values drop that field, not the model.

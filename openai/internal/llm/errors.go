@@ -28,6 +28,7 @@ type apiError struct {
 
 // providerError is a classified non-overflow error from the endpoint.
 type providerError struct {
+	api        string // API named in the message ("" = chat completion)
 	status     int
 	code       string
 	apiStatus  string
@@ -37,10 +38,14 @@ type providerError struct {
 
 func (e *providerError) Error() string {
 	var b strings.Builder
+	api := e.api
+	if api == "" {
+		api = "chat completion"
+	}
 	if e.status > 0 {
-		fmt.Fprintf(&b, "chat completion HTTP %d", e.status)
+		fmt.Fprintf(&b, "%s HTTP %d", api, e.status)
 	} else {
-		b.WriteString("chat completion error")
+		b.WriteString(api + " error")
 	}
 	tags := make([]string, 0, 2)
 	if e.apiStatus != "" {
@@ -96,11 +101,18 @@ func (e *providerError) retryable() bool {
 		return true
 	}
 	switch strings.ToLower(e.code) {
-	case "429", "503", "rate_limit_exceeded", "resource_exhausted", "unavailable":
+	case "429", "503", "rate_limit_exceeded", "resource_exhausted", "unavailable",
+		"slow_down", "server_is_overloaded",
+		codePlanUsageLimit, "subscription_sharing_usage_unavailable", "subscription_sharing_user_unavailable":
 		return true
 	}
 	return false
 }
+
+// codePlanUsageLimit is the error code of a used-up ChatGPT plan, or of the
+// plan's limit for this app.
+// https://developers.openai.com/siwc/token-sharing-open-source/errors-and-recovery
+const codePlanUsageLimit = "subscription_sharing_usage_limit_exceeded"
 
 // Is makes errors.Is find ErrUnauthorized and ErrNoCredit.
 func (e *providerError) Is(target error) bool {
@@ -124,7 +136,7 @@ func (e *providerError) unauthorized() bool {
 		return true
 	}
 	switch strings.ToLower(e.code) {
-	case "401", "invalid_api_key":
+	case "401", "invalid_api_key", "subscription_sharing_invalid_user":
 		return true
 	}
 	// Gemini answers a wrong key with 400 INVALID_ARGUMENT.
@@ -242,6 +254,32 @@ type RetryPolicy struct {
 // (each capped at 60s), honouring Retry-After up to 60s.
 func DefaultRetryPolicy() RetryPolicy {
 	return RetryPolicy{MaxRetries: 4, BaseDelay: 2 * time.Second, MaxDelay: 60 * time.Second}
+}
+
+// run calls once until it succeeds, retrying rate-limit and overload errors.
+// Once the retries are used up, the error wraps ErrRateLimited.
+func (p RetryPolicy) run(ctx context.Context, once func() (ChatResponse, error)) (ChatResponse, error) {
+	for attempt := 0; ; attempt++ {
+		resp, err := once()
+		var pe *providerError
+		if !errors.As(err, &pe) || !pe.retryable() {
+			return resp, err
+		}
+		if pe.code == codePlanUsageLimit {
+			// Does not recover within the waits below.
+			return resp, WithRetryAfter(fmt.Errorf("%w: %v", ErrRateLimited, err), pe.retryAfter)
+		}
+		if attempt >= p.MaxRetries {
+			return resp, WithRetryAfter(fmt.Errorf("%w after %d attempts: %v", ErrRateLimited, attempt+1, err), pe.retryAfter)
+		}
+		delay := p.delay(attempt, pe.retryAfter)
+		if delay < 0 {
+			return resp, WithRetryAfter(fmt.Errorf("%w (server asked to retry after %s, above the %s cap): %v", ErrRateLimited, pe.retryAfter, p.MaxDelay, err), pe.retryAfter)
+		}
+		if err := p.sleep(ctx, delay); err != nil {
+			return ChatResponse{}, err
+		}
+	}
 }
 
 // delay returns how long to wait before retry number attempt+1, or a negative

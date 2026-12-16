@@ -58,7 +58,7 @@ func (r *Runner) compactReasoningReserve() int {
 		return budget
 	}
 	_, extraEffort := r.cfg.ExtraBody["reasoning_effort"]
-	if extraEffort || r.cfg.CompactReasoningEffort != "" || config.IsNativeOpenAI(r.cfg.OpenAIBaseURL) {
+	if r.cfg.Harness == config.HarnessResponsesLoop || extraEffort || r.cfg.CompactReasoningEffort != "" || config.IsNativeOpenAI(r.cfg.OpenAIBaseURL) {
 		return max(budget, compactUnbudgetedReasoningTokens)
 	}
 	return budget
