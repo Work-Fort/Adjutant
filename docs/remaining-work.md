@@ -13,6 +13,8 @@ Tracks active priorities, known bugs, and follow-ups across adjutant runtime var
 
 ## Shipped Recently
 
+- **`acp-media` variant removed (`wi_3f86c764`)** — This repository now ships only generic images: `adjutant-openai`, `adjutant-acp` and `adjutant-tools-updater`. Agents that need extra tools use a local image built from a release; see [docs/deployment.md](deployment.md#agents-that-need-extra-tools). `v0.37.1` is the last release with `adjutant-acp-media`, and published images stay available.
+
 - **Company proxy and extra certificates (`openai/`, `acp/`, `acp-media/`, `tools-updater/`, `wi_af59774c`)** — `ADJUTANT_PROXY_FILE` and `ADJUTANT_EXTRA_CA_FILE` apply to the runners, all provider clients and every program they start; see [docs/deployment.md](deployment.md#company-proxy-and-extra-certificates). `openai-loop` and `responses-loop` now use a proxy at all, providers may speak TLS 1.2, and the catalog push to Hive no longer goes through a proxy. All images bundle `sharkfin:v0.69.2`, `hive:v0.25.1`, `combine:v0.13.0` and `flow:v0.38.0`.
 
 - **First install straight from the vendors (`tools-updater/`, `wi_b3e78881`)** — `agy` now installs with Google's own installer when no other source is set, so an empty volume needs no settings. Each run writes `tools-updater-result.json` (state, version and failure reason per tool, also during the run). `check:no-vendor-tools` fails CI and the release when any image layer contains Claude Code, agy or Copilot.

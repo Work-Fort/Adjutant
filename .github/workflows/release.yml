@@ -44,7 +44,7 @@ jobs:
           default_bump: false
           release_branches: ^master$
           tag_prefix: v
-          path_filter: openai,acp,acp-media,tools-updater
+          path_filter: openai,acp,tools-updater
 
       - name: Check if new tag was created
         id: check_tag
@@ -89,18 +89,6 @@ jobs:
             runner: ubuntu-24.04-arm
             context: ./acp
             file: ./acp/Dockerfile
-          - variant: acp-media
-            image: ghcr.io/work-fort/adjutant-acp-media
-            platform: linux/amd64
-            runner: ubuntu-latest
-            context: .
-            file: ./acp-media/Dockerfile
-          - variant: acp-media
-            image: ghcr.io/work-fort/adjutant-acp-media
-            platform: linux/arm64
-            runner: ubuntu-24.04-arm
-            context: .
-            file: ./acp-media/Dockerfile
           - variant: tools-updater
             image: ghcr.io/work-fort/adjutant-tools-updater
             platform: linux/amd64
@@ -181,8 +169,6 @@ jobs:
             image: ghcr.io/work-fort/adjutant-openai
           - variant: acp
             image: ghcr.io/work-fort/adjutant-acp
-          - variant: acp-media
-            image: ghcr.io/work-fort/adjutant-acp-media
           - variant: tools-updater
             image: ghcr.io/work-fort/adjutant-tools-updater
     steps:
@@ -239,7 +225,6 @@ jobs:
           \`\`\`bash
           docker pull ghcr.io/work-fort/adjutant-openai:${TAG}
           docker pull ghcr.io/work-fort/adjutant-acp:${TAG}
-          docker pull ghcr.io/work-fort/adjutant-acp-media:${TAG}
           docker pull ghcr.io/work-fort/adjutant-tools-updater:${TAG}
           \`\`\`
           EOF
