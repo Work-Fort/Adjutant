@@ -133,19 +133,25 @@ func startDaemon(t *testing.T, extraEnv map[string]string) *daemonHarness {
 	return h
 }
 
+// start launches the runner and waits until it has booted, or cannot start.
 func (h *daemonHarness) start() {
 	h.t.Helper()
+	claims := strings.Count(readFile(h.t, h.handleLog), "claim ")
 	h.launch()
-	h.waitFor("runner socket", func() bool { code, _, _ := drainCLI("--status"); return code == 0 })
+	h.waitFor("the end of the boot", func() bool {
+		_, out, errOut := drainCLI("--status", "--json")
+		return strings.Contains(out, `"error":`) || strings.Contains(errOut, "cannot be drained") ||
+			strings.Contains(out, `"ready":true`) && strings.Count(readFile(h.t, h.handleLog), "claim ") > claims
+	})
 }
 
-// launch starts the runner without waiting for it.
-func (h *daemonHarness) launch() {
+// launch starts the runner with args without waiting for it.
+func (h *daemonHarness) launch(args ...string) {
 	h.t.Helper()
 	exit := make(chan int, 1)
 	h.exit = exit
 	saved := os.Args
-	os.Args = []string{"adjutant-acp"}
+	os.Args = append([]string{"adjutant-acp"}, args...)
 	h.t.Cleanup(func() { os.Args = saved })
 	go func() { exit <- run() }()
 }

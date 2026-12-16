@@ -109,7 +109,7 @@ func (g *turnGuard) takePreempted() bool {
 	return g.preempted.Swap(false)
 }
 
-func run() int {
+func run() (exitCode int) {
 	log.SetFlags(log.LstdFlags | log.LUTC)
 
 	fs := flag.NewFlagSet("adjutant-acp", flag.ContinueOnError)
@@ -151,6 +151,48 @@ func run() int {
 		defer livez.Serve(cfg.HealthAddr, &live, logf).Close()
 	}
 
+	var beforeDrained func(context.Context) // set once the turn loop exists
+	ctl := drain.NewController(drain.Options{
+		IdleTimeout: cfg.DrainIdleTimeout,
+		BeforeDrained: func(ctx context.Context) {
+			if beforeDrained != nil {
+				beforeDrained(ctx)
+			}
+		},
+		Logf: logf,
+	})
+	live.SetController(ctl)
+
+	// openDrain starts answering `adjutant drain`. It is called again later in
+	// case another runner still had the socket.
+	var drainServer *drain.Server
+	defer func() { drainServer.Close() }()
+	openDrain := func() {
+		if drainServer != nil {
+			return
+		}
+		refusal := ""
+		if cfg.WorkerMode() {
+			refusal = drain.WorkerRefusal
+		}
+		srv, err := drain.Serve(cfg.DrainSocket, ctl, refusal)
+		if err != nil {
+			log.Printf("adjutant-acp: drain control unavailable: %v", err)
+			return
+		}
+		drainServer = srv
+	}
+	openDrain()
+	endBoot := ctl.HoldBoot(ctx)
+	booting := true
+	defer func() {
+		// A drained runner does not exit on its own, also if a boot step fails.
+		if booting && exitCode != 0 && !ctl.WaitRunning(ctx) {
+			log.Printf("adjutant-acp: shutting down")
+			exitCode = 0
+		}
+	}()
+
 	base := cfg // env config, before any profile
 	agentName := cfg.AgentName
 	var prov hive.ProvisioningResponse
@@ -176,7 +218,7 @@ func run() int {
 	// setup does everything before the first session for the current cfg.
 	setup := func() (code int, ok bool) {
 		if !cfg.FromProfile { // otherwise checked by ApplyProfile
-			if code, ok := waitForEnvAgent(ctx, cfg, signIn); !ok {
+			if code, ok := waitForEnvAgent(ctx, cfg, ctl, signIn); !ok {
 				return code, false
 			}
 			if err := signIn.sync(ctx, cfg); err != nil {
@@ -192,6 +234,10 @@ func run() int {
 			}
 		}
 
+		if !ctl.WaitRunning(ctx) {
+			log.Printf("adjutant-acp: shutting down")
+			return 0, false
+		}
 		if err := workspace.Sync(ctx, cfg.Workspace, cfg.GitRepo, cfg.GitBranch, cfg.StateDir, cfg.GitSSHKeyFile, cfg.GitTokenFile); err != nil {
 			log.Printf("adjutant-acp: workspace sync failed: %v", err)
 			return 1, false
@@ -247,18 +293,6 @@ func run() int {
 	if !cfg.WorkerMode() {
 		metadata = &watch.MetadataPublisher{SharkfinBin: cfg.SharkfinBin, Logf: logf}
 	}
-
-	var beforeDrained func(context.Context) // set once the turn loop exists
-	ctl := drain.NewController(drain.Options{
-		IdleTimeout: cfg.DrainIdleTimeout,
-		BeforeDrained: func(ctx context.Context) {
-			if beforeDrained != nil {
-				beforeDrained(ctx)
-			}
-		},
-		Logf: logf,
-	})
-	live.SetController(ctl)
 
 	var client *acpclient.Client
 	var sessionID string
@@ -346,26 +380,6 @@ func run() int {
 		return err
 	}
 
-	// openDrain starts answering `adjutant drain`: once the runner can work, or
-	// earlier if its profile cannot be used.
-	var drainServer *drain.Server
-	defer func() { drainServer.Close() }()
-	openDrain := func() {
-		if drainServer != nil {
-			return
-		}
-		refusal := ""
-		if cfg.WorkerMode() {
-			refusal = drain.WorkerRefusal
-		}
-		srv, err := drain.Serve(cfg.DrainSocket, ctl, refusal)
-		if err != nil {
-			log.Printf("adjutant-acp: drain control unavailable: %v", err)
-			return
-		}
-		drainServer = srv
-	}
-
 	waiter := newProfileWaiter(base, ctl, &prov, agentName, logf)
 	ignoredLogged := ""
 	startRefused := false // a worker's sign-in, when starting the last session
@@ -395,6 +409,10 @@ func run() int {
 				return code
 			}
 			maxDelay, applied = profileboot.MaxDelay, cfg.ProfileRevision
+			if !ctl.WaitRunning(ctx) {
+				log.Printf("adjutant-acp: shutting down")
+				return 0
+			}
 			if err = ensureSession(); err == nil {
 				log.Printf("adjutant-acp: applied Hive profile (account=%s, harness=%s, model=%s, profile_revision=%d)",
 					cfg.Account, cfg.ACPMode, cfg.Model, cfg.ProfileRevision)
@@ -408,7 +426,6 @@ func run() int {
 				waitLogged = true
 				log.Printf("adjutant-acp: worker: pending-auth — waiting at most %s for the sign-in: %s", signIn.left, profileboot.Sanitize(err))
 			}
-			openDrain()
 			if signIn.next(ctx) {
 				continue
 			}
@@ -450,6 +467,10 @@ func run() int {
 			bootstrap = compose(agentName, prov)
 		}
 	}
+	if !ctl.WaitRunning(ctx) {
+		log.Printf("adjutant-acp: shutting down")
+		return 0
+	}
 	log.Printf("adjutant-acp: bootstrapped as %s (bin=%s, mode=%s, workspace=%s)", agentName, cfg.ACPBin, cfg.ACPMode, cfg.Workspace)
 
 	var note *handoff.Keeper // nil (does nothing) without Hive and in worker mode
@@ -464,9 +485,9 @@ func run() int {
 
 	if cfg.WorkerMode() {
 		// Ephemeral worker: no Sharkfin handle claim and no watch loop, only
-		// the working state. The
-		// control socket only explains that workers cannot be drained.
-		openDrain()
+		// the working state. The control socket only explains that workers cannot
+		// be drained.
+		booting = false
 		return runWorker(ctx, cfg, agentName, workerSession{
 			signIn:    signIn,
 			bootstrap: func() string { return bootstrap },
@@ -528,6 +549,8 @@ func run() int {
 		}
 		return func(context.Context) (string, error) { return text, err }
 	}
+	endBoot() // from here on the main loop completes drains
+	booting = false
 	var selfTurns *selfTurnStopper // during a drain, once the last turn ended
 	beforeDrained = func(drainCtx context.Context) {
 		defer func() {

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -148,13 +149,11 @@ func TestLivezWhileWaitingForSignIn(t *testing.T) {
 	})
 	h.launch()
 	h.waitFor("an answer", func() bool { return getLivez(t) == "ok" })
-	if code, _, _ := drainCLI("--status"); code == 0 {
-		t.Fatal("the runner did not wait")
-	}
+	h.waitFor("the sign-in wait", func() bool { _, out, _ := drainCLI("--status", "--json"); return strings.Contains(out, `"sign_in"`) })
+	requireLivez(t, "ok")
 	if err := os.WriteFile(sentinel, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	h.waitFor("runner socket", func() bool { code, _, _ := drainCLI("--status"); return code == 0 })
 	h.waitHealth("")
 	requireLivez(t, "ok")
 }

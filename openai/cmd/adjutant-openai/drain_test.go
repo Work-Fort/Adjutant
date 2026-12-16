@@ -134,13 +134,15 @@ func newDaemon(t *testing.T, extraEnv map[string]string) *daemonHarness {
 	return h
 }
 
+// start launches the runner and waits until it has booted, or cannot start.
 func (h *daemonHarness) start() {
 	h.t.Helper()
+	claims := strings.Count(readFile(h.t, h.handleLog), "claim ")
 	h.launch()
-	h.waitFor("runner socket", func() bool {
-		_, err := os.Stat(filepath.Join(h.state, "run", "adjutant-drain.sock"))
-		_, _, errOut := drainCLI("--status")
-		return err == nil && !strings.Contains(errOut, "unreachable")
+	h.waitFor("the end of the boot", func() bool {
+		_, out, errOut := drainCLI("--status", "--json")
+		return strings.Contains(out, `"error":`) || strings.Contains(errOut, "cannot be drained") ||
+			strings.Contains(out, `"ready":true`) && strings.Count(readFile(h.t, h.handleLog), "claim ") > claims
 	})
 }
 

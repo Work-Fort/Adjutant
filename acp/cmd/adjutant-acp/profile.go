@@ -116,14 +116,15 @@ func dropSharedAgyToken(token, envShared string) error {
 }
 
 // waitForEnvAgent checks the env-configured agent and waits for its login, a
-// worker only as long as wait allows. When ok is false, the runner exits with
-// code.
-func waitForEnvAgent(ctx context.Context, cfg config.Config, wait *signInWait) (code int, ok bool) {
+// worker only as long as wait allows. ctl reports the wait. When ok is false,
+// the runner exits with code.
+func waitForEnvAgent(ctx context.Context, cfg config.Config, ctl *drain.Controller, wait *signInWait) (code int, ok bool) {
 	if info, err := os.Stat(cfg.ACPBin); err != nil || info.IsDir() {
 		log.Printf("adjutant-acp: ACP binary %q missing or not a file (mount it or set ADJUTANT_ACP_BIN): %v", cfg.ACPBin, err)
 		return 1, false
 	}
 	pending := func() {
+		ctl.SetBoot(drain.Boot{AwaitingSignIn: true})
 		if cfg.ACPMode == "claude" || cfg.ACPMode == "claude-agent-acp" {
 			if cfg.ClaudeCredentialsFile != "" {
 				log.Printf("adjutant-acp: pending-auth — waiting for shared Claude credentials at %s", cfg.AuthSentinel)
@@ -157,6 +158,7 @@ func waitForEnvAgent(ctx context.Context, cfg config.Config, wait *signInWait) (
 		log.Printf("adjutant-acp: auth gate interrupted: %v", err)
 		return 0, false
 	}
+	ctl.SetBoot(drain.Boot{})
 	return 0, true
 }
 
