@@ -64,6 +64,10 @@ There is no Sharkfin chat loop: do not run sharkfin watch or wait for messages; 
 Never print or commit secret keys, credentials, or internal deployment hostnames.`
 
 func main() {
+	if isVersionCommand(os.Args[1:]) {
+		printVersion(os.Stdout)
+		os.Exit(0)
+	}
 	if len(os.Args) > 1 && os.Args[1] == jobs.Action {
 		os.Exit(jobs.RunCLI(os.Args[2:], os.Getenv, os.Stdout, os.Stderr))
 	}

@@ -52,7 +52,7 @@ func Dispatch(argv []string, getenv func(string) string, stdout, stderr io.Write
 	}
 	if len(argv) > 0 && filepath.Base(argv[0]) == MultiCallName {
 		fmt.Fprint(stderr, usage)
-		fmt.Fprint(stderr, "\nSee also: adjutant check (one-shot provider test)\n")
+		fmt.Fprint(stderr, "\nSee also: adjutant cron --help (reminders, repeating or one-time)\n          adjutant check (one-shot provider test)\n          adjutant version\n")
 		if len(argv) == 2 && (argv[1] == "-h" || argv[1] == "--help" || argv[1] == "help") {
 			return 0, true
 		}
