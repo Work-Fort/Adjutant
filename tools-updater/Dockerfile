@@ -4,7 +4,8 @@
 #
 # Proprietary-free Fedora 45 minimal + Node 22 image containing modular updater
 # scripts that install and update external agent CLIs (Claude Code, agy,
-# claude-agent-acp, voidable and sharkfin; opt-in allot-push) into a shared runtime volume ($ADJUTANT_TOOLS_DIR, default
+# claude-agent-acp, voidable and sharkfin; opt-in hive, flow, combine, nexus
+# and allot-push) into a shared runtime volume ($ADJUTANT_TOOLS_DIR, default
 # /opt/workfort/tools) with world-readable/executable permissions (umask 0022,
 # 0755/0644) for NFSv4.2 root_squash exports and zero baked proprietary binaries.
 
@@ -29,6 +30,7 @@ RUN microdnf install -y --nodocs --setopt=install_weak_deps=0 \
 
 ENV HOME=/home/agent
 ENV ADJUTANT_TOOLS_DIR=/opt/workfort/tools
+# hive, flow, combine and nexus are opt-in (e.g. pinned at image build time).
 # allot-push stays opt-in (append ,allot-push to TOOLS_ENABLED) until
 # KazW/allot Slice 5 ships a release artifact.
 ENV TOOLS_ENABLED=claude,agy,claude-agent-acp,voidable,sharkfin
