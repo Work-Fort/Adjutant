@@ -82,6 +82,7 @@ func (c *Config) ApplyProfile(p *Profile) error {
 			// Provider-specific env endpoints no longer apply.
 			c.OpenAIBaseURL = ""
 			c.OpenAIAPIKey = ""
+			c.Harness = ""
 		}
 		c.Provider = provider
 	}
@@ -89,7 +90,9 @@ func (c *Config) ApplyProfile(p *Profile) error {
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrProfile, err)
 	}
-	c.Harness = harness
+	if harness != "" {
+		c.Harness = harness
+	}
 	if m := strings.TrimSpace(p.Model); m != "" {
 		c.OpenAIModel = m
 	}

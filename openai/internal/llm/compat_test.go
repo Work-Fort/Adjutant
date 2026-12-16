@@ -154,10 +154,8 @@ func TestWholeToolCallsSameIndexEmptyIDsNotMerged(t *testing.T) {
 func TestSynthesizedToolCallIDsAreRandom(t *testing.T) {
 	seen := map[string]bool{}
 	for i := 0; i < 200; i++ {
-		// A fresh client per call mimics a process restart (old counter reset to 1).
-		c := &Client{}
 		msg := Message{ToolCalls: []ToolCall{{Function: FunctionCall{Name: "bash"}}}}
-		c.fillToolCallIDs(&msg)
+		fillToolCallIDs(&msg)
 		id := msg.ToolCalls[0].ID
 		if !strings.HasPrefix(id, "call_adj_") || len(id) != len("call_adj_")+24 {
 			t.Fatalf("unexpected id %q", id)

@@ -457,15 +457,21 @@ func toChatResponse(msg sdk.Message) (llm.ChatResponse, error) {
 	u := msg.Usage
 	prompt := int(u.InputTokens + u.CacheReadInputTokens + u.CacheCreationInputTokens)
 	completion := int(u.OutputTokens)
-	return llm.ChatResponse{
-		Message:      out,
-		FinishReason: finish,
-		Usage: llm.Usage{
-			PromptTokens:     prompt,
-			CompletionTokens: completion,
-			TotalTokens:      prompt + completion,
-		},
-	}, nil
+	usage := llm.Usage{
+		PromptTokens:     prompt,
+		CompletionTokens: completion,
+		TotalTokens:      prompt + completion,
+		Reported:         msg.JSON.Usage.Valid(),
+	}
+	if u.JSON.CacheReadInputTokens.Valid() || u.CacheReadInputTokens > 0 {
+		cached := int(u.CacheReadInputTokens)
+		usage.CachedTokens = &cached
+	}
+	if d := u.OutputTokensDetails; d.JSON.ThinkingTokens.Valid() {
+		thinking := int(d.ThinkingTokens)
+		usage.ReasoningTokens = &thinking
+	}
+	return llm.ChatResponse{ID: msg.ID, Message: out, FinishReason: finish, Usage: usage}, nil
 }
 
 // classifyError maps SDK errors onto the loop's sentinel errors: prompt too

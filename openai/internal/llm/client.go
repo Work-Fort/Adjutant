@@ -113,15 +113,11 @@ type ChatRequest struct {
 	MaxCompletionTokens int `json:"max_completion_tokens,omitempty"`
 }
 
-// Usage captures token counts reported by the inference endpoint.
-type Usage struct {
-	PromptTokens     int `json:"prompt_tokens"`
-	CompletionTokens int `json:"completion_tokens"`
-	TotalTokens      int `json:"total_tokens"`
-}
-
-// ChatResponse holds the reassembled assistant message, finish reason, and usage.
+// ChatResponse holds the reassembled assistant message, finish reason, and
+// usage. With an error, only ID and Usage may be set: some failed responses
+// report tokens too.
 type ChatResponse struct {
+	ID           string
 	Message      Message
 	FinishReason string
 	Usage        Usage
@@ -171,6 +167,23 @@ func (c *Client) SetSampling(temperature, topP *float64) {
 
 // NewClient constructs a Client for baseURL (e.g., https://host/v1).
 func NewClient(baseURL, apiKey string, tlsCfg config.TLSConfig) (*Client, error) {
+	httpClient, err := newHTTPClient(tlsCfg)
+	if err != nil {
+		return nil, err
+	}
+	c := &Client{
+		baseURL:      strings.TrimRight(baseURL, "/"),
+		apiKey:       apiKey,
+		httpClient:   httpClient,
+		provider:     ProviderOpenAICompatible,
+		retry:        DefaultRetryPolicy(),
+		nativeOpenAI: config.IsNativeOpenAI(baseURL),
+	}
+	c.useMaxCompletionTokens.Store(c.nativeOpenAI)
+	return c, nil
+}
+
+func newHTTPClient(tlsCfg config.TLSConfig) (*http.Client, error) {
 	transport := &http.Transport{}
 	if tlsCfg.Enabled() {
 		tc, err := config.BuildLLMTLSConfig(tlsCfg)
@@ -179,19 +192,7 @@ func NewClient(baseURL, apiKey string, tlsCfg config.TLSConfig) (*Client, error)
 		}
 		transport.TLSClientConfig = tc
 	}
-	c := &Client{
-		baseURL: strings.TrimRight(baseURL, "/"),
-		apiKey:  apiKey,
-		httpClient: &http.Client{
-			Transport: transport,
-			Timeout:   RequestTimeout,
-		},
-		provider:     ProviderOpenAICompatible,
-		retry:        DefaultRetryPolicy(),
-		nativeOpenAI: config.IsNativeOpenAI(baseURL),
-	}
-	c.useMaxCompletionTokens.Store(c.nativeOpenAI)
-	return c, nil
+	return &http.Client{Transport: transport, Timeout: RequestTimeout}, nil
 }
 
 // RequestTimeout bounds one HTTP request to the provider, with its response.
@@ -246,36 +247,25 @@ func (c *Client) Complete(ctx context.Context, req ChatRequest) (ChatResponse, e
 		return ChatResponse{}, fmt.Errorf("marshal chat request: %w", err)
 	}
 
-	for attempt := 0; ; attempt++ {
+	resp, err := c.retry.run(ctx, func() (ChatResponse, error) {
 		resp, err := c.completeOnce(ctx, payload)
-		if err == nil {
-			c.fillToolCallIDs(&resp.Message)
-			return resp, nil
-		}
 		var pe *providerError
 		if errors.As(err, &pe) && req.MaxTokens > 0 && pe.wantsMaxCompletionTokens() {
+			// Resending with the other field is not a rate-limit retry.
 			c.useMaxCompletionTokens.Store(true)
 			c.setOutputLimit(&req)
 			if payload, err = MergeExtraBody(req, extraBody); err != nil {
 				return ChatResponse{}, fmt.Errorf("marshal chat request: %w", err)
 			}
-			attempt-- // resending with the other field is not a rate-limit retry
-			continue
+			resp, err = c.completeOnce(ctx, payload)
 		}
-		if pe == nil || !pe.retryable() {
-			return ChatResponse{}, err
-		}
-		if attempt >= c.retry.MaxRetries {
-			return ChatResponse{}, WithRetryAfter(fmt.Errorf("%w after %d attempts: %v", ErrRateLimited, attempt+1, err), pe.retryAfter)
-		}
-		delay := c.retry.delay(attempt, pe.retryAfter)
-		if delay < 0 {
-			return ChatResponse{}, WithRetryAfter(fmt.Errorf("%w (server asked to retry after %s, above the %s cap): %v", ErrRateLimited, pe.retryAfter, c.retry.MaxDelay, err), pe.retryAfter)
-		}
-		if err := c.retry.sleep(ctx, delay); err != nil {
-			return ChatResponse{}, err
-		}
+		return resp, err
+	})
+	if err != nil {
+		return resp, err
 	}
+	fillToolCallIDs(&resp.Message)
+	return resp, nil
 }
 
 func (c *Client) completeOnce(ctx context.Context, payload []byte) (ChatResponse, error) {
@@ -362,7 +352,7 @@ func newToolCallID() string {
 // fillToolCallIDs synthesizes unique IDs for tool calls returned without one
 // (Gemini may omit them); the same ID is used for the assistant tool call in
 // history and the matching tool result.
-func (c *Client) fillToolCallIDs(msg *Message) {
+func fillToolCallIDs(msg *Message) {
 	for i := range msg.ToolCalls {
 		msg.ToolCalls[i].Index = 0
 		if msg.ToolCalls[i].Type == "" {
@@ -384,7 +374,8 @@ func parseJSONResponse(r io.Reader) (ChatResponse, error) {
 		return ChatResponse{}, classifyAPIError(0, apiErr, 0)
 	}
 	var parsed struct {
-		Usage   Usage `json:"usage"`
+		ID      string `json:"id"`
+		Usage   Usage  `json:"usage"`
 		Choices []struct {
 			Message      Message `json:"message"`
 			FinishReason string  `json:"finish_reason"`
@@ -401,6 +392,7 @@ func parseJSONResponse(r io.Reader) (ChatResponse, error) {
 		msg.Role = "assistant"
 	}
 	return ChatResponse{
+		ID:           parsed.ID,
 		Message:      msg,
 		FinishReason: parsed.Choices[0].FinishReason,
 		Usage:        parsed.Usage,
@@ -414,7 +406,7 @@ func parseSSEResponse(r io.Reader) (ChatResponse, error) {
 	var contentBuf strings.Builder
 	var reasoningBuf strings.Builder
 	var acc toolCallAccumulator
-	var finishReason string
+	var id, finishReason string
 	var usage Usage
 	var msgExtra json.RawMessage
 
@@ -437,6 +429,9 @@ func parseSSEResponse(r io.Reader) (ChatResponse, error) {
 		var chunk sseChunk
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
 			return ChatResponse{}, fmt.Errorf("decode sse chunk: %w", err)
+		}
+		if chunk.ID != "" {
+			id = chunk.ID
 		}
 		if chunk.Usage != nil {
 			usage = *chunk.Usage
@@ -465,6 +460,7 @@ func parseSSEResponse(r io.Reader) (ChatResponse, error) {
 	}
 
 	return ChatResponse{
+		ID: id,
 		Message: Message{
 			Role:             "assistant",
 			Content:          contentBuf.String(),
@@ -568,6 +564,7 @@ func isNonEmptyRaw(raw json.RawMessage) bool {
 }
 
 type sseChunk struct {
+	ID      string `json:"id"`
 	Usage   *Usage `json:"usage"`
 	Choices []struct {
 		FinishReason string `json:"finish_reason"`

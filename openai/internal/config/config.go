@@ -103,9 +103,11 @@ const AnthropicBaseURL = "https://api.anthropic.com"
 
 // Harness identifiers (Hive profile `harness`): the wire protocol of the
 // agent loop. openai-loop speaks Chat Completions (openai-compatible, google);
+// responses-loop speaks the OpenAI Responses API (openai-compatible);
 // anthropic-loop speaks the Anthropic Messages API.
 const (
 	HarnessOpenAILoop    = "openai-loop"
+	HarnessResponsesLoop = "responses-loop"
 	HarnessAnthropicLoop = "anthropic-loop"
 )
 
@@ -130,16 +132,16 @@ func ParseProvider(raw string) (string, error) {
 	}
 }
 
-// ParseHarness normalizes a harness name; empty selects the provider default
-// (anthropic-loop for anthropic, openai-loop otherwise).
+// ParseHarness normalizes a harness name. Empty stays empty: Finalize then
+// selects the default for the provider and its endpoint.
 func ParseHarness(raw, provider string) (string, error) {
 	switch v := strings.ToLower(strings.TrimSpace(raw)); v {
-	case "":
-		if provider == ProviderAnthropic {
-			return HarnessAnthropicLoop, nil
+	case "", HarnessOpenAILoop:
+		return v, nil
+	case HarnessResponsesLoop:
+		if provider != ProviderOpenAICompatible {
+			return "", fmt.Errorf("%w: harness %q requires provider openai-compatible, got %q", ErrInvalidProvider, v, provider)
 		}
-		return HarnessOpenAILoop, nil
-	case HarnessOpenAILoop:
 		return v, nil
 	case HarnessAnthropicLoop:
 		if provider != ProviderAnthropic {
@@ -147,8 +149,21 @@ func ParseHarness(raw, provider string) (string, error) {
 		}
 		return v, nil
 	default:
-		return "", fmt.Errorf("%w: unknown harness %q (valid: openai-loop, anthropic-loop)", ErrInvalidProvider, raw)
+		return "", fmt.Errorf("%w: unknown harness %q (valid: openai-loop, responses-loop, anthropic-loop)", ErrInvalidProvider, raw)
 	}
+}
+
+// defaultHarness is the harness when none is configured. Azure OpenAI keeps
+// openai-loop: it serves the Responses API only in some regions and through its
+// v1 endpoint (https://learn.microsoft.com/azure/foundry/openai/how-to/responses).
+func defaultHarness(provider, baseURL string) string {
+	if provider == ProviderAnthropic {
+		return HarnessAnthropicLoop
+	}
+	if provider == ProviderOpenAICompatible && isOpenAI(baseURL) {
+		return HarnessResponsesLoop
+	}
+	return HarnessOpenAILoop
 }
 
 // Config holds all runtime configuration for adjutant-openai.
@@ -158,8 +173,12 @@ func ParseHarness(raw, provider string) (string, error) {
 type Config struct {
 	// Provider is the canonical ADJUTANT_PROVIDER value (openai-compatible, google or anthropic).
 	Provider string
-	// Harness is the loop wire protocol (openai-loop or anthropic-loop).
-	Harness       string
+	// Harness is the loop wire protocol (openai-loop, responses-loop or
+	// anthropic-loop). Before Finalize, "" means that none is configured.
+	Harness string
+	// PlanUsage (ADJUTANT_OPENAI_PLAN_USAGE) says that the credential uses a
+	// ChatGPT plan, for which OpenAI accepts fewer request fields.
+	PlanUsage     bool
 	OpenAIBaseURL string
 	OpenAIModel   string
 	OpenAIAPIKey  string
@@ -425,6 +444,11 @@ func parse(lookup func(string) (string, bool)) (Config, error) {
 		return Config{}, err
 	}
 
+	planUsage, err := envBool(getenv, "ADJUTANT_OPENAI_PLAN_USAGE", false)
+	if err != nil {
+		return Config{}, err
+	}
+
 	reasoningEffort, err := ParseReasoningEffort(getenv("ADJUTANT_REASONING_EFFORT"))
 	if err != nil {
 		return Config{}, fmt.Errorf("ADJUTANT_REASONING_EFFORT %w", err)
@@ -439,6 +463,7 @@ func parse(lookup func(string) (string, bool)) (Config, error) {
 	cfg := Config{
 		Provider:             provider,
 		Harness:              harness,
+		PlanUsage:            planUsage,
 		OpenAIBaseURL:        strings.TrimRight(strings.TrimSpace(baseURL), "/"),
 		OpenAIModel:          strings.TrimSpace(model),
 		OpenAIAPIKey:         openAIKey,
@@ -557,6 +582,12 @@ func (c *Config) Finalize() error {
 	}
 	if err := ValidateBaseURL(c.OpenAIBaseURL); err != nil {
 		return err
+	}
+	if c.Harness == "" {
+		c.Harness = defaultHarness(c.Provider, c.OpenAIBaseURL)
+	}
+	if c.PlanUsage && (c.Harness != HarnessResponsesLoop || !isOpenAI(c.OpenAIBaseURL)) {
+		return errors.New("ADJUTANT_OPENAI_PLAN_USAGE requires harness responses-loop and an api.openai.com base URL")
 	}
 	if c.LocalMode != "" {
 		c.OpenAIBaseURL = RewriteLoopback(c.OpenAIBaseURL, HostGateway(c.LocalMode))
