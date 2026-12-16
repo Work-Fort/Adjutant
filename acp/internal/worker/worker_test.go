@@ -82,6 +82,7 @@ func TestFetchContextHappyPathAndPrompt(t *testing.T) {
 		"Spec body here.",
 		"Do NOT run `sharkfin watch`",
 		"check out `feat/x` if it exists on `origin` (rework), otherwise create it from `origin/main`",
+		"`flow items update wi_1 --fields-patch '{\"combine_branch\":\"<branch>\"}'`",
 		"`flow items transition wi_1 --transition trn_df_review`",
 		"Never approve your own `publish_gate`",
 	} {

@@ -77,6 +77,7 @@ func ContinuePrompt(itemID, step string, reminder, reminders int, running []stri
 	b.WriteString("Ending your turn shuts this worker down, and everything that is not pushed is lost.\n\n")
 	b.WriteString("Continue now in this session:\n")
 	b.WriteString("- Finish the work, commit it and push the branch to Combine `origin`.\n")
+	fmt.Fprintf(&b, "- Make sure the item's `combine_branch` names that branch: `flow items update %s --fields-patch '{\"combine_branch\":\"<branch>\"}'`.\n", itemID)
 	fmt.Fprintf(&b, "- Then hand the item in: `flow items transition %s --transition trn_df_review`.\n", itemID)
 	b.WriteString("- Run commands in the foreground and wait for them; do not end your turn while one is still running.\n")
 	b.WriteString("- Do not wait for an answer: chat replies never reach this worker. Use your best judgement, and note open questions with `--reason` when you hand the item in.\n")
