@@ -150,6 +150,10 @@ type Config struct {
 	HiveMemoryMaxBytes int
 	// HiveTeamMemoryMaxBytes caps inline team memory, separately from agent memory.
 	HiveTeamMemoryMaxBytes int
+	// HiveOrgMemoryMaxBytes and HiveProjectMemoryMaxBytes cap inline
+	// organization and project memory, each with its own budget.
+	HiveOrgMemoryMaxBytes     int
+	HiveProjectMemoryMaxBytes int
 	// ExpectedRuntime is the explicit ADJUTANT_EXPECTED_RUNTIME, or "acp" when
 	// unset. Use ExpectedRuntimes for the actual Hive runtime check.
 	ExpectedRuntime string
@@ -320,13 +324,15 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 			KeyFile:  strings.TrimSpace(getenv("HIVE_CLIENT_KEY")),
 			CAFile:   strings.TrimSpace(getenv("HIVE_CA_CERT")),
 		}, fallbackTLS),
-		HiveRetryAttempts:      envInt(getenv, "ADJUTANT_HIVE_RETRY_ATTEMPTS", 10),
-		HiveRetryInterval:      envDuration(getenv, "ADJUTANT_HIVE_RETRY_INTERVAL", 2*time.Second),
-		HiveMemoryMaxBytes:     envInt(getenv, "ADJUTANT_HIVE_MEMORY_MAX_BYTES", 16384),
-		HiveTeamMemoryMaxBytes: envInt(getenv, "ADJUTANT_HIVE_TEAM_MEMORY_MAX_BYTES", 8192),
-		ExpectedRuntime:        envString(getenv, "ADJUTANT_EXPECTED_RUNTIME", "acp"),
-		ExpectedRuntimes:       expectedRuntimes(getenv("ADJUTANT_EXPECTED_RUNTIME"), acpMode),
-		ExpectedRuntimeSet:     strings.TrimSpace(getenv("ADJUTANT_EXPECTED_RUNTIME")) != "",
+		HiveRetryAttempts:         envInt(getenv, "ADJUTANT_HIVE_RETRY_ATTEMPTS", 10),
+		HiveRetryInterval:         envDuration(getenv, "ADJUTANT_HIVE_RETRY_INTERVAL", 2*time.Second),
+		HiveMemoryMaxBytes:        envInt(getenv, "ADJUTANT_HIVE_MEMORY_MAX_BYTES", 16384),
+		HiveTeamMemoryMaxBytes:    envInt(getenv, "ADJUTANT_HIVE_TEAM_MEMORY_MAX_BYTES", 8192),
+		HiveOrgMemoryMaxBytes:     envInt(getenv, "ADJUTANT_HIVE_ORG_MEMORY_MAX_BYTES", 8192),
+		HiveProjectMemoryMaxBytes: envInt(getenv, "ADJUTANT_HIVE_PROJECT_MEMORY_MAX_BYTES", 8192),
+		ExpectedRuntime:           envString(getenv, "ADJUTANT_EXPECTED_RUNTIME", "acp"),
+		ExpectedRuntimes:          expectedRuntimes(getenv("ADJUTANT_EXPECTED_RUNTIME"), acpMode),
+		ExpectedRuntimeSet:        strings.TrimSpace(getenv("ADJUTANT_EXPECTED_RUNTIME")) != "",
 
 		PromptDoneHook:    hook.ResolvePromptDoneHook(getenv("ADJUTANT_PROMPT_DONE_HOOK"), getenv("ALLOT_HUB_URL"), toolsDir),
 		PromptDoneArgs:    strings.Fields(strings.TrimSpace(getenv("ADJUTANT_PROMPT_DONE_ARGS"))),

@@ -135,6 +135,9 @@ func TestLoadFromEnvAgentNameAndClaudePreset(t *testing.T) {
 	if cfg.HiveTeamMemoryMaxBytes != 8192 {
 		t.Fatalf("expected default HiveTeamMemoryMaxBytes 8192, got %d", cfg.HiveTeamMemoryMaxBytes)
 	}
+	if cfg.HiveOrgMemoryMaxBytes != 8192 || cfg.HiveProjectMemoryMaxBytes != 8192 {
+		t.Fatalf("expected default org/project memory max 8192, got %d/%d", cfg.HiveOrgMemoryMaxBytes, cfg.HiveProjectMemoryMaxBytes)
+	}
 
 	// Custom memory budget overrides.
 	memCfg, err := LoadFromEnv(func(k string) string {
@@ -143,6 +146,12 @@ func TestLoadFromEnvAgentNameAndClaudePreset(t *testing.T) {
 		}
 		if k == "ADJUTANT_HIVE_TEAM_MEMORY_MAX_BYTES" {
 			return "0"
+		}
+		if k == "ADJUTANT_HIVE_ORG_MEMORY_MAX_BYTES" {
+			return "2048"
+		}
+		if k == "ADJUTANT_HIVE_PROJECT_MEMORY_MAX_BYTES" {
+			return "-1"
 		}
 		return ""
 	})
@@ -154,6 +163,9 @@ func TestLoadFromEnvAgentNameAndClaudePreset(t *testing.T) {
 	}
 	if memCfg.HiveTeamMemoryMaxBytes != 0 {
 		t.Fatalf("expected HiveTeamMemoryMaxBytes 0, got %d", memCfg.HiveTeamMemoryMaxBytes)
+	}
+	if memCfg.HiveOrgMemoryMaxBytes != 2048 || memCfg.HiveProjectMemoryMaxBytes != -1 {
+		t.Fatalf("expected org/project memory max 2048/-1, got %d/%d", memCfg.HiveOrgMemoryMaxBytes, memCfg.HiveProjectMemoryMaxBytes)
 	}
 
 	// Shared cluster credential paths override AuthSentinel defaults when API key is unset.

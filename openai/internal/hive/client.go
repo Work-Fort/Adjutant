@@ -36,6 +36,8 @@ type AgentIdentity struct {
 	Model    string `json:"model,omitempty"`
 	Runtime  string `json:"runtime,omitempty"`
 	Provider string `json:"provider,omitempty"`
+	// Project is the name of the agent's project, empty when it has none.
+	Project string `json:"project,omitempty"`
 }
 
 // ProvisioningBasePrompt is a Hive base prompt profile (Hive v0.12.0+) that
@@ -66,9 +68,12 @@ type Document struct {
 	AgentID   string    `json:"AgentID"`
 	CreatedAt time.Time `json:"CreatedAt"`
 	UpdatedAt time.Time `json:"UpdatedAt"`
-	// TeamID, AuthorID and UpdatedBy are only set on team memory documents.
-	// The latter two are agent IDs, not names.
-	TeamID    string `json:"TeamID,omitempty"`
+	// TeamID, AuthorID and UpdatedBy are only set on team memory documents
+	// (AuthorID and UpdatedBy also on organization and project memory). The
+	// latter two are agent IDs, not names.
+	TeamID string `json:"TeamID,omitempty"`
+	// ProjectID is only set on project memory documents.
+	ProjectID string `json:"ProjectID,omitempty"`
 	AuthorID  string `json:"AuthorID,omitempty"`
 	UpdatedBy string `json:"UpdatedBy,omitempty"`
 }
@@ -93,8 +98,13 @@ type ProvisioningResponse struct {
 	Memory            []Document              `json:"memory"`
 	// TeamMemory is shared by the agent's team, most recently updated first.
 	// It is nil with Hive servers older than v0.19.0.
-	TeamMemory  []Document               `json:"team_memory,omitempty"`
-	BasePrompts []ProvisioningBasePrompt `json:"base_prompts"`
+	TeamMemory []Document `json:"team_memory,omitempty"`
+	// OrgMemory is shared by the whole organization and ProjectMemory by the
+	// agent's project, both most recently updated first. They are nil when
+	// empty and with Hive servers that do not send them.
+	OrgMemory     []Document               `json:"org_memory,omitempty"`
+	ProjectMemory []Document               `json:"project_memory,omitempty"`
+	BasePrompts   []ProvisioningBasePrompt `json:"base_prompts"`
 	// Handoff is the agent's note from before its last restart. It is not part
 	// of FormatProvisioning: it may only be shown until it was resumed once.
 	Handoff *HandoffNote `json:"handoff,omitempty"`
