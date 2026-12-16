@@ -318,8 +318,10 @@ const maxMessageRounds = 5
 // own identity, the one its sharkfin CLI uses. Without one, it logs that and
 // returns nil. It never uses the role handle (ADJUTANT_SHARKFIN_HANDLE).
 func startWorkerFollower(ctx context.Context, cfg config.Config, itemID string) *watch.Follower {
-	dir, _ := os.Getwd()
-	identity, source := watch.WorkerIdentity(os.Getenv, dir)
+	// The agent runs its sharkfin CLI in the workspace: look there first, so
+	// that the follower listens as the identity the agent sends as.
+	cwd, _ := os.Getwd()
+	identity, source := watch.WorkerIdentity(os.Getenv, cfg.Workspace, cwd)
 	if identity == "" {
 		log.Printf("adjutant-openai: worker: no Sharkfin identity found (SHARKFIN_IDENTITY, .sharkfin/config.yaml, SHARKFIN_CLIENT_CERT); Sharkfin mentions are not followed")
 		return nil
@@ -328,6 +330,7 @@ func startWorkerFollower(ctx context.Context, cfg config.Config, itemID string) 
 	return watch.StartFollower(ctx, watch.FollowerOptions{
 		SharkfinBin: cfg.SharkfinBin,
 		Identity:    identity,
+		Dir:         cfg.Workspace,
 		WorkItemID:  itemID,
 		Logf: func(format string, args ...any) {
 			log.Printf("adjutant-openai: worker: "+format, args...)

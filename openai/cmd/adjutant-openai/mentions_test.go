@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -20,6 +21,7 @@ const fakeFollowSharkfin = `#!/usr/bin/env bash
 echo "$*" >> "$FAKE_SF_LOG"
 if [ "$1" = watch ]; then
   echo $$ > "$FAKE_SF_LOG.pid"
+  pwd > "$FAKE_SF_LOG.pwd"
   while :; do
     if [ -f "$FAKE_SF_MSGS" ]; then cat "$FAKE_SF_MSGS"; rm -f "$FAKE_SF_MSGS"; fi
     sleep 0.05
@@ -37,6 +39,14 @@ const followMessages = `{"id":101,"seq":11,"channel":"adjutant","channel_type":"
 {"id":106,"seq":16,"channel":"combine","channel_type":"channel","from":"kaz","from_type":"user","body":"@combine SKIP-ROLE-HANDLE ping @combine-devs","sent_at":"2026-12-16T10:00:05Z"}
 {"id":107,"seq":17,"channel":"adjutant","channel_type":"channel","from":"adjutant-lead","from_type":"user","body":"@combine-dev compare wi_other with wi_1","sent_at":"2026-12-16T10:00:06Z"}
 `
+
+// fresh gives every sent_at in msgs the current time, so that the follower
+// does not skip them as sent before it started.
+func fresh(msgs string) string {
+	return sentAtRe.ReplaceAllLiteralString(msgs, `"sent_at":"`+time.Now().UTC().Format(time.RFC3339)+`"`)
+}
+
+var sentAtRe = regexp.MustCompile(`"sent_at":"[^"]*"`)
 
 type follow struct {
 	dir, sfLog, msgs string
@@ -69,7 +79,7 @@ func newFollow(t *testing.T, extraEnv map[string]string) follow {
 func (f follow) send(t *testing.T, body string) {
 	t.Helper()
 	tmp := f.msgs + ".tmp"
-	if err := os.WriteFile(tmp, []byte(body), 0o644); err != nil {
+	if err := os.WriteFile(tmp, []byte(fresh(body)), 0o644); err != nil {
 		t.Error(err)
 		return
 	}
@@ -184,4 +194,34 @@ func TestWorkerWithoutSharkfinIdentityHasNoFollower(t *testing.T) {
 	if !strings.Contains(logs, "no Sharkfin identity found") {
 		t.Errorf("not logged:\n%s", logs)
 	}
+}
+
+func TestWorkerFollowerUsesWorkspaceIdentity(t *testing.T) {
+	workspace := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(workspace, ".sharkfin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workspace, ".sharkfin", "config.yaml"), []byte("identity: combine-dev\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f := newFollow(t, map[string]string{"SHARKFIN_IDENTITY": "", "ADJUTANT_WORKSPACE": workspace})
+	w, code, _, logs := runItemWorker(t, f.env, func(n int, setStep func(string), _ http.ResponseWriter, _ *http.Request) {
+		if n == 1 {
+			f.send(t, followMessages)
+			setStep("stp_df_local_review")
+		}
+	})
+	if code != 0 || !strings.Contains(lastLine(logs), handedIn) {
+		t.Fatalf("exit code %d; log:\n%s", code, logs)
+	}
+	if len(w.prompts) != 2 || !strings.Contains(w.prompts[0], "Your Sharkfin identity is @combine-dev") {
+		t.Fatalf("want 2 prompts naming @combine-dev, got %d:\n%s", len(w.prompts), strings.Join(w.prompts, "\n---\n"))
+	}
+	assertRouted(t, w.prompts[1])
+	got := strings.TrimSpace(readFile(t, f.sfLog+".pwd"))
+	g, _ := filepath.EvalSymlinks(got)
+	if want, _ := filepath.EvalSymlinks(workspace); g != want {
+		t.Errorf("sharkfin watch ran in %q, want the workspace %q", got, workspace)
+	}
+	f.assertStopped(t)
 }

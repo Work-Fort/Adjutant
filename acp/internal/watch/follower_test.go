@@ -60,7 +60,11 @@ func (l *logLines) String() string {
 }
 
 func msgLine(id, seq int, channel, kind, from, body string) string {
-	return fmt.Sprintf(`{"id":%d,"seq":%d,"channel":%q,"channel_type":%q,"from":%q,"from_type":"user","body":%q,"sent_at":"2026-12-16T10:00:00Z"}`+"\n", id, seq, channel, kind, from, body)
+	return msgLineAt(id, seq, channel, kind, from, body, time.Now().UTC().Format(time.RFC3339))
+}
+
+func msgLineAt(id, seq int, channel, kind, from, body, sentAt string) string {
+	return fmt.Sprintf(`{"id":%d,"seq":%d,"channel":%q,"channel_type":%q,"from":%q,"from_type":"user","body":%q,"sent_at":%q}`+"\n", id, seq, channel, kind, from, body, sentAt)
 }
 
 func waitFor(t *testing.T, what string, cond func() bool) {
@@ -101,6 +105,65 @@ func TestFollowerRoutesMessages(t *testing.T) {
 	}
 	if calls, _ := os.ReadFile(filepath.Join(dir, "calls.log")); string(calls) != "watch --no-state --format json\n" {
 		t.Fatalf("unexpected calls %q", calls)
+	}
+}
+
+func TestFollowerSkipsMessagesFromBeforeItStarted(t *testing.T) {
+	bin, dir := fakeFollowWatch(t)
+	now := time.Now().UTC()
+	writeFile(t, filepath.Join(dir, "out.1"),
+		msgLineAt(1, 1, "adjutant", "channel", "lead", "@dev OLD from yesterday", now.Add(-24*time.Hour).Format(time.RFC3339))+
+			msgLineAt(2, 2, "adjutant", "channel", "lead", "@dev OLD a minute ago", now.Add(-time.Minute).Format(time.RFC3339Nano))+
+			msgLineAt(3, 3, "adjutant", "channel", "lead", "@dev a little before the start", now.Add(-10*time.Second).Format(time.RFC3339))+
+			msgLineAt(4, 4, "adjutant", "channel", "lead", "@dev no time", "")+
+			msgLineAt(5, 5, "adjutant", "channel", "lead", "@dev unreadable time", "yesterday")+
+			msgLine(6, 6, "adjutant", "channel", "lead", "@dev now"))
+	var logs logLines
+	f := StartFollower(context.Background(), FollowerOptions{SharkfinBin: bin, Identity: "dev", Logf: logs.logf})
+	var got []Message
+	waitFor(t, "messages", func() bool {
+		msgs, _ := f.Take()
+		got = append(got, msgs...)
+		return len(got) >= 4
+	})
+	f.Stop()
+	var refs []string
+	for _, m := range got {
+		refs = append(refs, m.Ref())
+		if strings.Contains(m.Body, "OLD") {
+			t.Errorf("old message %s was queued", m.Ref())
+		}
+	}
+	if want := "#adjutant#3 #adjutant#4 #adjutant#5 #adjutant#6"; strings.Join(refs, " ") != want {
+		t.Fatalf("got %q, want %q", strings.Join(refs, " "), want)
+	}
+	if !strings.Contains(logs.String(), "skipped #adjutant#1") || !strings.Contains(logs.String(), "skipped #adjutant#2") {
+		t.Errorf("the skipped messages were not logged:\n%s", logs.String())
+	}
+}
+
+func TestFollowerRunsWatchInDir(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "sharkfin")
+	writeFile(t, bin, "#!/usr/bin/env bash\npwd > "+shellQuoteTest(filepath.Join(dir, "pwd"))+"\nwhile :; do sleep 0.05; done\n")
+	if err := os.Chmod(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	work := t.TempDir()
+	f := StartFollower(context.Background(), FollowerOptions{SharkfinBin: bin, Identity: "dev", Dir: work})
+	waitFor(t, "the watch", func() bool { _, err := os.Stat(filepath.Join(dir, "pwd")); return err == nil })
+	f.Stop()
+	got, _ := os.ReadFile(filepath.Join(dir, "pwd"))
+	want, _ := filepath.EvalSymlinks(work)
+	if gotPath, _ := filepath.EvalSymlinks(strings.TrimSpace(string(got))); gotPath != want {
+		t.Fatalf("watch ran in %q, want %q", got, want)
+	}
+
+	// A missing directory keeps the runner's own.
+	f = StartFollower(context.Background(), FollowerOptions{SharkfinBin: bin, Identity: "dev", Dir: filepath.Join(work, "missing")})
+	defer f.Stop()
+	if f.opts.Dir != "" {
+		t.Fatalf("a missing directory was kept: %q", f.opts.Dir)
 	}
 }
 

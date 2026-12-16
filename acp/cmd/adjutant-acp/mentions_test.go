@@ -6,10 +6,12 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // fakeFollowSharkfin logs its calls to $FAKE_SF_LOG. Its watch prints the
@@ -18,6 +20,7 @@ const fakeFollowSharkfin = `#!/usr/bin/env bash
 echo "$*" >> "$FAKE_SF_LOG"
 if [ "$1" = watch ]; then
   echo $$ > "$FAKE_SF_LOG.pid"
+  pwd > "$FAKE_SF_LOG.pwd"
   while :; do
     if [ -f "$FAKE_SF_MSGS" ]; then cat "$FAKE_SF_MSGS"; rm -f "$FAKE_SF_MSGS"; fi
     sleep 0.05
@@ -35,6 +38,14 @@ const followMessages = `{"id":101,"seq":11,"channel":"adjutant","channel_type":"
 {"id":106,"seq":16,"channel":"combine","channel_type":"channel","from":"kaz","from_type":"user","body":"@combine SKIP-ROLE-HANDLE ping @combine-devs","sent_at":"2026-12-16T10:00:05Z"}
 {"id":107,"seq":17,"channel":"adjutant","channel_type":"channel","from":"adjutant-lead","from_type":"user","body":"@combine-dev compare wi_other with wi_e2e","sent_at":"2026-12-16T10:00:06Z"}
 `
+
+// fresh gives every sent_at in msgs the current time, so that the follower
+// does not skip them as sent before it started.
+func fresh(msgs string) string {
+	return sentAtRe.ReplaceAllLiteralString(msgs, `"sent_at":"`+time.Now().UTC().Format(time.RFC3339)+`"`)
+}
+
+var sentAtRe = regexp.MustCompile(`"sent_at":"[^"]*"`)
 
 type followHarness struct {
 	workerHarness
@@ -56,7 +67,7 @@ func newFollowHarness(t *testing.T, mode string, extraEnv map[string]string) fol
 		"SHARKFIN_IDENTITY":     "combine-dev",
 		"FAKE_SF_LOG":           filepath.Join(dir, "sharkfin.log"),
 		"FAKE_SF_MSGS":          filepath.Join(dir, "msgs"),
-		"FAKE_SF_SEND":          write("send1", followMessages, 0o644),
+		"FAKE_SF_SEND":          write("send1", fresh(followMessages), 0o644),
 		"FAKE_SF_SEND2":         "",
 	}
 	for k, v := range extraEnv {
@@ -146,7 +157,7 @@ func TestWorkerFollowerChecksAgainAfterEachMessageTurn(t *testing.T) {
 	dir := t.TempDir()
 	second := filepath.Join(dir, "send2")
 	msg := `{"id":120,"seq":30,"channel":"adjutant","channel_type":"channel","from":"adjutant-lead","from_type":"user","body":"@combine-dev one more thing","sent_at":"2026-12-16T10:01:00Z"}` + "\n"
-	if err := os.WriteFile(second, []byte(msg), 0o644); err != nil {
+	if err := os.WriteFile(second, []byte(fresh(msg)), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	h := newFollowHarness(t, "mention", map[string]string{"FAKE_SF_SEND2": second})
@@ -209,4 +220,29 @@ func TestWorkerWithoutSharkfinIdentityHasNoFollower(t *testing.T) {
 	if len(prompts) != 1 || strings.Contains(prompts[0], "Sharkfin identity") {
 		t.Fatalf("want one prompt without the Sharkfin note, got %d:\n%s", len(prompts), strings.Join(prompts, "\n"))
 	}
+}
+
+func TestWorkerFollowerUsesWorkspaceIdentity(t *testing.T) {
+	workspace := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(workspace, ".sharkfin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workspace, ".sharkfin", "config.yaml"), []byte("identity: combine-dev\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h := newFollowHarness(t, "mention", map[string]string{"SHARKFIN_IDENTITY": "", "ADJUTANT_WORKSPACE": workspace})
+	if code := runWithArgs(t, "--work-item", "wi_e2e"); code != 0 {
+		t.Fatalf("exit code %d, want 0", code)
+	}
+	prompts := h.prompts(t)
+	if len(prompts) != 2 || !strings.Contains(prompts[0], "Your Sharkfin identity is @combine-dev") {
+		t.Fatalf("want 2 prompts naming @combine-dev, got %d:\n%s", len(prompts), strings.Join(prompts, "\n"))
+	}
+	assertRouted(t, prompts[1])
+	got := strings.TrimSpace(readLog(t, h.sfLog+".pwd"))
+	g, _ := filepath.EvalSymlinks(got)
+	if want, _ := filepath.EvalSymlinks(workspace); g != want {
+		t.Errorf("sharkfin watch ran in %q, want the workspace %q", got, workspace)
+	}
+	h.assertFollowerStopped(t)
 }

@@ -32,6 +32,10 @@ const (
 	followerMaxRestarts = 6
 	// followerHealthyRun resets the restart count: the watch ran that long.
 	followerHealthyRun = time.Minute
+	// followerMaxAge is how long before the follower started a message may
+	// have been sent and still reach the agent. `sharkfin watch --no-state`
+	// should start at "now"; this guards against it replaying older messages.
+	followerMaxAge = 30 * time.Second
 )
 
 // Waits between restarts of the follower's watch, replaced by tests.
@@ -98,7 +102,11 @@ type FollowerOptions struct {
 	// WorkItemID is the worker's Flow work item. A message that names work
 	// items, none of them this one, is for another worker of the same identity.
 	WorkItemID string
-	Logf       func(string, ...any)
+	// Dir is the directory `sharkfin watch` runs in, the agent's workspace, so
+	// that it finds the same .sharkfin/config.yaml as the agent's sharkfin
+	// CLI. "" (or a missing directory) keeps the runner's own.
+	Dir  string
+	Logf func(string, ...any)
 }
 
 // Follower keeps the messages for a one-shot worker while it runs. It follows
@@ -107,6 +115,7 @@ type FollowerOptions struct {
 // messages.
 type Follower struct {
 	opts    FollowerOptions
+	started time.Time
 	cancel  context.CancelFunc
 	done    chan struct{}
 	mu      sync.Mutex
@@ -128,8 +137,13 @@ func StartFollower(ctx context.Context, opts FollowerOptions) *Follower {
 	if opts.Logf == nil {
 		opts.Logf = func(string, ...any) {}
 	}
+	if opts.Dir != "" {
+		if st, err := os.Stat(opts.Dir); err != nil || !st.IsDir() {
+			opts.Dir = ""
+		}
+	}
 	ctx, cancel := context.WithCancel(ctx)
-	f := &Follower{opts: opts, cancel: cancel, done: make(chan struct{})}
+	f := &Follower{opts: opts, started: time.Now(), cancel: cancel, done: make(chan struct{})}
 	go func() {
 		defer close(f.done)
 		f.run(ctx)
@@ -212,6 +226,7 @@ func (f *Follower) watch(ctx context.Context) error {
 	}
 	f.mu.Unlock()
 	cmd := exec.CommandContext(ctx, f.opts.SharkfinBin, args...)
+	cmd.Dir = f.opts.Dir
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = watchStopGrace
 	var stderr bytes.Buffer
@@ -249,6 +264,10 @@ func (f *Follower) receive(line []byte) {
 	if !f.wanted(m) {
 		return
 	}
+	if f.tooOld(m) {
+		f.opts.Logf("sharkfin follower: skipped %s from %s, sent at %s, before this worker started", m.Ref(), oneLineText(m.From), oneLineText(m.SentAt))
+		return
+	}
 	f.queue = append(f.queue, m)
 	if over := len(f.queue) - followerMaxQueue; over > 0 {
 		f.queue = slices.Delete(f.queue, 0, over)
@@ -267,6 +286,19 @@ func (f *Follower) wanted(m Message) bool {
 	}
 	ids := workItemRef.FindAllString(m.Body, -1)
 	return len(ids) == 0 || slices.Contains(ids, f.opts.WorkItemID)
+}
+
+// tooOld tells whether m was sent more than followerMaxAge before the
+// follower started. A message without a readable sent_at is not too old.
+func (f *Follower) tooOld(m Message) bool {
+	if f.started.IsZero() || strings.TrimSpace(m.SentAt) == "" {
+		return false
+	}
+	sent, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(m.SentAt))
+	if err != nil {
+		return false
+	}
+	return sent.Before(f.started.Add(-followerMaxAge))
 }
 
 // Ref is how the agent and the logs refer to the message: #channel#seq, or
