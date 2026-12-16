@@ -58,6 +58,7 @@ Because `agy` (`antigravity-cli`) and `claude-agent-acp` (via `@anthropic-ai/cla
 | `FLOW_INSTANCE_ID` | no | item's `instance_id` | Flow instance for worker mode (overridden by `--flow-instance`) |
 | `ADJUTANT_WORKER_TIMEOUT` | no | `45m` | Hard cap on all turns of a worker together (replaces `ADJUTANT_PROMPT_TIMEOUT`; `ADJUTANT_IDLE_TURN_TIMEOUT` still applies to each turn) |
 | `ADJUTANT_WORKER_TASK_WAIT` | no | `10m` | How long a worker whose turn ended waits for the agent's background tasks before it reminds the agent to continue |
+| `ADJUTANT_WORKER_WRAPUP` | no | `5m` | Last turn after `ADJUTANT_WORKER_TIMEOUT`, after which the runner pushes what is left to `wip/<item>`; `0` turns both off (the warning at 80 % stays). See [Time limit](#time-limit-warning-last-turn-and-saved-work) |
 | `ADJUTANT_WORKER_RECORD` | no | on | `0` turns off the [record of the work](#record-of-the-work) that a Flow worker prints to its log |
 | `ADJUTANT_FLOW_BIN` | no | `flow` | Flow CLI used to fetch the work item (inherits `FLOW_*` mTLS/token env; nothing secret in argv) |
 | `ADJUTANT_FLOW_RETRY_ATTEMPTS` / `ADJUTANT_FLOW_RETRY_INTERVAL` | no | `5` / `2s` | Bounded retry for `flow items get`: at the start on transport/5xx errors (4xx fails fast), after a turn on every error |
@@ -261,6 +262,16 @@ When `FLOW_WORK_ITEM_ID` (or `--work-item <id>`) is set, as Flow `v0.13.0`'s `sp
 With shared credentials, a failed turn or a session refused for its sign-in is re-synced and retried once, and only then ends the worker. A worker whose item was handed in exits `0`, also if that turn is then rejected. The last log line of exit code `77` contains no provider output; the line before it has the provider's answer with secrets removed.
 
 A worker waits at most 30 seconds in total for a sign-in file that is missing or empty (`ADJUTANT_AUTH_SENTINEL` or its default, a shared credential file, or the sign-in of a [Hive profile](#hive-profile)), and then exits `77`. That covers a file that is being replaced, but not a sign-out: workers that share a sign-in folder all end. `SIGTERM` during the wait gives `0`. Persistent agents wait without a limit.
+
+### Time limit: warning, last turn and saved work
+
+`ADJUTANT_WORKER_TIMEOUT` (`45m`) is shared by all turns of a worker. Before and at the limit:
+
+1. **Warning at 80 %** of the limit (minute 36 by default), once per worker: "About N minutes left before this worker is stopped. Commit and push your work to the item's branch now. Hand in only if the work is done." A turn that is still running then is cancelled, and the same session is prompted with the warning, so the agent keeps its context. This prompt is not one of the 5 reminders. If no turn is running, the warning comes with the next prompt.
+2. **Last turn at the limit:** the running turn is cancelled and the same session gets one more turn of at most `ADJUTANT_WORKER_WRAPUP` (`5m`, on top of the limit): "Time is up. Commit and push what you have to the item's branch now, and say in one or two sentences what is left. Do not hand in." If the agent did not stop the cancelled turn, there is no last turn.
+3. **Saved by the runner:** then the agent is stopped. If the workspace (`ADJUTANT_WORKSPACE`) has uncommitted changes or commits that are not on the remote, the runner runs `git add -A` (which respects `.gitignore`), commits them as `wip(<item>): auto-save before worker timeout`, and pushes `HEAD` to `wip/<item>` on the remote of the item's branch (the `combine_branch` field; else the remote of the current branch, `origin`, or the only remote). It never pushes to the item's branch or `master` and never forces, so an existing `wip/<item>` with other commits is not overwritten. Before the push, the changes go through the filter of the [record](#record-of-the-work); if it would hide anything, nothing is pushed (this also stops changes that only look like one, such as `TOKEN=x` in a test). All git commands together take at most 60 seconds.
+
+The exit code (`1`) and the last log line (`NOT handed in`) are as before. The record has one more line: `wip pushed: branch wip/<item>, commit <sha>`, `wip not pushed: <reason>`, or nothing if the workspace was clean. `ADJUTANT_WORKER_WRAPUP=0` turns the last turn and the runner's save off; the warning stays.
 
 ### Record of the work
 

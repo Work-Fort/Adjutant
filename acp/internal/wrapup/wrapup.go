@@ -1,0 +1,305 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Package wrapup is what a Flow worker does as its time limit comes: the
+// warning before it, the prompt of the last turn, and the runner's own save of
+// the work that is left in the workspace.
+//
+// The modules are separate, so each has its own copy of this package.
+package wrapup
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"os"
+	"os/exec"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+)
+
+// EnvName is the variable with the time of the last turn; 0 turns it and the
+// runner's save off.
+const EnvName = "ADJUTANT_WORKER_WRAPUP"
+
+// WarnShare is the part of the time limit after which the agent is warned.
+const WarnShare = 0.8
+
+// Prompt is the last turn, after the time limit.
+const Prompt = "Time is up. Commit and push what you have to the item's branch now, and say in one or two sentences what is left. Do not hand in."
+
+// Warning is what the agent is told when left is what remains of its time.
+func Warning(left time.Duration) string {
+	n := max(1, int(math.Round(left.Minutes())))
+	unit := "minutes"
+	if n == 1 {
+		unit = "minute"
+	}
+	return fmt.Sprintf("About %d %s left before this worker is stopped. Commit and push your work to the item's branch now. Hand in only if the work is done.", n, unit)
+}
+
+// Warner gives the warning once, as soon as it is due. It is safe for
+// concurrent use.
+type Warner struct {
+	at, deadline time.Time
+
+	mu   sync.Mutex
+	sent bool
+}
+
+// NewWarner warns at WarnShare of limit from start. limit is the time limit.
+func NewWarner(start time.Time, limit time.Duration) *Warner {
+	return &Warner{at: start.Add(time.Duration(float64(limit) * WarnShare)), deadline: start.Add(limit)}
+}
+
+// At is when the warning is due.
+func (w *Warner) At() time.Time { return w.at }
+
+// Take returns the warning if it is due and was not given yet, and "" otherwise.
+func (w *Warner) Take() string {
+	if w == nil {
+		return ""
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	now := time.Now()
+	if w.sent || now.Before(w.at) {
+		return ""
+	}
+	w.sent = true
+	return Warning(w.deadline.Sub(now))
+}
+
+// Sent tells whether the warning was given.
+func (w *Warner) Sent() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.sent
+}
+
+// Add puts the warning, if it is due, after a prompt.
+func (w *Warner) Add(prompt string) string {
+	if text := w.Take(); text != "" {
+		return strings.TrimSpace(prompt + "\n\n" + text)
+	}
+	return prompt
+}
+
+// SaveTimeout limits all git commands of Save together.
+const SaveTimeout = 60 * time.Second
+
+// maxDiffBytes is the most that is checked for secrets; larger changes are not
+// pushed.
+const maxDiffBytes = 8 << 20
+
+// Options configures Save.
+type Options struct {
+	Dir    string // the workspace
+	ItemID string
+	// Branch is the item's branch; its remote is the one that is pushed to. If
+	// it is empty or has none, it is the remote of the current branch, then
+	// "origin", then the only remote.
+	Branch string
+	// Secret tells whether a text, the changes to be pushed, has a secret.
+	Secret  func(string) bool
+	Timeout time.Duration // SaveTimeout if 0
+	Env     []string      // of git, os.Environ() if nil
+}
+
+// Result is what Save did.
+type Result struct {
+	Clean  bool // nothing to save
+	Pushed bool
+	Branch string // pushed to
+	Commit string
+	Reason string // why nothing was pushed
+}
+
+// RecordLine is the line for the work record, "" if there was nothing to save.
+func (r Result) RecordLine() string {
+	switch {
+	case r.Clean:
+		return ""
+	case r.Pushed:
+		return fmt.Sprintf("wip pushed: branch %s, commit %s", r.Branch, r.Commit)
+	}
+	return "wip not pushed: " + r.Reason
+}
+
+// CommitMessage is the message of the commit Save makes.
+func CommitMessage(itemID string) string {
+	return fmt.Sprintf("wip(%s): auto-save before worker timeout", itemID)
+}
+
+var itemName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+
+// Save commits what is left in the workspace and pushes it, with the commits
+// that are not on the remote, to wip/<item> on the remote of the item's
+// branch. It never pushes to another branch, never forces, and pushes nothing
+// if Secret finds a secret in the changes.
+func Save(ctx context.Context, opts Options) Result {
+	if opts.Timeout <= 0 {
+		opts.Timeout = SaveTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, opts.Timeout)
+	defer cancel()
+	g := &git{ctx: ctx, dir: opts.Dir, env: opts.Env}
+	if g.env == nil {
+		g.env = os.Environ()
+	}
+	g.env = append(g.env, "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0", "LC_ALL=C")
+	fail := func(format string, args ...any) Result {
+		if ctx.Err() != nil {
+			return Result{Reason: fmt.Sprintf("git took longer than %s", opts.Timeout)}
+		}
+		return Result{Reason: fmt.Sprintf(format, args...)}
+	}
+
+	if _, err := g.run("rev-parse", "--show-toplevel"); err != nil {
+		return fail("the workspace is not a git repository")
+	}
+	status, err := g.run("status", "--porcelain", "--untracked-files=all")
+	if err != nil {
+		return fail("git status failed: %v", err)
+	}
+	dirty := strings.TrimSpace(status) != ""
+	_, headErr := g.run("rev-parse", "-q", "--verify", "HEAD")
+	hasHead := headErr == nil
+	remote := g.remote(opts.Branch)
+	unpushed := false
+	if hasHead && remote != "" {
+		n, err := g.run("rev-list", "--count", "HEAD", "--not", "--remotes="+remote)
+		if err != nil {
+			return fail("git rev-list failed: %v", err)
+		}
+		unpushed = strings.TrimSpace(n) != "0"
+	}
+	if !dirty && (!unpushed || !hasHead) {
+		return Result{Clean: true}
+	}
+	if !itemName.MatchString(opts.ItemID) {
+		return fail("no usable work item ID")
+	}
+	branch := "wip/" + opts.ItemID
+	if remote == "" {
+		return fail("no remote to push to")
+	}
+
+	var changes strings.Builder
+	if dirty {
+		if _, err := g.run("add", "-A"); err != nil {
+			return fail("git add failed: %v", err)
+		}
+		diff, err := g.run("diff", "--cached", "--no-color", "--no-ext-diff", "--no-textconv")
+		if err != nil {
+			return fail("git diff failed: %v", err)
+		}
+		changes.WriteString(diff)
+	}
+	if hasHead {
+		log, err := g.run("log", "-p", "--no-color", "--no-ext-diff", "--no-textconv", "--format=%B", "HEAD", "--not", "--remotes="+remote)
+		if err != nil {
+			return fail("git log failed: %v", err)
+		}
+		changes.WriteString(log)
+	}
+	if changes.Len() > maxDiffBytes {
+		return fail("the changes are too large to check for secrets (%d bytes)", changes.Len())
+	}
+	if opts.Secret == nil || opts.Secret(changes.String()) {
+		return fail("the changes look like they contain a secret (the work record filter matched); not pushed")
+	}
+
+	if dirty {
+		args := []string{"-c", "commit.gpgsign=false"}
+		if name, _ := g.run("config", "user.name"); strings.TrimSpace(name) == "" {
+			args = append(args, "-c", "user.name=Adjutant worker")
+		}
+		if email, _ := g.run("config", "user.email"); strings.TrimSpace(email) == "" {
+			args = append(args, "-c", "user.email=adjutant-worker@users.noreply.invalid")
+		}
+		args = append(args, "commit", "-q", "--no-verify", "-m", CommitMessage(opts.ItemID))
+		if _, err := g.run(args...); err != nil {
+			return fail("git commit failed: %v", err)
+		}
+	}
+	commit, err := g.run("rev-parse", "HEAD")
+	if err != nil {
+		return fail("git rev-parse failed: %v", err)
+	}
+	commit = strings.TrimSpace(commit)
+	if _, err := g.run("push", "--porcelain", remote, "HEAD:refs/heads/"+branch); err != nil {
+		return fail("git push to %s %s failed: %v", remote, branch, err)
+	}
+	return Result{Pushed: true, Branch: branch, Commit: shortCommit(commit)}
+}
+
+func shortCommit(s string) string {
+	if len(s) > 12 {
+		return s[:12]
+	}
+	return s
+}
+
+type git struct {
+	ctx context.Context
+	dir string
+	env []string
+}
+
+// run returns the output. Its error has the last line git wrote.
+func (g *git) run(args ...string) (string, error) {
+	cmd := exec.CommandContext(g.ctx, "git", args...)
+	cmd.Dir, cmd.Env = g.dir, g.env
+	cmd.WaitDelay = 2 * time.Second
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := cmd.Run()
+	if err != nil {
+		if line := lastLine(stderr.String()); line != "" {
+			err = errors.New(line)
+		} else if line := lastLine(stdout.String()); line != "" && args[0] == "push" {
+			err = errors.New(line)
+		}
+	}
+	return stdout.String(), err
+}
+
+// remote is the remote of branch or of the current branch, then "origin",
+// then the only one; "" if none.
+func (g *git) remote(branch string) string {
+	remotes, _ := g.run("remote")
+	list := strings.Fields(remotes)
+	known := func(name string) bool {
+		for _, r := range list {
+			if r == name {
+				return true
+			}
+		}
+		return false
+	}
+	current, _ := g.run("symbolic-ref", "-q", "--short", "HEAD")
+	for _, b := range []string{branch, strings.TrimSpace(current)} {
+		if b == "" {
+			continue
+		}
+		if name, _ := g.run("config", "branch."+b+".remote"); known(strings.TrimSpace(name)) {
+			return strings.TrimSpace(name)
+		}
+	}
+	if known("origin") {
+		return "origin"
+	}
+	if len(list) == 1 {
+		return list[0]
+	}
+	return ""
+}
+
+func lastLine(s string) string {
+	lines := strings.Split(strings.TrimSpace(s), "\n")
+	return strings.TrimSpace(lines[len(lines)-1])
+}

@@ -15,6 +15,7 @@ import (
 	"github.com/Work-Fort/Adjutant/openai/internal/watch"
 	"github.com/Work-Fort/Adjutant/openai/internal/worker"
 	"github.com/Work-Fort/Adjutant/openai/internal/workrecord"
+	"github.com/Work-Fort/Adjutant/openai/internal/wrapup"
 )
 
 // workerJobs are the background jobs (`adjutant bg`) of a one-shot worker.
@@ -88,7 +89,8 @@ const maxWorkerReprompts = 5
 // handed in, or on SIGTERM/SIGINT teardown, worker.ExitSignIn if the provider
 // refused the credentials, and 1 on any other failure. The agent's last answer
 // is only in the record: Flow also keeps stdout, where nothing would filter it.
-func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt string, background *workerJobs, record *workrecord.Recorder, turn func(context.Context, string) (string, error)) int {
+// setNotice registers what the agent is told before its next model call.
+func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt string, background *workerJobs, record *workrecord.Recorder, turn func(context.Context, string) (string, error), setNotice func(func() string)) int {
 	logf := func(format string, args ...any) { log.Printf("adjutant-openai: worker: "+format, args...) }
 	flowOpts := worker.Options{
 		FlowBin:    cfg.FlowBin,
@@ -113,7 +115,34 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt string
 	shutdown := func() int {
 		return exit(0, "shutdown signal received; stopping without having seen work item %s handed in", itemID)
 	}
+	itemBranch := ""
+	// timedOut ends a worker at its time limit. Unless ADJUTANT_WORKER_WRAPUP
+	// is 0, the agent first has one more turn to save its work, and then the
+	// runner saves what is left.
 	timedOut := func() int {
+		if cfg.WorkerWrapup > 0 {
+			logf("worker timeout (%s) reached; giving the agent a last turn of at most %s to save its work", cfg.WorkerTimeout, cfg.WorkerWrapup)
+			wrapCtx, cancelWrap := context.WithTimeout(ctx, cfg.WorkerWrapup)
+			record.TurnStarted()
+			_, err := turn(wrapCtx, wrapup.Prompt)
+			record.TurnEnded(err == nil)
+			cancelWrap()
+			if ctx.Err() != nil {
+				return shutdown()
+			}
+			if err != nil {
+				logf("the last turn did not end by itself: %s", record.Filter(err.Error()))
+			}
+			background.Close() // no job may change the workspace while it is saved
+			res := wrapup.Save(ctx, wrapup.Options{Dir: cfg.Workspace, ItemID: itemID, Branch: itemBranch, Secret: record.Secret})
+			if ctx.Err() != nil {
+				return shutdown()
+			}
+			if line := res.RecordLine(); line != "" {
+				logf("%s", record.Filter(line))
+				record.Note(line)
+			}
+		}
 		return exit(1, "worker timeout (%s) exceeded; work item %s was NOT handed in", cfg.WorkerTimeout, itemID)
 	}
 
@@ -123,6 +152,7 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt string
 		var wc worker.Context
 		wc, err = worker.FetchContext(ctx, flowOpts)
 		startStep, prompt = wc.Item.CurrentStepID, worker.FormatPrompt(wc)
+		itemBranch, _ = wc.Item.Fields["combine_branch"].(string)
 	} else {
 		startStep, err = worker.CurrentStep(ctx, flowOpts)
 	}
@@ -137,7 +167,24 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt string
 	// One time limit for the whole worker, however many turns it takes.
 	workCtx, cancel := context.WithTimeout(ctx, cfg.WorkerTimeout)
 	defer cancel()
+	// The agent is warned before the limit: before its next model call, or
+	// with its next prompt.
+	warner := wrapup.NewWarner(time.Now(), cfg.WorkerTimeout)
+	warnCtx, cancelWarn := context.WithDeadline(workCtx, warner.At())
+	defer cancelWarn()
+	setNotice(func() string {
+		text := warner.Take()
+		if text != "" {
+			logf("80%% of the worker timeout (%s) passed; warning the agent", cfg.WorkerTimeout)
+		}
+		return text
+	})
+	defer setNotice(nil)
 	for reprompts := 0; ; {
+		if !warner.Sent() && !time.Now().Before(warner.At()) {
+			logf("80%% of the worker timeout (%s) passed; warning the agent", cfg.WorkerTimeout)
+		}
+		prompt = warner.Add(prompt)
 		record.TurnStarted()
 		_, err := turn(workCtx, prompt)
 		record.TurnEnded(err == nil)
@@ -168,7 +215,11 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt string
 		if n := len(background.manager.Running()); n > 0 {
 			logf("turn ended with %d background job(s) running; waiting for a result (at most %s)", n, cfg.WorkerTaskWait)
 		}
-		notices, running := background.await(workCtx, cfg.WorkerTaskWait)
+		waitCtx := workCtx
+		if !warner.Sent() {
+			waitCtx = warnCtx // the agent is warned at once
+		}
+		notices, running := background.await(waitCtx, cfg.WorkerTaskWait)
 		switch {
 		case ctx.Err() != nil:
 			return shutdown()
@@ -176,6 +227,9 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt string
 			return timedOut()
 		case notices != "":
 			prompt = notices
+			continue
+		case len(running) > 0 && !warner.Sent() && warnCtx.Err() != nil:
+			prompt = "" // the jobs still run: only the warning, which is not a reminder
 			continue
 		case reprompts == maxWorkerReprompts:
 			return exit(1, "work item %s was NOT handed in: still at step %s after %d reminders; exiting with an error", itemID, step, reprompts)

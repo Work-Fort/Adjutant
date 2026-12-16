@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/Work-Fort/Adjutant/acp/internal/acpclient"
@@ -77,4 +78,14 @@ func workerTurnStatus(ctx, work context.Context, err error) string {
 		return hook.StatusTimeout
 	}
 	return acpTurnStatus(ctx, err, false)
+}
+
+// errStoppedWaiting ends the wait for background tasks at the warning or at
+// the time limit. The agent is not in a turn then.
+var errStoppedWaiting = errors.New("stopped waiting for background tasks")
+
+// sessionKept tells whether the session can be prompted again after a turn
+// that ended with err: the agent stopped the cancelled turn, or there was none.
+func sessionKept(err error) bool {
+	return err == nil || errors.Is(err, acpclient.ErrPromptCancelled) || errors.Is(err, errStoppedWaiting)
 }

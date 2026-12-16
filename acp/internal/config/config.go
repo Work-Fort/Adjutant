@@ -173,11 +173,14 @@ type Config struct {
 
 	// FlowWorkItemID enables one-shot ephemeral worker mode when non-empty
 	// (FLOW_WORK_ITEM_ID, overridden by --work-item).
-	FlowWorkItemID    string
-	FlowInstanceID    string
-	FlowBin           string
-	WorkerTimeout     time.Duration
-	WorkerTaskWait    time.Duration
+	FlowWorkItemID string
+	FlowInstanceID string
+	FlowBin        string
+	WorkerTimeout  time.Duration
+	WorkerTaskWait time.Duration
+	// WorkerWrapup is the last turn after WorkerTimeout, to save the work;
+	// 0 turns it and the runner's own save off.
+	WorkerWrapup      time.Duration
 	WorkerRecord      bool // print a record of the agent's work (default true)
 	FlowRetryAttempts int
 	FlowRetryInterval time.Duration
@@ -343,6 +346,7 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		FlowBin:           envString(getenv, "ADJUTANT_FLOW_BIN", "flow"),
 		WorkerTimeout:     envDuration(getenv, "ADJUTANT_WORKER_TIMEOUT", 45*time.Minute),
 		WorkerTaskWait:    envDuration(getenv, "ADJUTANT_WORKER_TASK_WAIT", 10*time.Minute),
+		WorkerWrapup:      max(0, envDuration(getenv, "ADJUTANT_WORKER_WRAPUP", 5*time.Minute)),
 		WorkerRecord:      workrecord.Enabled(getenv(workrecord.EnvName)),
 		FlowRetryAttempts: envInt(getenv, "ADJUTANT_FLOW_RETRY_ATTEMPTS", 5),
 		FlowRetryInterval: envDuration(getenv, "ADJUTANT_FLOW_RETRY_INTERVAL", 2*time.Second),

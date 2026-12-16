@@ -42,6 +42,7 @@ const (
 
 	maxMessageBytes = 4 << 10 // of the final message, without prefixes
 	maxCommandChars = 200
+	maxNotes        = 5
 	maxGitLineChars = 200
 )
 
@@ -110,6 +111,7 @@ type Recorder struct {
 	completed bool // the last turn ended by itself
 	text      message
 	lastText  message // the last one that is not empty, before text
+	notes     []string
 }
 
 type budget struct{ bytes, lines int }
@@ -167,6 +169,44 @@ func (r *Recorder) TurnEnded(ok bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.running, r.completed = false, ok
+}
+
+// Note adds a line of the runner, such as what it saved, to the end part. It
+// returns false if the line will not be printed: without a record, or after
+// Finish.
+func (r *Recorder) Note(line string) bool {
+	if r.off() {
+		return false
+	}
+	defer r.guard()
+	line = cutChars(strings.ReplaceAll(r.filter(line), "\n", " "), maxGitLineChars)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.done || len(r.notes) == maxNotes {
+		return false
+	}
+	r.notes = append(r.notes, line)
+	return true
+}
+
+// Secret tells whether the filter would hide anything in a text, such as a
+// diff that is about to be pushed. If the check fails, it says yes. It also
+// works with Options.Off.
+func (r *Recorder) Secret(s string) (found bool) {
+	if r == nil {
+		return false
+	}
+	defer func() {
+		if recover() != nil {
+			found = true
+		}
+	}()
+	r.secrets.refreshAfter(time.Second)
+	s = clean(s)
+	if r.opts.Redact != nil && r.opts.Redact(s) != s {
+		return true
+	}
+	return hideFormats(r.secrets.hide(s)) != s
 }
 
 // Text adds to the agent's current message.
@@ -439,6 +479,9 @@ func (r *Recorder) Finish() {
 		r.printLate()
 		if !r.pushed {
 			r.print("No git push was run")
+		}
+		for _, n := range r.notes {
+			r.print(n)
 		}
 		r.printMessage()
 		r.print(EndLine)

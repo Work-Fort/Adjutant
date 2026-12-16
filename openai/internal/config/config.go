@@ -331,7 +331,10 @@ type Config struct {
 	FlowRetryInterval time.Duration
 	WorkerTimeout     time.Duration
 	WorkerTaskWait    time.Duration // for background jobs after a turn
-	WorkerRecord      bool          // print a record of the agent's work (default true)
+	// WorkerWrapup is the last turn after WorkerTimeout, to save the work;
+	// 0 turns it and the runner's own save off.
+	WorkerWrapup time.Duration
+	WorkerRecord bool // print a record of the agent's work (default true)
 
 	// Schedules (`adjutant cron`): how many may exist (<= 0 disables them),
 	// shortest time between two firings of one, and prompt size.
@@ -584,6 +587,7 @@ func parse(lookup func(string) (string, bool)) (Config, error) {
 		FlowRetryInterval: envDuration(getenv, "ADJUTANT_FLOW_RETRY_INTERVAL", 2*time.Second),
 		WorkerTimeout:     envDuration(getenv, "ADJUTANT_WORKER_TIMEOUT", 45*time.Minute),
 		WorkerTaskWait:    envDuration(getenv, "ADJUTANT_WORKER_TASK_WAIT", 10*time.Minute),
+		WorkerWrapup:      max(0, envDuration(getenv, "ADJUTANT_WORKER_WRAPUP", 5*time.Minute)),
 		WorkerRecord:      workrecord.Enabled(getenv(workrecord.EnvName)),
 
 		CronMaxSchedules:   envInt(getenv, "ADJUTANT_CRON_MAX_SCHEDULES", 10),

@@ -5,6 +5,7 @@ package loop
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -411,5 +412,43 @@ func TestProgressBeforeEachStep(t *testing.T) {
 	want := "progress request progress tool progress tool progress request progress request"
 	if got := strings.Join(steps, " "); got != want {
 		t.Fatalf("steps %q, want %q", got, want)
+	}
+}
+
+func TestNoticeBeforeTheNextModelCall(t *testing.T) {
+	var requests [][]llm.Message
+	client := fakeCompleter{
+		fn: func(_ context.Context, req llm.ChatRequest) (llm.ChatResponse, error) {
+			requests = append(requests, append([]llm.Message(nil), req.Messages...))
+			if len(requests) < 3 {
+				return llm.ChatResponse{Message: llm.Message{Role: "assistant", ToolCalls: []llm.ToolCall{{
+					ID: "bash_1", Type: "function",
+					Function: llm.FunctionCall{Name: "bash", Arguments: `{"command":"true"}`},
+				}}}}, nil
+			}
+			return llm.ChatResponse{Message: llm.Message{Role: "assistant", Content: "done"}}, nil
+		},
+	}
+	notice := "About 9 minutes left"
+	runner := NewRunner(client, "m", "sys", testConfig(), nil, func(context.Context, string) string { return "ok" })
+	polls := 0
+	runner.SetNoticeFunc(func() string {
+		polls++
+		out := notice
+		notice = ""
+		return out
+	})
+	if _, err := runner.HandleBurst(context.Background(), "start"); err != nil {
+		t.Fatal(err)
+	}
+	if polls != 2 {
+		t.Errorf("polled %d times, want before the 2nd and 3rd request", polls)
+	}
+	last := requests[1][len(requests[1])-1]
+	if last.Role != "user" || last.Content != "About 9 minutes left" {
+		t.Fatalf("2nd request ends with %+v", last)
+	}
+	if strings.Count(fmt.Sprint(requests[2]), "minutes left") != 1 {
+		t.Error("the notice was added twice")
 	}
 }

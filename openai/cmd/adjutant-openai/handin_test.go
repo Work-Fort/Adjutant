@@ -64,6 +64,9 @@ func messageText(raw json.RawMessage) string {
 	return s
 }
 
+// answeredHeader is set by an onTurnFunc that wrote the whole answer.
+const answeredHeader = "X-Fake-Answered"
+
 type onTurnFunc = func(n int, setStep func(string), w http.ResponseWriter, r *http.Request)
 
 // runOneShotWorker runs a --prompt-file worker. onTurn plays the agent in turn
@@ -128,6 +131,9 @@ func runWorkerArgs(t *testing.T, args []string, env map[string]string, onTurn on
 		}
 		rw.Header().Set("Content-Type", "application/json")
 		onTurn(n, setStep, rw, r)
+		if rw.Header().Get(answeredHeader) != "" {
+			return
+		}
 		_, _ = fmt.Fprintf(rw, `{"choices":[{"message":{"role":"assistant","content":"answer %d"}}]}`, n)
 	}))
 	defer srv.Close()
@@ -147,6 +153,7 @@ func runWorkerArgs(t *testing.T, args []string, env map[string]string, onTurn on
 		"ADJUTANT_FLOW_RETRY_ATTEMPTS": "3",
 		"ADJUTANT_FLOW_RETRY_INTERVAL": "10ms",
 		"ADJUTANT_WORKER_TIMEOUT":      "30s",
+		"ADJUTANT_WORKER_WRAPUP":       "0",
 		"ADJUTANT_WORKER_TASK_WAIT":    "20s",
 		"ADJUTANT_DRAIN_SOCKET":        "",
 		"ADJUTANT_PROMPT_DONE_HOOK":    filepath.Join(w.dir, "hook"),
