@@ -90,7 +90,28 @@ type responsesFunctionCall struct {
 type responsesFunctionOutput struct {
 	Type   string `json:"type"`
 	CallID string `json:"call_id"`
-	Output string `json:"output"`
+	Output any    `json:"output"` // string or []responsesContent
+}
+
+type responsesContent struct {
+	Type     string `json:"type"`
+	Text     string `json:"text,omitempty"`
+	ImageURL string `json:"image_url,omitempty"`
+	Detail   string `json:"detail,omitempty"`
+}
+
+// responsesOutput is the output of a tool call. Images stay in it: a user
+// message after it would start a new turn, for which OpenAI drops the reasoning
+// of the current one.
+func responsesOutput(m Message) any {
+	if len(m.Images) == 0 {
+		return m.Content
+	}
+	parts := []responsesContent{{Type: "input_text", Text: m.Content}}
+	for _, img := range m.Images {
+		parts = append(parts, responsesContent{Type: "input_image", ImageURL: img.dataURL(), Detail: "auto"})
+	}
+	return parts
 }
 
 type responsesTool struct {
@@ -221,7 +242,7 @@ func responsesInput(msgs []Message) []any {
 		case "system":
 			input = append(input, responsesMessage{"message", "developer", m.Content})
 		case "tool":
-			input = append(input, responsesFunctionOutput{"function_call_output", m.ToolCallID, m.Content})
+			input = append(input, responsesFunctionOutput{"function_call_output", m.ToolCallID, responsesOutput(m)})
 		case "assistant":
 			if items, ok := m.Native.(responseItems); ok {
 				for _, item := range items {

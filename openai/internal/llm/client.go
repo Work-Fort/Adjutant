@@ -56,6 +56,9 @@ type Message struct {
 	ReasoningContent string     `json:"reasoning_content,omitempty"`
 	ToolCalls        []ToolCall `json:"tool_calls,omitempty"`
 	ToolCallID       string     `json:"tool_call_id,omitempty"`
+	// Images belong to a tool result. Each client sends them in the form its
+	// endpoint supports.
+	Images []Image `json:"-"`
 	// ExtraContent carries provider-specific opaque data (e.g. Gemini
 	// extra_content.google.thought_signature) that must be echoed back verbatim.
 	ExtraContent json.RawMessage `json:"extra_content,omitempty"`
@@ -240,6 +243,7 @@ func (c *Client) Complete(ctx context.Context, req ChatRequest) (ChatResponse, e
 	if !c.echoReasoning {
 		req.Messages = stripReasoningContent(req.Messages)
 	}
+	req.Messages = moveToolImages(req.Messages)
 	if req.Temperature == nil {
 		req.Temperature = c.temperature
 	}
