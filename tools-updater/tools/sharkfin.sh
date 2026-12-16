@@ -22,6 +22,12 @@ PIN_VERSION="${SHARKFIN_VERSION:-}"
 
 log() { echo "tools-updater[${TOOL}]: $*" >&2; }
 
+# The result file shows this text as the reason when the next step fails. Keep
+# it fixed text: no URLs, paths from the environment or program output.
+step() {
+  [ -z "${TOOLS_REASON_FILE:-}" ] || printf '%s\n' "$1" > "${TOOLS_REASON_FILE}" || true
+}
+
 detect_arch() {
   local arch="${SHARKFIN_ARCH:-$(uname -m)}"
   case "${arch}" in
@@ -38,6 +44,7 @@ installed_version() {
   printf '%s' "${link#versions/}"
 }
 
+step "could not write to the tools folder"
 mkdir -p "${TOOLS_DIR}" "${BIN_DIR}" "${TOOL_DIR}" "${VERSIONS_DIR}"
 chmod 0755 "${TOOLS_DIR}" "${BIN_DIR}" "${TOOL_DIR}" "${VERSIONS_DIR}"
 
@@ -53,6 +60,7 @@ ver="${PIN_VERSION#v}"
 current_ver=$(installed_version)
 
 if [ -n "${SHARKFIN_DOWNLOAD_URL:-}" ]; then
+  step "SHARKFIN_DOWNLOAD_URL is set without SHARKFIN_DOWNLOAD_SHA256"
   if [ -z "${SHARKFIN_DOWNLOAD_SHA256:-}" ]; then
     log "SHARKFIN_DOWNLOAD_URL requires SHARKFIN_DOWNLOAD_SHA256; refusing unverified install"
     exit 1
@@ -64,9 +72,12 @@ if [ -n "${SHARKFIN_DOWNLOAD_URL:-}" ]; then
   url="${SHARKFIN_DOWNLOAD_URL}"
   expected_sha="${SHARKFIN_DOWNLOAD_SHA256}"
   log "downloading ${url}"
+  step "could not download sharkfin"
   curl -fsSL "${url}" -o "${dl_file}"
 else
+  step "this processor architecture is not supported"
   arch=$(detect_arch)
+  step "could not find the latest sharkfin release"
   if [ -z "${ver}" ]; then
     tag=$(curl -fsSL -H 'Accept: application/vnd.github+json' "${API_URL}" | jq -r '.tag_name // empty')
     if [ -z "${tag}" ]; then
@@ -75,6 +86,7 @@ else
     fi
     ver="${tag#v}"
   fi
+  step "the version number is not valid"
   if ! [[ "${ver}" =~ ^[0-9][A-Za-z0-9._-]*$ ]]; then
     log "invalid version '${ver}'"
     exit 1
@@ -88,20 +100,25 @@ else
   base="${RELEASES_URL}/download/v${ver}"
   url="${base}/${asset}"
   log "downloading ${url}"
+  step "could not download the sharkfin checksums"
   curl -fsSL "${base}/${CHECKSUMS_NAME}" -o "${stage_dir}/${CHECKSUMS_NAME}"
   expected_sha=$(awk -v a="${asset}" '$2 == a || $2 == "*" a {print $1; exit}' "${stage_dir}/${CHECKSUMS_NAME}")
+  step "the sharkfin release has no checksum for this download"
   if [ -z "${expected_sha}" ]; then
     log "no ${asset} entry in ${CHECKSUMS_NAME}; refusing to install"
     exit 1
   fi
+  step "could not download sharkfin"
   curl -fsSL "${url}" -o "${dl_file}"
 fi
 
+step "the checksum of the download does not match"
 if ! printf '%s  %s\n' "${expected_sha}" "${dl_file}" | sha256sum -c - >/dev/null 2>&1; then
   log "SHA-256 mismatch for ${url}; refusing to install"
   exit 1
 fi
 
+step "could not unpack the sharkfin download"
 case "${url}" in
   *.tar.gz|*.tgz|*.tar.xz)
     mkdir -p "${stage_dir}/extract"
@@ -134,6 +151,7 @@ if [ -z "${ver}" ]; then
   fi
 fi
 
+step "could not write the new version to the tools folder"
 dest_dir="${VERSIONS_DIR}/${ver}"
 mkdir -p "${dest_dir}"
 chmod 0755 "${dest_dir}"

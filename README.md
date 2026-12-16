@@ -41,6 +41,7 @@ mise run acp:build             # build adjutant-acp:local
 mise run acp-media:build       # build adjutant-acp-media:local
 mise run check:bundled-tools   # check that all images bundle the same Sharkfin, Hive, Combine and Flow
 mise run check:image -- adjutant-acp:local   # print the bundled versions and test the state folders of a built image
+mise run check:no-vendor-tools -- adjutant-acp:local   # fail if any layer of a built image contains Claude Code, agy or Copilot
 mise run tools-updater:test    # run tools-updater offline tests
 mise run tools-updater:build   # build adjutant-tools-updater:local
 ```

@@ -51,7 +51,8 @@
 | `CLAUDE_AGENT_ACP_VERSION` | `latest` | npm version or dist-tag passed to `npm install` |
 | `AGY_DOWNLOAD_URL` | `""` | Optional tarball (`.tar.gz`/`.tgz`/`.tar.xz`) or raw binary URL |
 | `AGY_DOWNLOAD_SHA256` | `""` | Optional expected SHA-256 hex digest for `AGY_DOWNLOAD_URL` |
-| `AGY_SOURCE_BIN` | `/host-tools/agy` | Fallback read-only seed path (e.g., host `/usr/bin/agy`) |
+| `AGY_SOURCE_BIN` | `/host-tools/agy` | Read-only seed path (e.g., host `/usr/bin/agy`), used when `AGY_DOWNLOAD_URL` is not set |
+| `AGY_INSTALLER_URL` | `https://antigravity.google/cli/install.sh` | Google's installer, used for a first install when there is no other source |
 | `AGY_SELF_UPDATE` | `auto` | Run staged `agy update`: `auto`, `1` (strict), or `0` (skip) |
 | `VOIDABLE_VERSION` | `""` (latest) | Pin a release (`0.23.0` or `v0.23.0`); unset resolves `releases/latest` |
 | `VOIDABLE_DOWNLOAD_URL` | `""` | Override artifact URL (tarball, `.xz` or raw binary); requires `VOIDABLE_DOWNLOAD_SHA256` |
@@ -68,6 +69,17 @@
 | `ALLOT_PUSH_DOWNLOAD_URL` | `""` | Optional `allot-push` tarball (`.tar.gz`/`.tgz`/`.tar.xz`) or raw binary URL |
 | `ALLOT_PUSH_DOWNLOAD_SHA256` | `""` | Optional expected SHA-256 hex digest for `ALLOT_PUSH_DOWNLOAD_URL` (mismatch aborts without touching `current`) |
 | `ALLOT_PUSH_SOURCE_BIN` | `/host-tools/allot-push` | Fallback read-only seed path when no download URL is set |
+
+### `agy`
+
+`tools/agy.sh` takes the binary from the first of these that is there:
+
+1. `AGY_DOWNLOAD_URL`
+2. `AGY_SOURCE_BIN`
+3. the installed version, which then updates itself (`agy update`)
+4. Google's installer (`AGY_INSTALLER_URL`), so a first install needs no settings
+
+Google's installer picks the build for the machine (`amd64` or `arm64`) and checks its SHA-512. It also edits shell profiles, so it runs with a scratch `HOME` that is deleted afterwards. When a download, checksum or update fails, the installed version stays as it was.
 
 ### `voidable` and `sharkfin`
 
@@ -86,7 +98,58 @@ The asset's SHA-256 must match its entry in the release checksum file; a mismatc
 
 The runners invoke it through the `prompt_done` hook (`ADJUTANT_PROMPT_DONE_HOOK`); see `acp/README.md` / `openai/README.md`.
 
+## Result file
+
+Each run writes `$ADJUTANT_TOOLS_DIR/tools-updater-result.json` for programs that show progress or offer a retry. The file is replaced atomically, so a reader never sees half a file. It is written when the run starts, when each tool starts and finishes, and when the run ends. With `UPDATE_INTERVAL`, each cycle starts a new file.
+
+```json
+{
+  "schema": 1,
+  "started_at": "2026-12-16T01:21:43Z",
+  "finished_at": null,
+  "tools": [
+    {"name": "claude", "state": "installed", "version": "2.1.348", "reason": null,
+     "started_at": "2026-12-16T01:21:43Z", "finished_at": "2026-12-16T01:22:00Z"},
+    {"name": "agy", "state": "running", "version": null, "reason": null,
+     "started_at": "2026-12-16T01:22:00Z", "finished_at": null},
+    {"name": "sharkfin", "state": "skipped", "version": "0.69.1", "reason": "not selected in TOOLS_ENABLED",
+     "started_at": null, "finished_at": "2026-12-16T01:21:43Z"}
+  ]
+}
+```
+
+`tools` lists the tools in `TOOLS_ENABLED` in that order, then the other tools this updater knows.
+
+| `state` | Meaning |
+|---|---|
+| `pending` | Selected, not started yet |
+| `running` | Being installed or updated now |
+| `installed` | First install worked |
+| `updated` | A different version is now installed |
+| `unchanged` | The handler worked and the version is the same |
+| `failed` | `reason` says why; an earlier version, if any, is still installed |
+| `skipped` | Not selected in `TOOLS_ENABLED` |
+
+- `version` is what is installed at that moment, also for `failed` and `skipped`; `null` means the tool is not installed. A tool that does not report a version has `sha256-<12hex>` or `unknown`.
+- `reason` is a short fixed text for `failed` and `skipped`, otherwise `null`. It never contains URLs or program output; those are in the container log.
+- `finished_at` at the top is `null` until the run ends. If the container has stopped and it is still `null`, the run was interrupted.
+- To retry one tool, run the updater again with only that tool in `TOOLS_ENABLED`.
+- Run one updater at a time on a tools folder: two runs overwrite each other's file.
+
+The exit code does not depend on this file: with `UPDATE_INTERVAL=0` it is the number of tools that failed.
+
+A handler sets the reason by writing one line to the file named in `$TOOLS_REASON_FILE` before a step that can fail. Without it, the reason is the handler's exit code.
+
 ## Usage
+
+First install of only the tools you pick, straight from the vendors, into an empty folder that user 1000 can write to:
+
+```bash
+docker run --rm \
+  -v /srv/workfort-tools:/opt/workfort/tools:rw \
+  -e TOOLS_ENABLED=claude,claude-agent-acp,agy \
+  ghcr.io/work-fort/adjutant-tools-updater:latest
+```
 
 One-shot host sync (seeding `agy` from host read-only mount and fetching `claude` standalone binary):
 

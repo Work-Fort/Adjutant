@@ -15,6 +15,13 @@ PKG_ROOT="${TOOLS_DIR}/claude-agent-acp"
 VERSIONS_DIR="${PKG_ROOT}/versions"
 BIN_DIR="${TOOLS_DIR}/bin"
 
+# The result file shows this text as the reason when the next step fails. Keep
+# it fixed text: no URLs, paths from the environment or program output.
+step() {
+  [ -z "${TOOLS_REASON_FILE:-}" ] || printf '%s\n' "$1" > "${TOOLS_REASON_FILE}" || true
+}
+
+step "could not write to the tools folder"
 mkdir -p "${TOOLS_DIR}" "${PKG_ROOT}" "${VERSIONS_DIR}" "${BIN_DIR}"
 chmod 0755 "${TOOLS_DIR}" "${PKG_ROOT}" "${VERSIONS_DIR}" "${BIN_DIR}"
 
@@ -24,6 +31,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
+step "npm could not download or install claude-agent-acp"
 if [ -n "${CLAUDE_AGENT_ACP_INSTALL_CMD:-}" ]; then
   echo "tools-updater[claude-agent-acp]: running custom install command into ${stage_dir}" >&2
   CLAUDE_AGENT_ACP_STAGE_DIR="${stage_dir}" bash -c "${CLAUDE_AGENT_ACP_INSTALL_CMD}"
@@ -39,6 +47,7 @@ fi
 
 pkg_json="${stage_dir}/node_modules/${PKG_NAME}/package.json"
 bin_in_stage="${stage_dir}/node_modules/.bin/claude-agent-acp"
+step "the installed package has no claude-agent-acp program"
 if [ ! -e "${bin_in_stage}" ]; then
   echo "tools-updater[claude-agent-acp]: missing ${bin_in_stage} after install" >&2
   exit 1
@@ -54,6 +63,7 @@ if [ -z "${ver}" ]; then
   ver="sha256-$(sha256sum "${real_bin}" | awk '{print substr($1,1,12)}')"
 fi
 
+step "could not write the new version to the tools folder"
 chmod -R a+rX "${stage_dir}/node_modules"
 real_bin=$(readlink -f "${bin_in_stage}")
 chmod 0755 "${real_bin}"

@@ -35,6 +35,8 @@ This guide defines the runtime authentication, secret-handling, and container mo
 
 ### 3. `tools-updater/` (`ghcr.io/work-fort/adjutant-tools-updater`)
 - **Role:** Runs as a one-shot (`UPDATE_INTERVAL=0`) or periodic container writing external CLIs (`claude`, `agy`, `claude-agent-acp`) into a shared tools volume (`ADJUTANT_TOOLS_DIR=/opt/workfort/tools`) with `umask 0022` and `0755`/`0644` permissions suitable for NFSv4.2 `root_squash` read-only cluster mounts (`:ro`).
+- **First install:** an empty volume is enough. `claude`, `agy` and `claude-agent-acp` come straight from their vendors; pick tools with `TOOLS_ENABLED`.
+- **Results:** `tools-updater-result.json` in the volume has the state, version and failure reason per tool, also during the run. See [tools-updater/README.md](../tools-updater/README.md#result-file).
 
 ## Liveness Endpoint (`/livez`)
 
