@@ -65,13 +65,9 @@ type Client struct {
 func NewClient(o Options) (*Client, error) {
 	httpClient := o.HTTPClient
 	if httpClient == nil {
-		transport := &http.Transport{Proxy: http.ProxyFromEnvironment}
-		if o.TLS.Enabled() {
-			tc, err := config.BuildLLMTLSConfig(o.TLS)
-			if err != nil {
-				return nil, err
-			}
-			transport.TLSClientConfig = tc
+		transport, err := config.ProviderTransport(o.TLS)
+		if err != nil {
+			return nil, err
 		}
 		httpClient = &http.Client{Transport: transport, Timeout: llm.RequestTimeout}
 	}

@@ -25,6 +25,8 @@ Minimal, container-native Go runtime (`CGO_ENABLED=0`) built on `registry.fedora
 | `ADJUTANT_LLM_RETRY_MAX_DELAY` | no | `60s` | Cap per retry wait; a `Retry-After`/`RetryInfo` above it fails fast with a quota error |
 | `ADJUTANT_OPENAI_ECHO_REASONING_CONTENT` | no | `false` | Send assistant `reasoning_content` back in request history. Required for Kimi K2 thinking models on tool-call turns (see [docs/openai-compatible-providers.md](../docs/openai-compatible-providers.md)); off by default because some endpoints (e.g. DeepSeek `deepseek-reasoner`) reject the field with HTTP 400 |
 | `ADJUTANT_TLS_CERT` / `_KEY` / `_CA` | no | — | Fallback mTLS client cert/key/CA PEM paths (`ADJUTANT_OPENAI_TLS_*` overrides); the CA is trusted in addition to the system roots for LLM endpoints, and exclusively (no system roots) for Hive |
+| `ADJUTANT_PROXY_FILE` | no | — | File with `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` for the runner and all programs it starts. See [Company proxy and extra certificates](../docs/deployment.md#company-proxy-and-extra-certificates) |
+| `ADJUTANT_EXTRA_CA_FILE` | no | — | PEM certificates that the runner and all programs it starts trust in addition to the normal ones |
 | `HIVE_URL` | no | — | Optional Hive base URL for `/v1/agents/me/provisioning` (10×2s boot retry, falling back to `/v1/agents/me` on HTTP `403`/`404`) |
 | `HIVE_TOKEN_FILE` / `HIVE_TOKEN` | no | — | Optional Hive Bearer token (`HIVE_CLIENT_CERT/KEY`, `HIVE_CA_CERT` for mTLS, falling back to `ADJUTANT_TLS_*`; a configured CA is the only one trusted) |
 | `ADJUTANT_HIVE_MEMORY_MAX_BYTES` | no | `16384` | Max bytes of Hive memory documents hydrated inline in the system prompt (`<= 0` for unlimited) |
@@ -358,7 +360,7 @@ ADJUTANT_OPENAI_API_KEY_FILE=/path/to/key ADJUTANT_OPENAI_MODEL=<model> mise run
 | `ADJUTANT_ANTHROPIC_THINKING` | `adaptive` | `adaptive` (`thinking: {type: adaptive}`), `enabled` (legacy `budget_tokens` = `ADJUTANT_REASONING_BUDGET_TOKENS`, only when ≥1024 and < max tokens), or `off` |
 | `ADJUTANT_ANTHROPIC_EFFORT` | unset | `low`/`medium`/`high`/`xhigh`/`max` → `output_config.effort` |
 | `ADJUTANT_ANTHROPIC_PROMPT_CACHE` | `true` | Cache breakpoints on the system prompt and the last message each request |
-| `ADJUTANT_ANTHROPIC_TLS_CA` / `_CERT` / `_KEY` | — | Custom CA (added to the system roots) / mTLS (falls back to `ADJUTANT_OPENAI_TLS_*`, then `ADJUTANT_TLS_*`) |
+| `ADJUTANT_ANTHROPIC_TLS_CA` / `_CERT` / `_KEY` | — | Custom CA (added to the system roots; TLS 1.2 or later) / mTLS (falls back to `ADJUTANT_OPENAI_TLS_*`, then `ADJUTANT_TLS_*`) |
 
 Behaviour: thinking blocks (with signatures) are replayed unchanged in history; tool results are folded into the next user turn; a prompt-too-long `400` maps to the existing reactive compaction; `429`/`529` use the SDK's retries (`ADJUTANT_LLM_MAX_RETRIES`) and then surface the quota notice; `stop_reason: refusal` fails the turn. `ADJUTANT_TURN_PROMPT_TOKENS` includes cache read/write tokens so it matches OpenAI's `prompt_tokens`. With thinking on, Anthropic requires `temperature` unset (or `1`) and `top_p` of at least `0.95`, so the runner omits `temperature` and any lower `top_p` and logs once. Values in `extra_body` are sent as given. Claude Opus 4.7 and later reject non-default sampling values even with thinking off.
 

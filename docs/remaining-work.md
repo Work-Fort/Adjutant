@@ -13,6 +13,8 @@ Tracks active priorities, known bugs, and follow-ups across adjutant runtime var
 
 ## Shipped Recently
 
+- **Company proxy and extra certificates (`openai/`, `acp/`, `acp-media/`, `tools-updater/`, `wi_af59774c`)** — `ADJUTANT_PROXY_FILE` and `ADJUTANT_EXTRA_CA_FILE` apply to the runners, all provider clients and every program they start; see [docs/deployment.md](deployment.md#company-proxy-and-extra-certificates). `openai-loop` and `responses-loop` now use a proxy at all, providers may speak TLS 1.2, and the catalog push to Hive no longer goes through a proxy. All images bundle `sharkfin:v0.69.2`, `hive:v0.25.1`, `combine:v0.13.0` and `flow:v0.38.0`.
+
 - **First install straight from the vendors (`tools-updater/`, `wi_b3e78881`)** — `agy` now installs with Google's own installer when no other source is set, so an empty volume needs no settings. Each run writes `tools-updater-result.json` (state, version and failure reason per tool, also during the run). `check:no-vendor-tools` fails CI and the release when any image layer contains Claude Code, agy or Copilot.
 
 - **Bundled CLIs updated and kept in step (`acp/`, `acp-media/`, `openai/`, `wi_c416036e`)** — All three images now bundle `sharkfin:v0.69.1`, `hive:v0.24.1`, `combine:v0.12.5` and `flow:v0.36.0`, and `check:bundled-tools` fails CI if they differ. Flow now refuses a hand-in unless the item's `combine_branch` names a branch with commits, so the worker prompts give the `flow items update <id> --fields-patch` command for it. The images contain `/state/claude` and `/state/gemini` (`1000:1000`, `0700`), so that new Docker volumes mounted there are writable. CI prints the four versions and tests both folders in every runtime image.

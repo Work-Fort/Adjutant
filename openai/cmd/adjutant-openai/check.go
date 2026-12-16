@@ -22,6 +22,7 @@ import (
 	"github.com/Work-Fort/Adjutant/openai/internal/hive"
 	"github.com/Work-Fort/Adjutant/openai/internal/llm"
 	"github.com/Work-Fort/Adjutant/openai/internal/loop"
+	"github.com/Work-Fort/Adjutant/openai/internal/network"
 )
 
 const (
@@ -51,6 +52,12 @@ func runCheck(timeout time.Duration, stdout io.Writer) int {
 		log.Printf("adjutant-openai: check: %s (provider=%s, harness=%s, model=%s): %s", result, report.Provider, report.Harness, report.Model, reason)
 		report.Write(stdout)
 		return code
+	}
+
+	cleanup, err := network.SetupTemporary()
+	defer cleanup()
+	if err != nil {
+		return finish(check.Failed, check.ExitConfig, "network settings: "+err.Error())
 	}
 
 	cfg, err := resolveCheck(ctx)
@@ -193,6 +200,9 @@ func unreachableReason(err error) string {
 		op     *net.OpError
 		post   *url.Error // the request got no response
 	)
+	if reason := network.ProxyFailure(err); reason != "" {
+		return reason
+	}
 	switch {
 	case errors.As(err, &dns):
 		return "the host name does not resolve"

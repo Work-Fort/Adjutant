@@ -20,9 +20,14 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Adjutant/acp/internal/guard"
+	"github.com/Work-Fort/Adjutant/acp/internal/network"
 )
 
 const defaultCancelGrace = 10 * time.Second
+
+// stderrWait is how long the rest of the stderr of an agent that has exited is
+// read, because programs it started can keep it open.
+const stderrWait = 2 * time.Second
 
 // ErrIdleTimeout is returned when a turn makes no ACP stdout progress for IdleTimeout.
 var ErrIdleTimeout = errors.New("acp turn idle timeout")
@@ -157,7 +162,12 @@ func start(bin string, args []string, workDir string, extraEnv, dropEnv []string
 		"GIT_CONFIG_NOSYSTEM=1",
 	)
 	cmd.Env = env
-	if stderr != nil {
+	switch {
+	case stderr == nil:
+	case network.Active():
+		cmd.Stderr = network.RedactLines(stderr)
+		cmd.WaitDelay = stderrWait
+	default:
 		cmd.Stderr = stderr
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -210,6 +220,12 @@ func (c *Client) readLoop(stdout io.Reader) {
 	c.stateMu.Unlock()
 	close(c.readDone)
 	c.exitErr = c.cmd.Wait()
+	if errors.Is(c.exitErr, exec.ErrWaitDelay) {
+		c.exitErr = nil // the agent itself ended normally
+	}
+	if stderr, ok := c.cmd.Stderr.(*network.LineWriter); ok {
+		stderr.Flush()
+	}
 	close(c.exited)
 }
 

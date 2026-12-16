@@ -27,6 +27,7 @@ All variants prefer **TLS 1.3 mTLS** (`ADJUTANT_TLS_CERT`, `ADJUTANT_TLS_KEY`, `
 | `ADJUTANT_HIVE_MEMORY_MAX_BYTES` | `openai` / `acp` | Max inline bytes of Hive agent memory hydrated before overflowing to a `hive memory get <id>` index (default `16384`) |
 | `ADJUTANT_HIVE_TEAM_MEMORY_MAX_BYTES` | `openai` / `acp` | Same, for the memory documents shared by the agent's Hive team; a separate budget (default `8192`) |
 | `ADJUTANT_GIT_REPO`, `ADJUTANT_GIT_SSH_KEY_FILE`, `ADJUTANT_GIT_TOKEN_FILE` | `openai` / `acp` | Non-interactive Git sync (`GIT_TERMINAL_PROMPT=0`) |
+| `ADJUTANT_PROXY_FILE`, `ADJUTANT_EXTRA_CA_FILE` | shared | Proxy and additional certificates of a company network. See [Company proxy and extra certificates](docs/deployment.md#company-proxy-and-extra-certificates) |
 | `ADJUTANT_TOOLS_DIR` | shared | Shared external tools mount (`/opt/workfort/tools`; `/opt/workfort/tools/bin` on `PATH`) |
 
 ### Provider test
@@ -58,10 +59,10 @@ mise run tools-updater:build   # build adjutant-tools-updater:local
 Runtime variants pull the Sharkfin, Hive, Combine, and Flow binaries directly from their GHCR release images during `docker build` on top of `registry.fedoraproject.org/fedora-minimal:45`. The versions are the `ARG` lines at the top of `acp/Dockerfile`, `acp-media/Dockerfile` and `openai/Dockerfile`; change them in all three together (CI fails if they differ). Override any source image if needed:
 
 ```sh
-SHARKFIN_IMAGE=ghcr.io/work-fort/sharkfin:v0.69.1 \
-HIVE_IMAGE=ghcr.io/work-fort/hive:v0.24.1 \
-COMBINE_IMAGE=ghcr.io/work-fort/combine:v0.12.5 \
-FLOW_IMAGE=ghcr.io/work-fort/flow:v0.36.0 \
+SHARKFIN_IMAGE=ghcr.io/work-fort/sharkfin:v0.69.2 \
+HIVE_IMAGE=ghcr.io/work-fort/hive:v0.25.1 \
+COMBINE_IMAGE=ghcr.io/work-fort/combine:v0.13.0 \
+FLOW_IMAGE=ghcr.io/work-fort/flow:v0.38.0 \
 mise run acp:build
 ```
 

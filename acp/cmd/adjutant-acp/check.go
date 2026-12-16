@@ -23,6 +23,7 @@ import (
 	"github.com/Work-Fort/Adjutant/acp/internal/config"
 	"github.com/Work-Fort/Adjutant/acp/internal/drain"
 	"github.com/Work-Fort/Adjutant/acp/internal/hive"
+	"github.com/Work-Fort/Adjutant/acp/internal/network"
 )
 
 const (
@@ -42,6 +43,14 @@ func runCheck(timeout time.Duration, stdout io.Writer) int {
 	closeTime := min(checkMaxCloseTime, timeout/4)
 	ctx, cancel := context.WithTimeout(ctx, timeout-closeTime)
 	defer cancel()
+
+	cleanup, err := network.SetupTemporary()
+	defer cleanup()
+	if err != nil {
+		log.Printf("adjutant-acp: check: %s: network settings: %v", check.Failed, err)
+		check.Report{Result: check.Failed}.Write(stdout)
+		return check.ExitConfig
+	}
 
 	cfg, err := resolveCheck(ctx)
 	model := checkModel(cfg)

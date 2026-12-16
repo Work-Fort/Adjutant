@@ -253,7 +253,7 @@ func Push(ctx context.Context, hiveURL, token string, tlsCfg config.TLSConfig, a
 	if err != nil {
 		return err
 	}
-	transport := &http.Transport{Proxy: http.ProxyFromEnvironment}
+	transport := &http.Transport{} // Hive is never behind the proxy
 	if tlsCfg.Enabled() {
 		tc, err := config.BuildTLSConfig(tlsCfg)
 		if err != nil {

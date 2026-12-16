@@ -10,6 +10,7 @@ umask 0022
 
 TOOLS_DIR="${ADJUTANT_TOOLS_DIR:-/opt/workfort/tools}"
 HANDLERS_DIR="${TOOLS_HANDLERS_DIR:-/usr/local/lib/adjutant-tools-updater/tools}"
+NETWORK_SCRIPT="${TOOLS_NETWORK_SCRIPT:-/usr/local/lib/adjutant-tools-updater/network.mjs}"
 TOOLS_ENABLED="${TOOLS_ENABLED:-claude,agy,claude-agent-acp,voidable,sharkfin}"
 UPDATE_INTERVAL="${UPDATE_INTERVAL:-0}"
 TOOLS_FAIL_ON_ERROR="${TOOLS_FAIL_ON_ERROR:-0}"
@@ -27,7 +28,9 @@ results='{}'
 # Handlers write a short reason here before each step that can fail.
 TOOLS_REASON_FILE=$(mktemp "${TOOLS_DIR}/.tools-updater-reason.XXXXXX" || true)
 export TOOLS_REASON_FILE
-trap '[ -z "${TOOLS_REASON_FILE}" ] || rm -f "${TOOLS_REASON_FILE}"' EXIT
+# Output of the current handler and bundles of certificates, for this user only.
+WORK_DIR=$(mktemp -d "${TOOLS_DIR}/.tools-updater-work.XXXXXX" 2>/dev/null || mktemp -d)
+trap 'rm -rf "${WORK_DIR}"; [ -z "${TOOLS_REASON_FILE}" ] || rm -f "${TOOLS_REASON_FILE}"' EXIT
 
 stop_requested=0
 sleep_pid=""
@@ -118,8 +121,77 @@ start_results() {
     --args -- "$@" "${skipped[@]}"
 }
 
+# Text that must not get into the log: the proxy's address and credentials.
+hidden=()
+
+# Copy stdin to stdout without the hidden text.
+hide_proxy() {
+  local line text
+  while IFS= read -r line || [ -n "${line}" ]; do
+    for text in "${hidden[@]}"; do
+      line="${line//"${text}"/[proxy]}"
+    done
+    printf '%s\n' "${line}"
+  done
+}
+
+# Use the proxy and the extra certificates of a company network, if there are
+# any, for everything that the handlers start. See network.mjs.
+setup_network() {
+  local record rc=0
+  [ -n "${ADJUTANT_PROXY_FILE:-}${ADJUTANT_EXTRA_CA_FILE:-}" ] || return 0
+  node "${NETWORK_SCRIPT}" "${WORK_DIR}" > "${WORK_DIR}/network" || rc=$?
+  case "${rc}" in
+    0) ;;
+    3) refuse_to_run "the proxy settings are missing or not valid" ;;
+    4) refuse_to_run "the extra certificates are missing or not valid" ;;
+    *) refuse_to_run "the network settings could not be read" ;;
+  esac
+  while IFS= read -r -d '' record; do
+    case "${record}" in
+      "set "*) export "${record#set }" ;;
+      "unset "*) unset "${record#unset }" ;;
+      "hide "*) hidden+=("${record#hide }") ;;
+    esac
+  done < "${WORK_DIR}/network"
+  rm -f "${WORK_DIR}/network"
+}
+
+# Report every selected tool as failed and stop.
+refuse_to_run() {
+  local i
+  local -a tools=()
+  read -r -d '' -a tools <<<"${TOOLS_ENABLED//,/ }" || true
+  start_results "${tools[@]}"
+  for i in "${!tools[@]}"; do
+    finish_tool "${i}" failed "$(installed_version "${tools[i]}")" "$1"
+  done
+  update_results --arg now "$(now)" '.finished_at = $now'
+  echo "tools-updater: $1; nothing was installed or updated" >&2
+  exit 2
+}
+
+# The reason for a failure that the output of a handler puts down to a
+# certificate or the proxy, or nothing. The patterns are those of curl, npm,
+# Node.js, Bun, OpenSSL and Go.
+network_reason() {
+  local certificate='curl: \((60|77)\)|certificate (problem|verify failed|signed by unknown authority|has expired)|self[- ]signed certificate|unable to (get (local )?issuer|verify the first) certificate|SELF_SIGNED_CERT|UNABLE_TO_(GET_ISSUER_CERT|VERIFY_LEAF_SIGNATURE)|x509: '
+  local proxy='curl: \((5|97)\)|proxyconnect|from proxy|CONNECT tunnel failed|Proxy Authentication Required|returned error: 407|\bE407\b|ERR_PROXY'
+  if [ -n "${HTTPS_PROXY:-}${https_proxy:-}${HTTP_PROXY:-}${http_proxy:-}" ]; then
+    # Behind a proxy, these are about the connection to the proxy. The first is
+    # curl -f when the proxy refuses; an error from the server reads differently.
+    proxy+='|curl: \(22\) HTTP response code said error|curl: \((7|28|56)\)|ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ConnectionRefused'
+  fi
+  if grep -qiE "${certificate}" "$1"; then
+    echo "a certificate is not trusted; the company's certificates may be missing"
+  elif grep -qiE "${proxy}" "$1"; then
+    echo "the proxy could not be reached or refused the connection"
+  fi
+}
+
 run_once() {
-  local tool handler before after state rc
+  local tool handler before after state rc reason
+  local log="${WORK_DIR}/output"
   local failures=0
   local ran=0
   local i=-1
@@ -154,12 +226,13 @@ run_once() {
     [ -z "${TOOLS_REASON_FILE}" ] || : > "${TOOLS_REASON_FILE}" || true
 
     rc=0
-    "${handler}" "${TOOLS_DIR}" || rc=$?
+    "${handler}" "${TOOLS_DIR}" 2>&1 | hide_proxy | tee "${log}" >&2 || rc=${PIPESTATUS[0]}
     after=$(installed_version "${tool}")
     if [ "${rc}" -ne 0 ]; then
       echo "tools-updater: handler failed for ${tool}" >&2
       failures=$((failures + 1))
-      finish_tool "${i}" failed "${after}" "$(failure_reason "the handler stopped with exit code ${rc}")"
+      reason=$(network_reason "${log}")
+      finish_tool "${i}" failed "${after}" "${reason:-$(failure_reason "the handler stopped with exit code ${rc}")}"
       continue
     fi
     if [ -z "${before}" ]; then
@@ -185,6 +258,8 @@ if ! [[ "${UPDATE_INTERVAL}" =~ ^[0-9]+$ ]]; then
   echo "tools-updater: UPDATE_INTERVAL must be a non-negative integer (seconds), got '${UPDATE_INTERVAL}'" >&2
   exit 2
 fi
+
+setup_network
 
 if [ "${UPDATE_INTERVAL}" -eq 0 ]; then
   run_once
