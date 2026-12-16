@@ -71,7 +71,7 @@ Minimal, container-native Go runtime (`CGO_ENABLED=0`) built on `registry.fedora
 | `ADJUTANT_BG_TIMEOUT` | no | `30m` | Timeout of a background job that does not set `--timeout` |
 | `ADJUTANT_BG_MAX_TIMEOUT` | no | `2h` | Highest timeout a background job may have |
 | `ADJUTANT_BG_LOG_MAX_BYTES` | no | `10485760` | Log size per background job (at least 64 KiB). A full log loses its middle and keeps its start and latest output |
-| `ADJUTANT_CRON_MAX_SCHEDULES` | no | `10` | [Schedules](#recurring-reminders-adjutant-cron) that may exist (`<= 0` disables them; saved ones are kept but do not fire) |
+| `ADJUTANT_CRON_MAX_SCHEDULES` | no | `10` | [Schedules](#reminders-adjutant-cron) that may exist (`<= 0` disables them; saved ones are kept but do not fire) |
 | `ADJUTANT_CRON_MIN_INTERVAL` | no | `5m` | Shortest time allowed between two firings of a schedule |
 | `ADJUTANT_CRON_MAX_PROMPT_BYTES` | no | `8192` | Highest size of a schedule's prompt |
 | `ADJUTANT_PROMPT_DONE_HOOK` | no | `""` (disabled) | Post-turn `prompt_done` hook executable; `auto` = `<ToolsDir>/bin/allot-push`; `off`/`none` force-disable. When unset, enabled only if `ALLOT_HUB_URL` is set **and** `<ToolsDir>/bin/allot-push` exists. See [Post-turn `prompt_done` hook](#post-turn-prompt_done-hook) |
@@ -100,24 +100,29 @@ Exit codes: `0` on success, `1` with a message on stderr when the runner is unre
 - **Restart:** a drain does not wait for jobs and refuses new ones. Running jobs are listed in the [handoff](#handoff-note) turn and killed at shutdown. After the next boot the agent is told which jobs were interrupted; they are never started again automatically.
 - **Workers:** works with `FLOW_WORK_ITEM_ID` set, also in [one-shot runs](#flow-work-items). Other `--prompt-file` runs have no control socket.
 
-## Recurring reminders (`adjutant cron`)
+## Reminders (`adjutant cron`)
 
-Lets the agent set up its own recurring wake-ups. Like `adjutant bg`, it is a CLI called from `bash`, not a model tool.
+Lets the agent set up its own wake-ups, repeating or one-time. Like `adjutant bg`, it is a CLI called from `bash`, not a model tool. `adjutant-acp` has the same command, see [`acp/README.md`](../acp/README.md#reminders-adjutant-cron).
 
 ```sh
 adjutant cron add --name triage --every 1h -- 'Check the Flow board for stuck items.'   # prints the schedule ID at once
 adjutant cron add --schedule '0 9 * * MON-FRI' -- 'Post the daily summary.'             # cron expression, always UTC
+adjutant cron add --in 20m -- 'Check whether CI on #42 is green.'                       # once, then removed
+adjutant cron add --at 2026-12-17T09:00:00Z -- 'Ask the lead about the release.'             # once, at an RFC 3339 time
 adjutant cron list
 adjutant cron rm <id>
 ```
 
-Exit codes are those of `adjutant bg`. Expressions have five fields with `*`, lists, ranges, steps (`*/15`, `8-18/2`) and English month and day names. As in other crons, a day needs to match only one of day-of-month and day-of-week if both are restricted. `--every` counts from the moment the schedule was added.
+Exit codes are those of `adjutant bg`. Exactly one of `--every`, `--schedule`, `--in` and `--at` is given. Expressions have five fields with `*`, lists, ranges, steps (`*/15`, `8-18/2`) and English month and day names. As in other crons, a day needs to match only one of day-of-month and day-of-week if both are restricted. `--every` counts from the moment the schedule was added.
 
 - **Firing:** the runner owns the timer, so the agent handles messages as usual in between. An idle agent starts a turn with the saved prompt; a busy one gets it after the current turn.
 - **Not a user message:** the notice says that it is the agent's own reminder, with the schedule ID, name and time. It never counts as an urgent mention. It waits in `pending-jobs.json` together with [background job](#background-jobs-adjutant-bg) notices.
 - **No backlog:** a schedule has at most one undelivered reminder; firings in the meantime are skipped. Firings missed while the runner was down or drained become one reminder per schedule on the next boot (or after `--cancel`).
 - **Persistence:** schedules are in `ADJUTANT_STATE_DIR/cron.json` (`0600`) and repeat until removed, across restarts and replacements that keep the state directory. Removing a schedule also withdraws its undelivered reminder.
+- **One-time reminders:** `--in` and `--at` must be at least `1m` ahead (a usage error otherwise, exit code `2`). They fire once and then remove themselves, also when they fire as a missed firing on the next boot. `list` shows them as `once` with their time under `NEXT`; `rm` withdraws one before it fires. They count towards `ADJUTANT_CRON_MAX_SCHEDULES`; `ADJUTANT_CRON_MIN_INTERVAL` applies only to repeating schedules.
 - **Limits:** see `ADJUTANT_CRON_*` above. They apply when a schedule is added; lowering them leaves existing schedules alone.
+
+`adjutant version` (or `adjutant-openai --version`) prints the runner's release, the same string as `adjutant_version` in [Sharkfin](#agent-metadata-in-sharkfin).
 
 ## Graceful drain (`adjutant drain`)
 

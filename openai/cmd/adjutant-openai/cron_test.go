@@ -129,3 +129,49 @@ func TestScheduleAcrossDrainAndRestart(t *testing.T) {
 	}
 	h.sigterm(5 * time.Second)
 }
+
+// A one-time reminder survives a restart before it is due, fires once and is
+// gone; one missed while the runner was down fires once on boot.
+func TestOneShotAcrossRestart(t *testing.T) {
+	advance := fakeCronClock(t)
+	h := startDaemon(t, nil)
+	soon := h.schedule("--in", "30m", "--", "look at CI")
+	// The CLI checks --at against the real clock.
+	at := time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)
+	missed := h.schedule("--at", at.Format(time.RFC3339), "--", "post the summary")
+	if _, out, _ := cronCLI("list"); !strings.Contains(out, "once") || !strings.Contains(out, "2026-12-15T07:30:00Z") || !strings.Contains(out, "2099-01-01T00:00:00Z") {
+		t.Fatalf("list: %q", out)
+	}
+	h.sigterm(5 * time.Second)
+
+	advance(10 * time.Minute)
+	h.start()
+	if _, out, _ := cronCLI("list"); !strings.Contains(out, soon) || !strings.Contains(out, missed) {
+		t.Fatalf("list after restart: %q", out)
+	}
+	advance(20 * time.Minute)
+	h.waitFor("reminder turn", func() bool { return h.turnsDone() == 1 })
+	if got := h.prompts()[0]; !strings.Contains(got, soon) || !strings.Contains(got, "Once: this reminder does not repeat") || strings.Contains(got, missed) {
+		t.Fatalf("got %q", got)
+	}
+	if _, out, _ := cronCLI("list"); strings.Contains(out, soon) || !strings.Contains(out, missed) {
+		t.Fatalf("list after firing: %q", out)
+	}
+	h.sigterm(5 * time.Second)
+
+	advance(at.Sub(time.Date(2026, 12, 15, 7, 30, 0, 0, time.UTC)) + 5*time.Hour)
+	h.start()
+	h.waitFor("missed reminder turn", func() bool { return h.turnsDone() == 2 })
+	if got := h.prompts()[1]; strings.Count(got, reminderMarker) != 1 || !strings.Contains(got, missed) || !strings.Contains(got, "Late:") {
+		t.Fatalf("got %q", got)
+	}
+	if _, out, _ := cronCLI("list"); out != "no schedules" {
+		t.Fatalf("list after the missed one: %q", out)
+	}
+	advance(48 * time.Hour)
+	time.Sleep(100 * time.Millisecond)
+	if n := len(h.prompts()); n != 2 {
+		t.Fatalf("%d prompts", n)
+	}
+	h.sigterm(5 * time.Second)
+}

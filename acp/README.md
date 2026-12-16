@@ -51,6 +51,9 @@ Because `agy` (`antigravity-cli`) and `claude-agent-acp` (via `@anthropic-ai/cla
 | `ADJUTANT_DRAIN_SOCKET` | no | `<state-dir>/run/adjutant-drain.sock` | Control socket used by `adjutant drain`. Keep it out of `ADJUTANT_WORKSPACE`; Unix limits the path to 107 bytes |
 | `ADJUTANT_HEALTH_ADDR` | no | — (off) | Listen address of the [`/livez` endpoint](#liveness-endpoint-livez), for example `:17990` |
 | `ADJUTANT_HANDOFF_TIMEOUT` | no | `2m` | Time limit for the turn that saves a [handoff note](#handoff-note) during a drain (`<= 0` disables that turn). Needs `HIVE_URL` |
+| `ADJUTANT_CRON_MAX_SCHEDULES` | no | `10` | [Schedules](#reminders-adjutant-cron) that may exist (`<= 0` disables them; saved ones are kept but do not fire) |
+| `ADJUTANT_CRON_MIN_INTERVAL` | no | `5m` | Shortest time allowed between two firings of a repeating schedule |
+| `ADJUTANT_CRON_MAX_PROMPT_BYTES` | no | `8192` | Highest size of a schedule's prompt |
 | `ADJUTANT_PROMPT_DONE_HOOK` | no | `""` (disabled) | Post-turn `prompt_done` hook executable; `auto` = `<ToolsDir>/bin/allot-push`; `off`/`none` force-disable. When unset, enabled only if `ALLOT_HUB_URL` is set **and** `<ToolsDir>/bin/allot-push` exists. See [Post-turn `prompt_done` hook](#post-turn-prompt_done-hook) |
 | `ADJUTANT_PROMPT_DONE_ARGS` | no | — | Whitespace-split argv passed to the hook (never put secrets here) |
 | `ADJUTANT_PROMPT_DONE_TIMEOUT` | no | `15s` | Hard cap per hook run; on expiry the hook's whole process group is `SIGKILL`ed |
@@ -81,6 +84,31 @@ When Hive provisioning returns a `profile`, the runner applies it over the envir
 **Model.** The runner selects the model with ACP `session/set_config_option` after `session/new`, and logs what the agent selected. Variables are not reliable: in `claude-agent-acp` (checked live with 0.117.1) `env.ANTHROPIC_MODEL` in `settings.json` wins over the process environment, and a name that matches nothing silently gives the default model. The ACP option wins over both, and the agent refuses a model it cannot use. `ANTHROPIC_MODEL` is therefore not passed on when the profile has a model. `agy acp` (1.5.31) has no model flag; the option may be given by value or by display name. Setting it is not tested live with a logged-in `agy`.
 
 **Unusable profile.** Another runtime, a missing agent binary, an invalid `credential_ref`, a folder that is not mounted, or an agent that does not start or refuses the model: the runner logs the missing part and starts no agent, so it never works on another account. It stays up, retries with a delay that doubles up to 5 minutes (30 seconds while only files are missing), and retries at once when Hive has another `profile_revision`. It posts one Sharkfin notice per revision, without the reason, which can name the credential. Messages stay in Sharkfin until the runner works. Ephemeral workers do the same, except that they exit `77` if the sign-in file stays missing or the provider refuses the sign-in, see [exit codes](#ephemeral-flow-worker-mode---work-item).
+
+## Reminders (`adjutant cron`)
+
+Lets the agent set up its own wake-ups, repeating or one-time. It is a CLI called from Bash, the same as in [`adjutant-openai`](../openai/README.md#reminders-adjutant-cron), with the same output and behaviour.
+
+```sh
+adjutant cron add --name triage --every 1h -- 'Check the Flow board for stuck items.'   # prints the schedule ID at once
+adjutant cron add --schedule '0 9 * * MON-FRI' -- 'Post the daily summary.'             # cron expression, always UTC
+adjutant cron add --in 20m -- 'Check whether CI on #42 is green.'                       # once, then removed
+adjutant cron add --at 2026-12-17T09:00:00Z -- 'Ask the lead about the release.'             # once, at an RFC 3339 time
+adjutant cron list
+adjutant cron rm <id>
+```
+
+Exit codes: `0` done, `1` the runner is unreachable or refused (for example over a limit), `2` usage error. Exactly one of `--every`, `--schedule`, `--in` and `--at` is given. Expressions have five fields with `*`, lists, ranges, steps (`*/15`, `8-18/2`) and English month and day names; a day needs to match only one of day-of-month and day-of-week if both are restricted. `--every` counts from the moment the schedule was added.
+
+- **Firing:** the runner owns the timer, so the agent handles messages as usual in between. An idle agent gets a turn with the saved prompt; a busy one gets it after the current turn, also after a [self-started turn](#self-started-turns).
+- **Not a user message:** the notice says that it is the agent's own reminder, with the schedule ID, name and time. It waits in its own file, `pending-jobs.json`, so it never counts as a mention and never redirects a turn. If no ACP session can take it, or the turn is [kept for a retry](#graceful-drain-adjutant-drain), it is sent again with that retry.
+- **No backlog:** a schedule has at most one undelivered reminder; firings in the meantime are skipped. Firings missed while the runner was down or drained become one reminder per schedule on the next boot (or after `--cancel`).
+- **Persistence:** schedules are in `ADJUTANT_STATE_DIR/cron.json` (`0600`) and repeat until removed, across restarts and replacements that keep the state directory. Removing a schedule also withdraws its undelivered reminder.
+- **One-time reminders:** `--in` and `--at` must be at least `1m` ahead (a usage error otherwise). They fire once and then remove themselves, also when they fire as a missed firing on the next boot. `list` shows them as `once` with their time under `NEXT`. They count towards `ADJUTANT_CRON_MAX_SCHEDULES`; `ADJUTANT_CRON_MIN_INTERVAL` applies only to repeating schedules.
+- **Workers:** [one-shot workers](#ephemeral-flow-worker-mode---work-item) have no schedules; `adjutant cron` is refused there.
+- **Guardrail:** the Bash guardrail (`--guard-bash`) does not read the prompt of `adjutant cron`, which is only text, so it may mention `sleep` or loops.
+
+`adjutant version` (or `adjutant-acp --version`) prints the runner's release, the same string as `adjutant_version` in [Sharkfin](#agent-metadata-in-sharkfin).
 
 ## Graceful drain (`adjutant drain`)
 

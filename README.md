@@ -37,6 +37,10 @@ All variants prefer **TLS 1.3 mTLS** (`ADJUTANT_TLS_CERT`, `ADJUTANT_TLS_KEY`, `
 
 `--check` on both runtimes (or `adjutant check`) tests the configured provider with one tiny request and exits. It prints one JSON line, and the exit code gives the result: `0` ok, `1` failed, `2` invalid configuration, `77` sign-in rejected, `78` model not found, `79` unreachable, `80` limit reached, `81` tool missing, `82` timeout. See [`openai/README.md`](openai/README.md#provider-test---check) and [`acp/README.md`](acp/README.md#provider-test---check).
 
+### Reminders and version
+
+Both runtimes have `adjutant cron` for reminders the agent sets for itself, repeating (`--every`, `--schedule`) or one-time (`--in`, `--at`), and `adjutant version` (or `--version`), which prints the runner's release. See [`openai/README.md`](openai/README.md#reminders-adjutant-cron) and [`acp/README.md`](acp/README.md#reminders-adjutant-cron).
+
 ## Building
 
 Each variant has its own mise task under `.mise/tasks/<variant>/`:
