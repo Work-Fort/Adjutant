@@ -41,10 +41,17 @@ type chatImageURL struct {
 }
 
 // MarshalJSON writes the Chat Completions form: plain text, or a list of parts
-// if the message has images.
+// if the message has images. A tool message always has content, even if it is
+// empty: the API requires it there.
 func (m Message) MarshalJSON() ([]byte, error) {
 	type plain Message
 	if len(m.Images) == 0 {
+		if m.Role == "tool" && m.Content == "" {
+			return json.Marshal(struct {
+				plain
+				Content string `json:"content"`
+			}{plain: plain(m)})
+		}
 		return json.Marshal(plain(m))
 	}
 	parts := []chatContentPart{}

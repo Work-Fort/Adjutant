@@ -5,6 +5,7 @@ package loop
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -356,6 +357,43 @@ func TestCompactBoundsLargeRecentToolOutput(t *testing.T) {
 	}
 	if total > compactRecentToolsTotalBytes {
 		t.Fatalf("recent tool outputs exceed total budget: %d > %d", total, compactRecentToolsTotalBytes)
+	}
+}
+
+func TestBuildCompactInputBoundsMoreResultsThanBudgetBytes(t *testing.T) {
+	// At the budget each result still gets one byte; above it the share is zero.
+	for _, count := range []int{compactRecentToolsTotalBytes, compactRecentToolsTotalBytes + 1} {
+		calls := make([]llm.ToolCall, count)
+		results := make([]llm.Message, count)
+		for i := range calls {
+			id := fmt.Sprintf("tc_%d", i)
+			calls[i] = llm.ToolCall{ID: id, Type: "function", Function: llm.FunctionCall{Name: "bash", Arguments: `{}`}}
+			results[i] = llm.Message{Role: "tool", ToolCallID: id, Content: "some output"}
+		}
+		msgs := append([]llm.Message{
+			{Role: "user", Content: "build"},
+			{Role: "assistant", ToolCalls: calls},
+		}, results...)
+
+		for _, keepSeen := range []bool{false, true} {
+			got := buildCompactInput(msgs, keepSeen)
+			if len(got) != len(msgs) {
+				t.Fatalf("count=%d: got %d messages, want %d", count, len(got), len(msgs))
+			}
+			total := 0
+			for i, m := range got[2:] {
+				if m.Role != "tool" || m.ToolCallID != calls[i].ID {
+					t.Fatalf("count=%d: result %d no longer answers %s: %+v", count, i, calls[i].ID, m)
+				}
+				total += len(m.Content)
+			}
+			if total > compactRecentToolsTotalBytes {
+				t.Fatalf("count=%d: recent tool outputs exceed total budget: %d > %d", count, total, compactRecentToolsTotalBytes)
+			}
+		}
+		if msgs[2].Content != "some output" {
+			t.Fatal("buildCompactInput must not change its input")
+		}
 	}
 }
 

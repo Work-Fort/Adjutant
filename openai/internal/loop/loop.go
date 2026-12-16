@@ -449,8 +449,13 @@ func buildCompactInput(msgs []llm.Message, keepSeen bool) []llm.Message {
 					copied.Content = compactedToolPlaceholder
 					copied.Images = nil
 				}
-			} else {
+			} else if perTool > 0 {
 				copied.Content = truncateHeadTail(copied.Content, perTool, compactToolOmitted)
+			} else {
+				// More results than budget bytes. truncateHeadTail treats 0 as
+				// "no limit", so drop the content here; the message itself stays
+				// to keep its tool call answered.
+				copied.Content = ""
 			}
 		}
 		out = append(out, copied)
