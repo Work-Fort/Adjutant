@@ -33,7 +33,8 @@ type pushOutput struct {
 	refs     []pushedRef
 	upToDate bool
 	refused  bool
-	errors   []string // git's own lines about what went wrong
+	failed   bool     // git printed an error of its own
+	errors   []string // git's own lines about what went wrong, and the server's
 }
 
 // readPushOutput finds git's lines in a filtered output. There is one element
@@ -56,8 +57,11 @@ func readPushOutput(output string) []pushOutput {
 			p.upToDate = true
 		case strings.HasPrefix(trimmed, "error:"), strings.HasPrefix(trimmed, "fatal:"):
 			p.refused = p.refused || strings.HasPrefix(trimmed, "error: failed to push some refs")
+			p.failed = true
 			p.errors = append(p.errors, trimmed)
 		case strings.HasPrefix(trimmed, "remote:"):
+			// Servers also print what went well, so these lines alone say
+			// nothing about the result.
 			if strings.TrimSpace(strings.TrimPrefix(trimmed, "remote:")) != "" {
 				p.errors = append(p.errors, trimmed)
 			}
@@ -141,6 +145,7 @@ func (r *Recorder) describePushes(pushes []push, res Result) []pushEntry {
 			all.errors = append(all.errors, o.errors...)
 			all.upToDate = all.upToDate || o.upToDate
 			all.refused = all.refused || o.refused
+			all.failed = all.failed || o.failed
 		}
 		outputs, matched = []pushOutput{all}, true
 	}
@@ -195,12 +200,16 @@ func (r *Recorder) describePush(p push, out pushOutput, res Result) pushEntry {
 		state = "accepted"
 	case out.upToDate:
 		state = "accepted (nothing new)"
-	case len(out.errors) > 0:
+	case out.failed:
 		state, withErrors = "failed or not reached", true
+	case p.sure && res.Exit != nil && *res.Exit == 0 && len(out.errors) > 0:
+		state = "accepted (exit code 0)" // for example git push -q, which prints only the server's lines
 	case p.sure && res.Exit != nil && *res.Exit == 0:
 		state = "accepted (exit code 0, no output from git)"
 	default:
 		state = "result unknown (no answer from git in the output)"
+		// The server's lines can explain a failed command.
+		withErrors = res.Exit != nil && *res.Exit != 0
 	}
 	if p.dryRun {
 		state += " (only a dry run)"
