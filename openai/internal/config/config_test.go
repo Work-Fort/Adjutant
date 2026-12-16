@@ -345,3 +345,20 @@ func TestRecentMessageLimits(t *testing.T) {
 		t.Fatalf("overrides: %d messages, %d bytes", cfg.RecentMessagesMax, cfg.RecentMessagesMaxBytes)
 	}
 }
+
+func TestWorkerWrapup(t *testing.T) {
+	for value, want := range map[string]time.Duration{"": 5 * time.Minute, "0": 0, "90s": 90 * time.Second, "-1m": 0, "junk": 5 * time.Minute} {
+		env := map[string]string{
+			"ADJUTANT_OPENAI_BASE_URL": "http://localhost/v1",
+			"ADJUTANT_OPENAI_MODEL":    "m",
+			"ADJUTANT_WORKER_WRAPUP":   value,
+		}
+		cfg, err := LoadFromEnv(func(k string) string { return env[k] })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.WorkerWrapup != want {
+			t.Errorf("ADJUTANT_WORKER_WRAPUP=%q: got %s, want %s", value, cfg.WorkerWrapup, want)
+		}
+	}
+}

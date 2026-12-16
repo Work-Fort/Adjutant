@@ -419,7 +419,8 @@ func TestFlowWorkerConfig(t *testing.T) {
 		t.Fatalf("worker mode must be off by default: %+v", cfg)
 	}
 	if cfg.FlowBin != "flow" || cfg.WorkerTimeout != 45*time.Minute || cfg.PromptTimeout != 15*time.Minute ||
-		cfg.IdleTurnTimeout != 5*time.Minute || cfg.FlowRetryAttempts != 5 || cfg.FlowRetryInterval != 2*time.Second {
+		cfg.IdleTurnTimeout != 5*time.Minute || cfg.FlowRetryAttempts != 5 || cfg.FlowRetryInterval != 2*time.Second ||
+		cfg.WorkerWrapup != 5*time.Minute {
 		t.Fatalf("unexpected worker defaults: %+v", cfg)
 	}
 
@@ -428,6 +429,7 @@ func TestFlowWorkerConfig(t *testing.T) {
 		"FLOW_INSTANCE_ID":             "ins_env",
 		"ADJUTANT_FLOW_BIN":            "/opt/flow",
 		"ADJUTANT_WORKER_TIMEOUT":      "90m",
+		"ADJUTANT_WORKER_WRAPUP":       "0",
 		"ADJUTANT_FLOW_RETRY_ATTEMPTS": "7",
 		"ADJUTANT_FLOW_RETRY_INTERVAL": "500ms",
 	}
@@ -436,7 +438,7 @@ func TestFlowWorkerConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !cfg.WorkerMode() || cfg.FlowWorkItemID != "wi_env" || cfg.FlowInstanceID != "ins_env" || cfg.FlowBin != "/opt/flow" ||
-		cfg.WorkerTimeout != 90*time.Minute || cfg.FlowRetryAttempts != 7 || cfg.FlowRetryInterval != 500*time.Millisecond {
+		cfg.WorkerTimeout != 90*time.Minute || cfg.WorkerWrapup != 0 || cfg.FlowRetryAttempts != 7 || cfg.FlowRetryInterval != 500*time.Millisecond {
 		t.Fatalf("unexpected worker env config: %+v", cfg)
 	}
 

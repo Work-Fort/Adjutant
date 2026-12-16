@@ -186,6 +186,7 @@ func newWorkerHarness(t *testing.T, mode string, extraEnv map[string]string) wor
 		"ADJUTANT_PROMPT_DONE_HOOK":        hookBin,
 		"ADJUTANT_IDLE_TURN_TIMEOUT":       "10s",
 		"ADJUTANT_WORKER_TIMEOUT":          "30s",
+		"ADJUTANT_WORKER_WRAPUP":           "0",
 		"ADJUTANT_GIT_REPO":                "",
 		"ADJUTANT_GIT_BRANCH":              "",
 		"ANTHROPIC_API_KEY":                "sk-ant-api-test",
@@ -320,7 +321,8 @@ func TestWorkerModeWorkerTimeoutExitsOne(t *testing.T) {
 	if code := runWithArgs(t, "--work-item", "wi_e2e"); code != 1 {
 		t.Fatalf("exit code %d, want 1 on worker timeout", code)
 	}
-	if got := readLog(t, h.hookLog); got != "prompt_done timeout agent-worker-test\n" {
+	// The first turn is cancelled for the warning.
+	if got := readLog(t, h.hookLog); got != "prompt_done cancelled agent-worker-test\nprompt_done timeout agent-worker-test\n" {
 		t.Fatalf("unexpected hook log %q", got)
 	}
 }

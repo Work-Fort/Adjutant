@@ -526,3 +526,43 @@ func TestConcurrentUse(t *testing.T) {
 		t.Error("something was printed after the end")
 	}
 }
+
+func TestNote(t *testing.T) {
+	r, out := newTest(t, Options{})
+	r.AddSecrets([]string{"hunter2-very-secret"}, nil)
+	if !r.Note("wip not pushed: git push failed: hunter2-very-secret\nsecond line") {
+		t.Fatal("the note was refused")
+	}
+	r.Finish()
+	if r.Note("late") {
+		t.Error("a note after Finish was accepted")
+	}
+	want := []string{StartLine, "No git push was run", "wip not pushed: git push failed: [redacted] second line", "no final message: the agent wrote no text", EndLine}
+	if got := texts(t, out.String()); strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+
+	if New(Options{Off: true}).Note("x") || (*Recorder)(nil).Note("x") {
+		t.Error("a note without a record was accepted")
+	}
+}
+
+func TestSecret(t *testing.T) {
+	r := New(Options{Off: true})
+	r.AddSecrets([]string{"hunter2-very-secret"}, nil)
+	for text, want := range map[string]bool{
+		"+func add(a, b int) int {\n+\treturn a + b\n+}\n": false,
+		"diff --git a/x b/x\n+// tabs\tand\r\nline ends\n": false,
+		"+const key = \"hunter2-very-secret\"\n":           true,
+		"+API_KEY=abcdef123456\n":                          true,
+		"+token: ghp_abcdefghijklmnopqrstuvwxyz\n":         true,
+		"+-----BEGIN OPENSSH PRIVATE KEY-----\n+abc\n":     true,
+	} {
+		if got := r.Secret(text); got != want {
+			t.Errorf("Secret(%q) = %v, want %v", text, got, want)
+		}
+	}
+	if (*Recorder)(nil).Secret("API_KEY=abcdef123456") {
+		t.Error("a nil Recorder found a secret")
+	}
+}

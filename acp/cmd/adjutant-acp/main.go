@@ -33,6 +33,7 @@ import (
 	"github.com/Work-Fort/Adjutant/acp/internal/worker"
 	"github.com/Work-Fort/Adjutant/acp/internal/workrecord"
 	"github.com/Work-Fort/Adjutant/acp/internal/workspace"
+	"github.com/Work-Fort/Adjutant/acp/internal/wrapup"
 )
 
 const defaultBootstrapPrompt = `You are a WorkFort agent running inside a container environment.
@@ -1052,6 +1053,52 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 	shutdown := func() int {
 		return exit(0, "shutdown signal received; stopping without having seen work item %s handed in", itemID)
 	}
+	itemBranch, _ := wc.Item.Fields["combine_branch"].(string)
+
+	// timeUp ends a worker at its time limit. Unless ADJUTANT_WORKER_WRAPUP is
+	// 0, the agent first has one more turn to save its work, if its session is
+	// still usable, and then the runner saves what is left.
+	timeUp := func(usable bool) int {
+		timedOut := func() int {
+			return exit(1, "worker timeout (%s) exceeded; work item %s was NOT handed in", cfg.WorkerTimeout, itemID)
+		}
+		if cfg.WorkerWrapup <= 0 {
+			record.Finish() // this is the end, and closing the session can take a while
+			s.close()
+			return timedOut()
+		}
+		if usable {
+			log.Printf("adjutant-acp: worker: worker timeout (%s) reached; giving the agent a last turn of at most %s to save its work", cfg.WorkerTimeout, cfg.WorkerWrapup)
+			wrapCtx, cancelWrap := context.WithTimeout(ctx, cfg.WorkerWrapup)
+			started := time.Now()
+			record.TurnStarted()
+			err := s.prompt(wrapCtx, wrapup.Prompt, cfg.IdleTurnTimeout)
+			record.TurnEnded(err == nil)
+			runPromptDone(ctx, cfg, agentName, time.Since(started), workerTurnStatus(ctx, wrapCtx, err))
+			cancelWrap()
+			if ctx.Err() != nil {
+				return shutdown()
+			}
+			if err != nil {
+				log.Printf("adjutant-acp: worker: the last turn did not end by itself: %s", record.Filter(err.Error()))
+			}
+		} else {
+			log.Printf("adjutant-acp: worker: worker timeout (%s) reached; the agent did not stop its turn, so it gets no last turn", cfg.WorkerTimeout)
+		}
+		s.close() // the agent must not change the workspace while it is saved
+		if ctx.Err() != nil {
+			return shutdown()
+		}
+		res := wrapup.Save(ctx, wrapup.Options{Dir: cfg.Workspace, ItemID: itemID, Branch: itemBranch, Secret: record.Secret})
+		if ctx.Err() != nil {
+			return shutdown()
+		}
+		if line := res.RecordLine(); line != "" {
+			log.Printf("adjutant-acp: worker: %s", record.Filter(line))
+			record.Note(line)
+		}
+		return timedOut()
+	}
 
 	// resync gets the shared credentials again before the one retry. It returns
 	// false on shutdown.
@@ -1073,6 +1120,19 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 	// One time limit for the whole worker, however many turns it takes.
 	workCtx, cancel := context.WithTimeout(ctx, cfg.WorkerTimeout)
 	defer cancel()
+	// The agent is warned before the limit. A turn that is still running then
+	// is cancelled, and the session is prompted again with the warning.
+	warner := wrapup.NewWarner(time.Now(), cfg.WorkerTimeout)
+	warnCtx, cancelWarn := context.WithDeadline(workCtx, warner.At())
+	defer cancelWarn()
+	turnCtx := func() context.Context {
+		if warner.Sent() {
+			return workCtx
+		}
+		return warnCtx
+	}
+	// warnDue tells that a turn or a wait ended because the warning is due.
+	warnDue := func() bool { return !warner.Sent() && workCtx.Err() == nil && warnCtx.Err() != nil }
 
 	reminder := ""       // why the agent is prompted again
 	reprompts := 0       // reminders sent
@@ -1112,9 +1172,10 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 		if newSession {
 			promptText = strings.TrimSpace(s.bootstrap() + "\n\n---\n\n" + itemPrompt + "\n\n" + reminder)
 		}
+		promptText = warner.Add(promptText)
 		started := time.Now()
 		record.TurnStarted()
-		err := s.prompt(workCtx, promptText, cfg.IdleTurnTimeout)
+		err := s.prompt(turnCtx(), promptText, cfg.IdleTurnTimeout)
 		record.TurnEnded(err == nil)
 		// Flush usage after every turn, including on SIGTERM (hook is detached from ctx).
 		runPromptDone(ctx, cfg, agentName, time.Since(started), workerTurnStatus(ctx, workCtx, err))
@@ -1142,12 +1203,14 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 			if n := len(s.client().BackgroundTasks()); n > 0 {
 				log.Printf("adjutant-acp: worker: turn ended with %d background task(s) running; waiting for them (at most %s)", n, cfg.WorkerTaskWait)
 			}
-			if !awaitSelfTurn(workCtx, s.client(), cfg.WorkerTaskWait) {
-				err = workCtx.Err()
+			if !awaitSelfTurn(turnCtx(), s.client(), cfg.WorkerTaskWait) {
+				if workCtx.Err() != nil || warnDue() {
+					err = errStoppedWaiting
+				}
 				break
 			}
 			var turn acpclient.SelfTurn
-			turn, err = s.follow(workCtx, cfg.IdleTurnTimeout)
+			turn, err = s.follow(turnCtx(), cfg.IdleTurnTimeout)
 			record.TurnEnded(err == nil && !turn.Failed)
 			status := workerTurnStatus(ctx, workCtx, err)
 			if err == nil && turn.Failed {
@@ -1157,6 +1220,21 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 		}
 		if ctx.Err() != nil {
 			return shutdown()
+		}
+
+		if err != nil && warnDue() {
+			// Not a reminder: the agent did not end its turn.
+			log.Printf("adjutant-acp: worker: 80%% of the worker timeout (%s) passed; stopping the turn to warn the agent", cfg.WorkerTimeout)
+			if !sessionKept(err) {
+				s.close()
+				newSession = true
+			}
+			reminder = ""
+			continue
+		}
+		// The agent may save its work in one more turn.
+		if workCtx.Err() != nil && !errors.Is(err, acpclient.ErrIdleTimeout) {
+			return timeUp(sessionKept(err))
 		}
 
 		if err == nil {
@@ -1170,16 +1248,13 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 			continue
 		}
 
-		if errors.Is(err, acpclient.ErrIdleTimeout) || workCtx.Err() != nil || credRetried || !hasSharedCredentials(cfg) {
+		if errors.Is(err, acpclient.ErrIdleTimeout) || credRetried || !hasSharedCredentials(cfg) {
 			record.Finish() // this is the end, and closing the session can take a while
 		}
 		s.close()
 		newSession = true
 		if errors.Is(err, acpclient.ErrIdleTimeout) {
 			return exit(1, "turn idle timeout (%s); work item %s was NOT handed in: %s", cfg.IdleTurnTimeout, itemID, record.Filter(err.Error()))
-		}
-		if workCtx.Err() != nil {
-			return exit(1, "worker timeout (%s) exceeded; work item %s was NOT handed in", cfg.WorkerTimeout, itemID)
 		}
 		if credRetried || !hasSharedCredentials(cfg) {
 			if failureReason(err, drain.ReasonPromptFailed) == drain.ReasonSignIn {

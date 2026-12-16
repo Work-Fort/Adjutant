@@ -56,6 +56,7 @@ type Runner struct {
 	turnUsage             llm.Usage
 	SystemPromptRefresher func(ctx context.Context) (string, error)
 	steerFn               func() string
+	noticeFn              func() string
 	acceptedFn            func()
 	progressFn            func()
 	responseFn            func(llm.ChatResponse)
@@ -90,6 +91,23 @@ func (r *Runner) SetSystemPromptRefresher(fn func(ctx context.Context) (string, 
 // from a turn) to inject urgent mid-turn user messages directly into conversation history.
 func (r *Runner) SetSteerFunc(fn func() string) {
 	r.steerFn = fn
+}
+
+// SetNoticeFunc registers a callback polled before every model request of a
+// turn but its first. A text it returns is added as it is, as a message of the
+// user, such as a worker's warning that its time is running out.
+func (r *Runner) SetNoticeFunc(fn func() string) {
+	r.noticeFn = fn
+}
+
+func (r *Runner) appendNotice() {
+	if r.noticeFn == nil {
+		return
+	}
+	if text := strings.TrimSpace(r.noticeFn()); text != "" {
+		r.history = append(r.history, llm.Message{Role: "user", Content: text})
+		r.unseen++
+	}
 }
 
 // SetAcceptedFunc registers a callback run after every successful turn
@@ -188,6 +206,7 @@ func (r *Runner) HandleBurst(ctx context.Context, burstText string) (string, err
 	for turn := 0; turn < r.cfg.MaxTurns; turn++ {
 		if turn > 0 {
 			r.appendPendingSteer()
+			r.appendNotice()
 		}
 		if r.shouldCompact() {
 			if err := r.Compact(ctx); err != nil {
