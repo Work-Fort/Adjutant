@@ -1,5 +1,7 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 
+> **Removed:** the `acp-media` variant no longer exists; `v0.37.1` is the last release with it. See [Agents that need extra tools](deployment.md#agents-that-need-extra-tools).
+
 # Adjutant `acp-media` Variant & CLI Bumps (`v0.8.1`)
 
 **Date:** 2026-12-12

@@ -50,7 +50,6 @@ jobs:
             tools-updater/test_tools_updater.sh \
             .mise/tasks/openai/* \
             .mise/tasks/acp/* \
-            .mise/tasks/acp-media/* \
             .mise/tasks/tools-updater/* \
             .mise/tasks/check/*
 
@@ -108,16 +107,6 @@ jobs:
             runner: ubuntu-24.04-arm
             context: ./acp
             file: ./acp/Dockerfile
-          - variant: acp-media
-            platform: linux/amd64
-            runner: ubuntu-latest
-            context: .
-            file: ./acp-media/Dockerfile
-          - variant: acp-media
-            platform: linux/arm64
-            runner: ubuntu-24.04-arm
-            context: .
-            file: ./acp-media/Dockerfile
           - variant: tools-updater
             platform: linux/amd64
             runner: ubuntu-latest
@@ -152,26 +141,3 @@ jobs:
       - name: Smoke test bundled tools and state folders
         if: matrix.variant != 'tools-updater'
         run: bash .mise/tasks/check/image adjutant-${{ matrix.variant }}:ci
-
-      - name: Smoke test acp-media image
-        if: matrix.variant == 'acp-media'
-        run: |
-          docker run --rm --entrypoint bash adjutant-acp-media:ci -c '
-            set -euo pipefail
-            test -s /etc/ssl/certs/ca-certificates.crt
-            /usr/bin/chromium --version
-            dom=$(/usr/bin/chromium --headless --no-sandbox --dump-dom about:blank)
-            grep -q "<html>" <<<"${dom}"
-            filters=$(ffmpeg -hide_banner -filters 2>/dev/null)
-            grep -qE "\bloudnorm\b" <<<"${filters}"
-            grep -qE "\bass\b" <<<"${filters}"
-            encoders=$(ffmpeg -hide_banner -encoders 2>/dev/null)
-            grep -qE "\bffv1\b" <<<"${encoders}"
-            grep -qE "\bflac\b" <<<"${encoders}"
-            grep -qE "\blibopenh264\b" <<<"${encoders}"
-            grep -qE "\blibvpx-vp9\b" <<<"${encoders}"
-            resvg --version
-            uv --version
-            python3 -c "import cairo; print(cairo.cairo_version_string())"
-            adjutant drain --help
-          '

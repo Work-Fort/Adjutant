@@ -79,7 +79,7 @@ See [acp/README.md](../acp/README.md#liveness-endpoint-livez) and [openai/README
 
 ## Rolling Updates (`adjutant drain`)
 
-Replace persistent agents one at a time, starting with a canary, without cutting off a turn or losing messages. `adjutant drain` works the same in `adjutant-acp`, `adjutant-acp-media` and `adjutant-openai`; see [acp/README.md](../acp/README.md#graceful-drain-adjutant-drain) for its behaviour.
+Replace persistent agents one at a time, starting with a canary, without cutting off a turn or losing messages. `adjutant drain` works the same in `adjutant-acp` and `adjutant-openai`; see [acp/README.md](../acp/README.md#graceful-drain-adjutant-drain) for its behaviour.
 
 **Before you start:** `ADJUTANT_STATE_DIR` (`/state`) must be on an attached drive. Unhandled messages, the Sharkfin cursor and the handoff attempt counter are saved there, and an image update discards the root filesystem.
 
@@ -107,16 +107,16 @@ For each VM:
 
 ## Non-Root Runtime User (`USER 1000:1000`)
 
-All four base images (`adjutant-acp`, `adjutant-acp-media`, `adjutant-openai`, `adjutant-tools-updater`) run as the numeric user `USER 1000:1000` by default, with `HOME=/home/agent`. No process in these containers runs as `uid 0`, and files they create on Nexus drives are owned `1000:1000` rather than `root:root`.
+All three base images (`adjutant-acp`, `adjutant-openai`, `adjutant-tools-updater`) run as the numeric user `USER 1000:1000` by default, with `HOME=/home/agent`. No process in these containers runs as `uid 0`, and files they create on Nexus drives are owned `1000:1000` rather than `root:root`.
 
 - **Identity:** `agent:x:1000:1000:Adjutant agent:/home/agent:/bin/bash` in `/etc/passwd` and `agent:x:1000:` in `/etc/group`, so `id -un`, `ssh`, `git`, `mise`, `go`, and `npm` resolve UID/GID `1000` cleanly. `fedora-minimal:45` has no `shadow-utils`, so the entries are appended idempotently (the build fails if UID or GID `1000` is already taken by another name).
 - **Why numeric:** Nexus (`internal/infra/containerd/spec.go`, `parseNumericUser`) reads the image config `User` without mounting the rootfs and accepts only numeric `UID` or `UID:GID`. A named `USER agent` fails container creation, and a bare `USER 1000` leaves the GID at `0`. `Exec`, `ExecStream`, and `ExecConsole` copy `spec.Process`, and `Recreate` re-reads the image `User`, so `1000:1000` applies on start, exec, and recreate. This matches Nexus drive subvolumes, `*-secrets/client.key` (`0600`), and `/srv/workfort/auth*` (`0700`), which are owned by host `1000:1000`.
-- **Ownership:** `/home/agent` (`0755`), `/state`, and `/workspace` are owned `1000:1000` in `acp`, `acp-media`, and `openai`. So are the empty folders `/state/claude` and `/state/gemini` (`0700`): a new Docker named volume mounted on one of them takes its owner from the image. `/etc/adjutant` and `/usr/local/bin/*` stay root-owned and world-readable (`0755`/`0644`). In `tools-updater`, `/home/agent` and `/opt/workfort/tools` are owned `1000:1000`, still with `umask 0022` and `a+rX` for NFSv4.2 `root_squash` readers.
+- **Ownership:** `/home/agent` (`0755`), `/state`, and `/workspace` are owned `1000:1000` in `acp` and `openai`. So are the empty folders `/state/claude` and `/state/gemini` (`0700`): a new Docker named volume mounted on one of them takes its owner from the image. `/etc/adjutant` and `/usr/local/bin/*` stay root-owned and world-readable (`0755`/`0644`). In `tools-updater`, `/home/agent` and `/opt/workfort/tools` are owned `1000:1000`, still with `umask 0022` and `a+rX` for NFSv4.2 `root_squash` readers.
 - **`PATH`:** `/opt/workfort/tools/bin:/home/agent/.local/share/mise/shims:/usr/local/bin:/usr/bin:/bin` (no `/root` entries).
 
-### Derived images
+### Agents that need extra tools
 
-Downstream images (`adjutant-acp-dev`, `adjutant-acp-sharkfin`, `adjutant-acp-allot`, and so on) that run `microdnf` or install into `/usr/local` switch to `USER 0` for those privileged steps and restore the numeric user at the end:
+The published images are generic. If an agent needs more tools (a browser, media tools, a language toolchain), build a local image `FROM` a generic release. Switch to `USER 0` for the installs and end with `USER 1000:1000`:
 
 ```dockerfile
 FROM ghcr.io/work-fort/adjutant-acp:<tag>
@@ -126,7 +126,9 @@ COPY some-tool /usr/local/bin/some-tool
 USER 1000:1000
 ```
 
-Always end with `USER 1000:1000` (numeric, with the GID), never `USER agent` or `USER 1000`.
+- **User:** always end with `USER 1000:1000` (numeric, with the GID), never `USER agent` or `USER 1000`.
+- **Updates:** use a fixed release tag, and rebuild the local image for each new Adjutant release.
+- **`adjutant-acp-media`:** this variant with headless Chromium and media tools was removed. `v0.37.1` is the last release that includes it. Published images stay available but get no updates.
 
 ### Migrating existing persistent VMs
 
