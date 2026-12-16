@@ -43,11 +43,12 @@ Minimal, container-native Go runtime (`CGO_ENABLED=0`) built on `registry.fedora
 | `ADJUTANT_REASONING_BUDGET_TOKENS` | no | `4096` | Normal-turn thinking budget (`0` omits field); with `google` mapped to `reasoning_effort` (`≤1024` low, `≤8192` medium, else high) |
 | `ADJUTANT_COMPACT_REASONING_BUDGET_TOKENS` | no | `512` | Compaction-turn thinking budget (keeps KV prefix cache active) |
 | `ADJUTANT_COMPACT_MAX_BYTES` | no | `8192` | Max summary size before issuing a shorter-summary retry |
-| `FLOW_WORK_ITEM_ID` | no | — | Flow work item of an ephemeral worker. With `--prompt-file` the runner exits `0` only once it was [handed in](#flow-work-items) |
-| `ADJUTANT_WORKER_TIMEOUT` | no | `45m` | Hard cap on all turns of a `--prompt-file` Flow worker together |
-| `ADJUTANT_WORKER_TASK_WAIT` | no | `10m` | How long such a worker whose turn ended waits for background jobs before it reminds the agent to continue |
+| `FLOW_WORK_ITEM_ID` | no | — | Runs the runner as a one-shot [Flow worker](#flow-work-items) for this work item, with the item as its prompt or with `--prompt-file` |
+| `FLOW_INSTANCE_ID` | no | item's `instance_id` | Flow instance shown in the prompt of such a worker |
+| `ADJUTANT_WORKER_TIMEOUT` | no | `45m` | Hard cap on all turns of a Flow worker together |
+| `ADJUTANT_WORKER_TASK_WAIT` | no | `10m` | How long a Flow worker whose turn ended waits for background jobs before it reminds the agent to continue |
 | `ADJUTANT_FLOW_BIN` | no | `flow` | Flow CLI used to read the work item (inherits `FLOW_*` mTLS/token env) |
-| `ADJUTANT_FLOW_RETRY_ATTEMPTS` / `ADJUTANT_FLOW_RETRY_INTERVAL` | no | `5` / `2s` | Bounded retry for reading the work item |
+| `ADJUTANT_FLOW_RETRY_ATTEMPTS` / `ADJUTANT_FLOW_RETRY_INTERVAL` | no | `5` / `2s` | Bounded retry for reading the work item. Without `--prompt-file`, the first read retries only transport errors and `408`, `429` and `5xx` responses |
 | `ADJUTANT_TOOLS_DIR` | no | `/opt/workfort/tools` | Shared tools volume used to locate `bin/allot-push` |
 | `ADJUTANT_PROFILE_RETRY_INTERVAL` | no | `5s` | First delay between attempts to run on an unusable [Hive profile](#hive-profile) |
 | `ADJUTANT_NOTICE_CHANNEL` | no | project of the Hive agent id (`<project>-lead`, `-dev`, `-worker`), else the role handle | Sharkfin channel for the notice about an unusable profile; `none` disables it |
@@ -264,7 +265,7 @@ After every turn (success, redirect/cancel, idle or prompt timeout, error — an
 
 ## Hive profile
 
-When `HIVE_URL` is set and provisioning returns a `profile` object (Hive `wi_f750ab27`), it is authoritative over env: `provider`, `harness`, `model`, `base_url`, `credential_ref` (read from `ADJUTANT_SECRETS_DIR/<ref>`) and `settings` (`context_window`, `compact_threshold`, `max_output_tokens`, `temperature`, `top_p`, `echo_reasoning_content`, `extra_body`) replace their env counterparts. For `openai-compatible`, a profile without `credential_ref` is keyless (no `Authorization` header). A profile whose `runtime` is not `adjutant-openai`, or with an invalid provider/harness/`base_url`/`credential_ref`/`extra_body`/`compact_threshold`/`max_output_tokens`, cannot be used, and neither can one whose secret file is missing. The runner then stays up without working: it logs the reason, posts one Sharkfin notice per `profile_revision`, reports the reason in `adjutant drain --status --json`, and retries every 5 to 30 seconds until the profile or the mount is corrected. With `--prompt-file`, and for `models`, it exits instead: `2` for an invalid profile, `1` for a missing secret. Without `ADJUTANT_EXPECTED_RUNTIME`, the profile's `runtime` decides, not the runtime of the Hive agent record. `base_url` and `credential_ref` are never logged, put in the system prompt, or published to Sharkfin. Live switching on `profile_revision` / `restart_requested_revision` is handled by the supervisor (`wi_35d4a65b`).
+When `HIVE_URL` is set and provisioning returns a `profile` object (Hive `wi_f750ab27`), it is authoritative over env: `provider`, `harness`, `model`, `base_url`, `credential_ref` (read from `ADJUTANT_SECRETS_DIR/<ref>`) and `settings` (`context_window`, `compact_threshold`, `max_output_tokens`, `temperature`, `top_p`, `echo_reasoning_content`, `extra_body`) replace their env counterparts. For `openai-compatible`, a profile without `credential_ref` is keyless (no `Authorization` header). A profile whose `runtime` is not `adjutant-openai`, or with an invalid provider/harness/`base_url`/`credential_ref`/`extra_body`/`compact_threshold`/`max_output_tokens`, cannot be used, and neither can one whose secret file is missing. The runner then stays up without working: it logs the reason, posts one Sharkfin notice per `profile_revision`, reports the reason in `adjutant drain --status --json`, and retries every 5 to 30 seconds until the profile or the mount is corrected. With `--prompt-file`, and for `models`, it exits instead: `2` for an invalid profile, `1` for a missing secret. A [Flow worker](#flow-work-items) without `--prompt-file` exits `2` for both. Without `ADJUTANT_EXPECTED_RUNTIME`, the profile's `runtime` decides, not the runtime of the Hive agent record. `base_url` and `credential_ref` are never logged, put in the system prompt, or published to Sharkfin. Live switching on `profile_revision` / `restart_requested_revision` is handled by the supervisor (`wi_35d4a65b`).
 
 ### Output limit (`settings.max_output_tokens`)
 
@@ -335,10 +336,20 @@ When `ADJUTANT_BOOTSTRAP_FILE` is unset in `--prompt-file` mode, `adjutant-opena
 
 ### Flow work items
 
-With `FLOW_WORK_ITEM_ID` set, a `--prompt-file` run reads the item's current step after every turn. If the item is still In Progress, the runner prompts the agent to continue in the same conversation, at most 5 times and within `ADJUTANT_WORKER_TIMEOUT`. If [background jobs](#background-jobs-adjutant-bg) are running, it first waits for them (at most `ADJUTANT_WORKER_TASK_WAIT`) and gives the agent their result, which does not count as a reminder.
+With `FLOW_WORK_ITEM_ID` set, the runner is a one-shot worker for that work item, with or without `--prompt-file`. Flow's `spawn_worker` sets only the variables, so nothing else is needed:
+
+- **Without `--prompt-file`**, it fetches the item with the bundled `flow` CLI (`flow items get`, and if available `flow items history` and `flow instances get`) and makes it the prompt. The prompt, the bootstrap prompt and the fetch are the same as in `adjutant-acp`. `ADJUTANT_BOOTSTRAP_FILE` is not used. With `HIVE_URL`, Hive provisioning follows the bootstrap prompt.
+- **With `--prompt-file`**, that file is the prompt, with the bootstrap prompt described above.
+
+Sharkfin is optional: the worker only reports its [turn state](#turn-state-in-sharkfin). It claims no handle, watches no channel and publishes no metadata.
+
+The runner reads the item's current step after every turn. If the item is still In Progress, the runner prompts the agent to continue in the same conversation, at most 5 times and within `ADJUTANT_WORKER_TIMEOUT`. If [background jobs](#background-jobs-adjutant-bg) are running, it first waits for them (at most `ADJUTANT_WORKER_TASK_WAIT`) and gives the agent their result, which does not count as a reminder.
 
 - Exit code `0`: the item was handed in (log: `handed in (step ... -> ...); exiting`), or `SIGTERM`/`SIGINT` (log: `shutdown signal received`).
-- Exit code `1`: not handed in, a failed turn, the time limit, or the step could not be read. The last log line says which.
+- Exit code `1`: the item could not be fetched, not handed in, a failed turn, the time limit, or the step could not be read. Hive or the workspace repository being unavailable also gives `1`.
+- Exit code `2`: a configuration error. With `--prompt-file`, some configuration errors (such as a missing base URL, model or secret file) give `1`.
+
+The last log line says which.
 
 ## Building & Testing
 

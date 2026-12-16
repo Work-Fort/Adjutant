@@ -165,10 +165,3 @@ func TestBackgroundJobStopsDuringTurnOnSIGTERM(t *testing.T) {
 		t.Fatalf("job state %s", got)
 	}
 }
-
-func TestBackgroundJobsWorkForFlowWorkers(t *testing.T) {
-	h := startDaemon(t, map[string]string{"FLOW_WORK_ITEM_ID": "wi_1"})
-	h.startJob("echo worker-job")
-	h.waitFor("notice", func() bool { return h.countPrompts("worker-job") > 0 })
-	h.sigterm(5 * time.Second)
-}

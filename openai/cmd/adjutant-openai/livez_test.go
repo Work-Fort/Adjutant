@@ -153,15 +153,20 @@ func TestProfileWithoutSecretIsAwaitingSignIn(t *testing.T) {
 }
 
 func TestLivezNotServedByWorkersAndOneShotRuns(t *testing.T) {
-	h := startDaemon(t, map[string]string{"FLOW_WORK_ITEM_ID": "wi_1", "ADJUTANT_HEALTH_ADDR": livezAddr(t)})
+	h := newDaemon(t, map[string]string{"ADJUTANT_HEALTH_ADDR": livezAddr(t)})
+	h.becomeWorker()
+	h.hold()
+	h.start()
+	h.waitPrompts(1)
 	requireLivez(t, "")
 	h.sigterm(5 * time.Second)
+	h.release()
 
 	t.Setenv("FLOW_WORK_ITEM_ID", "")
 	h.hold()
 	exit := make(chan int, 1)
 	go func() { exit <- run([]string{"--prompt-file", "-"}, strings.NewReader("hello"), io.Discard) }()
-	h.waitPrompts(1)
+	h.waitPrompts(2)
 	requireLivez(t, "")
 	h.release()
 	if code := <-exit; code != 0 {

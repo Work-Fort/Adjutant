@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package worker fetches the Flow work item assigned to a one-shot ephemeral
-// worker VM (Flow v0.13 runtime spawn_worker) and renders it as an ACP prompt.
+// worker VM (Flow v0.13 runtime spawn_worker) and renders it as a prompt. The acp
+// and openai modules hold the same copy of this package.
 package worker
 
 import (

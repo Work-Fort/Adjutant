@@ -265,7 +265,9 @@ type Config struct {
 	BgMaxTimeout  time.Duration
 	BgLogMaxBytes int
 
-	// Flow CLI used to check the work item of a one-shot worker, and the time
+	// FlowInstanceID overrides the instance of the work item (FLOW_INSTANCE_ID).
+	FlowInstanceID string
+	// Flow CLI used to read the work item of a one-shot worker, and the time
 	// limit for all turns of that worker together.
 	FlowBin           string
 	FlowRetryAttempts int
@@ -494,6 +496,7 @@ func parse(lookup func(string) (string, bool)) (Config, error) {
 		BgMaxTimeout:  envPositiveDuration(getenv, "ADJUTANT_BG_MAX_TIMEOUT", 2*time.Hour),
 		BgLogMaxBytes: envInt(getenv, "ADJUTANT_BG_LOG_MAX_BYTES", 10<<20),
 
+		FlowInstanceID:    strings.TrimSpace(getenv("FLOW_INSTANCE_ID")),
 		FlowBin:           envString(getenv, "ADJUTANT_FLOW_BIN", "flow"),
 		FlowRetryAttempts: envInt(getenv, "ADJUTANT_FLOW_RETRY_ATTEMPTS", 5),
 		FlowRetryInterval: envDuration(getenv, "ADJUTANT_FLOW_RETRY_INTERVAL", 2*time.Second),

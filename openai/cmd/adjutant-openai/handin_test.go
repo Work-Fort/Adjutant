@@ -26,21 +26,60 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+// The first $FAKE_FLOW_FAILS calls fail. $FAKE_FLOW_ERROR fails every call and
+// $FAKE_FLOW_TERM stops the runner.
 const fakeStepFlow = `#!/usr/bin/env bash
 echo "$*" >> "$FAKE_DIR/flow.log"
+if [ -n "${FAKE_FLOW_TERM:-}" ]; then kill -TERM "$PPID"; exec sleep 5; fi
+if [ -n "${FAKE_FLOW_ERROR:-}" ]; then echo "Error: $FAKE_FLOW_ERROR" >&2; exit 1; fi
+if [ "$(wc -l < "$FAKE_DIR/flow.log")" -le "${FAKE_FLOW_FAILS:-0}" ]; then echo 'Error: API 503: unavailable' >&2; exit 1; fi
+case "$3 $4" in
+  "items history") echo '[{"from_step_id":"stp_df_local_review","to_step_id":"stp_df_in_progress","transition_id":"trn_df_rework","reason":"add tests"}]'; exit ;;
+  "instances get") echo '{"id":"'"$5"'","name":"widget-sdlc"}'; exit ;;
+esac
 step=$(cat "$FAKE_DIR/step")
 if [ "$step" = down ]; then echo 'Error: API 503: unavailable' >&2; exit 1; fi
-echo '{"id":"wi_1","current_step_id":"'"$step"'"}'
+echo '{"id":"wi_1","instance_id":"ins_1","title":"Widget","description":"Build the widget.","current_step_id":"'"$step"'"}'
 `
 
 type oneShotWorker struct {
 	dir     string
 	prompts []string // last message of every request
+	systems []string // system prompt of every request
+	auth    string   // API key of the last request
 }
+
+// messageText returns the text of a message, which is a string or a list of
+// content blocks.
+func messageText(raw json.RawMessage) string {
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return s
+	}
+	var blocks []struct{ Text string }
+	_ = json.Unmarshal(raw, &blocks)
+	for _, b := range blocks {
+		s += b.Text
+	}
+	return s
+}
+
+type onTurnFunc = func(n int, setStep func(string), w http.ResponseWriter, r *http.Request)
 
 // runOneShotWorker runs a --prompt-file worker. onTurn plays the agent in turn
 // n (from 1); setStep changes the work item.
-func runOneShotWorker(t *testing.T, env map[string]string, onTurn func(n int, setStep func(string), w http.ResponseWriter, r *http.Request)) (w oneShotWorker, code int, stdout, logs string) {
+func runOneShotWorker(t *testing.T, env map[string]string, onTurn onTurnFunc) (w oneShotWorker, code int, stdout, logs string) {
+	t.Helper()
+	return runWorkerArgs(t, []string{"--prompt-file", "-"}, env, onTurn)
+}
+
+// runItemWorker is runOneShotWorker with nothing but the work item.
+func runItemWorker(t *testing.T, env map[string]string, onTurn onTurnFunc) (w oneShotWorker, code int, stdout, logs string) {
+	t.Helper()
+	return runWorkerArgs(t, nil, env, onTurn)
+}
+
+func runWorkerArgs(t *testing.T, args []string, env map[string]string, onTurn onTurnFunc) (w oneShotWorker, code int, stdout, logs string) {
 	t.Helper()
 	w.dir = t.TempDir()
 	setStep := func(s string) {
@@ -52,15 +91,41 @@ func runOneShotWorker(t *testing.T, env map[string]string, onTurn func(n int, se
 	var mu sync.Mutex
 	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		var req struct {
+			System   json.RawMessage `json:"system"` // Anthropic only
 			Messages []struct {
-				Content string `json:"content"`
+				Content json.RawMessage `json:"content"`
 			} `json:"messages"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		mu.Lock()
-		w.prompts = append(w.prompts, req.Messages[len(req.Messages)-1].Content)
+		w.prompts = append(w.prompts, messageText(req.Messages[len(req.Messages)-1].Content))
+		anthropic := strings.HasSuffix(r.URL.Path, "/messages")
+		if anthropic {
+			w.systems = append(w.systems, messageText(req.System))
+			w.auth = r.Header.Get("X-Api-Key")
+		} else {
+			w.systems = append(w.systems, messageText(req.Messages[0].Content))
+			w.auth = r.Header.Get("Authorization")
+		}
 		n := len(w.prompts)
 		mu.Unlock()
+		if anthropic {
+			rw.Header().Set("Content-Type", "text/event-stream")
+			onTurn(n, setStep, rw, r)
+			for _, e := range []string{
+				`{"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"x","content":[],"stop_reason":null,"usage":{"input_tokens":1,"output_tokens":1}}}`,
+				`{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+				fmt.Sprintf(`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"answer %d"}}`, n),
+				`{"type":"content_block_stop","index":0}`,
+				`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}`,
+				`{"type":"message_stop"}`,
+			} {
+				var p struct{ Type string }
+				_ = json.Unmarshal([]byte(e), &p)
+				_, _ = fmt.Fprintf(rw, "event: %s\ndata: %s\n\n", p.Type, e)
+			}
+			return
+		}
 		rw.Header().Set("Content-Type", "application/json")
 		onTurn(n, setStep, rw, r)
 		_, _ = fmt.Fprintf(rw, `{"choices":[{"message":{"role":"assistant","content":"answer %d"}}]}`, n)
@@ -77,6 +142,7 @@ func runOneShotWorker(t *testing.T, env map[string]string, onTurn func(n int, se
 	for k, v := range map[string]string{
 		"FAKE_DIR":                     w.dir,
 		"FLOW_WORK_ITEM_ID":            "wi_1",
+		"FLOW_INSTANCE_ID":             "",
 		"ADJUTANT_FLOW_BIN":            filepath.Join(w.dir, "flow"),
 		"ADJUTANT_FLOW_RETRY_ATTEMPTS": "3",
 		"ADJUTANT_FLOW_RETRY_INTERVAL": "10ms",
@@ -101,23 +167,28 @@ func runOneShotWorker(t *testing.T, env map[string]string, onTurn func(n int, se
 	var out, logBuf bytes.Buffer
 	log.SetOutput(&logBuf)
 	defer log.SetOutput(os.Stderr)
-	code = run([]string{"--prompt-file", "-"}, strings.NewReader("Do the work."), &out)
+	code = run(args, strings.NewReader("Do the work."), &out)
 	return w, code, strings.TrimSpace(out.String()), strings.TrimSpace(logBuf.String())
 }
 
-func TestOneShotWorkerExitsOnlyAfterHandIn(t *testing.T) {
-	handInOn := func(turn int) func(int, func(string), http.ResponseWriter, *http.Request) {
-		return func(n int, setStep func(string), _ http.ResponseWriter, _ *http.Request) {
-			if n == turn {
-				setStep("stp_df_local_review")
-			}
+const handedIn = "handed in (step stp_df_in_progress -> stp_df_local_review); exiting"
+
+// handInOn hands the item in during the given turn.
+func handInOn(turn int) onTurnFunc {
+	return func(n int, setStep func(string), _ http.ResponseWriter, _ *http.Request) {
+		if n == turn {
+			setStep("stp_df_local_review")
 		}
 	}
-	const handedIn = "handed in (step stp_df_in_progress -> stp_df_local_review); exiting"
+}
+
+func lastLine(logs string) string { return logs[strings.LastIndexByte(logs, '\n')+1:] }
+
+func TestOneShotWorkerExitsOnlyAfterHandIn(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		env     map[string]string
-		onTurn  func(int, func(string), http.ResponseWriter, *http.Request)
+		onTurn  onTurnFunc
 		code    int
 		turns   int
 		hooks   string
@@ -128,6 +199,9 @@ func TestOneShotWorkerExitsOnlyAfterHandIn(t *testing.T) {
 		{"never", nil, handInOn(0), 1, 6, "ok ok ok ok ok ok", "NOT handed in: still at step stp_df_in_progress after 5 reminders"},
 		{"step unreadable", nil, func(_ int, setStep func(string), _ http.ResponseWriter, _ *http.Request) { setStep("down") },
 			1, 1, "ok", "cannot tell whether work item wi_1 was handed in"},
+		{"failed turn", nil, func(_ int, _ func(string), w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusBadRequest)
+		}, 1, 1, "error", "turn failed; work item wi_1 was NOT handed in"},
 		{"shutdown", nil, func(_ int, _ func(string), _ http.ResponseWriter, r *http.Request) {
 			_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
 			<-r.Context().Done()
@@ -141,8 +215,8 @@ func TestOneShotWorkerExitsOnlyAfterHandIn(t *testing.T) {
 			}
 		}, 1, 2, "ok timeout", "worker timeout (1s) exceeded"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			w, code, stdout, logs := runOneShotWorker(t, tc.env, tc.onTurn)
+		check := func(t *testing.T, args []string) {
+			w, code, stdout, logs := runWorkerArgs(t, args, tc.env, tc.onTurn)
 			if code != tc.code || len(w.prompts) != tc.turns {
 				t.Fatalf("exit code %d after %d turns, want %d after %d; log:\n%s", code, len(w.prompts), tc.code, tc.turns, logs)
 			}
@@ -159,12 +233,20 @@ func TestOneShotWorkerExitsOnlyAfterHandIn(t *testing.T) {
 			if strings.HasPrefix(tc.hooks, "ok") && !strings.HasSuffix(tc.hooks, "timeout") && stdout != fmt.Sprintf("answer %d", tc.turns) {
 				t.Errorf("stdout %q", stdout)
 			}
-		})
+		}
+		t.Run(tc.name, func(t *testing.T) { check(t, []string{"--prompt-file", "-"}) })
+		t.Run(tc.name+" without a prompt file", func(t *testing.T) { check(t, nil) })
 	}
 }
 
 func TestOneShotWorkerWaitsForBackgroundJob(t *testing.T) {
-	w, code, _, logs := runOneShotWorker(t, nil, func(n int, setStep func(string), _ http.ResponseWriter, _ *http.Request) {
+	for name, args := range map[string][]string{"prompt file": {"--prompt-file", "-"}, "work item": nil} {
+		t.Run(name, func(t *testing.T) { workerWaitsForBackgroundJob(t, args) })
+	}
+}
+
+func workerWaitsForBackgroundJob(t *testing.T, args []string) {
+	w, code, _, logs := runWorkerArgs(t, args, nil, func(n int, setStep func(string), _ http.ResponseWriter, _ *http.Request) {
 		if n > 1 {
 			setStep("stp_df_local_review")
 		} else if code, _, errOut := bg("--", "sleep 0.5; echo tests-passed"); code != 0 {
