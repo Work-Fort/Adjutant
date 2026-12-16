@@ -32,6 +32,8 @@ case "$(cat mode 2>/dev/null)" in
   fail) echo "$*" >> failed; echo 'Error: request: connection refused' >&2; exit 1 ;;
   oldcli) echo 'Error: unknown command "set-state" for "sharkfin"' >&2; exit 1 ;;
   oldserver) echo 'Error: request failed (404 Not Found): 404 page not found' >&2; exit 1 ;;
+  forbidden) echo 'Error: request failed (403 Forbidden): {"error": "forbidden by policy"}' >&2; exit 1 ;;
+  expired) echo "$*" >> failed; echo 'Error: request failed (401 Unauthorized): {"error": "invalid or expired api key"}' >&2; exit 1 ;;
 esac
 echo "$*" >> calls
 `
@@ -147,18 +149,22 @@ func TestStateSlowCLIKeepsOrder(t *testing.T) {
 }
 
 func TestStateFailureIsRetriedAndLoggedOnce(t *testing.T) {
-	h := newStateHarness(t, "", StateOptions{})
-	h.wait("calls", "idle")
-	h.r.Begin()
-	h.wait("calls", "idle,working")
-	h.mode("fail")
-	h.r.End()
-	h.wait("failed", "idle,idle,idle")
-	if logs := h.logged(); len(logs) != 1 || !strings.Contains(logs[0], "connection refused") {
-		t.Fatalf("logs %q", logs)
+	for mode, text := range map[string]string{"fail": "connection refused", "expired": "401 Unauthorized"} {
+		t.Run(mode, func(t *testing.T) {
+			h := newStateHarness(t, "", StateOptions{})
+			h.wait("calls", "idle")
+			h.r.Begin()
+			h.wait("calls", "idle,working")
+			h.mode(mode)
+			h.r.End()
+			h.wait("failed", "idle,idle,idle")
+			if logs := h.logged(); len(logs) != 1 || !strings.Contains(logs[0], text) || !strings.Contains(logs[0], "will retry") {
+				t.Fatalf("logs %q", logs)
+			}
+			h.mode("")
+			h.wait("calls", "idle,working,idle") // no stale working
+		})
 	}
-	h.mode("")
-	h.wait("calls", "idle,working,idle") // no stale working
 }
 
 func TestStateHangingCLIIsBounded(t *testing.T) {
@@ -175,8 +181,9 @@ func TestStateHangingCLIIsBounded(t *testing.T) {
 }
 
 func TestStateUnsupportedStopsTrying(t *testing.T) {
-	for _, mode := range []string{"oldcli", "oldserver"} {
+	for _, mode := range []string{"oldcli", "oldserver", "forbidden"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Setenv("SHARKFIN_IDENTITY", "probe-id")
 			h := newStateHarness(t, mode, StateOptions{})
 			h.wait("started", "idle")
 			<-h.r.done
@@ -186,6 +193,10 @@ func TestStateUnsupportedStopsTrying(t *testing.T) {
 			h.wait("started", "idle")
 			if logs := h.logged(); len(logs) != 1 || !strings.Contains(logs[0], "not reported until the next start") {
 				t.Fatalf("logs %q", logs)
+			}
+			hint := `most likely used identity "probe-id" (SHARKFIN_IDENTITY)`
+			if logs := h.logged(); strings.Contains(logs[0], hint) != (mode == "forbidden") {
+				t.Fatalf("logs %q: identity hint only for a policy refusal", logs)
 			}
 		})
 	}

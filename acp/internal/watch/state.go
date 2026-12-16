@@ -4,7 +4,6 @@ package watch
 
 import (
 	"context"
-	"errors"
 	"sync"
 	"time"
 )
@@ -161,7 +160,7 @@ func (r *StateReporter) run(ctx context.Context) {
 			reported, failed, delay = want, "", 0
 		case ctx.Err() != nil:
 			reported = "" // it may have arrived
-		case errors.Is(err, errUnsupported):
+		case permanent(err):
 			r.opts.Logf("sharkfin: turn state is not reported until the next start: %v", err)
 			return
 		default:
