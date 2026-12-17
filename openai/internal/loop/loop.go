@@ -57,6 +57,7 @@ type Runner struct {
 	SystemPromptRefresher func(ctx context.Context) (string, error)
 	steerFn               func() string
 	noticeFn              func() string
+	holdFn                func(command string) string
 	acceptedFn            func()
 	progressFn            func()
 	responseFn            func(llm.ChatResponse)
@@ -98,6 +99,13 @@ func (r *Runner) SetSteerFunc(fn func() string) {
 // user, such as a worker's warning that its time is running out.
 func (r *Runner) SetNoticeFunc(fn func() string) {
 	r.noticeFn = fn
+}
+
+// SetHoldFunc registers a callback asked before every bash command that the
+// guardrail allows. A text it returns refuses the command and is its result,
+// such as a worker's hand-in held for Sharkfin messages.
+func (r *Runner) SetHoldFunc(fn func(command string) string) {
+	r.holdFn = fn
 }
 
 func (r *Runner) appendNotice() {
@@ -310,6 +318,11 @@ func (r *Runner) runBash(ctx context.Context, arguments string) (result string) 
 	}
 	if err := guard.CheckBashCommand(args.Command); err != nil {
 		return "error: blocked by Adjutant bash guardrail: " + err.Error()
+	}
+	if r.holdFn != nil {
+		if text := r.holdFn(args.Command); text != "" {
+			return text
+		}
 	}
 	return r.execBash(ctx, args.Command)
 }

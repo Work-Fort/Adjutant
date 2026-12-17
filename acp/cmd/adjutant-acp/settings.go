@@ -15,6 +15,7 @@ import (
 
 	"github.com/Work-Fort/Adjutant/acp/internal/auth"
 	"github.com/Work-Fort/Adjutant/acp/internal/guard"
+	"github.com/Work-Fort/Adjutant/acp/internal/watch"
 )
 
 type preToolUsePayload struct {
@@ -24,7 +25,7 @@ type preToolUsePayload struct {
 	} `json:"tool_input"`
 }
 
-func runGuardBash(stdin io.Reader, stdout, stderr io.Writer) int {
+func runGuardBash(stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string) int {
 	raw, err := io.ReadAll(io.LimitReader(stdin, 1<<20))
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "adjutant-acp --guard-bash: read stdin: %v\n", err)
@@ -43,22 +44,44 @@ func runGuardBash(stdin io.Reader, stdout, stderr io.Writer) int {
 		return 0
 	}
 
+	reason := ""
 	if err := guard.CheckBashCommand(payload.ToolInput.Command); err != nil {
-		resp := map[string]any{
-			"hookSpecificOutput": map[string]string{
-				"hookEventName":            "PreToolUse",
-				"permissionDecision":       "deny",
-				"permissionDecisionReason": "Blocked by Adjutant bash guardrail: " + err.Error(),
-			},
-		}
-		enc, encErr := json.Marshal(resp)
-		if encErr != nil {
-			_, _ = fmt.Fprintf(stderr, "Blocked by Adjutant bash guardrail: %v\n", err)
-			return 2
-		}
-		_, _ = stdout.Write(append(enc, '\n'))
+		reason = "Blocked by Adjutant bash guardrail: " + err.Error()
+	} else if guard.IsHandIn(payload.ToolInput.Command) {
+		reason = askHandInGate(getenv(watch.HandInSocketEnv), stderr)
 	}
+	if reason == "" {
+		return 0
+	}
+	resp := map[string]any{
+		"hookSpecificOutput": map[string]string{
+			"hookEventName":            "PreToolUse",
+			"permissionDecision":       "deny",
+			"permissionDecisionReason": reason,
+		},
+	}
+	enc, encErr := json.Marshal(resp)
+	if encErr != nil {
+		_, _ = fmt.Fprintln(stderr, reason)
+		return 2
+	}
+	_, _ = stdout.Write(append(enc, '\n'))
 	return 0
+}
+
+// askHandInGate asks the worker's runner on its socket whether the hand-in is
+// held, and returns why ("" to go ahead). Without a runner to ask (not a
+// worker, or the runner does not answer), the hand-in goes ahead.
+func askHandInGate(socket string, stderr io.Writer) string {
+	if strings.TrimSpace(socket) == "" {
+		return ""
+	}
+	reason, err := watch.AskHandInGate(socket)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "adjutant-acp --guard-bash: cannot ask the runner about the hand-in, letting it go ahead: %v\n", err)
+		return ""
+	}
+	return reason
 }
 
 func ensureClaudeSettings(claudeConfigDir, selfBin string, defaultTimeoutMS, maxTimeoutMS int) error {

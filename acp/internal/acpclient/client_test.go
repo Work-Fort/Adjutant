@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -318,5 +319,21 @@ func TestCallErrorKind(t *testing.T) {
 		if e.Message != want.Message || e.Kind != want.Kind || e.Code != -32603 {
 			t.Errorf("data %s: got %+v, want %+v", data, e, want)
 		}
+	}
+}
+
+func TestSelectPermissionOutcomeHoldsCommand(t *testing.T) {
+	params := []byte(`{"toolCall":{"rawInput":{"command":"flow items transition wi_1 --transition trn_df_review"}},"options":[{"optionId":"no","kind":"reject_once"},{"optionId":"yes","kind":"allow_once"}]}`)
+	var held []string
+	hold := func(cmd string) bool { held = append(held, cmd); return true }
+	if got := selectPermissionOutcome(params, hold); got["optionId"] != "no" {
+		t.Fatalf("held command got %v, want the reject option", got)
+	}
+	if len(held) != 1 || !strings.Contains(held[0], "trn_df_review") {
+		t.Fatalf("hold asked with %q", held)
+	}
+	allow := func(string) bool { return false }
+	if got := selectPermissionOutcome(params, allow); got["optionId"] != "yes" {
+		t.Fatalf("allowed command got %v, want the allow option", got)
 	}
 }

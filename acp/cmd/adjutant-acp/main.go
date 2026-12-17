@@ -25,6 +25,7 @@ import (
 	"github.com/Work-Fort/Adjutant/acp/internal/cron"
 	"github.com/Work-Fort/Adjutant/acp/internal/drain"
 	"github.com/Work-Fort/Adjutant/acp/internal/gitauthor"
+	"github.com/Work-Fort/Adjutant/acp/internal/guard"
 	"github.com/Work-Fort/Adjutant/acp/internal/handoff"
 	"github.com/Work-Fort/Adjutant/acp/internal/hive"
 	"github.com/Work-Fort/Adjutant/acp/internal/hook"
@@ -162,7 +163,7 @@ func run() (exitCode int) {
 		return runCheck(*checkTimeout, os.Stdout)
 	}
 	if *guardBashFlag {
-		return runGuardBash(os.Stdin, os.Stdout, os.Stderr)
+		return runGuardBash(os.Stdin, os.Stdout, os.Stderr, os.Getenv)
 	}
 	if err := network.Setup(); err != nil {
 		log.Printf("adjutant-acp: network settings: %v", err)
@@ -270,6 +271,8 @@ func run() (exitCode int) {
 	}
 	var procEnv []string
 	var author gitauthor.Author // of a worker
+	// handIn holds a worker's hand-in while Sharkfin messages wait for it.
+	var handIn atomic.Pointer[watch.HandInGate]
 	// setup does everything before the first session for the current cfg.
 	setup := func() (code int, ok bool) {
 		addRecordSecrets(record, cfg)
@@ -309,6 +312,8 @@ func run() (exitCode int) {
 		if cfg.WorkerMode() {
 			author = workerAuthor(ctx, cfg, gitEnv)
 			procEnv = append(procEnv, author.Env...)
+			// The Bash guard hook asks the runner on this socket.
+			procEnv = append(procEnv, watch.HandInSocketEnv+"="+handInSocket(cfg))
 		}
 		agentEnv, err := prepareAgent(cfg)
 		if err != nil {
@@ -399,6 +404,11 @@ func run() (exitCode int) {
 			return err
 		}
 		c.SetSelfTurnQuiet(cfg.SelfTurnQuiet)
+		if cfg.WorkerMode() {
+			c.SetHoldCommand(func(command string) bool {
+				return guard.IsHandIn(command) && handIn.Load().HoldQueued()
+			})
+		}
 		if record != nil {
 			c.SetUpdateFunc(newUpdateReader(ctx, record).read)
 		}
@@ -553,6 +563,7 @@ func run() (exitCode int) {
 			signIn:    signIn,
 			record:    record,
 			author:    author,
+			handIn:    &handIn,
 			bootstrap: func() string { return bootstrap },
 			ensure:    ensureSession,
 			close:     closeSession,
@@ -1086,6 +1097,15 @@ type workerSession struct {
 	client func() *acpclient.Client
 	// follow waits for the end of a turn the agent started by itself.
 	follow func(ctx context.Context, idle time.Duration) (acpclient.SelfTurn, error)
+	// handIn receives the gate that holds the hand-in for Sharkfin messages
+	// (nil: none is kept).
+	handIn *atomic.Pointer[watch.HandInGate]
+}
+
+// handInSocket is the unix socket the Bash guard hook asks the worker's
+// HandInGate on.
+func handInSocket(cfg config.Config) string {
+	return filepath.Join(cfg.StateDir, watch.HandInSocketFile)
 }
 
 // runWorker executes the single assigned Flow work item and returns the
@@ -1111,6 +1131,22 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 	// for the end of each turn. The follower ends with the worker.
 	follower := startWorkerFollower(ctx, cfg)
 	defer follower.Stop()
+	// While messages wait, the hand-in is refused with them, so that the agent
+	// answers them before Flow stops the worker.
+	gate := watch.NewHandInGate(follower, func(format string, args ...any) {
+		log.Printf("adjutant-acp: worker: "+format, args...)
+	})
+	if s.handIn != nil {
+		s.handIn.Store(gate)
+	}
+	if gate != nil {
+		stop, err := watch.ServeHandInGate(ctx, handInSocket(cfg), gate)
+		if err != nil {
+			log.Printf("adjutant-acp: worker: cannot serve the hand-in socket, so the Bash hook cannot hold the hand-in for Sharkfin messages: %v", err)
+		} else {
+			defer stop()
+		}
+	}
 	// messages are the waiting messages that no turn has taken yet.
 	messages := ""
 	takeMessages := func(handedIn bool) string {

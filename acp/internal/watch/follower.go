@@ -176,6 +176,16 @@ func (f *Follower) Take() (msgs []Message, dropped int) {
 	return msgs, dropped
 }
 
+// Pending is how many messages wait, with the dropped ones.
+func (f *Follower) Pending() int {
+	if f == nil {
+		return 0
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.queue) + f.dropped
+}
+
 // Identity is the identity followed ("" for a nil Follower).
 func (f *Follower) Identity() string {
 	if f == nil {
@@ -389,7 +399,9 @@ func (w *limitedBuffer) Write(p []byte) (int, error) {
 func FollowerNote(identity string) string {
 	return fmt.Sprintf("## Sharkfin while you work\n\n"+
 		"Your Sharkfin identity is @%s. The runner follows it for you: direct @%s mentions and direct messages reach you after your current turn, "+
-		"also after you hand the work item in, before the worker exits. Do not run sharkfin watch yourself. "+
+		"also after you hand the work item in, before the worker exits. "+
+		"They also reach you when you hand the work item in: the runner then holds the hand-in until you answered them, "+
+		"and you run the hand-in command again. Do not run sharkfin watch yourself. "+
 		"Answer each message in its channel with sharkfin send <channel>, referring to it as #<channel>#<seq>. "+
 		"Messages that name another work item (wi_...) are for another worker and do not reach you.", identity, identity)
 }
