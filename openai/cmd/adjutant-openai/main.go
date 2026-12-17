@@ -296,6 +296,13 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		author = workerAuthor(ctx, cfg, bashEnv)
 		bashEnv = append(bashEnv, author.Env...)
 	}
+	if oneShot && cfg.StateDir != "" {
+		// Workers share their Sharkfin identity and cannot publish metadata on
+		// it, so the Sharkfin CLI puts this file's on each message instead.
+		path := filepath.Join(cfg.StateDir, watch.SenderMetadataFile)
+		(&watch.MetadataFile{Path: path, Logf: logf}).Write(modelMetadata(cfg, model))
+		bashEnv = append(bashEnv, watch.SenderMetadataEnv+"="+path)
+	}
 
 	headlessDefault := *promptFile != "" && !cfg.BootstrapFileSet
 	var note *handoff.Keeper // nil (does nothing) without Hive and for one-shot runs

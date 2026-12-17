@@ -271,6 +271,11 @@ func run() (exitCode int) {
 	}
 	var procEnv []string
 	var author gitauthor.Author // of a worker
+	// A worker's metadata for the messages it sends (see publishMetadata).
+	var senderMetadata *watch.MetadataFile // nil (does nothing) unless a worker
+	if path := senderMetadataPath(cfg); path != "" {
+		senderMetadata = &watch.MetadataFile{Path: path, Logf: logf}
+	}
 	// handIn holds a worker's hand-in while Sharkfin messages wait for it.
 	var handIn atomic.Pointer[watch.HandInGate]
 	// setup does everything before the first session for the current cfg.
@@ -314,6 +319,11 @@ func run() (exitCode int) {
 			procEnv = append(procEnv, author.Env...)
 			// The Bash guard hook asks the runner on this socket.
 			procEnv = append(procEnv, watch.HandInSocketEnv+"="+handInSocket(cfg))
+			if senderMetadata != nil {
+				// Not what an earlier run in this state directory left there.
+				senderMetadata.Remove()
+				procEnv = append(procEnv, watch.SenderMetadataEnv+"="+senderMetadata.Path)
+			}
 		}
 		agentEnv, err := prepareAgent(cfg)
 		if err != nil {
@@ -349,6 +359,7 @@ func run() (exitCode int) {
 
 	// Workers of a project share one Sharkfin identity and can run on different
 	// models, so each would put its own model on the messages of the others.
+	// Workers put it on each message they send instead, through a file.
 	var metadata *watch.MetadataPublisher // nil (does nothing) in worker mode
 	if !cfg.WorkerMode() {
 		metadata = &watch.MetadataPublisher{SharkfinBin: cfg.SharkfinBin, Logf: logf}
@@ -371,7 +382,11 @@ func run() (exitCode int) {
 
 	// publishMetadata tells Sharkfin what the live session runs on. Without one,
 	// it removes what an earlier session or run left there.
-	publishMetadata := func() { metadata.Publish(ctx, agentMetadata(cfg, client)) }
+	publishMetadata := func() {
+		m := agentMetadata(cfg, client)
+		metadata.Publish(ctx, m)
+		senderMetadata.Write(m)
+	}
 
 	startSession := func() error {
 		if client != nil && sessionID != "" {
@@ -1487,6 +1502,14 @@ func exitNoSignIn(record *workrecord.Recorder, cfg config.Config) int {
 	record.Finish()
 	log.Printf("adjutant-acp: worker: the sign-in is missing; work item %s was NOT handed in; exiting with code %d", cfg.FlowWorkItemID, worker.ExitSignIn)
 	return worker.ExitSignIn
+}
+
+// senderMetadataPath returns the sender metadata file of a worker, or "".
+func senderMetadataPath(cfg config.Config) string {
+	if !cfg.WorkerMode() || cfg.StateDir == "" {
+		return ""
+	}
+	return filepath.Join(cfg.StateDir, watch.SenderMetadataFile)
 }
 
 // agentMetadata describes the live session of client, or only this runner if

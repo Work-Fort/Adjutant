@@ -6,10 +6,21 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
+)
+
+// Workers of a project share one Sharkfin identity, so they cannot publish
+// their metadata on it. Instead the Sharkfin CLI reads the file named by
+// SenderMetadataEnv on each send and puts its metadata on that message.
+const (
+	SenderMetadataEnv  = "SHARKFIN_SENDER_METADATA_FILE"
+	SenderMetadataFile = "sharkfin-sender-metadata.json" // in the state directory
 )
 
 // Sharkfin's limits for agent metadata.
@@ -29,17 +40,15 @@ type Metadata struct {
 	AdjutantVersion string
 }
 
-// json returns the update for Sharkfin. It names every key, so that unknown
-// ones are removed there. Too long values are shortened: Sharkfin would refuse
-// the whole update.
-func (m Metadata) json() string {
+// values returns m's keys for Sharkfin, cleaned and shortened; "" = unknown.
+func (m Metadata) values() map[string]string {
 	label := metadataText(m.Harness)
 	if model := metadataText(m.Model); label == "" {
 		label = model
 	} else if model != "" {
 		label += " · " + model
 	}
-	update := map[string]*string{}
+	out := map[string]string{}
 	for key, value := range map[string]string{
 		"runtime":          m.Runtime,
 		"harness":          m.Harness,
@@ -49,24 +58,60 @@ func (m Metadata) json() string {
 		"adjutant_version": m.AdjutantVersion,
 		"label":            label,
 	} {
+		out[key] = shorten(metadataText(value), maxMetadataValue)
+	}
+	return out
+}
+
+// encodeMetadata returns v as compact JSON without HTML escaping.
+func encodeMetadata(v any) string {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(v) // strings cannot fail
+	return strings.TrimSpace(buf.String())
+}
+
+// trimmedKeys are dropped, in this order, while the JSON is too long. Only
+// reached by long values full of characters that JSON escapes.
+var trimmedKeys = []string{"label", "harness_version", "adjutant_version"}
+
+// json returns the update for Sharkfin. It names every key, so that unknown
+// ones are removed there. Too long values are shortened: Sharkfin would refuse
+// the whole update.
+func (m Metadata) json() string {
+	update := map[string]*string{}
+	for key, value := range m.values() {
 		update[key] = nil // null removes the key
-		if value = shorten(metadataText(value), maxMetadataValue); value != "" {
+		if value != "" {
 			update[key] = &value
 		}
 	}
-	encode := func() string {
-		var buf bytes.Buffer
-		enc := json.NewEncoder(&buf)
-		enc.SetEscapeHTML(false)
-		_ = enc.Encode(update) // strings cannot fail
-		return strings.TrimSpace(buf.String())
-	}
-	out := encode()
-	// Only reached by long values full of characters that JSON escapes.
-	for _, key := range []string{"label", "harness_version", "adjutant_version"} {
+	out := encodeMetadata(update)
+	for _, key := range trimmedKeys {
 		if len(out) > maxMetadataTotal {
 			update[key] = nil
-			out = encode()
+			out = encodeMetadata(update)
+		}
+	}
+	return out
+}
+
+// SenderJSON returns m as the flat string map that the Sharkfin CLI puts on
+// each message it sends (SenderMetadataEnv). Unknown keys are left out, not
+// null; otherwise it follows the limits of json.
+func (m Metadata) SenderJSON() string {
+	sender := map[string]string{}
+	for key, value := range m.values() {
+		if value != "" {
+			sender[key] = value
+		}
+	}
+	out := encodeMetadata(sender)
+	for _, key := range trimmedKeys {
+		if len(out) > maxMetadataTotal {
+			delete(sender, key)
+			out = encodeMetadata(sender)
 		}
 	}
 	return out
@@ -145,4 +190,87 @@ func (p *MetadataPublisher) Publish(ctx context.Context, m Metadata) {
 		p.failing = true
 		p.Logf("sharkfin: publishing the agent metadata failed, will retry before the next turn: %v", err)
 	}
+}
+
+// MetadataFile keeps the sender metadata file (SenderMetadataEnv) up to date.
+// A nil MetadataFile or one without Path does nothing. It is not safe for
+// concurrent use.
+type MetadataFile struct {
+	Path string
+	Logf func(string, ...any)
+
+	written string // what the file has; "" = unknown
+	failing bool   // the last write failed, which was logged
+}
+
+// Write puts m into the file unless it already has it. Call it before a turn.
+// A failure is logged once and does not stop the turn: messages then go out
+// without metadata. The next call tries again.
+func (f *MetadataFile) Write(m Metadata) {
+	if f == nil || f.Path == "" {
+		return
+	}
+	data := m.SenderJSON()
+	if data == f.written {
+		return
+	}
+	err := writeFileAtomic(f.Path, []byte(data+"\n"))
+	if err == nil {
+		if f.failing {
+			f.logf("sharkfin: writing the sender metadata works again")
+		}
+		f.written, f.failing = data, false
+		return
+	}
+	f.written = ""
+	if !f.failing {
+		f.failing = true
+		f.logf("sharkfin: writing the sender metadata failed, will retry before the next turn: %v", err)
+	}
+}
+
+// Remove deletes the file, so that nothing an earlier run left there is put on
+// messages, and makes the next Write write it.
+func (f *MetadataFile) Remove() {
+	if f == nil || f.Path == "" {
+		return
+	}
+	f.written = ""
+	if err := os.Remove(f.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		f.logf("sharkfin: removing the old sender metadata failed: %v", err)
+	}
+}
+
+func (f *MetadataFile) logf(format string, args ...any) {
+	if f.Logf != nil {
+		f.Logf(format, args...)
+	}
+}
+
+// writeFileAtomic replaces path with data, so that readers see either the old
+// or the new content.
+func writeFileAtomic(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".*")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	_, err = tmp.Write(data)
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Chmod(name, 0o600)
+	}
+	if err == nil {
+		err = os.Rename(name, path)
+	}
+	if err != nil {
+		_ = os.Remove(name)
+	}
+	return err
 }
