@@ -102,7 +102,9 @@ type FollowerOptions struct {
 	// directly (@Identity) and direct messages are kept; its own are not.
 	Identity string
 	// WorkItemID is the worker's Flow work item. A message that names work
-	// items, none of them this one, is for another worker of the same identity.
+	// items, none of them this one, still reaches the agent, marked as such:
+	// it may be about a tracking or parent item, or meant for another worker
+	// of the same identity.
 	WorkItemID string
 	// Dir is the directory `sharkfin watch` runs in, the agent's workspace, so
 	// that it finds the same .sharkfin/config.yaml as the agent's sharkfin
@@ -192,6 +194,14 @@ func (f *Follower) Identity() string {
 		return ""
 	}
 	return f.opts.Identity
+}
+
+// WorkItemID is the worker's work item ("" for a nil Follower).
+func (f *Follower) WorkItemID() string {
+	if f == nil {
+		return ""
+	}
+	return f.opts.WorkItemID
 }
 
 func (f *Follower) run(ctx context.Context) {
@@ -288,16 +298,26 @@ func (f *Follower) receive(line []byte) {
 	f.opts.Logf("sharkfin follower: queued %s from %s for the agent", m.Ref(), oneLineText(m.From))
 }
 
-// wanted tells whether m is for this worker.
+// wanted tells whether m is for this worker: a direct message or a direct
+// @mention of its identity, not its own. Messages that name only other work
+// items are kept too; FormatMessages marks them.
 func (f *Follower) wanted(m Message) bool {
 	if m.From == f.opts.Identity {
 		return false
 	}
-	if m.ChannelType != "dm" && !hasMention(m.Body, f.opts.Identity) {
-		return false
+	return m.ChannelType == "dm" || hasMention(m.Body, f.opts.Identity)
+}
+
+// otherWorkItems returns the work items body names when none of them is
+// workItemID, without repeats, and nil when it names none or names
+// workItemID.
+func otherWorkItems(body, workItemID string) []string {
+	ids := workItemRef.FindAllString(body, -1)
+	if len(ids) == 0 || (workItemID != "" && slices.Contains(ids, workItemID)) {
+		return nil
 	}
-	ids := workItemRef.FindAllString(m.Body, -1)
-	return len(ids) == 0 || slices.Contains(ids, f.opts.WorkItemID)
+	slices.Sort(ids)
+	return slices.Compact(ids)
 }
 
 // tooOld tells whether m was sent more than followerMaxAge before the
@@ -327,8 +347,10 @@ func (m Message) Ref() string {
 }
 
 // FormatMessages is the prompt that gives the agent msgs ("" for none).
-// handedIn tells that the work item is already handed in.
-func FormatMessages(identity string, msgs []Message, dropped int, handedIn bool) string {
+// workItemID is the worker's work item: a message that names work items, none
+// of them this one, is marked. handedIn tells that the work item is already
+// handed in.
+func FormatMessages(identity, workItemID string, msgs []Message, dropped int, handedIn bool) string {
 	if len(msgs) == 0 && dropped == 0 {
 		return ""
 	}
@@ -352,6 +374,14 @@ func FormatMessages(identity string, msgs []Message, dropped int, handedIn bool)
 			fmt.Fprintf(&b, " at %s", oneLineText(m.SentAt))
 		}
 		b.WriteString(":\n")
+		if others := otherWorkItems(m.Body, workItemID); len(others) > 0 {
+			mine := "your work item"
+			if workItemID != "" {
+				mine += " " + workItemID
+			}
+			fmt.Fprintf(&b, "(This message names %s, not %s. It may be about a tracking or parent item, or meant for another worker of your identity. "+
+				"Answer it if it is for you or asks you something; otherwise say briefly that it is not for you.)\n", strings.Join(others, ", "), mine)
+		}
 		body := strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(m.Body)
 		if r := []rune(body); len(r) > followerMaxBody {
 			body = string(r[:followerMaxBody]) + "… (cut; read all of it with sharkfin history)"
@@ -403,5 +433,7 @@ func FollowerNote(identity string) string {
 		"They also reach you when you hand the work item in: the runner then holds the hand-in until you answered them, "+
 		"and you run the hand-in command again. Do not run sharkfin watch yourself. "+
 		"Answer each message in its channel with sharkfin send <channel>, referring to it as #<channel>#<seq>. "+
-		"Messages that name another work item (wi_...) are for another worker and do not reach you.", identity, identity)
+		"All direct mentions and direct messages reach you. Ones that name only other work items (wi_...) are marked as such: "+
+		"they may be about a tracking or parent item, or meant for another worker of your identity. "+
+		"Judge whether such a message is for you; if it is not, say so briefly in its channel.", identity, identity)
 }

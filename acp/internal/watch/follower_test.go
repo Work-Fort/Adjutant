@@ -93,14 +93,16 @@ func TestFollowerRoutesMessages(t *testing.T) {
 	waitFor(t, "messages", func() bool {
 		msgs, _ := f.Take()
 		got = append(got, msgs...)
-		return len(got) >= 3
+		return len(got) >= 5
 	})
 	f.Stop()
 	var refs []string
 	for _, m := range got {
 		refs = append(refs, m.Ref())
 	}
-	if want := "#adjutant#1 #adjutant#3 dm:dm-x#6"; strings.Join(refs, " ") != want {
+	// Mentions and direct messages that name only other work items are
+	// queued too; FormatMessages marks them.
+	if want := "#adjutant#1 #adjutant#2 #adjutant#3 dm:dm-x#6 dm:dm-x#7"; strings.Join(refs, " ") != want {
 		t.Fatalf("got %q, want %q", strings.Join(refs, " "), want)
 	}
 	if calls, _ := os.ReadFile(filepath.Join(dir, "calls.log")); string(calls) != "watch --no-state --format json\n" {
@@ -302,14 +304,14 @@ func TestFollowerDropsOldestBeyondQueue(t *testing.T) {
 }
 
 func TestFormatMessages(t *testing.T) {
-	if got := FormatMessages("dev", nil, 0, false); got != "" {
+	if got := FormatMessages("dev", "wi_mine", nil, 0, false); got != "" {
 		t.Fatalf("want nothing, got %q", got)
 	}
 	msgs := []Message{
 		{Seq: 3, Channel: "adjutant", From: "lead", FromType: "user", Body: "@dev line one\r\nline two", SentAt: "2026-12-16T10:00:00Z"},
 		{Seq: 4, Channel: "dm-x", ChannelType: "dm", From: "kaz", Body: strings.Repeat("é", followerMaxBody+5)},
 	}
-	got := FormatMessages("dev", msgs, 2, true)
+	got := FormatMessages("dev", "wi_mine", msgs, 2, true)
 	for _, want := range []string{
 		"(@dev)", "sharkfin send <channel>", "already handed in", "2 older message(s) were dropped",
 		"Message #adjutant#3 from lead (user) at 2026-12-16T10:00:00Z:\n| @dev line one\n| line two\n",
@@ -319,8 +321,48 @@ func TestFormatMessages(t *testing.T) {
 			t.Errorf("missing %q in:\n%s", want, got)
 		}
 	}
-	if strings.Contains(FormatMessages("dev", msgs, 0, false), "handed in") {
+	if strings.Contains(FormatMessages("dev", "wi_mine", msgs, 0, false), "handed in") {
 		t.Error("not handed in")
+	}
+	if strings.Contains(got, "not your work item") {
+		t.Errorf("messages that name no work item are marked:\n%s", got)
+	}
+}
+
+// A message that names work items, none of them the worker's, is marked;
+// one that names the worker's own item, or none, is not.
+func TestFormatMessagesMarksOtherWorkItems(t *testing.T) {
+	const mark = "not your work item"
+	msgs := []Message{
+		{Seq: 1, Channel: "pylon", From: "lead", Body: "@dev status of wi_track? see also wi_track and wi_b"},
+		{Seq: 2, Channel: "pylon", From: "lead", Body: "@dev wi_mine and wi_track"},
+		{Seq: 3, Channel: "pylon", From: "lead", Body: "@dev hello"},
+	}
+	got := FormatMessages("dev", "wi_mine", msgs, 0, false)
+	want := "Message #pylon#1 from lead:\n(This message names wi_b, wi_track, not your work item wi_mine. " +
+		"It may be about a tracking or parent item, or meant for another worker of your identity. " +
+		"Answer it if it is for you or asks you something; otherwise say briefly that it is not for you.)\n| @dev status of wi_track?"
+	if !strings.Contains(got, want) {
+		t.Errorf("missing %q in:\n%s", want, got)
+	}
+	if n := strings.Count(got, mark); n != 1 {
+		t.Errorf("%d marked messages, want 1:\n%s", n, got)
+	}
+	for _, unmarked := range []string{"Message #pylon#2 from lead:\n| @dev wi_mine", "Message #pylon#3 from lead:\n| @dev hello"} {
+		if !strings.Contains(got, unmarked) {
+			t.Errorf("missing unmarked %q in:\n%s", unmarked, got)
+		}
+	}
+	refusal := HandInRefusal("dev", "wi_mine", msgs[:1], 0)
+	if !strings.Contains(refusal, "held this hand-in") || !strings.Contains(refusal, mark) {
+		t.Errorf("the refusal does not mark the message:\n%s", refusal)
+	}
+}
+
+func TestFollowerNoteDeliversAll(t *testing.T) {
+	note := FollowerNote("dev")
+	if strings.Contains(note, "do not reach you") || !strings.Contains(note, "All direct mentions and direct messages reach you") {
+		t.Errorf("unexpected note:\n%s", note)
 	}
 }
 

@@ -69,7 +69,7 @@ func (g *HandInGate) Hold() string {
 		return ""
 	}
 	msgs, dropped := g.follower.Take()
-	return HandInRefusal(g.follower.Identity(), msgs, dropped)
+	return HandInRefusal(g.follower.Identity(), g.follower.WorkItemID(), msgs, dropped)
 }
 
 // HoldQueued is Hold for a guard that can only refuse the command, not tell
@@ -100,8 +100,9 @@ func (g *HandInGate) hold() bool {
 }
 
 // HandInRefusal tells the agent that its hand-in is held for msgs.
-func HandInRefusal(identity string, msgs []Message, dropped int) string {
-	text := FormatMessages(identity, msgs, dropped, false)
+// workItemID is the worker's work item, as for FormatMessages.
+func HandInRefusal(identity, workItemID string, msgs []Message, dropped int) string {
+	text := FormatMessages(identity, workItemID, msgs, dropped, false)
 	if text == "" {
 		return ""
 	}
