@@ -293,7 +293,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 	bashEnv = append(bashEnv, "ADJUTANT_PROVIDER="+cfg.Provider)
 	var author gitauthor.Author // of a worker
 	if flowWorker {
-		author = workerAuthor(ctx, cfg.Workspace, agentName, bashEnv)
+		author = workerAuthor(ctx, cfg, bashEnv)
 		bashEnv = append(bashEnv, author.Env...)
 	}
 

@@ -310,7 +310,7 @@ func run() (exitCode int) {
 
 		procEnv = append([]string{}, gitEnv...)
 		if cfg.WorkerMode() {
-			author = workerAuthor(ctx, cfg.Workspace, agentName, gitEnv)
+			author = workerAuthor(ctx, cfg, gitEnv)
 			procEnv = append(procEnv, author.Env...)
 			// The Bash guard hook asks the runner on this socket.
 			procEnv = append(procEnv, watch.HandInSocketEnv+"="+handInSocket(cfg))
@@ -1073,10 +1073,11 @@ func firstPrompt(bootstrap string, resume bool, burst string) string {
 
 // workerAuthor is the git author of a worker. If the VM has none (no
 // GIT_AUTHOR_*/GIT_COMMITTER_* variable and no user.name/user.email that git
-// reads in the workspace), its Env makes the agent commit as agentName, so
-// that its first commit does not fail.
-func workerAuthor(ctx context.Context, dir, agentName string, gitEnv []string) gitauthor.Author {
-	a := gitauthor.Resolve(ctx, dir, agentName, append(os.Environ(), gitEnv...))
+// reads in cfg.Workspace), its Env makes the agent commit as cfg.AgentName
+// (ADJUTANT_AGENT_NAME, such as "pylon-dev"), never as the Hive display name
+// (such as "Pylon Dev"), so that the first commit does not fail.
+func workerAuthor(ctx context.Context, cfg config.Config, gitEnv []string) gitauthor.Author {
+	a := gitauthor.Resolve(ctx, cfg.Workspace, cfg.AgentName, append(os.Environ(), gitEnv...))
 	if len(a.Env) > 0 {
 		log.Printf("adjutant-acp: worker: no git author configured; committing as %s <%s>", a.Name, a.Email)
 	}

@@ -46,8 +46,8 @@ var workItemRef = regexp.MustCompile(`\bwi_[0-9A-Za-z]+\b`)
 
 // WorkerIdentity returns the Sharkfin identity the sharkfin CLI uses in this
 // process, in the CLI's own order: SHARKFIN_IDENTITY, the identity of the first
-// .sharkfin/config.yaml found walking up from each of dirs, the subject CN of
-// the SHARKFIN_CLIENT_CERT certificate, and the identity of the user's
+// .sharkfin/config.yaml found walking up from each of dirs, the first label of
+// the subject CN of the SHARKFIN_CLIENT_CERT certificate (its Sharkfin username), and the identity of the user's
 // sharkfin config.yaml. It returns "" if none is set, and where the name came
 // from. It never reads a key.
 func WorkerIdentity(getenv func(string) string, dirs ...string) (name, source string) {
@@ -60,8 +60,10 @@ func WorkerIdentity(getenv func(string) string, dirs ...string) (name, source st
 		}
 	}
 	if path := strings.TrimSpace(getenv("SHARKFIN_CLIENT_CERT")); path != "" {
-		if cn, err := certCN(path); err == nil && strings.TrimSpace(cn) != "" {
-			return strings.TrimSpace(cn), "CN of SHARKFIN_CLIENT_CERT"
+		if cn, err := certCN(path); err == nil {
+			if name := usernameFromCN(cn); name != "" {
+				return name, "first label of the CN of SHARKFIN_CLIENT_CERT"
+			}
 		}
 	}
 	configHome := getenv("XDG_CONFIG_HOME")
