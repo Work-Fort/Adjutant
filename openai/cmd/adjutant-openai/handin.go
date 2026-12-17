@@ -142,7 +142,7 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt string
 	messages := ""
 	takeMessages := func(handedIn bool) string {
 		msgs, dropped := follower.Take()
-		if text := watch.FormatMessages(follower.Identity(), msgs, dropped, handedIn); text != "" {
+		if text := watch.FormatMessages(follower.Identity(), follower.WorkItemID(), msgs, dropped, handedIn); text != "" {
 			logf("giving the agent %d Sharkfin message(s)", len(msgs))
 			messages = strings.TrimSpace(messages + "\n\n" + text)
 		}

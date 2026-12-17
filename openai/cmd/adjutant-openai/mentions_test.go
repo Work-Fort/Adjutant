@@ -31,10 +31,10 @@ if [ "$1" = watch ]; then
 fi
 `
 
-// Messages for the worker combine-dev on work item wi_1: the ones with seq 11,
-// 15 and 17 are for it.
+// Messages for the worker combine-dev on work item wi_1: the ones with seq
+// 11, 12, 15 and 17 are for it; 12 names only another work item and is marked.
 const followMessages = `{"id":101,"seq":11,"channel":"adjutant","channel_type":"channel","from":"adjutant-lead","from_type":"user","body":"@combine-dev what is the status of wi_1?","sent_at":"2026-12-16T10:00:00Z"}
-{"id":102,"seq":12,"channel":"adjutant","channel_type":"channel","from":"adjutant-lead","from_type":"user","body":"@combine-dev SKIP-OTHER-ITEM please look at wi_other","sent_at":"2026-12-16T10:00:01Z"}
+{"id":102,"seq":12,"channel":"adjutant","channel_type":"channel","from":"adjutant-lead","from_type":"user","body":"@combine-dev OTHER-ITEM please look at wi_other","sent_at":"2026-12-16T10:00:01Z"}
 {"id":103,"seq":13,"channel":"adjutant","channel_type":"channel","from":"adjutant-lead","from_type":"user","body":"SKIP-NO-MENTION hello all","sent_at":"2026-12-16T10:00:02Z"}
 {"id":104,"seq":14,"channel":"adjutant","channel_type":"channel","from":"combine-dev","from_type":"agent","body":"@combine-dev SKIP-OWN note to self","sent_at":"2026-12-16T10:00:03Z"}
 {"id":105,"seq":15,"channel":"dm-lead-dev","channel_type":"dm","from":"kaz","from_type":"user","body":"can you check the build?","sent_at":"2026-12-16T10:00:04Z"}
@@ -109,12 +109,16 @@ func (f follow) assertStopped(t *testing.T) {
 
 func assertRouted(t *testing.T, prompt string) {
 	t.Helper()
-	for _, want := range []string{"#adjutant#11", "status of wi_1", "dm:dm-lead-dev#15", "check the build", "#adjutant#17", "from kaz (user)"} {
+	for _, want := range []string{"#adjutant#11", "status of wi_1", "dm:dm-lead-dev#15", "check the build", "#adjutant#17", "from kaz (user)", "#adjutant#12", "OTHER-ITEM please look at wi_other",
+		"This message names wi_other, not your work item wi_1."} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("prompt lacks %q:\n%s", want, prompt)
 		}
 	}
-	for _, unwanted := range []string{"SKIP-", "#adjutant#12", "#adjutant#13", "#adjutant#14", "#combine#16"} {
+	if n := strings.Count(prompt, "not your work item"); n != 1 {
+		t.Errorf("%d marked messages, want only #adjutant#12:\n%s", n, prompt)
+	}
+	for _, unwanted := range []string{"SKIP-", "#adjutant#13", "#adjutant#14", "#combine#16"} {
 		if strings.Contains(prompt, unwanted) {
 			t.Errorf("prompt has %q:\n%s", unwanted, prompt)
 		}
@@ -261,7 +265,7 @@ func TestWorkerHoldsHandInForWaitingMessages(t *testing.T) {
 	if strings.Contains(w.prompts[2], "held this hand-in") {
 		t.Errorf("the second hand-in was held:\n%s", w.prompts[2])
 	}
-	if !strings.Contains(logs, "holding the hand-in: 3 Sharkfin message(s) to answer first (1/3)") || strings.Contains(logs, "check the build") {
+	if !strings.Contains(logs, "holding the hand-in: 4 Sharkfin message(s) to answer first (1/3)") || strings.Contains(logs, "check the build") {
 		t.Errorf("log:\n%s", logs)
 	}
 	f.assertStopped(t)
