@@ -14,6 +14,9 @@ set -euo pipefail
 # one, to roll back) without downloading anything; it wins over AGY_STAGE_ONLY.
 umask 0022
 
+# shellcheck source-path=SCRIPTDIR source=../lib/perms.sh
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../lib/perms.sh"
+
 TOOLS_DIR="${1:-${ADJUTANT_TOOLS_DIR:-/opt/workfort/tools}}"
 BIN_DIR="${TOOLS_DIR}/bin"
 AGY_DIR="${TOOLS_DIR}/agy"
@@ -96,7 +99,7 @@ if [ -n "${PROMOTE_VERSION}" ]; then
   fi
   step "could not write to the tools folder"
   mkdir -p "${TOOLS_DIR}" "${BIN_DIR}" "${AGY_DIR}"
-  chmod 0755 "${TOOLS_DIR}" "${BIN_DIR}" "${AGY_DIR}"
+  tu_ensure_dirs "${TOOLS_DIR}" "${BIN_DIR}" "${AGY_DIR}"
   link_version "${PROMOTE_VERSION}"
   echo "tools-updater[agy]: promoted ${BIN_DIR}/agy -> versions/${PROMOTE_VERSION}/agy" >&2
   exit 0
@@ -104,7 +107,7 @@ fi
 
 step "could not write to the tools folder"
 mkdir -p "${TOOLS_DIR}" "${BIN_DIR}" "${AGY_DIR}" "${VERSIONS_DIR}"
-chmod 0755 "${TOOLS_DIR}" "${BIN_DIR}" "${AGY_DIR}" "${VERSIONS_DIR}"
+tu_ensure_dirs "${TOOLS_DIR}" "${BIN_DIR}" "${AGY_DIR}" "${VERSIONS_DIR}"
 
 stage_dir=$(mktemp -d "${AGY_DIR}/.stage.XXXXXX")
 cleanup() {
@@ -205,7 +208,7 @@ fi
 
 dest_dir="${VERSIONS_DIR}/${ver}"
 mkdir -p "${dest_dir}"
-chmod 0755 "${dest_dir}"
+tu_ensure_dirs "${dest_dir}"
 
 tmp_dest=$(mktemp "${dest_dir}/.agy.XXXXXX")
 cp -f "${staged_bin}" "${tmp_dest}"

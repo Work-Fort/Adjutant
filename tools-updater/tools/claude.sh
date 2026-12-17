@@ -6,6 +6,9 @@ set -euo pipefail
 # atomic symlink at <TOOLS_DIR>/bin/claude.
 umask 0022
 
+# shellcheck source-path=SCRIPTDIR source=../lib/perms.sh
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../lib/perms.sh"
+
 TOOLS_DIR="${1:-${ADJUTANT_TOOLS_DIR:-/opt/workfort/tools}}"
 INSTALL_ROOT="${TOOLS_DIR}/claude"
 BIN_DIR="${TOOLS_DIR}/bin"
@@ -19,7 +22,7 @@ step() {
 
 step "could not write to the tools folder"
 mkdir -p "${TOOLS_DIR}" "${INSTALL_ROOT}" "${INSTALL_ROOT}/.local/bin" "${BIN_DIR}"
-chmod 0755 "${TOOLS_DIR}" "${INSTALL_ROOT}" "${INSTALL_ROOT}/.local" "${INSTALL_ROOT}/.local/bin" "${BIN_DIR}"
+tu_ensure_dirs "${TOOLS_DIR}" "${INSTALL_ROOT}" "${INSTALL_ROOT}/.local" "${INSTALL_ROOT}/.local/bin" "${BIN_DIR}"
 
 find_claude_bin() {
   local candidate
@@ -59,8 +62,8 @@ fi
 
 step "could not write the new version to the tools folder"
 # Ensure all directories/files stay world-readable and executable under NFS root_squash.
-chmod -R a+rX "${INSTALL_ROOT}"
-chmod 0755 "${installed_bin}" "${resolved_bin}"
+tu_chmod_tree_a_rX "${INSTALL_ROOT}"
+tu_ensure_exec "${resolved_bin}"
 
 # If the installer wrote an absolute symlink inside .local/bin/claude pointing
 # inside INSTALL_ROOT, leave the resolved target clean; either way point

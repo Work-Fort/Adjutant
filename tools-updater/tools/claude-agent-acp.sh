@@ -8,6 +8,9 @@ set -euo pipefail
 # (zero ETXTBSY or partial npm trees for peer NFSv4.2 root_squash containers).
 umask 0022
 
+# shellcheck source-path=SCRIPTDIR source=../lib/perms.sh
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../lib/perms.sh"
+
 TOOLS_DIR="${1:-${ADJUTANT_TOOLS_DIR:-/opt/workfort/tools}}"
 PKG_NAME="${CLAUDE_AGENT_ACP_PKG:-@agentclientprotocol/claude-agent-acp}"
 PKG_VERSION="${CLAUDE_AGENT_ACP_VERSION:-latest}"
@@ -23,7 +26,7 @@ step() {
 
 step "could not write to the tools folder"
 mkdir -p "${TOOLS_DIR}" "${PKG_ROOT}" "${VERSIONS_DIR}" "${BIN_DIR}"
-chmod 0755 "${TOOLS_DIR}" "${PKG_ROOT}" "${VERSIONS_DIR}" "${BIN_DIR}"
+tu_ensure_dirs "${TOOLS_DIR}" "${PKG_ROOT}" "${VERSIONS_DIR}" "${BIN_DIR}"
 
 stage_dir=$(mktemp -d "${PKG_ROOT}/.stage.XXXXXX")
 cleanup() {
