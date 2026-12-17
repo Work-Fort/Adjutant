@@ -24,6 +24,7 @@ import (
 	"github.com/Work-Fort/Adjutant/acp/internal/config"
 	"github.com/Work-Fort/Adjutant/acp/internal/cron"
 	"github.com/Work-Fort/Adjutant/acp/internal/drain"
+	"github.com/Work-Fort/Adjutant/acp/internal/flowclient"
 	"github.com/Work-Fort/Adjutant/acp/internal/gitauthor"
 	"github.com/Work-Fort/Adjutant/acp/internal/guard"
 	"github.com/Work-Fort/Adjutant/acp/internal/handoff"
@@ -225,6 +226,9 @@ func run() (exitCode int) {
 				}
 				if cfg.WorkerMode() {
 					return nil, errors.New("one-shot workers have no schedules; finish the work item instead")
+				}
+				if flowclient.Enabled(os.Getenv) {
+					return nil, errors.New("Flow keeps the schedules: run `adjutant cron` with FLOW_URL set")
 				}
 				return nil, errors.New("the runner is still starting and cannot change schedules yet")
 			},
@@ -667,17 +671,36 @@ func run() (exitCode int) {
 			return p.ShutdownHandoffPrompt, err
 		}, handoffTurn)
 	}
-	schedules := cron.Open(cron.Options{
-		StateDir:       cfg.StateDir,
-		MaxSchedules:   cfg.CronMaxSchedules,
-		MinInterval:    cfg.CronMinInterval,
-		MaxPromptBytes: cfg.CronMaxPromptBytes,
-		Notices:        noticeInbox,
-		Now:            cronNow,
-		MaxWait:        cronMaxWait,
-		Logf:           logf,
-	})
-	cronManager.Store(schedules)
+	// With FLOW_URL set, Flow keeps the schedules and sends their firings as
+	// wakes over an outbound stream; the local timer does not run.
+	var schedules *cron.Manager
+	var wakesWG sync.WaitGroup
+	if flowclient.Enabled(os.Getenv) {
+		cron.WarnLegacy(cfg.StateDir, logf)
+		if fc, err := flowclient.NewFromEnv(os.Getenv); err != nil {
+			log.Printf("adjutant-acp: flow wakes unavailable: %v", err)
+		} else {
+			waker := flowclient.NewWaker(flowclient.WakerOptions{
+				Client:  fc,
+				Notices: noticeInbox,
+				Gate:    ctl,
+				Logf:    logf,
+			})
+			wakesWG.Go(func() { waker.Run(ctx) })
+		}
+	} else {
+		schedules = cron.Open(cron.Options{
+			StateDir:       cfg.StateDir,
+			MaxSchedules:   cfg.CronMaxSchedules,
+			MinInterval:    cfg.CronMinInterval,
+			MaxPromptBytes: cfg.CronMaxPromptBytes,
+			Notices:        noticeInbox,
+			Now:            cronNow,
+			MaxWait:        cronMaxWait,
+			Logf:           logf,
+		})
+		cronManager.Store(schedules)
+	}
 	openDrain()
 
 	var guard turnGuard
@@ -705,6 +728,7 @@ func run() (exitCode int) {
 			wg.Go(func() { watch.ReleaseHandle(cfg.SharkfinBin, sharkfinHandle, log.Printf) })
 		}
 		watchWG.Wait()
+		wakesWG.Wait()
 		schedules.Close()
 		// Saves retry here only if one failed earlier (logged).
 		_ = inbox.Flush()

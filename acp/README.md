@@ -108,6 +108,16 @@ Exit codes: `0` done, `1` the runner is unreachable or refused (for example over
 - **Workers:** [one-shot workers](#ephemeral-flow-worker-mode---work-item) have no schedules; `adjutant cron` is refused there.
 - **Guardrail:** the Bash guardrail (`--guard-bash`) does not read the prompt of `adjutant cron`, which is only text, so it may mention `sleep` or loops.
 
+### Schedules in Flow (`FLOW_URL`)
+
+With `FLOW_URL` set (and the runner not a one-shot worker), Flow keeps the schedules ([Work-Fort/Proto](https://github.com/Work-Fort/Proto) `workfort.flow.v1`, centralized heartbeat) instead of `cron.json`, and the runner runs no timer of its own:
+
+- **CLI:** `adjutant cron` calls Flow directly, with the same flags, output and exit codes (`1` when Flow is unreachable or refuses): `add` is `POST /v1/schedules` (scheduled for the caller; `--in` is sent as `run_at`), `list` is `GET /v1/schedules?enabled=true` (one-time schedules that fired are hidden), and `rm` is `DELETE /v1/schedules/{id}`. Flow enforces the limits.
+- **Wakes:** the runner keeps one outbound stream open, `GET /v1/agents/me/wakes/stream` (Server-Sent Events, no inbound port), and reconnects with backoff and `Last-Event-ID`. A wake with reason `schedule` (or `manual` with a prompt) is saved as a reminder in `pending-jobs.json` before it is acknowledged (`POST /v1/wakes/{wake_id}/ack`), is delivered between turns like the reminders above, and is never queued twice for the same wake. A `mention` wake is only acknowledged: Sharkfin's watch delivers the message itself.
+- **Drain:** while the runner drains or is drained it reads and acknowledges no wakes, so Flow keeps them for the replacement; after `--cancel` it follows them again.
+- **Authentication:** the client certificate `FLOW_CLIENT_CERT`, `FLOW_CLIENT_KEY` and CA `FLOW_CA_CERT` (falling back to `ADJUTANT_TLS_CERT`, `ADJUTANT_TLS_KEY`, `ADJUTANT_TLS_CA`; the CA is added to the system roots, TLS 1.3), and optionally a bearer token from `FLOW_TOKEN`, or from the file named by `FLOW_TOKEN_FILE` or `FLOW_CREDENTIALS_FILE` (the raw token or JSON `{"token": ...}`).
+- **Old local schedules:** a non-empty `cron.json` is logged once at boot and does not fire; add those schedules again with `adjutant cron add`.
+
 `adjutant version` (or `adjutant-acp --version`) prints the runner's release, the same string as `adjutant_version` in [Sharkfin](#agent-metadata-in-sharkfin).
 
 ## Graceful drain (`adjutant drain`)

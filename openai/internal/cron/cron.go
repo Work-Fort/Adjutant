@@ -5,7 +5,9 @@
 // a notice with the saved prompt.
 //
 // The agent uses the `adjutant cron` CLI (see RunCLI), which talks to the runner
-// over the control socket.
+// over the control socket. With FLOW_URL set, Flow keeps the schedules instead
+// and the CLI calls Flow's schedule API; the runner then gets the firings as
+// wakes (see package flowclient) and runs no timer of its own.
 package cron
 
 import (
@@ -131,8 +133,12 @@ func Open(opts Options) *Manager {
 	return m
 }
 
-// Close stops the timer. Schedules stay saved for the next boot.
+// Close stops the timer. Schedules stay saved for the next boot. A nil Manager
+// does nothing.
 func (m *Manager) Close() {
+	if m == nil {
+		return
+	}
 	m.stop()
 	m.wg.Wait()
 }
@@ -368,4 +374,18 @@ func newID() string {
 	b := make([]byte, 4)
 	_, _ = rand.Read(b) // never fails
 	return "cron-" + hex.EncodeToString(b)
+}
+
+// WarnLegacy logs once if stateDir holds local schedules that do not fire
+// because Flow keeps the schedules (FLOW_URL is set).
+func WarnLegacy(stateDir string, logf func(string, ...any)) {
+	data, err := os.ReadFile(filepath.Join(stateDir, StateFile))
+	if err != nil {
+		return
+	}
+	var saved []json.RawMessage
+	if json.Unmarshal(data, &saved) == nil && len(saved) == 0 {
+		return
+	}
+	logf("cron: FLOW_URL is set, so Flow keeps the schedules; the %d local schedule(s) in %s do not fire. Add them again with `adjutant cron add` and remove the file.", len(saved), filepath.Join(stateDir, StateFile))
 }
