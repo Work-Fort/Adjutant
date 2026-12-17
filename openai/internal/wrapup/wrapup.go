@@ -224,7 +224,7 @@ func Save(ctx context.Context, opts Options) Result {
 			name = "adjutant-worker"
 		}
 		if email == "" {
-			email = name + "@users.noreply.invalid"
+			email = noreplyEmail(name)
 		}
 		if v, _ := g.run("config", "user.name"); strings.TrimSpace(v) == "" {
 			args = append(args, "-c", "user.name="+name)
@@ -313,4 +313,28 @@ func (g *git) remote(branch string) string {
 func lastLine(s string) string {
 	lines := strings.Split(strings.TrimSpace(s), "\n")
 	return strings.TrimSpace(lines[len(lines)-1])
+}
+
+// noreplyEmail is the address of a worker that has no configured one, made as
+// gitauthor.Email makes it (that package is not imported so that this one
+// stays the same in both modules): name lowercased, with whitespace and
+// characters not valid in an email local part replaced by "-" and leading and
+// trailing "-" trimmed; "adjutant-worker" if nothing is left.
+func noreplyEmail(name string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(strings.TrimSpace(name)) {
+		if strings.ContainsRune("!#$%&'*+/=?^_`{|}~.-", r) || r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('-')
+		}
+	}
+	s := strings.Trim(b.String(), "-")
+	for strings.Contains(s, "..") {
+		s = strings.ReplaceAll(s, "..", ".")
+	}
+	if s = strings.Trim(s, ".-"); s == "" {
+		s = "adjutant-worker"
+	}
+	return s + "@users.noreply.invalid"
 }

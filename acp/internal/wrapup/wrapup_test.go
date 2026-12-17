@@ -227,3 +227,16 @@ func TestSaveCommitsAsWorkerWithoutAuthor(t *testing.T) {
 		t.Errorf("author %q, want %q", got, want)
 	}
 }
+
+func TestNoreplyEmail(t *testing.T) {
+	for name, want := range map[string]string{
+		"pylon-dev": "pylon-dev@users.noreply.invalid",
+		"Pylon Dev": "pylon-dev@users.noreply.invalid",
+		"-a..b-":    "a.b@users.noreply.invalid",
+		" @<> ":     "adjutant-worker@users.noreply.invalid",
+	} {
+		if got := noreplyEmail(name); got != want {
+			t.Errorf("noreplyEmail(%q) = %q, want %q", name, got, want)
+		}
+	}
+}

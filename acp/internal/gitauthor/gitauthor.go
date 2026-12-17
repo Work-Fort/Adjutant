@@ -22,9 +22,43 @@ type Author struct {
 	Env []string
 }
 
-// Email is the address of a worker that has no configured one.
+// Email is the address of a worker that has no configured one. Its local part
+// is agentName lowercased, with whitespace and characters not valid in an
+// email local part replaced by "-", runs of "." made one and leading and
+// trailing "-" and "." trimmed; "adjutant-worker" if nothing is left.
 func Email(agentName string) string {
-	return agentName + "@users.noreply.invalid"
+	return LocalPart(agentName) + "@users.noreply.invalid"
+}
+
+// LocalPart is the email local part Email makes of name.
+func LocalPart(name string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(strings.TrimSpace(name)) {
+		if localPartRune(r) {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('-')
+		}
+	}
+	s := strings.Trim(b.String(), "-")
+	for strings.Contains(s, "..") {
+		s = strings.ReplaceAll(s, "..", ".")
+	}
+	s = strings.Trim(s, ".-")
+	if s == "" {
+		return "adjutant-worker"
+	}
+	return s
+}
+
+// localPartRune reports whether r may be in an unquoted email local part
+// (RFC 5322 atext, plus "."), lowercase ASCII only.
+func localPartRune(r rune) bool {
+	switch {
+	case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
+		return true
+	}
+	return strings.ContainsRune("!#$%&'*+/=?^_`{|}~.-", r)
 }
 
 // Resolve finds what is missing of the git author in the workspace dir. A name

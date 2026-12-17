@@ -124,3 +124,31 @@ func TestResolveNoAgentName(t *testing.T) {
 func envValue(env []string, key string) string {
 	return lookup(env)(key)
 }
+
+func TestEmailLocalPart(t *testing.T) {
+	for name, want := range map[string]string{
+		"pylon-dev":      "pylon-dev@users.noreply.invalid",
+		"Pylon Dev":      "pylon-dev@users.noreply.invalid",
+		"  Pylon\tDev  ": "pylon-dev@users.noreply.invalid",
+		"Zoë <x>@y":      "zo---x--y@users.noreply.invalid",
+		"-a..b-":         "a.b@users.noreply.invalid",
+		"":               "adjutant-worker@users.noreply.invalid",
+		" @<> ":          "adjutant-worker@users.noreply.invalid",
+		"agent_x+1":      "agent_x+1@users.noreply.invalid",
+	} {
+		if got := Email(name); got != want {
+			t.Errorf("Email(%q) = %q, want %q", name, got, want)
+		}
+	}
+}
+
+func TestResolveDisplayNameEmailHasNoSpace(t *testing.T) {
+	dir, env := isolated(t)
+	a := Resolve(context.Background(), dir, "Pylon Dev", env)
+	if a.Email != "pylon-dev@users.noreply.invalid" {
+		t.Fatalf("email = %q", a.Email)
+	}
+	if !slices.Contains(a.Env, "GIT_AUTHOR_EMAIL=pylon-dev@users.noreply.invalid") {
+		t.Fatalf("env = %q", a.Env)
+	}
+}
