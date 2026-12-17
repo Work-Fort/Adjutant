@@ -7,6 +7,11 @@ set -euo pipefail
 # running containers never hit ETXTBSY or broken symlinks. The binary comes from
 # the first of: AGY_DOWNLOAD_URL, AGY_SOURCE_BIN, the installed version (which
 # then updates itself), Google's own installer.
+#
+# AGY_STAGE_ONLY=1 installs the new version into versions/<ver>/agy but leaves
+# current and bin/agy alone, so it can be checked first. AGY_PROMOTE_VERSION=<ver>
+# then points current and bin/agy at an already staged version (also an older
+# one, to roll back) without downloading anything; it wins over AGY_STAGE_ONLY.
 umask 0022
 
 TOOLS_DIR="${1:-${ADJUTANT_TOOLS_DIR:-/opt/workfort/tools}}"
@@ -16,6 +21,8 @@ VERSIONS_DIR="${AGY_DIR}/versions"
 SOURCE_BIN="${AGY_SOURCE_BIN:-/host-tools/agy}"
 SELF_UPDATE="${AGY_SELF_UPDATE:-auto}"
 INSTALLER_URL="${AGY_INSTALLER_URL:-https://antigravity.google/cli/install.sh}"
+STAGE_ONLY_RAW="${AGY_STAGE_ONLY:-0}"
+PROMOTE_VERSION="${AGY_PROMOTE_VERSION:-}"
 
 # The result file shows this text as the reason when the next step fails. Keep
 # it fixed text: no URLs, paths from the environment or program output.
@@ -52,6 +59,48 @@ install_from_google() {
   fi
   mv -f "${out_dir}/agy" "${staged_bin}"
 }
+
+case "${STAGE_ONLY_RAW}" in
+  0|false|no) stage_only=0 ;;
+  1|true|yes) stage_only=1 ;;
+  *)
+    step "AGY_STAGE_ONLY is not valid"
+    echo "tools-updater[agy]: invalid AGY_STAGE_ONLY='${STAGE_ONLY_RAW}' (expected 0|1)" >&2
+    exit 2
+    ;;
+esac
+
+# Point <AGY_DIR>/current and <BIN_DIR>/agy at versions/<ver> atomically.
+link_version() {
+  local ver="$1" tmp_current tmp_bin
+  tmp_current=$(mktemp "${AGY_DIR}/.current.XXXXXX")
+  ln -sfn "versions/${ver}" "${tmp_current}"
+  mv -Tf "${tmp_current}" "${AGY_DIR}/current"
+
+  tmp_bin=$(mktemp "${BIN_DIR}/.agy.XXXXXX")
+  ln -sfn "../agy/current/agy" "${tmp_bin}"
+  mv -Tf "${tmp_bin}" "${BIN_DIR}/agy"
+}
+
+if [ -n "${PROMOTE_VERSION}" ]; then
+  if [[ ! "${PROMOTE_VERSION}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+    step "AGY_PROMOTE_VERSION is not valid"
+    echo "tools-updater[agy]: invalid AGY_PROMOTE_VERSION (expected a version such as 1.5.31)" >&2
+    exit 2
+  fi
+  promote_bin="${VERSIONS_DIR}/${PROMOTE_VERSION}/agy"
+  if [ ! -f "${promote_bin}" ] || [ ! -x "${promote_bin}" ]; then
+    step "requested agy version is not staged"
+    echo "tools-updater[agy]: ${promote_bin} is missing or not executable; stage it first" >&2
+    exit 1
+  fi
+  step "could not write to the tools folder"
+  mkdir -p "${TOOLS_DIR}" "${BIN_DIR}" "${AGY_DIR}"
+  chmod 0755 "${TOOLS_DIR}" "${BIN_DIR}" "${AGY_DIR}"
+  link_version "${PROMOTE_VERSION}"
+  echo "tools-updater[agy]: promoted ${BIN_DIR}/agy -> versions/${PROMOTE_VERSION}/agy" >&2
+  exit 0
+fi
 
 step "could not write to the tools folder"
 mkdir -p "${TOOLS_DIR}" "${BIN_DIR}" "${AGY_DIR}" "${VERSIONS_DIR}"
@@ -163,12 +212,16 @@ cp -f "${staged_bin}" "${tmp_dest}"
 chmod 0755 "${tmp_dest}"
 mv -Tf "${tmp_dest}" "${dest_dir}/agy"
 
-tmp_current=$(mktemp "${AGY_DIR}/.current.XXXXXX")
-ln -sfn "versions/${ver}" "${tmp_current}"
-mv -Tf "${tmp_current}" "${AGY_DIR}/current"
+if [ "${stage_only}" -eq 1 ]; then
+  # Keep the staged version from being pruned in this same cycle.
+  if [ -n "${TOOLS_PROTECT_VERSION_FILE:-}" ]; then
+    printf '%s\n' "${ver}" > "${TOOLS_PROTECT_VERSION_FILE}" || true
+  fi
+  current_target=$(readlink "${AGY_DIR}/current" 2>/dev/null || true)
+  echo "tools-updater[agy]: staged ${dest_dir}/agy (AGY_STAGE_ONLY); current unchanged -> ${current_target:-none}" >&2
+  exit 0
+fi
 
-tmp_bin=$(mktemp "${BIN_DIR}/.agy.XXXXXX")
-ln -sfn "../agy/current/agy" "${tmp_bin}"
-mv -Tf "${tmp_bin}" "${BIN_DIR}/agy"
+link_version "${ver}"
 
 echo "tools-updater[agy]: ready at ${BIN_DIR}/agy -> versions/${ver}/agy" >&2

@@ -30,9 +30,13 @@ results='{}'
 # Handlers write a short reason here before each step that can fail.
 TOOLS_REASON_FILE=$(mktemp "${TOOLS_DIR}/.tools-updater-reason.XXXXXX" || true)
 export TOOLS_REASON_FILE
+# A handler may name a version here that pruning must keep in this cycle (a
+# version that was staged but not made current, see AGY_STAGE_ONLY).
+TOOLS_PROTECT_VERSION_FILE=$(mktemp "${TOOLS_DIR}/.tools-updater-protect.XXXXXX" || true)
+export TOOLS_PROTECT_VERSION_FILE
 # Output of the current handler and bundles of certificates, for this user only.
 WORK_DIR=$(mktemp -d "${TOOLS_DIR}/.tools-updater-work.XXXXXX" 2>/dev/null || mktemp -d)
-trap 'rm -rf "${WORK_DIR}"; [ -z "${TOOLS_REASON_FILE}" ] || rm -f "${TOOLS_REASON_FILE}"' EXIT
+trap 'rm -rf "${WORK_DIR}"; [ -z "${TOOLS_REASON_FILE}" ] || rm -f "${TOOLS_REASON_FILE}"; [ -z "${TOOLS_PROTECT_VERSION_FILE}" ] || rm -f "${TOOLS_PROTECT_VERSION_FILE}"' EXIT
 
 stop_requested=0
 sleep_pid=""
@@ -225,12 +229,13 @@ run_once() {
 
 # With TOOLS_KEEP_VERSIONS=<n> (n > 0), delete all but n entries of
 # <tool>/versions/. Kept first: the version that <tool>/current points to, then
-# (n >= 2) the previous version <before>, then the most recently installed
-# ones. Tools whose current link does not point into versions/ (claude) are
+# (n >= 2) the previous version <before>, and always the version a handler
+# named in TOOLS_PROTECT_VERSION_FILE (staged, not current), then the most
+# recently installed ones. Tools whose current link does not point into versions/ (claude) are
 # left alone. Runs under the lock; problems only cause a warning.
 # Usage: prune_versions <tool> <version before the handler ran>
 prune_versions() {
-  local tool="$1" before="$2" tool_dir="${TOOLS_DIR}/$1" link current name
+  local tool="$1" before="$2" tool_dir="${TOOLS_DIR}/$1" link current name protect="" extra
   local -a keep=() others=()
   [ "${TOOLS_KEEP_VERSIONS}" -gt 0 ] || return 0
   [ -d "${tool_dir}/versions" ] || return 0
@@ -244,6 +249,13 @@ prune_versions() {
       && [ -d "${tool_dir}/versions/${before}" ]; then
     keep+=("${before}")
   fi
+  if [ -n "${TOOLS_PROTECT_VERSION_FILE}" ]; then
+    protect=$(head -n1 "${TOOLS_PROTECT_VERSION_FILE}" 2>/dev/null || true)
+  fi
+  if [[ "${protect}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] && [ -d "${tool_dir}/versions/${protect}" ] \
+      && [[ " ${keep[*]} " != *" ${protect} "* ]]; then
+    keep+=("${protect}")
+  fi
   # Newest first by modification time (installing a version writes into its
   # directory); hidden entries are never touched.
   while IFS= read -r -d '' name; do
@@ -253,7 +265,9 @@ prune_versions() {
   done < <(find "${tool_dir}/versions" -mindepth 1 -maxdepth 1 ! -name '.*' -printf '%T@ %f\0' 2>/dev/null \
     | sort -z -t ' ' -k1,1nr -k2,2Vr)
 
-  for name in "${others[@]:$((TOOLS_KEEP_VERSIONS - ${#keep[@]}))}"; do
+  extra=$((TOOLS_KEEP_VERSIONS - ${#keep[@]}))
+  [ "${extra}" -ge 0 ] || extra=0
+  for name in "${others[@]:${extra}}"; do
     [ "${name}" = "${current}" ] && continue
     if rm -rf -- "${tool_dir}/versions/${name}"; then
       echo "tools-updater: removed ${tool} ${name} (TOOLS_KEEP_VERSIONS=${TOOLS_KEEP_VERSIONS})" >&2
@@ -298,6 +312,7 @@ run_cycle() {
       '.tools[$i] |= (.state = "running" | .started_at = $now
         | .version = (if $version == "" then null else $version end))'
     [ -z "${TOOLS_REASON_FILE}" ] || : > "${TOOLS_REASON_FILE}" || true
+    [ -z "${TOOLS_PROTECT_VERSION_FILE}" ] || : > "${TOOLS_PROTECT_VERSION_FILE}" || true
 
     rc=0
     "${handler}" "${TOOLS_DIR}" 9>&- 2>&1 | hide_proxy | tee "${log}" >&2 || rc=${PIPESTATUS[0]}
@@ -309,7 +324,10 @@ run_cycle() {
       finish_tool "${i}" failed "${after}" "${reason:-$(failure_reason "the handler stopped with exit code ${rc}")}"
       continue
     fi
-    if [ -z "${before}" ]; then
+    if [ -z "${after}" ]; then
+      # Nothing is installed after all (e.g. AGY_STAGE_ONLY on an empty folder).
+      state=unchanged
+    elif [ -z "${before}" ]; then
       state=installed
     elif [ "${before}" != "${after}" ]; then
       state=updated
