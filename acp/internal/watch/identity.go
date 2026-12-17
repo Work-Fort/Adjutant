@@ -14,8 +14,8 @@ import (
 // identityHint names the Sharkfin identity the CLI most likely used, for the
 // log line of a policy refusal. It follows the CLI's own order: the
 // SHARKFIN_IDENTITY variable, the identity of the first .sharkfin/config.yaml
-// found walking up from dir, the subject CN of the SHARKFIN_CLIENT_CERT
-// certificate, else the default from ~/.config/sharkfin. It never reads a key:
+// found walking up from dir, the first label of the subject CN of the
+// SHARKFIN_CLIENT_CERT certificate (the Sharkfin username), else the default from ~/.config/sharkfin. It never reads a key:
 // neither identities/<name> files nor SHARKFIN_CLIENT_KEY.
 func identityHint(getenv func(string) string, dir string) string {
 	if id := strings.TrimSpace(getenv("SHARKFIN_IDENTITY")); id != "" {
@@ -32,7 +32,7 @@ func identityHint(getenv func(string) string, dir string) string {
 		if err != nil {
 			return fmt.Sprintf("unknown (SHARKFIN_CLIENT_CERT %s: %v)", path, err)
 		}
-		return fmt.Sprintf("%q (CN of SHARKFIN_CLIENT_CERT %s)", cn, path)
+		return fmt.Sprintf("%q (first label of the CN of SHARKFIN_CLIENT_CERT %s)", usernameFromCN(cn), path)
 	}
 	return "default from ~/.config/sharkfin"
 }
@@ -99,6 +99,14 @@ func certCN(path string) (string, error) {
 		}
 		return cert.Subject.CommonName, nil
 	}
+}
+
+// usernameFromCN returns the Sharkfin username a certificate CN stands for: its
+// first label, the part before the first "." (trimmed), so a CN of
+// "combine-dev.agents.example" is the user "combine-dev".
+func usernameFromCN(cn string) string {
+	name, _, _ := strings.Cut(strings.TrimSpace(cn), ".")
+	return strings.TrimSpace(name)
 }
 
 // runnerIdentityHint is identityHint for this process.

@@ -59,6 +59,7 @@ func TestIdentityHint(t *testing.T) {
 		t.Fatal(err)
 	}
 	cert := testCert(t, "flow-worker-7")
+	fqdnCert := testCert(t, "combine-dev.agents.example.net")
 	keyPath := filepath.Join(t.TempDir(), "client.key")
 	writeFile(t, keyPath, "sfk_secret_key")
 
@@ -74,6 +75,8 @@ func TestIdentityHint(t *testing.T) {
 			[]string{`"from-config"`, cfg}},
 		{"cert", map[string]string{"SHARKFIN_CLIENT_CERT": cert, "SHARKFIN_CLIENT_KEY": keyPath}, root,
 			[]string{`"flow-worker-7"`, "SHARKFIN_CLIENT_CERT", cert}},
+		{"certfqdn", map[string]string{"SHARKFIN_CLIENT_CERT": fqdnCert}, root,
+			[]string{`"combine-dev"`, "first label", "SHARKFIN_CLIENT_CERT"}},
 		{"badcert", map[string]string{"SHARKFIN_CLIENT_CERT": keyPath}, root,
 			[]string{"unknown", "no certificate found"}},
 		{"default", nil, root, []string{"default from ~/.config/sharkfin"}},
@@ -89,6 +92,20 @@ func TestIdentityHint(t *testing.T) {
 				t.Errorf("identityHint = %q names a key", got)
 			}
 		})
+	}
+}
+
+func TestUsernameFromCN(t *testing.T) {
+	for cn, want := range map[string]string{
+		"combine-dev.agents.example.net": "combine-dev",
+		" combine-dev .agents":           "combine-dev",
+		"flow-worker-7":                  "flow-worker-7",
+		"":                               "",
+		".example":                       "",
+	} {
+		if got := usernameFromCN(cn); got != want {
+			t.Errorf("usernameFromCN(%q) = %q, want %q", cn, got, want)
+		}
 	}
 }
 
