@@ -40,13 +40,14 @@ jobs:
       - uses: actions/checkout@v6
 
       - name: Check bash shell syntax
-        run: bash -n tools-updater/entrypoint.sh tools-updater/tools/*.sh tools-updater/test_tools_updater.sh
+        run: bash -n tools-updater/entrypoint.sh tools-updater/tools/*.sh tools-updater/lib/*.sh tools-updater/test_tools_updater.sh
 
       - name: Run shellcheck
         run: |
           shellcheck \
             tools-updater/entrypoint.sh \
             tools-updater/tools/*.sh \
+            tools-updater/lib/*.sh \
             tools-updater/test_tools_updater.sh \
             .mise/tasks/openai/* \
             .mise/tasks/acp/* \

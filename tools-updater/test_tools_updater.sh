@@ -1158,4 +1158,108 @@ printf '[{"Layers":[]}]\n' > "${WORK}/image_torn/out/manifest.json"
 tar -cf "${WORK}/image_torn.tar" -C "${WORK}/image_torn/out" .
 expect_fail "image check without layers" "${check_image}" "${WORK}/image_torn.tar"
 
+# --- 12. Tools folder owned by another UID (rootless Podman, ACL mounts) ---
+# 12a. A tools folder the running user cannot write to stops at once with a
+# hint about the UID and --user 0:0 (root can write anywhere: skipped).
+if [ "$(id -u)" -ne 0 ]; then
+  ro12="${WORK}/tools12-ro"
+  mkdir -p "${ro12}"
+  chmod 0555 "${ro12}"
+  for dir12 in "${ro12}" "${ro12}/missing"; do
+    set +e
+    env ADJUTANT_TOOLS_DIR="${dir12}" TOOLS_HANDLERS_DIR="${SCRIPT_DIR}/tools" TOOLS_ENABLED=sharkfin \
+      UPDATE_INTERVAL=0 "${ENTRYPOINT}" 2> "${WORK}/ro12.err"
+    rc=$?
+    set -e
+    if [ "${rc}" -ne 2 ]; then
+      echo "FAIL: unwritable ${dir12}: expected exit code 2, got ${rc}" >&2
+      cat "${WORK}/ro12.err" >&2
+      exit 1
+    fi
+    for text in "${dir12} is not writable by the running user $(id -u):$(id -g)" "runs as 1000:1000" \
+      "--user 0:0" "--userns=keep-id"; do
+      if ! grep -qF -- "${text}" "${WORK}/ro12.err"; then
+        echo "FAIL: unwritable ${dir12}: missing '${text}' in:" >&2
+        cat "${WORK}/ro12.err" >&2
+        exit 1
+      fi
+    done
+    if grep -q 'chmod:' "${WORK}/ro12.err"; then
+      echo "FAIL: unwritable ${dir12}: raw chmod error in the log" >&2
+      exit 1
+    fi
+  done
+  [ ! -e "${ro12}/missing" ]
+  chmod 0755 "${ro12}"
+  [ -z "$(ls -A "${ro12}")" ]
+fi
+
+# 12b. Pre-existing writable folders of another owner: `id` reports another
+# UID, and chmod is refused (EPERM, like coreutils) on those folders. Folders
+# that others can read and search are left alone; one that they cannot only
+# causes a warning. Files the updater creates still get 0755.
+stubs12="${WORK}/stubs12"
+tools12="${WORK}/tools12"
+mkdir -p "${stubs12}" "${tools12}/bin" "${tools12}/sharkfin/versions" "${tools12}/claude/.local/bin"
+real_id=$(command -v id)
+real_chmod=$(command -v chmod)
+cat > "${stubs12}/id" <<EOF
+#!/usr/bin/env bash
+case "\${1:-}" in
+  -u|-g) echo 4242 ;;
+  *) exec "${real_id}" "\$@" ;;
+esac
+EOF
+cat > "${stubs12}/chmod" <<EOF
+#!/usr/bin/env bash
+for arg in "\$@"; do
+  case ":\${FAKE_EPERM_PATHS}:" in
+    *":\${arg}:"*)
+      echo "chmod: changing permissions of '\${arg}': Operation not permitted" >&2
+      exit 1
+      ;;
+  esac
+done
+exec "${real_chmod}" "\$@"
+EOF
+chmod 0755 "${stubs12}/id" "${stubs12}/chmod"
+chmod 0775 "${tools12}" "${tools12}/sharkfin"
+chmod 0755 "${tools12}/bin" "${tools12}/sharkfin/versions" "${tools12}/claude" "${tools12}/claude/.local/bin"
+chmod 0750 "${tools12}/claude/.local"
+eperm12=""
+for dir12 in "${tools12}" "${tools12}/bin" "${tools12}/sharkfin" "${tools12}/sharkfin/versions" \
+  "${tools12}/claude" "${tools12}/claude/.local" "${tools12}/claude/.local/bin"; do
+  eperm12+="${dir12}:"
+done
+make_sharkfin_release 0.61.0
+set +e
+env PATH="${stubs12}:${PATH}" FAKE_EPERM_PATHS="${eperm12}" \
+  ADJUTANT_TOOLS_DIR="${tools12}" TOOLS_HANDLERS_DIR="${SCRIPT_DIR}/tools" TOOLS_ENABLED=sharkfin,claude \
+  UPDATE_INTERVAL=0 SHARKFIN_ARCH=amd64 CLAUDE_INSTALL_CMD="${WORK}/stubs/install-claude.sh" \
+  "${ENTRYPOINT}" 2> "${WORK}/tools12.err"
+rc=$?
+set -e
+if [ "${rc}" -ne 0 ] || grep -qE 'chmod:|Operation not permitted' "${WORK}/tools12.err"; then
+  echo "FAIL: folders of another owner: exit code ${rc}, log:" >&2
+  cat "${WORK}/tools12.err" >&2
+  exit 1
+fi
+grep -qF "warning: ${tools12}/claude/.local (owner UID" "${WORK}/tools12.err"
+[ "$(jq -r '[.tools[:2][] | .state] | join(",")' "${tools12}/tools-updater-result.json")" = "installed,installed" ]
+[ "$("${tools12}/bin/sharkfin" --version)" = "sharkfin version v0.61.0 (amd64)" ]
+[ "$("${tools12}/bin/claude" --version)" = "2.1.0 (Claude Code)" ]
+[ "$(stat -c '%a' "${tools12}")" = "775" ]
+[ "$(stat -c '%a' "${tools12}/sharkfin")" = "775" ]
+[ "$(stat -c '%a' "${tools12}/sharkfin/versions/0.61.0")" = "755" ]
+[ "$(stat -c '%a' "${tools12}/sharkfin/versions/0.61.0/sharkfin")" = "755" ]
+[ "$(stat -c '%a' "${tools12}/claude/.local/share/claude/versions/2.1.0")" = "755" ]
+[ "$(stat -c '%a' "${tools12}/tools-updater-result.json")" = "644" ]
+
+# Without the helpers (the old unconditional chmod) the same folder fails.
+set +e
+env PATH="${stubs12}:${PATH}" FAKE_EPERM_PATHS="${eperm12}" chmod 0755 "${tools12}" 2>/dev/null
+rc=$?
+set -e
+[ "${rc}" -ne 0 ]
+
 echo "PASS: tools-updater tests"

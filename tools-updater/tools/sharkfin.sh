@@ -10,6 +10,9 @@ set -euo pipefail
 # SHA256SUMS; installation is refused when verification fails.
 umask 0022
 
+# shellcheck source-path=SCRIPTDIR source=../lib/perms.sh
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../lib/perms.sh"
+
 TOOL=sharkfin
 TOOLS_DIR="${1:-${ADJUTANT_TOOLS_DIR:-/opt/workfort/tools}}"
 BIN_DIR="${TOOLS_DIR}/bin"
@@ -46,7 +49,7 @@ installed_version() {
 
 step "could not write to the tools folder"
 mkdir -p "${TOOLS_DIR}" "${BIN_DIR}" "${TOOL_DIR}" "${VERSIONS_DIR}"
-chmod 0755 "${TOOLS_DIR}" "${BIN_DIR}" "${TOOL_DIR}" "${VERSIONS_DIR}"
+tu_ensure_dirs "${TOOLS_DIR}" "${BIN_DIR}" "${TOOL_DIR}" "${VERSIONS_DIR}"
 
 stage_dir=$(mktemp -d "${TOOL_DIR}/.stage.XXXXXX")
 cleanup() {
@@ -154,7 +157,7 @@ fi
 step "could not write the new version to the tools folder"
 dest_dir="${VERSIONS_DIR}/${ver}"
 mkdir -p "${dest_dir}"
-chmod 0755 "${dest_dir}"
+tu_ensure_dirs "${dest_dir}"
 
 tmp_dest=$(mktemp "${dest_dir}/.${TOOL}.XXXXXX")
 cp -f "${staged_bin}" "${tmp_dest}"

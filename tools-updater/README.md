@@ -51,6 +51,7 @@
 ```
 
 - Runs under `umask 0022` and explicitly applies `chmod 0755` / `a+rX` so directories and binaries remain world-readable and executable when exported read-only over NFSv4.2 with `root_squash`.
+- Only changes the mode of folders and files that the running user owns. A folder that belongs to another UID (a mount point, a group-writable or ACL folder) is left as it is when others can already read and search it (`0755`, `0775`, ...); otherwise the log shows a warning. A tools folder that the running user cannot write to stops the updater at once with exit code `2` and a hint naming the folder and the user's UID:GID (see [User and rootless Podman](#user-and-rootless-podman)).
 - Stages downloads/copies and updates symlinks via `mktemp` + `mv -Tf`, avoiding `ETXTBSY` and broken links for concurrently running containers.
 
 ## Configuration
@@ -139,6 +140,15 @@ ADJUTANT_ACP_MODE=agy ADJUTANT_ACP_BIN=/opt/workfort/tools/agy/versions/<ver>/ag
 
 # 2. promote (also works with AGY_STAGE_ONLY=1 in a shared env file)
 docker run --rm \
+  -v /srv/workfort-tools:/opt/workfort/tools:rw \
+  -e TOOLS_ENABLED=agy -e AGY_PROMOTE_VERSION=<ver> \
+  ghcr.io/work-fort/adjutant-tools-updater:latest
+```
+
+On a rootless Podman host, promote as the host user that owns the tools folder (see [User and rootless Podman](#user-and-rootless-podman)):
+
+```bash
+podman run --rm --user 0:0 \
   -v /srv/workfort-tools:/opt/workfort/tools:rw \
   -e TOOLS_ENABLED=agy -e AGY_PROMOTE_VERSION=<ver> \
   ghcr.io/work-fort/adjutant-tools-updater:latest
@@ -246,6 +256,25 @@ By default every version stays in `<tool>/versions/`. With `TOOLS_KEEP_VERSIONS=
 This applies to every tool with the `<tool>/current -> versions/<ver>` layout (`agy`, `claude-agent-acp`, `voidable`, `sharkfin`, `hive`, `flow`, `combine`, `nexus`, `allot-push`). `claude` manages its own versions and is never pruned; nor is a tool whose `current` link is missing or does not point into `versions/`. Entries starting with `.` are left alone. Pruning happens under the [lock](#one-run-per-folder); a version that cannot be deleted only causes a warning in the log. A program already running from a deleted version keeps the files it has open, but can fail when it loads more (such as `claude-agent-acp`'s Node.js modules), and `TOOLS_KEEP_VERSIONS=1` leaves nothing to roll back to; prefer `2` or more. A value that is not a whole number stops the updater with exit code `2` before anything runs.
 
 ## Usage
+
+### User and rootless Podman
+
+Since `v0.15.0` the image runs as the numeric non-root user `USER 1000:1000` (Nexus only accepts a numeric `UID:GID` from the image config). The tools folder must be writable by that user.
+
+Under rootless Podman, UID 1000 in the container maps to a subordinate UID on the host, not to the host user who owns the folder, so the updater cannot write to it (or change its mode). Run the container as the container's root, which rootless Podman maps to the host user, or keep the host user's UID inside the container:
+
+```bash
+podman run --rm --user 0:0 \
+  -v /srv/workfort-tools:/opt/workfort/tools:rw \
+  -e TOOLS_ENABLED=claude,claude-agent-acp,agy \
+  ghcr.io/work-fort/adjutant-tools-updater:latest
+
+# or: podman run --rm --userns=keep-id ...
+```
+
+Alternatively, make the folder writable by the mapped UID 1000 (for example `podman unshare chown 1000:1000 /srv/workfort-tools`). With Docker or rootful Podman, the folder must be writable by UID 1000 on the host (`chown 1000:1000`), or pass `--user` with the folder owner's UID:GID.
+
+### Examples
 
 First install of only the tools you pick, straight from the vendors, into an empty folder that user 1000 can write to:
 

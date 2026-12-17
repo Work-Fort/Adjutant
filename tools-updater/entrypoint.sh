@@ -19,8 +19,24 @@ TOOLS_KEEP_VERSIONS="${TOOLS_KEEP_VERSIONS:-0}"
 
 export ADJUTANT_TOOLS_DIR="${TOOLS_DIR}"
 
-mkdir -p "${TOOLS_DIR}" "${TOOLS_DIR}/bin"
-chmod 0755 "${TOOLS_DIR}" "${TOOLS_DIR}/bin"
+# Shared permission helpers: next to this script in the source tree
+# (lib/perms.sh), in the library folder in the image.
+TOOLS_LIB_DIR="${TOOLS_LIB_DIR:-}"
+if [ -z "${TOOLS_LIB_DIR}" ]; then
+  TOOLS_LIB_DIR="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib"
+  [ -f "${TOOLS_LIB_DIR}/perms.sh" ] || TOOLS_LIB_DIR=/usr/local/lib/adjutant-tools-updater/lib
+fi
+# shellcheck source-path=SCRIPTDIR source=lib/perms.sh
+. "${TOOLS_LIB_DIR}/perms.sh"
+
+# The image runs as 1000:1000. Stop early, with a hint, when that user cannot
+# write to the tools folder (e.g. a rootless Podman mount owned by another UID).
+if ! mkdir -p "${TOOLS_DIR}" 2>/dev/null || ! tu_require_writable "${TOOLS_DIR}"; then
+  [ -d "${TOOLS_DIR}" ] || tu_uid_hint "${TOOLS_DIR}"
+  exit 2
+fi
+mkdir -p "${TOOLS_DIR}/bin"
+tu_ensure_dirs "${TOOLS_DIR}" "${TOOLS_DIR}/bin" || exit 2
 
 # Machine-readable results of the current or last run (see README.md). Problems
 # with this file only cause a warning: they never change the exit code.
