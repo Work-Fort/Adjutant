@@ -48,6 +48,9 @@ type Client struct {
 	cancelGrace time.Duration
 
 	refusePermissions atomic.Bool
+	// holdCommand tells whether to refuse a shell command for a reason of the
+	// runner (a held hand-in); nil holds none.
+	holdCommand atomic.Pointer[func(command string) bool]
 
 	readDone chan struct{} // closed when the agent's output ended
 	readErr  error         // valid after readDone
@@ -654,7 +657,11 @@ func (c *Client) handleServerRequest(env rpcEnvelope) error {
 	if env.Method == "session/request_permission" {
 		outcome := map[string]any{"outcome": "cancelled"}
 		if !c.refusePermissions.Load() {
-			outcome = selectPermissionOutcome(env.Params)
+			hold := func(string) bool { return false }
+			if fn := c.holdCommand.Load(); fn != nil {
+				hold = *fn
+			}
+			outcome = selectPermissionOutcome(env.Params, hold)
 		}
 		return c.writeJSON(map[string]any{
 			"jsonrpc": "2.0",
@@ -674,7 +681,17 @@ func (c *Client) handleServerRequest(env rpcEnvelope) error {
 	})
 }
 
-func selectPermissionOutcome(raw json.RawMessage) map[string]any {
+// SetHoldCommand registers hold, which tells whether a shell command the agent
+// asks permission for is refused, beyond the guardrail (nil for none).
+func (c *Client) SetHoldCommand(hold func(command string) bool) {
+	if hold == nil {
+		c.holdCommand.Store(nil)
+		return
+	}
+	c.holdCommand.Store(&hold)
+}
+
+func selectPermissionOutcome(raw json.RawMessage, hold func(command string) bool) map[string]any {
 	var params struct {
 		ToolCall struct {
 			RawInput struct {
@@ -694,7 +711,7 @@ func selectPermissionOutcome(raw json.RawMessage) map[string]any {
 	}
 	if err := json.Unmarshal(raw, &params); err == nil {
 		cmd := firstNonEmpty(params.ToolCall.RawInput.Command, params.RawInput.Command, params.Input.Command)
-		if cmd != "" && guard.CheckBashCommand(cmd) != nil {
+		if cmd != "" && (guard.CheckBashCommand(cmd) != nil || hold(cmd)) {
 			for _, opt := range params.Options {
 				if opt.Kind == "reject_once" || opt.Kind == "reject_always" {
 					return map[string]any{

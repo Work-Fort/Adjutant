@@ -137,7 +137,7 @@ func TestRunGuardBashPreToolUseAndSettings(t *testing.T) {
 	// Blocked polling loop emits PreToolUse permissionDecision: deny.
 	var out, errBuf bytes.Buffer
 	badIn := `{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"until false; do sleep 10; done"}}`
-	code := runGuardBash(strings.NewReader(badIn), &out, &errBuf)
+	code := runGuardBash(strings.NewReader(badIn), &out, &errBuf, noEnv)
 	if code != 0 {
 		t.Fatalf("expected exit 0 with deny JSON, got %d (stderr=%q)", code, errBuf.String())
 	}
@@ -149,7 +149,7 @@ func TestRunGuardBashPreToolUseAndSettings(t *testing.T) {
 	out.Reset()
 	errBuf.Reset()
 	okIn := `{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"go test -count=1 ./..."}}`
-	code = runGuardBash(strings.NewReader(okIn), &out, &errBuf)
+	code = runGuardBash(strings.NewReader(okIn), &out, &errBuf, noEnv)
 	if code != 0 || out.Len() != 0 {
 		t.Fatalf("expected empty allow output with exit 0, got code=%d out=%q", code, out.String())
 	}
@@ -157,7 +157,7 @@ func TestRunGuardBashPreToolUseAndSettings(t *testing.T) {
 	// Corrupted hook payload fails closed with exit 2.
 	out.Reset()
 	errBuf.Reset()
-	if code := runGuardBash(strings.NewReader("{bad"), &out, &errBuf); code != 2 {
+	if code := runGuardBash(strings.NewReader("{bad"), &out, &errBuf, noEnv); code != 2 {
 		t.Fatalf("expected exit 2 on invalid JSON, got %d", code)
 	}
 

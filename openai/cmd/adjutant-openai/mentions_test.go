@@ -3,7 +3,9 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -222,6 +224,45 @@ func TestWorkerFollowerUsesWorkspaceIdentity(t *testing.T) {
 	g, _ := filepath.EvalSymlinks(got)
 	if want, _ := filepath.EvalSymlinks(workspace); g != want {
 		t.Errorf("sharkfin watch ran in %q, want the workspace %q", got, workspace)
+	}
+	f.assertStopped(t)
+}
+
+// A hand-in while messages wait is refused with the messages; run again after
+// them, it goes ahead.
+func TestWorkerHoldsHandInForWaitingMessages(t *testing.T) {
+	f := newFollow(t, nil)
+	const handIn = `cd "$FAKE_DIR" && ./flow items transition wi_1 --transition trn_df_review && echo stp_df_local_review > step`
+	w, code, _, logs := runItemWorker(t, f.env, func(n int, _ func(string), rw http.ResponseWriter, _ *http.Request) {
+		if n > 2 {
+			return
+		}
+		if n == 1 {
+			f.send(t, followMessages)
+		}
+		args, _ := json.Marshal(map[string]string{"command": handIn})
+		call, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"message": map[string]any{
+			"role": "assistant", "tool_calls": []any{map[string]any{"id": fmt.Sprintf("c%d", n), "type": "function",
+				"function": map[string]string{"name": "bash", "arguments": string(args)}}}}}}})
+		rw.Header().Set(answeredHeader, "1")
+		_, _ = rw.Write(call)
+	})
+	if code != 0 || !strings.Contains(lastLine(logs), handedIn) {
+		t.Fatalf("exit code %d; log:\n%s", code, logs)
+	}
+	if len(w.prompts) != 3 {
+		t.Fatalf("got %d requests, want 3:\n%s", len(w.prompts), strings.Join(w.prompts, "\n---\n"))
+	}
+	// The result of the first hand-in is the refusal with the messages.
+	assertRouted(t, w.prompts[1])
+	if !strings.Contains(w.prompts[1], "held this hand-in") || !strings.Contains(w.prompts[1], "run the hand-in command again") {
+		t.Errorf("the first hand-in was not held:\n%s", w.prompts[1])
+	}
+	if strings.Contains(w.prompts[2], "held this hand-in") {
+		t.Errorf("the second hand-in was held:\n%s", w.prompts[2])
+	}
+	if !strings.Contains(logs, "holding the hand-in: 3 Sharkfin message(s) to answer first (1/3)") || strings.Contains(logs, "check the build") {
+		t.Errorf("log:\n%s", logs)
 	}
 	f.assertStopped(t)
 }

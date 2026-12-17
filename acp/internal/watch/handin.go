@@ -1,0 +1,181 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package watch
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+)
+
+// MaxHandInHolds is how often a worker's hand-in is held for Sharkfin
+// messages at most. After that it goes ahead, and the messages that still wait
+// reach the agent after its turn.
+const MaxHandInHolds = 3
+
+// HandInSocketEnv names the unix socket of the runner's HandInGate, for a
+// guard that runs in a process of its own (the PreToolUse hook of Claude Code).
+const HandInSocketEnv = "ADJUTANT_HANDIN_SOCKET"
+
+// HandInSocketFile is the file name of the socket under the state directory.
+const HandInSocketFile = "handin.sock"
+
+// Timeouts of a question to the socket of a HandInGate.
+const (
+	handInDialTimeout = 2 * time.Second
+	handInTimeout     = 5 * time.Second
+)
+
+// HandInGate holds a worker's hand-in while Sharkfin messages wait for it, so
+// that the agent answers them before Flow stops the worker, at most
+// MaxHandInHolds times. A nil HandInGate never holds.
+type HandInGate struct {
+	follower *Follower
+	logf     func(string, ...any)
+	mu       sync.Mutex
+	holds    int
+}
+
+// NewHandInGate returns the gate of follower's messages, nil without a
+// follower.
+func NewHandInGate(follower *Follower, logf func(string, ...any)) *HandInGate {
+	if follower == nil {
+		return nil
+	}
+	if logf == nil {
+		logf = func(string, ...any) {}
+	}
+	return &HandInGate{follower: follower, logf: logf}
+}
+
+// Hold is called for a command that hands the work item in. With messages
+// waiting, it takes them and returns why the command is refused, with the
+// messages; it returns "" to let the hand-in go ahead.
+func (g *HandInGate) Hold() string {
+	if g == nil {
+		return ""
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !g.hold() {
+		return ""
+	}
+	msgs, dropped := g.follower.Take()
+	return HandInRefusal(g.follower.Identity(), msgs, dropped)
+}
+
+// HoldQueued is Hold for a guard that can only refuse the command, not tell
+// why: the messages stay queued and reach the agent after its turn. It tells
+// whether the hand-in is held.
+func (g *HandInGate) HoldQueued() bool {
+	if g == nil {
+		return false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.hold()
+}
+
+// hold counts and logs a hold, if messages wait and holds are left.
+func (g *HandInGate) hold() bool {
+	n := g.follower.Pending()
+	if n == 0 {
+		return false
+	}
+	if g.holds >= MaxHandInHolds {
+		g.logf("allowing the hand-in after %d holds; %d Sharkfin message(s) still wait and go to the agent after its turn", g.holds, n)
+		return false
+	}
+	g.holds++
+	g.logf("holding the hand-in: %d Sharkfin message(s) to answer first (%d/%d)", n, g.holds, MaxHandInHolds)
+	return true
+}
+
+// HandInRefusal tells the agent that its hand-in is held for msgs.
+func HandInRefusal(identity string, msgs []Message, dropped int) string {
+	text := FormatMessages(identity, msgs, dropped, false)
+	if text == "" {
+		return ""
+	}
+	return "The runner held this hand-in and did not run the command: Sharkfin messages wait for you.\n\n" + text +
+		"\nAnswer each in its channel with sharkfin send, then run the hand-in command again."
+}
+
+// ServeHandInGate answers the questions of AskHandInGate on the unix socket
+// path, which only this user can use, until ctx ends or the returned stop is
+// called.
+func ServeHandInGate(ctx context.Context, path string, g *HandInGate) (stop func(), err error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
+	}
+	_ = os.Remove(path) // left by an earlier run
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		_ = ln.Close()
+		return nil, err
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		<-ctx.Done()
+		_ = ln.Close()
+	}()
+	go func() {
+		defer close(done)
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			answerHandIn(conn, g)
+		}
+	}()
+	return func() {
+		cancel()
+		<-done
+		_ = os.Remove(path)
+	}, nil
+}
+
+func answerHandIn(conn net.Conn, g *HandInGate) {
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(handInTimeout))
+	line, err := bufio.NewReader(io.LimitReader(conn, 64)).ReadString('\n')
+	if err != nil || strings.TrimSpace(line) != "hold" {
+		return
+	}
+	_, _ = io.WriteString(conn, g.Hold())
+}
+
+// AskHandInGate asks the HandInGate on the unix socket path whether a hand-in
+// is held: it returns why ("" to go ahead).
+func AskHandInGate(path string) (string, error) {
+	if strings.TrimSpace(path) == "" {
+		return "", errors.New("no hand-in socket")
+	}
+	conn, err := net.DialTimeout("unix", path, handInDialTimeout)
+	if err != nil {
+		return "", err
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(handInTimeout))
+	if _, err := io.WriteString(conn, "hold\n"); err != nil {
+		return "", err
+	}
+	data, err := io.ReadAll(io.LimitReader(conn, 1<<20))
+	if err != nil {
+		return "", fmt.Errorf("read hand-in answer: %w", err)
+	}
+	return string(data), nil
+}

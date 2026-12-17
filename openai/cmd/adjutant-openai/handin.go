@@ -14,6 +14,7 @@ import (
 	"github.com/Work-Fort/Adjutant/openai/internal/config"
 	"github.com/Work-Fort/Adjutant/openai/internal/drain"
 	"github.com/Work-Fort/Adjutant/openai/internal/gitauthor"
+	"github.com/Work-Fort/Adjutant/openai/internal/guard"
 	"github.com/Work-Fort/Adjutant/openai/internal/jobs"
 	"github.com/Work-Fort/Adjutant/openai/internal/watch"
 	"github.com/Work-Fort/Adjutant/openai/internal/worker"
@@ -105,8 +106,9 @@ const maxWorkerReprompts = 5
 // refused the credentials, and 1 on any other failure. The agent's last answer
 // is only in the record: Flow also keeps stdout, where nothing would filter it.
 // setNotice registers what the agent is told before its next model call.
-// author is the git author the runner saves the workspace as.
-func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt string, author gitauthor.Author, background *workerJobs, record *workrecord.Recorder, turn func(context.Context, string) (string, error), setNotice func(func() string)) int {
+// setHold registers what refuses a bash command (a hand-in held for Sharkfin
+// messages). author is the git author the runner saves the workspace as.
+func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt string, author gitauthor.Author, background *workerJobs, record *workrecord.Recorder, turn func(context.Context, string) (string, error), setNotice func(func() string), setHold func(func(string) string)) int {
 	logf := func(format string, args ...any) { log.Printf("adjutant-openai: worker: "+format, args...) }
 	flowOpts := worker.Options{
 		FlowBin:    cfg.FlowBin,
@@ -124,6 +126,17 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt string
 	// for the end of each turn. The follower ends with the worker.
 	follower := startWorkerFollower(ctx, cfg, itemID)
 	defer follower.Stop()
+	// While messages wait, the hand-in is refused with them, so that the agent
+	// answers them before Flow stops the worker.
+	if gate := watch.NewHandInGate(follower, logf); gate != nil {
+		setHold(func(command string) string {
+			if !guard.IsHandIn(command) {
+				return ""
+			}
+			return gate.Hold()
+		})
+		defer setHold(nil)
+	}
 	// messages are the waiting messages that no turn has taken yet.
 	messages := ""
 	takeMessages := func(handedIn bool) string {

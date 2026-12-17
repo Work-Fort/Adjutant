@@ -452,3 +452,29 @@ func TestNoticeBeforeTheNextModelCall(t *testing.T) {
 		t.Error("the notice was added twice")
 	}
 }
+
+func TestRunBashHoldFunc(t *testing.T) {
+	var executed []string
+	runner := NewRunner(fakeCompleter{}, "qwen-test", "sys", testConfig(), nil, func(_ context.Context, cmd string) string {
+		executed = append(executed, cmd)
+		return "exit_code: 0"
+	})
+	held := true
+	runner.SetHoldFunc(func(cmd string) string {
+		if held && strings.Contains(cmd, "trn_df_review") {
+			return "The runner held this hand-in"
+		}
+		return ""
+	})
+	const handIn = `{"command":"flow items transition wi_1 --transition trn_df_review"}`
+	if got := runner.runBash(context.Background(), handIn); got != "The runner held this hand-in" || len(executed) != 0 {
+		t.Fatalf("held hand-in: result %q, executed %q", got, executed)
+	}
+	if got := runner.runBash(context.Background(), `{"command":"go test ./..."}`); got != "exit_code: 0" {
+		t.Fatalf("other command: %q", got)
+	}
+	held = false
+	if got := runner.runBash(context.Background(), handIn); got != "exit_code: 0" || len(executed) != 2 {
+		t.Fatalf("released hand-in: result %q, executed %q", got, executed)
+	}
+}
