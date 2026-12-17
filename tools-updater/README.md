@@ -74,6 +74,8 @@
 | `AGY_SOURCE_BIN` | `/host-tools/agy` | Read-only seed path (e.g., host `/usr/bin/agy`), used when `AGY_DOWNLOAD_URL` is not set |
 | `AGY_INSTALLER_URL` | `https://antigravity.google/cli/install.sh` | Google's installer, used for a first install when there is no other source |
 | `AGY_SELF_UPDATE` | `auto` | Run staged `agy update`: `auto`, `1` (strict), or `0` (skip) |
+| `AGY_STAGE_ONLY` | `0` | `1`/`true`/`yes`: install new versions into `agy/versions/<ver>/agy` only, without moving `agy/current` or `bin/agy`. See [Stage, check, promote](#stage-check-promote) |
+| `AGY_PROMOTE_VERSION` | `""` | Point `agy/current` and `bin/agy` at the already staged `versions/<ver>`, without downloading or updating anything. Wins over `AGY_STAGE_ONLY` |
 | `VOIDABLE_VERSION` | `""` (latest) | Pin a release (`0.23.0` or `v0.23.0`); unset resolves `releases/latest` |
 | `VOIDABLE_DOWNLOAD_URL` | `""` | Override artifact URL (tarball, `.xz` or raw binary); requires `VOIDABLE_DOWNLOAD_SHA256` |
 | `VOIDABLE_DOWNLOAD_SHA256` | `""` | Expected SHA-256 for `VOIDABLE_DOWNLOAD_URL` |
@@ -124,6 +126,27 @@
 4. Google's installer (`AGY_INSTALLER_URL`), so a first install needs no settings
 
 Google's installer picks the build for the machine (`amd64` or `arm64`) and checks its SHA-512. It also edits shell profiles, so it runs with a scratch `HOME` that is deleted afterwards. When a download, checksum or update fails, the installed version stays as it was.
+
+#### Stage, check, promote
+
+By default a new `agy` becomes current as soon as it is installed. On a cluster, set `AGY_STAGE_ONLY=1` (accepted: `0|false|no`, `1|true|yes`; anything else stops the handler with exit code `2` before it changes the tools folder) on the scheduled updater: it fetches and updates as usual and installs the result into `<TOOLS_DIR>/agy/versions/<ver>/agy` (mode `0755`), but leaves `agy/current` and `bin/agy` alone. The log names the staged binary and the unchanged `current` target (or `none`). The result file then shows `unchanged` (with `version: null` on a folder where `agy` was never made current).
+
+Check the staged binary, then promote it under the [lock](#one-run-per-folder):
+
+```bash
+# 1. canary
+ADJUTANT_ACP_MODE=agy ADJUTANT_ACP_BIN=/opt/workfort/tools/agy/versions/<ver>/agy adjutant-acp --check
+
+# 2. promote (also works with AGY_STAGE_ONLY=1 in a shared env file)
+docker run --rm \
+  -v /srv/workfort-tools:/opt/workfort/tools:rw \
+  -e TOOLS_ENABLED=agy -e AGY_PROMOTE_VERSION=<ver> \
+  ghcr.io/work-fort/adjutant-tools-updater:latest
+```
+
+`AGY_PROMOTE_VERSION` downloads nothing, seeds nothing and does not run `agy update`; it only swaps `agy/current` -> `versions/<ver>` and `bin/agy` -> `../agy/current/agy` atomically. Rolling back is the same command with an older version still in `versions/`. The version must match `^[A-Za-z0-9][A-Za-z0-9._-]*$` (exit code `2`, reason `AGY_PROMOTE_VERSION is not valid`) and `versions/<ver>/agy` must be an executable file (exit code `1`, reason `requested agy version is not staged`); otherwise nothing changes.
+
+With [`TOOLS_KEEP_VERSIONS`](#old-versions), a version staged in the same run is never pruned in that run, even with `TOOLS_KEEP_VERSIONS=1`. Later runs count it like any other version, so use `2` or more to keep a rollback target next to a staged version.
 
 ### `voidable`, `sharkfin`, `hive`, `flow`, `combine` and `nexus`
 
@@ -217,7 +240,8 @@ By default every version stays in `<tool>/versions/`. With `TOOLS_KEEP_VERSIONS=
 
 1. the version that `<tool>/current` points to;
 2. when `n >= 2`, the version that was current before this run (the one to go back to);
-3. then the most recently installed others (by the modification time of their folder, not by version number).
+3. a version that a handler staged in this run without making it current (`AGY_STAGE_ONLY`), whatever `n` is;
+4. then the most recently installed others (by the modification time of their folder, not by version number).
 
 This applies to every tool with the `<tool>/current -> versions/<ver>` layout (`agy`, `claude-agent-acp`, `voidable`, `sharkfin`, `hive`, `flow`, `combine`, `nexus`, `allot-push`). `claude` manages its own versions and is never pruned; nor is a tool whose `current` link is missing or does not point into `versions/`. Entries starting with `.` are left alone. Pruning happens under the [lock](#one-run-per-folder); a version that cannot be deleted only causes a warning in the log. A program already running from a deleted version keeps the files it has open, but can fail when it loads more (such as `claude-agent-acp`'s Node.js modules), and `TOOLS_KEEP_VERSIONS=1` leaves nothing to roll back to; prefer `2` or more. A value that is not a whole number stops the updater with exit code `2` before anything runs.
 

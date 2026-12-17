@@ -692,6 +692,112 @@ fail8 FAKE_GOOGLE=broken "Google's agy installer failed"
 fail8 FAKE_GOOGLE=empty "Google's agy installer left no agy program"
 fail8 AGY_INSTALLER_URL="file://${WORK}/missing" "could not download Google's agy installer"
 
+
+# --- 8b. AGY_STAGE_ONLY and AGY_PROMOTE_VERSION ---
+# $1 path, $2 version: an agy whose 'update' does nothing
+fake_agy() {
+  printf '#!/usr/bin/env bash\n[ "$%s" != "--version" ] || echo %s\n' '{1:-}' "$2" > "$1"
+  chmod 0755 "$1"
+}
+src8="${WORK}/src8"
+mkdir -p "${src8}"
+fake_agy "${src8}/agy-1.6.1" 1.6.1
+fake_agy "${src8}/agy-1.6.2" 1.6.2
+
+# Stage over an installed version: current and bin/agy stay as they were
+tools8s="${WORK}/tools8_stage"
+run_agy "${tools8s}" AGY_SOURCE_BIN="${src8}/agy-1.6.1" AGY_SELF_UPDATE=0
+run_agy "${tools8s}" AGY_SOURCE_BIN="${src8}/agy-1.6.2" AGY_SELF_UPDATE=0 AGY_STAGE_ONLY=1
+check_eq "$(stat -c '%a' "${tools8s}/agy/versions/1.6.2/agy")" "755"
+check_eq "$("${tools8s}/agy/versions/1.6.2/agy" --version)" "1.6.2"
+check_eq "$(readlink "${tools8s}/agy/current")" "versions/1.6.1"
+check_eq "$(readlink "${tools8s}/bin/agy")" "../agy/current/agy"
+check_eq "$("${tools8s}/bin/agy" --version)" "1.6.1"
+check_eq "$(result "${tools8s}" agy)" "unchanged|1.6.1|null"
+no_stage_leak "${tools8s}/agy"
+if compgen -G "${tools8s}/.tools-updater-protect.*" >/dev/null; then
+  echo "FAIL: protect file leaked" >&2
+  exit 1
+fi
+
+# Stage on an empty tools folder: nothing becomes current
+tools8e="${WORK}/tools8_stage_empty"
+run_agy "${tools8e}" AGY_SOURCE_BIN="${src8}/agy-1.6.2" AGY_SELF_UPDATE=0 AGY_STAGE_ONLY=true
+check_eq "$(stat -c '%a' "${tools8e}/agy/versions/1.6.2/agy")" "755"
+[ ! -e "${tools8e}/agy/current" ] && [ ! -L "${tools8e}/agy/current" ]
+[ ! -e "${tools8e}/bin/agy" ] && [ ! -L "${tools8e}/bin/agy" ]
+check_eq "$(result "${tools8e}" agy)" "unchanged|null|null"
+no_stage_leak "${tools8e}/agy"
+
+# TOOLS_KEEP_VERSIONS=1 keeps both current and the newly staged version
+tools8k="${WORK}/tools8_stage_keep"
+run_agy "${tools8k}" AGY_SOURCE_BIN="${src8}/agy-1.6.1" AGY_SELF_UPDATE=0
+run_agy "${tools8k}" AGY_SOURCE_BIN="${src8}/agy-1.6.2" AGY_SELF_UPDATE=0 AGY_STAGE_ONLY=yes \
+  TOOLS_KEEP_VERSIONS=1
+check_eq "$(find "${tools8k}/agy/versions" -mindepth 1 -maxdepth 1 -printf '%f\n' | sort | tr '\n' ' ')" "1.6.1 1.6.2 "
+check_eq "$(readlink "${tools8k}/agy/current")" "versions/1.6.1"
+
+# Promote: no download, no seed, no self-update (the installer URL is missing
+# and AGY_SELF_UPDATE=1 would fail on an agy without 'update'), even with
+# AGY_STAGE_ONLY=1 in the same environment
+promote8() {
+  run_agy "$1" AGY_STAGE_ONLY=1 AGY_PROMOTE_VERSION="$2" AGY_SOURCE_BIN="${WORK}/missing" \
+    AGY_INSTALLER_URL="file://${WORK}/missing" AGY_SELF_UPDATE=1
+}
+promote8 "${tools8e}" 1.6.2
+check_eq "$(readlink "${tools8e}/agy/current")" "versions/1.6.2"
+check_eq "$(readlink "${tools8e}/bin/agy")" "../agy/current/agy"
+check_eq "$("${tools8e}/bin/agy" --version)" "1.6.2"
+check_eq "$(result "${tools8e}" agy)" "installed|1.6.2|null"
+promote8 "${tools8s}" 1.6.2
+check_eq "$("${tools8s}/bin/agy" --version)" "1.6.2"
+check_eq "$(result "${tools8s}" agy)" "updated|1.6.2|null"
+# Roll back to the earlier version
+promote8 "${tools8s}" 1.6.1
+check_eq "$(readlink "${tools8s}/agy/current")" "versions/1.6.1"
+check_eq "$("${tools8s}/bin/agy" --version)" "1.6.1"
+check_eq "$(result "${tools8s}" agy)" "updated|1.6.1|null"
+check_eq "$("${tools8s}/agy/versions/1.6.2/agy" --version)" "1.6.2"
+no_stage_leak "${tools8s}/agy"
+
+# Invalid settings: exit code, reason, and current untouched
+# $1 expected exit code, $2 expected reason, then VAR=value settings
+invalid8() {
+  local want_rc="$1" want_reason="$2" rc=0
+  shift 2
+  run_agy "${tools8s}" AGY_INSTALLER_URL="file://${WORK}/missing" "$@" 2>/dev/null || rc=$?
+  check_eq "${rc}" "${want_rc}"
+  check_eq "$(result "${tools8s}" agy)" "failed|1.6.1|${want_reason}"
+  check_eq "$(readlink "${tools8s}/agy/current")" "versions/1.6.1"
+  check_eq "$(readlink "${tools8s}/bin/agy")" "../agy/current/agy"
+}
+invalid8 1 "AGY_STAGE_ONLY is not valid" AGY_STAGE_ONLY=maybe
+for bad in ../1.6.2 1.6.2/../1.6.2 .hidden "1.6 2" "/etc" ".." "-1"; do
+  invalid8 1 "AGY_PROMOTE_VERSION is not valid" AGY_PROMOTE_VERSION="${bad}"
+done
+invalid8 1 "requested agy version is not staged" AGY_PROMOTE_VERSION=9.9.9
+mkdir -p "${tools8s}/agy/versions/1.6.3"
+printf 'not executable\n' > "${tools8s}/agy/versions/1.6.3/agy"
+chmod 0644 "${tools8s}/agy/versions/1.6.3/agy"
+invalid8 1 "requested agy version is not staged" AGY_PROMOTE_VERSION=1.6.3
+mkdir -p "${tools8s}/agy/versions/1.6.4/agy"
+invalid8 1 "requested agy version is not staged" AGY_PROMOTE_VERSION=1.6.4
+
+# The handler's own exit codes (the entrypoint reports failures as 1)
+# $1 expected exit code, then VAR=value settings
+agy_rc() {
+  local want="$1" rc=0
+  shift
+  env "$@" "${AGY_SH}" "${tools8s}" 2>/dev/null || rc=$?
+  check_eq "${rc}" "${want}"
+  check_eq "$(readlink "${tools8s}/agy/current")" "versions/1.6.1"
+}
+rm -rf "${WORK}/tools8_never"
+rc=0; env AGY_STAGE_ONLY=2 "${AGY_SH}" "${WORK}/tools8_never" 2>/dev/null || rc=$?
+check_eq "${rc}" "2"
+[ ! -e "${WORK}/tools8_never" ]
+agy_rc 2 AGY_PROMOTE_VERSION=../1.6.2
+agy_rc 1 AGY_PROMOTE_VERSION=9.9.9
 # --- 9. Result file: progress, every state, exit codes ---
 tools9="${WORK}/tools9"
 handlers9="${WORK}/handlers9"
