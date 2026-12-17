@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Adjutant/openai/internal/drain"
+	"github.com/Work-Fort/Adjutant/openai/internal/flowclient"
 )
 
 // Action is the control socket action answered by Manager.Handle.
@@ -92,7 +93,8 @@ func (m *Manager) Handle(payload json.RawMessage) (any, error) {
 var cliNow = time.Now
 
 // RunCLI runs `adjutant cron` with args and returns the exit code: 0 on success,
-// 1 when the runner is unreachable or refuses, 2 on usage errors.
+// 1 when the runner (or Flow, with FLOW_URL set) is unreachable or refuses, 2
+// on usage errors.
 func RunCLI(args []string, getenv func(string) string, stdout, stderr io.Writer) int {
 	req, err := parseArgs(args, cliNow())
 	if errors.Is(err, flag.ErrHelp) {
@@ -104,7 +106,12 @@ func RunCLI(args []string, getenv func(string) string, stdout, stderr io.Writer)
 		return 2
 	}
 	var list []Schedule
-	err = drain.Call(drain.SocketPath(getenv), Action, req, &list)
+	if flowclient.Enabled(getenv) {
+		// Flow keeps the schedules and wakes the runner (FLOW_URL is set).
+		list, err = callFlow(req, getenv, cliNow())
+	} else {
+		err = drain.Call(drain.SocketPath(getenv), Action, req, &list)
+	}
 	if err == nil && req.Op != "list" && len(list) != 1 {
 		err = errors.New("unexpected answer from the runner")
 	}

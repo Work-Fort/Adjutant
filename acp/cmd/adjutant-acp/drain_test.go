@@ -113,6 +113,7 @@ func newDaemon(t *testing.T, extraEnv map[string]string) *daemonHarness {
 	t.Setenv("ADJUTANT_PREEMPT_GRACE", "0s")
 	t.Setenv("ADJUTANT_DRAIN_SOCKET", "")
 	t.Setenv("ADJUTANT_DRAIN_IDLE_TIMEOUT", "")
+	t.Setenv("FLOW_URL", "") // local schedules unless a test points at a fake Flow
 	for k, v := range extraEnv {
 		t.Setenv(k, v)
 	}

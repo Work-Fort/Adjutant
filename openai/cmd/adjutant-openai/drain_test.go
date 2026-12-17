@@ -117,6 +117,7 @@ func newDaemon(t *testing.T, extraEnv map[string]string) *daemonHarness {
 		"ADJUTANT_GIT_REPO":           "",
 		"HIVE_URL":                    "",
 		"FLOW_WORK_ITEM_ID":           "",
+		"FLOW_URL":                    "", // local schedules unless a test points at a fake Flow
 	}
 	for k, v := range extraEnv {
 		env[k] = v

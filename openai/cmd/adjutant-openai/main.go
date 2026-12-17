@@ -24,6 +24,7 @@ import (
 	"github.com/Work-Fort/Adjutant/openai/internal/config"
 	"github.com/Work-Fort/Adjutant/openai/internal/cron"
 	"github.com/Work-Fort/Adjutant/openai/internal/drain"
+	"github.com/Work-Fort/Adjutant/openai/internal/flowclient"
 	"github.com/Work-Fort/Adjutant/openai/internal/gitauthor"
 	"github.com/Work-Fort/Adjutant/openai/internal/handoff"
 	"github.com/Work-Fort/Adjutant/openai/internal/hive"
@@ -187,6 +188,9 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 			cron.Action: func(payload json.RawMessage) (any, error) {
 				if m := cronManager.Load(); m != nil {
 					return m.Handle(payload)
+				}
+				if flowclient.Enabled(os.Getenv) {
+					return nil, errors.New("Flow keeps the schedules: run `adjutant cron` with FLOW_URL set")
 				}
 				return nil, errors.New("the runner is still starting and cannot change schedules yet")
 			},
@@ -501,18 +505,37 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 	})
 	// Stop jobs as soon as a shutdown begins, not only after the active turn.
 	context.AfterFunc(ctx, background.Close)
-	schedules := cron.Open(cron.Options{
-		StateDir:       cfg.StateDir,
-		MaxSchedules:   cfg.CronMaxSchedules,
-		MinInterval:    cfg.CronMinInterval,
-		MaxPromptBytes: cfg.CronMaxPromptBytes,
-		Notices:        noticeInbox,
-		Now:            cronNow,
-		MaxWait:        cronMaxWait,
-		Logf:           logf,
-	})
+	// With FLOW_URL set, Flow keeps the schedules and sends their firings as
+	// wakes over an outbound stream; the local timer does not run.
+	var schedules *cron.Manager
+	var wakesWG sync.WaitGroup
+	if flowclient.Enabled(os.Getenv) {
+		cron.WarnLegacy(cfg.StateDir, logf)
+		if fc, err := flowclient.NewFromEnv(os.Getenv); err != nil {
+			log.Printf("adjutant-openai: flow wakes unavailable: %v", err)
+		} else {
+			waker := flowclient.NewWaker(flowclient.WakerOptions{
+				Client:  fc,
+				Notices: noticeInbox,
+				Gate:    ctl,
+				Logf:    logf,
+			})
+			wakesWG.Go(func() { waker.Run(ctx) })
+		}
+	} else {
+		schedules = cron.Open(cron.Options{
+			StateDir:       cfg.StateDir,
+			MaxSchedules:   cfg.CronMaxSchedules,
+			MinInterval:    cfg.CronMinInterval,
+			MaxPromptBytes: cfg.CronMaxPromptBytes,
+			Notices:        noticeInbox,
+			Now:            cronNow,
+			MaxWait:        cronMaxWait,
+			Logf:           logf,
+		})
+		cronManager.Store(schedules)
+	}
 	jobManager.Store(background)
-	cronManager.Store(schedules)
 	// There is no agent process: the runner is ready once it can take a turn.
 	// A model the provider refuses only shows in the first one.
 	ctl.SetBoot(drain.Boot{ProfileRevision: cfg.ProfileRevision, Ready: true})
@@ -562,6 +585,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 			wg.Go(func() { watch.ReleaseHandle(cfg.SharkfinBin, sharkfinHandle, log.Printf) })
 		}
 		watchWG.Wait()
+		wakesWG.Wait()
 		background.Close()
 		schedules.Close()
 		// Saves retry here only if one failed earlier (logged).
