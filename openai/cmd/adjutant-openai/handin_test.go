@@ -215,7 +215,7 @@ func TestOneShotWorkerExitsOnlyAfterHandIn(t *testing.T) {
 		{"shutdown", nil, func(_ int, _ func(string), _ http.ResponseWriter, r *http.Request) {
 			_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
 			<-r.Context().Done()
-		}, 0, 1, "cancelled", "shutdown signal received"},
+		}, 0, 1, "cancelled", "stopped by a shutdown signal (normal after a hand-in); work item"},
 		{"shared timeout", map[string]string{"ADJUTANT_WORKER_TIMEOUT": "1s"}, func(n int, _ func(string), _ http.ResponseWriter, r *http.Request) {
 			if n == 2 {
 				select {

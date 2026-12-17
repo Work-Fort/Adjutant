@@ -152,7 +152,7 @@ func TestWorkerRecordOnSIGTERMInACommand(t *testing.T) {
 		}()
 		answer(w, "Pushing now.", git+"git push origin hang")
 	})
-	if code != 0 || !strings.Contains(lastLine(logs), "shutdown signal received") {
+	if code != 0 || !strings.Contains(lastLine(logs), "stopped by a shutdown signal") {
 		t.Fatalf("exit code %d; log:\n%s", code, logs)
 	}
 	requireRecord(t, logs)

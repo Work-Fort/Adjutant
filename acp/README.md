@@ -279,7 +279,7 @@ When `FLOW_WORK_ITEM_ID` (or `--work-item <id>`) is set, as Flow `v0.13.0`'s `sp
 | Exit code | Meaning | Last log line contains |
 |---|---|---|
 | `0` | The item was handed in | `handed in (step ... -> ...); exiting` |
-| `0` | `SIGTERM`/`SIGINT` teardown | `shutdown signal received` |
+| `0` | `SIGTERM`/`SIGINT` teardown | `stopped by a shutdown signal (normal after a hand-in)`, or `shutdown signal received` before the item started |
 | `1` | Not handed in after 5 reminders, idle timeout, `ADJUTANT_WORKER_TIMEOUT`, or a prompt that failed for any reason but the sign-in, such as a provider limit | `NOT handed in` |
 | `1` | The step could not be read after a turn | `cannot tell whether work item` |
 | `1` | The item could not be fetched, or no session could be started | `fetch work item ... failed`, `session start failed` |

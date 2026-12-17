@@ -88,7 +88,7 @@ func TestWorkerRemindsAboutEndlessBackgroundTask(t *testing.T) {
 }
 
 func TestWorkerShutdownMidTurnIsLoggedApart(t *testing.T) {
-	requireWorker(t, newWorkerHarness(t, "sigterm", nil), 0, 1, "cancelled", "shutdown signal received; stopping without having seen work item wi_e2e handed in")
+	requireWorker(t, newWorkerHarness(t, "sigterm", nil), 0, 1, "cancelled", "stopped by a shutdown signal (normal after a hand-in); work item wi_e2e")
 }
 
 func TestWorkerFailedStepReadIsNotAHandIn(t *testing.T) {

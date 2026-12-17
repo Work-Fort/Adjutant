@@ -1199,7 +1199,7 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 	}
 
 	shutdown := func() int {
-		return exit(0, "shutdown signal received; stopping without having seen work item %s handed in", itemID)
+		return exit(0, "stopped by a shutdown signal (normal after a hand-in); work item %s", itemID)
 	}
 	itemBranch, _ := wc.Item.Fields["combine_branch"].(string)
 
