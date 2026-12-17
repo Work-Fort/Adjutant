@@ -22,8 +22,10 @@ import (
 // end, then SIGTERM the runner and ignore everything), signout (remove $FAKE_SIGN_IN like a sign-out in another container, and
 // say so like Claude Code), flowdown (end the turn, after which flow fails), bgtask (end the turn
 // with a background task; its end starts a turn that hands in) and bghang (the
-// same with a task that never ends; hand in on the second prompt). The first
-// $FAKE_ACP_REFUSED_STARTS sessions are refused for their sign-in.
+// same with a task that never ends; hand in on the second prompt). meta reports
+// a version and model, logs the sender metadata file at initialize and each
+// prompt, changes the model in the first turn and hands in on the second. The
+// first $FAKE_ACP_REFUSED_STARTS sessions are refused for their sign-in.
 const fakeWorkerACP = `#!/usr/bin/env bash
 set -uo pipefail
 pending=""
@@ -48,6 +50,12 @@ work() {
   say 'Pushed with sk-ant-api-test, '
   say 'all tests pass.'
 }
+# meta_log appends $1 and the sender metadata file (or "missing") to
+# $FAKE_PROMPT_LOG.meta.
+meta_log() {
+  f="${SHARKFIN_SENDER_METADATA_FILE:-}"
+  printf '%s %s %s\n' "$1" "${f:-unset}" "$(cat "${f:-/nonexistent}" 2>/dev/null || echo missing)" >> "$FAKE_PROMPT_LOG.meta"
+}
 reply_cancelled() {
   if [ -n "$pending" ]; then
     printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"cancelled"}}\n' "$pending"
@@ -58,13 +66,22 @@ while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
   case "$line" in
     *'"method":"initialize"'*)
-      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id" ;;
+      if [ "$FAKE_ACP_MODE" = meta ]; then
+        meta_log init
+        printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentInfo":{"name":"fake","version":"1.2.3"}}}\n' "$id"
+      else
+        printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
+      fi ;;
     *'"method":"session/new"'*)
       echo x >> "$FAKE_PROMPT_LOG.sessions"
       if [ "$(wc -l < "$FAKE_PROMPT_LOG.sessions")" -le "${FAKE_ACP_REFUSED_STARTS:-0}" ]; then
         printf '{"jsonrpc":"2.0","id":%s,"error":%s}\n' "$id" "$refused"; continue
       fi
-      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"sess_w"}}\n' "$id" ;;
+      if [ "$FAKE_ACP_MODE" = meta ]; then
+        printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"sess_w","configOptions":[{"id":"model","category":"model","currentValue":"opus-y","options":[]}]}}\n' "$id"
+      else
+        printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"sess_w"}}\n' "$id"
+      fi ;;
     *'"method":"session/cancel"'*)
       reply_cancelled ;;
     *'"method":"session/prompt"'*)
@@ -77,6 +94,12 @@ while IFS= read -r line; do
       case "$mode" in
         ok) hand_in; end_turn ;;
         never) end_turn ;;
+        meta)
+          meta_log "prompt$count"
+          if [ "$count" -eq 1 ]; then
+            update '{"sessionUpdate":"config_option_update","configOptions":[{"id":"model","currentValue":"fallback"}]}'
+          else hand_in; fi
+          end_turn ;;
         slow) sleep 0.4; end_turn ;;
         second) if [ "$count" -ge 2 ]; then hand_in; fi; end_turn ;;
         errlate) hand_in; printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"late"}}\n' "$id" ;;

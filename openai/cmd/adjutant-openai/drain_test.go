@@ -206,6 +206,10 @@ func (h *daemonHarness) complete(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if strings.Contains(last, "ENV-TOOL") { // the bash tool saves its environment
+		bashToolCall(w, "env > "+shellQuote(filepath.Join(h.state, "bash.env")))
+		return
+	}
 	if strings.Contains(last, "USE-TOOL") {
 		_, _ = fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"c1","type":"function","function":{"name":"bash","arguments":"{\"command\":\"true\"}"}}]}}]}`)
 		return
