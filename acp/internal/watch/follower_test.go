@@ -108,6 +108,42 @@ func TestFollowerRoutesMessages(t *testing.T) {
 	}
 }
 
+// A certificate identity is the CN's first label, so the follower matches
+// @combine-dev mentions and still skips its own messages.
+func TestFollowerWithCertIdentity(t *testing.T) {
+	cert := testCert(t, "combine-dev.agents.example.net")
+	env := map[string]string{"SHARKFIN_CLIENT_CERT": cert, "HOME": filepath.Join(t.TempDir(), "nohome")}
+	identity, _ := WorkerIdentity(func(k string) string { return env[k] }, t.TempDir())
+	if identity != "combine-dev" {
+		t.Fatalf("identity = %q, want combine-dev", identity)
+	}
+	bin, dir := fakeFollowWatch(t)
+	writeFile(t, filepath.Join(dir, "out.1"),
+		msgLine(1, 1, "combine", "channel", "combine-dev", "@combine-dev my own")+
+			msgLine(2, 2, "combine", "channel", "lead", "@combine-dev take a look")+
+			msgLine(3, 3, "combine", "channel", "lead", "@combine-dev.agents.example.net full CN"))
+	f := StartFollower(context.Background(), FollowerOptions{SharkfinBin: bin, Identity: identity, WorkItemID: "wi_mine"})
+	var got []Message
+	waitFor(t, "messages", func() bool {
+		msgs, _ := f.Take()
+		got = append(got, msgs...)
+		return len(got) >= 1
+	})
+	f.Stop()
+	if len(got) == 0 || got[0].Ref() != "#combine#2" {
+		var refs []string
+		for _, m := range got {
+			refs = append(refs, m.Ref())
+		}
+		t.Fatalf("got %v, want #combine#2 first and no own message", refs)
+	}
+	for _, m := range got {
+		if m.From == "combine-dev" {
+			t.Fatalf("own message %s queued", m.Ref())
+		}
+	}
+}
+
 func TestFollowerSkipsMessagesFromBeforeItStarted(t *testing.T) {
 	bin, dir := fakeFollowWatch(t)
 	now := time.Now().UTC()
@@ -319,6 +355,9 @@ func TestWorkerIdentityOrder(t *testing.T) {
 	check("from-cert", root)
 	delete(env, "SHARKFIN_CLIENT_CERT")
 	check("from-user-config", root)
+	env["SHARKFIN_CLIENT_CERT"] = testCert(t, "combine-dev.agents.example.net")
+	check("combine-dev", root)
+	delete(env, "SHARKFIN_CLIENT_CERT")
 	delete(env, "XDG_CONFIG_HOME")
 	env["HOME"] = filepath.Join(root, "nohome")
 	check("", root)

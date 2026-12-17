@@ -23,10 +23,11 @@ import (
 
 // workerAuthor is the git author of a worker. If the VM has none (no
 // GIT_AUTHOR_*/GIT_COMMITTER_* variable and no user.name/user.email that git
-// reads in the workspace), its Env makes the bash tool commit as agentName,
-// so that the agent's first commit does not fail.
-func workerAuthor(ctx context.Context, dir, agentName string, bashEnv []string) gitauthor.Author {
-	a := gitauthor.Resolve(ctx, dir, agentName, append(os.Environ(), bashEnv...))
+// reads in cfg.Workspace), its Env makes the bash tool commit as cfg.AgentName
+// (ADJUTANT_AGENT_NAME, such as "pylon-dev"), never as the Hive display name
+// (such as "Pylon Dev"), so that the first commit does not fail.
+func workerAuthor(ctx context.Context, cfg config.Config, bashEnv []string) gitauthor.Author {
+	a := gitauthor.Resolve(ctx, cfg.Workspace, cfg.AgentName, append(os.Environ(), bashEnv...))
 	if len(a.Env) > 0 {
 		log.Printf("adjutant-openai: worker: no git author configured; committing as %s <%s>", a.Name, a.Email)
 	}
