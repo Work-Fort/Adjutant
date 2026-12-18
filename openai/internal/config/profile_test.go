@@ -199,6 +199,20 @@ func TestApplyProfile(t *testing.T) {
 	if err := cfg.ApplyProfile(&Profile{Provider: "openai-compatible", BaseURL: "https://api.novita.ai/openai", CredentialRef: "novita-api-key"}); err != nil || cfg.OpenAIAPIKey != "nv-test" {
 		t.Fatalf("credential_ref: %v", err)
 	}
+	if cfg.OpenAIAPIKeyFile != filepath.Join(cfg.SecretsDir, "novita-api-key") {
+		t.Errorf("key file %q: the clients would not read a renewed key", cfg.OpenAIAPIKeyFile)
+	}
+	// A profile without credential_ref drops the file with the key.
+	if err := cfg.ApplyProfile(&Profile{Provider: "openai-compatible", BaseURL: "http://gpu-box:11434/v1"}); err != nil || cfg.OpenAIAPIKeyFile != "" {
+		t.Errorf("key file %q after a keyless profile (%v)", cfg.OpenAIAPIKeyFile, err)
+	}
+	keyFile := filepath.Join(t.TempDir(), "access-token")
+	if err := os.WriteFile(keyFile, []byte("tok\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if cfg = unresolved(map[string]string{"ADJUTANT_OPENAI_API_KEY_FILE": keyFile}); cfg.OpenAIAPIKey != "tok" || cfg.OpenAIAPIKeyFile != keyFile {
+		t.Errorf("ADJUTANT_OPENAI_API_KEY_FILE: key %v file %q", cfg.OpenAIAPIKey == "tok", cfg.OpenAIAPIKeyFile)
+	}
 
 	// Errors.
 	bad := []Profile{

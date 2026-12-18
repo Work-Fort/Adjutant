@@ -212,7 +212,13 @@ type Config struct {
 	OpenAIBaseURL string
 	OpenAIModel   string
 	OpenAIAPIKey  string
-	OpenAITLS     TLSConfig
+	// OpenAIAPIKeyFile is the file OpenAIAPIKey was read from, "" for a key
+	// given in an environment variable. The openai-loop and responses-loop
+	// clients read it again before every request, so a key replaced on disk
+	// (such as the access token the ChatGPT keeper publishes) is used without
+	// a restart.
+	OpenAIAPIKeyFile string
+	OpenAITLS        TLSConfig
 
 	// Account is the Hive provider account name (profile `account`,
 	// ADJUTANT_ACCOUNT); used only by `adjutant-openai models --push`.
@@ -430,21 +436,22 @@ func parse(lookup func(string) (string, bool)) (Config, error) {
 		return Config{}, err
 	}
 
-	var openAIKey string
+	var openAIKey, openAIKeyFile string
 	switch provider {
 	case ProviderGoogle:
-		openAIKey, err = resolveGoogleKey(getenv)
+		openAIKey, openAIKeyFile, err = resolveGoogleKey(getenv)
 		if err != nil {
 			return Config{}, err
 		}
 	case ProviderAnthropic:
-		openAIKey, err = resolveSecret(firstNonEmpty(getenv("ADJUTANT_ANTHROPIC_API_KEY_FILE"), getenv("ADJUTANT_OPENAI_API_KEY_FILE")),
-			firstNonEmpty(getenv("ADJUTANT_ANTHROPIC_API_KEY"), getenv("ADJUTANT_OPENAI_API_KEY")))
+		openAIKeyFile = strings.TrimSpace(firstNonEmpty(getenv("ADJUTANT_ANTHROPIC_API_KEY_FILE"), getenv("ADJUTANT_OPENAI_API_KEY_FILE")))
+		openAIKey, err = resolveSecret(openAIKeyFile, firstNonEmpty(getenv("ADJUTANT_ANTHROPIC_API_KEY"), getenv("ADJUTANT_OPENAI_API_KEY")))
 		if err != nil {
 			return Config{}, keyError{fmt.Errorf("anthropic api key: %w", err)}
 		}
 	default:
-		openAIKey, err = resolveSecret(getenv("ADJUTANT_OPENAI_API_KEY_FILE"), getenv("ADJUTANT_OPENAI_API_KEY"))
+		openAIKeyFile = strings.TrimSpace(getenv("ADJUTANT_OPENAI_API_KEY_FILE"))
+		openAIKey, err = resolveSecret(openAIKeyFile, getenv("ADJUTANT_OPENAI_API_KEY"))
 		if err != nil {
 			return Config{}, keyError{fmt.Errorf("openai api key: %w", err)}
 		}
@@ -527,6 +534,7 @@ func parse(lookup func(string) (string, bool)) (Config, error) {
 		OpenAIBaseURL:        strings.TrimRight(strings.TrimSpace(baseURL), "/"),
 		OpenAIModel:          strings.TrimSpace(model),
 		OpenAIAPIKey:         openAIKey,
+		OpenAIAPIKeyFile:     openAIKeyFile,
 		OpenAITLS:            mergeTLS(endpointTLS, fallbackTLS),
 		EchoReasoningContent: echoReasoning,
 
@@ -723,24 +731,24 @@ func ReadSecretFile(path string) (string, error) {
 // resolveGoogleKey reads the Gemini API key for ADJUTANT_PROVIDER=google.
 // Only file-based keys are accepted (ADJUTANT_OPENAI_API_KEY_FILE, or the alias
 // ADJUTANT_GOOGLE_API_KEY_FILE); a key in an env value is refused.
-func resolveGoogleKey(getenv func(string) string) (string, error) {
-	path := strings.TrimSpace(getenv("ADJUTANT_OPENAI_API_KEY_FILE"))
+func resolveGoogleKey(getenv func(string) string) (key, path string, err error) {
+	path = strings.TrimSpace(getenv("ADJUTANT_OPENAI_API_KEY_FILE"))
 	if path == "" {
 		path = strings.TrimSpace(getenv("ADJUTANT_GOOGLE_API_KEY_FILE"))
 	}
 	if path == "" {
 		if strings.TrimSpace(getenv("ADJUTANT_OPENAI_API_KEY")) != "" {
-			return "", errors.New("ADJUTANT_PROVIDER=google refuses ADJUTANT_OPENAI_API_KEY in an env value; mount the key as a 0600 file and set ADJUTANT_OPENAI_API_KEY_FILE (or ADJUTANT_GOOGLE_API_KEY_FILE)")
+			return "", "", errors.New("ADJUTANT_PROVIDER=google refuses ADJUTANT_OPENAI_API_KEY in an env value; mount the key as a 0600 file and set ADJUTANT_OPENAI_API_KEY_FILE (or ADJUTANT_GOOGLE_API_KEY_FILE)")
 		}
 		// A credential_ref (env or Hive profile) may still supply the key;
 		// Finalize reports a missing key.
-		return "", nil
+		return "", "", nil
 	}
-	key, err := ReadSecretFile(path)
+	key, err = ReadSecretFile(path)
 	if err != nil {
-		return "", keyError{fmt.Errorf("google api key: %w", err)}
+		return "", "", keyError{fmt.Errorf("google api key: %w", err)}
 	}
-	return key, nil
+	return key, path, nil
 }
 
 func resolveSecret(filePath, direct string) (string, error) {

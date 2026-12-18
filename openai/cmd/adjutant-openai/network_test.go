@@ -163,7 +163,7 @@ func companyProxy(t *testing.T, version uint16) {
 
 func TestBadNetworkFilesStopTheRunner(t *testing.T) {
 	for _, variable := range []string{network.ProxyFileEnv, network.ExtraCAFileEnv} {
-		for _, args := range [][]string{nil, {"models"}, {"--check"}, {"--prompt-file", "-"}} {
+		for _, args := range [][]string{nil, {"models"}, {"--check"}, {"--prompt-file", "-"}, {"--auth-keeper"}} {
 			baseEnv(t, "")
 			t.Setenv(network.ProxyFileEnv, "")
 			t.Setenv(network.ExtraCAFileEnv, "")

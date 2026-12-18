@@ -43,6 +43,12 @@ var planUnsupportedKeys = []string{
 type ResponsesOptions struct {
 	BaseURL string // without /responses
 	APIKey  string // bearer credential, "" = none
+	// KeyFile, if set, holds the bearer credential instead of APIKey. It is
+	// read again before every request, so a key that is replaced on disk (such
+	// as the access token the ChatGPT keeper renews every hour) takes effect
+	// without a restart. A request refused with HTTP 401 while the file got a
+	// new key is sent once more with that key.
+	KeyFile string
 	TLS     config.TLSConfig
 	Retry   RetryPolicy
 	// PlanUsage restricts requests to what OpenAI accepts for a credential
@@ -264,14 +270,21 @@ func responsesInput(msgs []Message) []any {
 }
 
 func (c *ResponsesClient) completeOnce(ctx context.Context, payload []byte, limited bool) (ChatResponse, error) {
+	cred := credential{key: c.opts.APIKey, file: c.opts.KeyFile}
+	return withCredential(cred, func(key string) (ChatResponse, error) {
+		return c.post(ctx, payload, limited, key)
+	})
+}
+
+func (c *ResponsesClient) post(ctx context.Context, payload []byte, limited bool, apiKey string) (ChatResponse, error) {
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.opts.BaseURL+"/responses", bytes.NewReader(payload))
 	if err != nil {
 		return ChatResponse{}, fmt.Errorf("build responses request: %w", err)
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "text/event-stream, application/json")
-	if c.opts.APIKey != "" {
-		httpReq.Header.Set("Authorization", "Bearer "+c.opts.APIKey)
+	if apiKey != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+apiKey)
 	}
 	resp, err := c.httpClient.Do(httpReq)
 	if err != nil {

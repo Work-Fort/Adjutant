@@ -19,7 +19,7 @@ Minimal, container-native Go runtime (`CGO_ENABLED=0`) built on `registry.fedora
 | `ADJUTANT_ACCOUNT` | no | — | Hive account name for `adjutant-openai models --push` when Hive has no profile |
 | `ADJUTANT_OPENAI_BASE_URL` | yes (except `google`/`anthropic`, or when a Hive profile sets `base_url`) | `google`: `https://generativelanguage.googleapis.com/v1beta/openai` | Base URL of the OpenAI-compatible API, without `/chat/completions` or `/responses`; any `http(s)://host[:port][/path]` (e.g., `http://gpu-box:11434/v1`) |
 | `ADJUTANT_OPENAI_MODEL` | unless `HIVE_URL` sets it | — | Model identifier sent on normal and compaction requests |
-| `ADJUTANT_OPENAI_API_KEY_FILE` | `google`: yes | — | Mode `0600` file containing bearer API key (preferred over env) |
+| `ADJUTANT_OPENAI_API_KEY_FILE` | `google`: yes | — | Mode `0600` file containing bearer API key (preferred over env). With `openai-loop` and `responses-loop` it is read again before every request, so a renewed key needs no restart |
 | `ADJUTANT_GOOGLE_API_KEY_FILE` | no | — | Alias for `ADJUTANT_OPENAI_API_KEY_FILE` when `ADJUTANT_PROVIDER=google` |
 | `ADJUTANT_OPENAI_API_KEY` | no | — | Direct bearer API key (local dev only; refused with `google`). With no key, no `Authorization` header is sent (keyless Ollama / LM Studio / vLLM) |
 | `ADJUTANT_LLM_MAX_RETRIES` | no | `4` | Retries for HTTP `429`/`503`, `RESOURCE_EXHAUSTED`, `UNAVAILABLE` (jittered exponential backoff; `0` disables) |
@@ -380,12 +380,36 @@ Runs the same Bash loop over `POST <base_url>/responses`, streamed. OpenAI's new
 - **Reasoning effort:** `ADJUTANT_REASONING_EFFORT` and `ADJUTANT_COMPACT_REASONING_EFFORT`. A different effort for compaction can cost the prompt cache of that request, so use the same value if cached input matters more than shorter reasoning.
 - **`extra_body`:** `reasoning` is merged with the configured effort. `reasoning_effort`, `max_tokens` and `max_completion_tokens` are translated, and `reasoning_budget_tokens` is dropped. Other keys are sent as they are, so use Responses names. `model`, `input`, `stream`, `store`, `previous_response_id`, `conversation` and `background` are never overridden. An endpoint that returns encrypted reasoning only on request needs `{"include":["reasoning.encrypted_content"]}`.
 
-**ChatGPT plan (`ADJUTANT_OPENAI_PLAN_USAGE=true`):** for a bearer credential that [uses a ChatGPT plan](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference). The runner then sends its tools as an `additional_tools` input item and leaves out the [fields OpenAI rejects](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations), such as `temperature`, `top_p` and `max_output_tokens`, even if they are configured. A used-up plan (`subscription_sharing_usage_limit_exceeded`) is reported as a quota error without quick retries. The runner does not obtain or refresh such a credential. OpenAI does not document `reasoning.effort` and encrypted reasoning for plan usage; check them with the smoke test below.
+**ChatGPT plan (`ADJUTANT_OPENAI_PLAN_USAGE=true`):** for a bearer credential that [uses a ChatGPT plan](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference). The runner then sends its tools as an `additional_tools` input item and leaves out the [fields OpenAI rejects](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations), such as `temperature`, `top_p` and `max_output_tokens`, even if they are configured. A used-up plan (`subscription_sharing_usage_limit_exceeded`) is reported as a quota error without quick retries. The runner does not obtain or refresh such a credential itself: the [ChatGPT plan keeper](#chatgpt-plan-keeper---auth-keeper) does, and the runner reads the access token it publishes. OpenAI does not document `reasoning.effort` and encrypted reasoning for plan usage; check them with the smoke test below.
 
 ```sh
 # optional live check: multi-step Bash task, compaction, next turn; skipped when unset
 ADJUTANT_OPENAI_API_KEY_FILE=/path/to/key ADJUTANT_OPENAI_MODEL=<model> mise run openai:smoke-responses
 ```
+
+## ChatGPT plan keeper (`--auth-keeper`)
+
+`adjutant-openai --auth-keeper` (or `ADJUTANT_AUTH_KEEPER=true`) runs the keeper of one ChatGPT sign-in instead of an agent: no Sharkfin watch, no `/livez`, no model loop. It follows OpenAI's [self-hosted VM model](https://developers.openai.com/siwc/token-sharing-open-source/self-hosted-vms) and runs in its own VM, one keeper per Hive account and host. Agent VMs never see the refresh token: the keeper publishes only the access token (one hour) to a file on a share that is read-only in every agent VM, such as `/run/workfort-auth/<ref>/access-token`.
+
+1. **Sign-in through Hive:** the keeper keeps one request open under `/v1/catalog/accounts/<account>/sign-in`, with its host ID (`urn:uuid:…`, created once and kept) and a new X25519 key pair per request. The WorkFort app signs the user in ("Continue with ChatGPT" in Hive) and posts the result encrypted with `age`. The keeper collects it, checks the request, account, host, `chatgpt.tokens.use.direct` permission and version 1, saves it and only then reports `connected`. A refused delivery is reported as `failed` with a reason, and the keeper opens a new request with a new key. A sign-in with another ChatGPT account (another `sub`) is refused and the old one stays: use another Hive account for it.
+2. **Renewal:** the keeper renews the sign-in at `auth.openai.com` within `ADJUTANT_AUTH_KEEPER_REFRESH_LEAD` of its expiry (not before `earliest_refresh_at`), saves the rotated refresh token and then replaces the access token file atomically. Network and server errors are retried with backoff (30s to 15m). If OpenAI refuses the refresh token for good (`invalid_grant`, `refresh_token_expired`, `refresh_token_invalidated`, `refresh_token_reused`), the keeper removes the access token file, reports `sign_in_required`, and waits for a new sign-in; so does an expired access token.
+3. **Agents:** point `ADJUTANT_OPENAI_API_KEY_FILE` (or a `credential_ref`) of a `responses-loop` agent at the file and set `ADJUTANT_OPENAI_PLAN_USAGE=true`. Key files are read again before every request, so a renewed token is used without a restart; a request refused with HTTP 401 while the file got a new token is sent once more. While the file is missing or empty, persistent agents keep their messages and continue when a token is back; Flow workers exit 77.
+
+The keeper's private state (`0700` directory, `0600` files) holds the host ID, the open request with its private key (kept until it is completed or replaced, also across restarts) and the sign-in. A lock on the directory allows one keeper per state directory. The keeper uses its own Hive identity (`HIVE_TOKEN`/`HIVE_TOKEN_FILE`, mTLS with `HIVE_CLIENT_*`), which Hive limits to that one account (account field `keeper`), and the network settings of the runner (`ADJUTANT_TLS_*`, proxy and CA files) for OpenAI. Tokens and keys never appear in logs or reports.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `ADJUTANT_AUTH_KEEPER` | `false` | Run the keeper (same as `--auth-keeper`) |
+| `ADJUTANT_AUTH_KEEPER_ACCOUNT` | — (required) | Hive account name, also the `account_id` of requests |
+| `ADJUTANT_AUTH_KEEPER_CHATGPT_OUT` | — (required) | File for the access token alone; must be outside the state directory |
+| `ADJUTANT_AUTH_KEEPER_STATE_DIR` | `<ADJUTANT_STATE_DIR>/chatgpt-keeper` | Private state directory |
+| `ADJUTANT_AUTH_KEEPER_INTERVAL` | `5s` | How often Hive is asked for a delivery and the renewal is checked |
+| `ADJUTANT_AUTH_KEEPER_REFRESH_LEAD` | `5m` | Renew this long before the access token expires |
+| `ADJUTANT_AUTH_KEEPER_REFRESH_TIMEOUT` | `30s` | Time limit of each OpenAI or Hive request |
+| `ADJUTANT_AUTH_KEEPER_REQUEST_TTL` | `24h` | Life of a sign-in request (at most `48h`); it is replaced shortly before it expires |
+| `ADJUTANT_AUTH_KEEPER_OUTPUT_MODE` | `0600` | Mode of the access token file, such as `0640` for agents in a group |
+
+`HIVE_URL` is required. `--check` ignores `ADJUTANT_AUTH_KEEPER`. Exit codes: `0` after SIGTERM/SIGINT, `1` when the keeper cannot start (such as a missing account or another keeper on the state directory), `2` for invalid settings.
 
 ## Native Anthropic (`harness=anthropic-loop`)
 

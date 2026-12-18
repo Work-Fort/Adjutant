@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package llm
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+
+	"github.com/Work-Fort/Adjutant/openai/internal/drain"
+)
+
+// credential is the bearer credential of a provider. With a file it is read
+// again before every request, so a key that another process replaces (such as
+// the access token the ChatGPT keeper publishes every hour) is used without a
+// restart. Without a file the fixed key is used.
+type credential struct {
+	key  string
+	file string
+}
+
+// get returns the key to send now. A missing or empty file is a refused sign-in
+// (ErrUnauthorized and drain.ErrNoSignIn): persistent agents keep their
+// messages until the file is back, workers exit 77.
+func (c credential) get() (string, error) {
+	if c.file == "" {
+		return c.key, nil
+	}
+	data, err := os.ReadFile(c.file)
+	key := strings.TrimSpace(string(data))
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return "", fmt.Errorf("%w: %w: the key file is missing", ErrUnauthorized, drain.ErrNoSignIn)
+	case err != nil:
+		return "", fmt.Errorf("%w: %w: the key file cannot be read", ErrUnauthorized, drain.ErrNoSignIn)
+	case key == "":
+		return "", fmt.Errorf("%w: %w: the key file is empty", ErrUnauthorized, drain.ErrNoSignIn)
+	}
+	return key, nil
+}
+
+// renewed returns the key from the file when it differs from used, the key a
+// request was refused with: the file was replaced while the request was under
+// way, such as at the end of an access token's life.
+func (c credential) renewed(used string) (string, bool) {
+	if c.file == "" {
+		return "", false
+	}
+	key, err := c.get()
+	if err != nil || key == used {
+		return "", false
+	}
+	return key, true
+}
+
+// withCredential runs send with the current key and, if the provider refuses it
+// while the key file has meanwhile got another key, once more with that key.
+func withCredential[T any](c credential, send func(key string) (T, error)) (T, error) {
+	key, err := c.get()
+	if err != nil {
+		var zero T
+		return zero, err
+	}
+	out, err := send(key)
+	if errors.Is(err, ErrUnauthorized) {
+		if fresh, ok := c.renewed(key); ok {
+			return send(fresh)
+		}
+	}
+	return out, err
+}
