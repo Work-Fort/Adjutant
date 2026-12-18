@@ -63,6 +63,22 @@ Flow workers of both variants print a short record of the agent's work to their 
 - **Off switch:** `ADJUTANT_WORKER_RECORD=0`. Agent logs and provider errors in the worker's log are filtered in any case, and `adjutant-openai` workers do not print the agent's last answer to stdout.
 - **Final message:** a Flow version that reads the log before it asks the worker to stop usually misses the end part. The pushes and failed commands from before the hand-in are in the log anyway.
 
+## Claude Code Settings Overlay
+
+`adjutant-acp` in a Claude ACP mode can seed Claude Code settings on every start, also on fresh ephemeral `/state` drives, without org policy in this repository. Example: no attribution lines in commits and pull requests.
+
+```sh
+ADJUTANT_CLAUDE_SETTINGS_JSON='{"attribution":{"commit":"","pr":""}}'
+# or
+ADJUTANT_CLAUDE_SETTINGS_JSON_FILE=/etc/adjutant/claude-settings.json
+```
+
+- **Variables:** `ADJUTANT_CLAUDE_SETTINGS_JSON` holds a JSON object; `ADJUTANT_CLAUDE_SETTINGS_JSON_FILE` names a file with one. If both are set, the inline value is used.
+- **Merge:** the object is deep-merged into `$CLAUDE_CONFIG_DIR/settings.json`: nested objects merge key by key, scalars and arrays of the overlay replace the existing value, and keys the overlay does not set (`model`, …) stay. The file is only rewritten when it changes, so restarts do not touch it.
+- **Adjutant's settings:** `env.BASH_DEFAULT_TIMEOUT_MS` and `env.BASH_MAX_TIMEOUT_MS` come from the overlay if it sets them, otherwise from `ADJUTANT_BASH_*_TIMEOUT_MS`. The `adjutant-acp --guard-bash` `PreToolUse` hook is always added back after the merge, so an overlay cannot remove it.
+- **Fail-open:** invalid JSON, a value that is not an object, or an unreadable file is logged (`claude settings overlay ignored: ...`) and skipped; the agent starts without the overlay.
+- **Secrets:** do not put credentials in the overlay; use the secret mounts instead.
+
 ## Company Proxy and Extra Certificates
 
 Two files make `adjutant-openai`, `adjutant-acp` and `tools-updater` work in a network with a proxy, or with one that inspects TLS traffic. The variables hold paths, because a proxy URL can contain a password. Flow sets both for its workers.
