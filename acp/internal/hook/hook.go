@@ -48,6 +48,7 @@ var secretEnvKeys = map[string]struct{}{
 	"CLAUDE_CODE_OAUTH_TOKEN": {},
 	"GH_TOKEN":                {},
 	"GITHUB_TOKEN":            {},
+	"COPILOT_GITHUB_TOKEN":    {},
 }
 
 // managedEnvKeys are owned by Env: inherited copies are dropped so stale
@@ -60,6 +61,7 @@ var managedEnvKeys = map[string]struct{}{
 	"ADJUTANT_STATE_DIR":              {},
 	"ADJUTANT_WORKSPACE":              {},
 	"CLAUDE_CONFIG_DIR":               {},
+	"COPILOT_HOME":                    {},
 	"ADJUTANT_GEMINI_DIR":             {},
 	"ADJUTANT_TURN_STATUS":            {},
 	"ADJUTANT_TURN_DURATION_MS":       {},

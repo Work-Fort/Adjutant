@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/Work-Fort/Adjutant/acp/internal/drain"
 )
 
 func loadCopilot(t *testing.T, env map[string]string) Config {
@@ -128,11 +130,8 @@ func TestCopilotToken(t *testing.T) {
 }
 
 func TestCopilotProfile(t *testing.T) {
-	share := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(share, "gh"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	token := filepath.Join(share, "gh", "copilot-token")
+	secrets := t.TempDir()
+	token := filepath.Join(secrets, "copilot-token")
 	if err := os.WriteFile(token, []byte("ghp-shared"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -151,17 +150,17 @@ func TestCopilotProfile(t *testing.T) {
 		mode    string
 		profile Profile
 	}{
-		{"harness", "claude", Profile{Harness: "copilot", Provider: "github-copilot", CredentialRef: "gh"}},
-		{"provider", "agy", Profile{Provider: "github-copilot", CredentialRef: "gh"}},
-		{"env mode", "copilot", Profile{CredentialRef: "gh"}},
+		{"harness", "claude", Profile{Harness: "copilot", Provider: "github-copilot", CredentialRef: "copilot-token"}},
+		{"provider", "agy", Profile{Provider: "github-copilot", CredentialRef: "copilot-token"}},
+		{"env mode", "copilot", Profile{CredentialRef: "copilot-token"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := loadCopilot(t, map[string]string{
-				"ADJUTANT_ACP_MODE":       tc.mode,
-				"ADJUTANT_TOOLS_DIR":      tools,
-				"ADJUTANT_AUTH_SHARE_DIR": share,
-				"ANTHROPIC_API_KEY":       "sk-ant-api-env",
-				"COPILOT_GITHUB_TOKEN":    "ghp-env",
+				"ADJUTANT_ACP_MODE":    tc.mode,
+				"ADJUTANT_TOOLS_DIR":   tools,
+				"ADJUTANT_SECRETS_DIR": secrets,
+				"ANTHROPIC_API_KEY":    "sk-ant-api-env",
+				"COPILOT_GITHUB_TOKEN": "ghp-env",
 			})
 			p := tc.profile
 			p.Model = "gpt-x"
@@ -196,12 +195,29 @@ func TestCopilotProfile(t *testing.T) {
 	}
 
 	// Another profile drops the Copilot credentials.
-	cfg = loadCopilot(t, map[string]string{"ADJUTANT_TOOLS_DIR": tools, "COPILOT_GITHUB_TOKEN": "ghp-env", "ADJUTANT_AUTH_SHARE_DIR": share})
+	cfg = loadCopilot(t, map[string]string{"ADJUTANT_TOOLS_DIR": tools, "COPILOT_GITHUB_TOKEN": "ghp-env", "ADJUTANT_SECRETS_DIR": secrets})
 	if err := cfg.ApplyProfile(&Profile{Harness: "agy"}); err != nil {
 		t.Fatalf("ApplyProfile: %v", err)
 	}
 	if cfg.CopilotGitHubToken != "" || cfg.CopilotGitHubTokenFile != "" {
 		t.Errorf("copilot credentials kept: %q %q", cfg.CopilotGitHubToken, cfg.CopilotGitHubTokenFile)
+	}
+
+	// The credential_ref names a secret file; bad, missing or empty refs fail.
+	if err := os.WriteFile(filepath.Join(secrets, "empty"), []byte(" \n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(secrets, "dir"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for ref, want := range map[string]error{"../x": ErrProfile, "missing": drain.ErrNoSignIn, "empty": drain.ErrNoSignIn, "dir": drain.ErrNoSignIn} {
+		cfg := loadCopilot(t, map[string]string{"ADJUTANT_TOOLS_DIR": tools, "ADJUTANT_SECRETS_DIR": secrets})
+		if err := cfg.ApplyProfile(&Profile{Harness: "copilot", CredentialRef: ref}); !errors.Is(err, want) {
+			t.Errorf("ref %q: %v, want %v", ref, err, want)
+		}
+	}
+	if cfg := loadCopilot(t, map[string]string{}); cfg.SecretsDir != "/run/secrets" {
+		t.Errorf("SecretsDir default %q", cfg.SecretsDir)
 	}
 
 	if err := (&Config{}).ApplyProfile(&Profile{Harness: "nope"}); err == nil || !strings.Contains(err.Error(), "copilot") {

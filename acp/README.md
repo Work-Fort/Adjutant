@@ -36,7 +36,8 @@ Because `agy` (`antigravity-cli`) and `claude-agent-acp` (via `@anthropic-ai/cla
 | `CLAUDE_CODE_EXECUTABLE` | no | `<ToolsDir>/bin/claude` if present | Explicit `claude` binary path passed to `claude-agent-acp` |
 | `ADJUTANT_AUTH_SENTINEL` | no | `<gemini-dir>/antigravity-cli/antigravity-oauth-token` (`agy`) or `<claude-config-dir>/.credentials.json` (`claude-agent-acp` without API key); `copilot`: the token file, none with `COPILOT_GITHUB_TOKEN`, else `<copilot-config-dir>/config.json` | File polled before starting ACP session (`pending-auth` gate) |
 | `ADJUTANT_WORKSPACE` | no | `/workspace` | Working directory for ACP session and Git repo |
-| `ADJUTANT_AUTH_SHARE_DIR` | no | `/run/workfort-auth` | Parent of the credential folders that a [Hive profile](#hive-profile) selects with `credential_ref` |
+| `ADJUTANT_AUTH_SHARE_DIR` | no | `/run/workfort-auth` | Parent of the credential folders that a [Hive profile](#hive-profile) selects with `credential_ref` (Claude, `agy`) |
+| `ADJUTANT_SECRETS_DIR` | no | `/run/secrets` | Folder of secret files (Hive `secret_refs`) that a `copilot` [Hive profile](#hive-profile) selects with `credential_ref`: `<dir>/<ref>` holds the GitHub token |
 | `ADJUTANT_PROFILE_RETRY_INTERVAL` | no | `5s` | First delay between attempts to run on an unusable profile; Hive is polled for a new revision at least every 6 intervals |
 | `ADJUTANT_NOTICE_CHANNEL` | no | project of the Hive agent id (`<project>-lead`, `-dev`, `-worker`), else the role handle | Sharkfin channel for the notice about an unusable profile; `none` disables it |
 | `ADJUTANT_EXPECTED_RUNTIME` | no | `acp` and the names of the `ADJUTANT_ACP_MODE` agent | Pins the runtime of the Hive agent record; a mismatch exits `2`. When unset, a Hive profile decides instead |
@@ -79,7 +80,7 @@ When Hive provisioning returns a `profile`, the runner applies it over the envir
 | `runtime` | Must be `adjutant-acp` |
 | `harness` | `claude-agent-acp`, `agy` or `copilot` (without it, `provider` `github-copilot` selects `copilot`); replaces `ADJUTANT_ACP_MODE`. If that changes the agent, `ADJUTANT_ACP_BIN` and `ADJUTANT_ACP_ARGS` are ignored |
 | `model` | Set in every ACP session, see below |
-| `credential_ref` | Folder name below `ADJUTANT_AUTH_SHARE_DIR`, for example `claude` for `/run/workfort-auth/claude/.credentials.json` (Claude) or `gemini` for `.../gemini/antigravity-oauth-token` (`agy`), or a folder with `copilot-token`, a GitHub token (`copilot`). This is not the account name. Required for Claude; without it `agy` uses its own login in `ADJUTANT_GEMINI_DIR` and `copilot` its own sign-in in `ADJUTANT_COPILOT_CONFIG_DIR` |
+| `credential_ref` | Folder name below `ADJUTANT_AUTH_SHARE_DIR`, for example `claude` for `/run/workfort-auth/claude/.credentials.json` (Claude) or `gemini` for `.../gemini/antigravity-oauth-token` (`agy`), or, for `copilot`, the name of a secret file below `ADJUTANT_SECRETS_DIR` holding a GitHub token (for example `copilot-token` for `/run/secrets/copilot-token`). This is not the account name. Required for Claude; without it `agy` uses its own login in `ADJUTANT_GEMINI_DIR` and `copilot` its own sign-in in `ADJUTANT_COPILOT_CONFIG_DIR` |
 | `account`, `profile_revision` | Logged and reported |
 | `base_url`, `settings` | For API runtimes only. Ignored; the names of the ignored keys are logged once |
 
@@ -274,10 +275,10 @@ After every turn, prompted or [self-started](#self-started-turns) (success, redi
 
 - **Strictly fail-open:** a missing binary, non-zero exit, or timeout only logs a one-line warning; the turn and runner are never failed.
 - **Bounded:** runs in its own process group with `cwd=ADJUTANT_WORKSPACE`, detached from shutdown cancellation but capped by `ADJUTANT_PROMPT_DONE_TIMEOUT`.
-- **Environment:** inherits the runner environment (so `ALLOT_*`, `ADJUTANT_TLS_*`, `FLOW_*` pass through) minus direct secret variables (`ANTHROPIC_API_KEY`, `ADJUTANT_OPENAI_API_KEY`, `OPENAI_API_KEY`, `HIVE_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN`); use file-based credentials such as `ALLOT_TOKEN_FILE` or mTLS cert/key paths. Account attribution must come from an explicit non-secret `ALLOT_ACCOUNT`. The runner sets:
+- **Environment:** inherits the runner environment (so `ALLOT_*`, `ADJUTANT_TLS_*`, `FLOW_*` pass through) minus direct secret variables (`ANTHROPIC_API_KEY`, `ADJUTANT_OPENAI_API_KEY`, `OPENAI_API_KEY`, `HIVE_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN`, `COPILOT_GITHUB_TOKEN`); use file-based credentials such as `ALLOT_TOKEN_FILE` or mTLS cert/key paths. Account attribution must come from an explicit non-secret `ALLOT_ACCOUNT`. The runner sets:
   - `ADJUTANT_HOOK_EVENT=prompt_done`, `ADJUTANT_RUNTIME=acp`, `ADJUTANT_AGENT_NAME`, `ADJUTANT_STATE_DIR`, `ADJUTANT_WORKSPACE`
   - `ADJUTANT_TURN_STATUS=ok|cancelled|timeout|error`, `ADJUTANT_TURN_DURATION_MS`
-  - `ADJUTANT_ACP_MODE`, plus `CLAUDE_CONFIG_DIR` (Claude modes), `ADJUTANT_GEMINI_DIR` (`agy` mode) or `COPILOT_HOME` (`copilot` mode)
+  - `ADJUTANT_ACP_MODE`, plus `CLAUDE_CONFIG_DIR` (Claude modes), `ADJUTANT_GEMINI_DIR` (`agy` mode) or `COPILOT_HOME` (`copilot` mode; an inherited `COPILOT_HOME` is never passed through)
 
 ## Ephemeral Flow Worker Mode (`--work-item`)
 
@@ -391,7 +392,7 @@ One JSON line goes to stdout, for example `{"result":"ok","provider":"anthropic"
 
 `ADJUTANT_ACP_MODE=copilot` runs the GitHub Copilot CLI as the ACP agent (`copilot --acp --stdio`; Hive harness `copilot`, provider `github-copilot`, accepted Hive runtimes `acp` and `copilot`). Adjutant images never contain the CLI: install it from the vendor with the tools-updater handler `copilot` (`TOOLS_ENABLED=...,copilot`, see `tools-updater/README.md`), which puts it at `<ToolsDir>/bin/copilot`.
 
-- **Sign-in:** a GitHub token in `ADJUTANT_COPILOT_GITHUB_TOKEN_FILE` (or a Hive profile's `credential_ref` folder with `copilot-token`), or `COPILOT_GITHUB_TOKEN`; else the CLI's own sign-in, done once in the container: `COPILOT_HOME=/state/copilot copilot login`. The runner waits in `pending-auth` until the token file or `config.json` exists. Refused tokens are reported as `sign_in_rejected`.
+- **Sign-in:** a GitHub token in `ADJUTANT_COPILOT_GITHUB_TOKEN_FILE` (or a Hive profile's `credential_ref`, read from `ADJUTANT_SECRETS_DIR/<ref>`), or `COPILOT_GITHUB_TOKEN`; else the CLI's own sign-in, done once in the container: `COPILOT_HOME=/state/copilot copilot login`. The runner waits in `pending-auth` until the token file or `config.json` exists. Refused tokens are reported as `sign_in_rejected`.
 - **Environment of the CLI:** `COPILOT_HOME=$ADJUTANT_COPILOT_CONFIG_DIR` and, with a token, `COPILOT_GITHUB_TOKEN`. With a Hive profile, inherited `COPILOT_GITHUB_TOKEN`, `GH_TOKEN` and `GITHUB_TOKEN` are removed, and `COPILOT_MODEL` when the profile sets a model.
 - **Guardrail, two layers:** the runner checks every shell command that the CLI asks permission for (`session/request_permission`) with the Bash guardrail and the worker's hand-in hold. Because the CLI can run tools without asking, the runner also writes a `preToolUse` hook to `$COPILOT_HOME/hooks/adjutant-guard.json` (mode `0600`; other entries of the file are kept) that runs `adjutant-acp --guard-bash`. For the CLI's shell tools (`bash`, `shell`, `powershell`, `run_shell_command`) it answers `{"permissionDecision":"deny","permissionDecisionReason":"..."}` for a refused command, or a command it cannot read, and prints nothing otherwise.
 - **Metadata:** `harness` `copilot` and `provider` `github-copilot` in Sharkfin and `--check`; the `prompt_done` hook gets `ADJUTANT_ACP_MODE=copilot` and `COPILOT_HOME`.

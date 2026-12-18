@@ -112,7 +112,7 @@ func (c *Config) ApplyProfile(p *Profile) error {
 		}
 	case HarnessCopilot:
 		if ref != "" {
-			if c.CopilotGitHubTokenFile, err = c.sharedCredential(ref, "copilot-token"); err != nil {
+			if c.CopilotGitHubTokenFile, err = c.secretCredential(ref); err != nil {
 				return err
 			}
 		}
@@ -168,6 +168,28 @@ func (c *Config) sharedCredential(ref, name string) (string, error) {
 	defer f.Close()
 	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
 		return "", fmt.Errorf("credential_ref %q: %w: %s is empty or not a file", ref, drain.ErrNoSignIn, path)
+	}
+	return path, nil
+}
+
+// secretCredential returns <SecretsDir>/<ref> if it is a readable, non-empty
+// regular file (Hive secret_refs, as in adjutant-openai).
+func (c *Config) secretCredential(ref string) (string, error) {
+	if !credentialRefPattern.MatchString(ref) {
+		return "", fmt.Errorf("%w: credential_ref %q must match %s", ErrProfile, ref, credentialRefPattern)
+	}
+	path := filepath.Join(c.SecretsDir, ref)
+	f, err := os.Open(path)
+	if err != nil {
+		return "", fmt.Errorf("credential_ref %q: %w: %w", ref, drain.ErrNoSignIn, err)
+	}
+	info, err := f.Stat()
+	f.Close()
+	if err != nil || !info.Mode().IsRegular() {
+		return "", fmt.Errorf("credential_ref %q: %w: %s is not a file", ref, drain.ErrNoSignIn, path)
+	}
+	if _, err := ReadSecretFile(path); err != nil {
+		return "", fmt.Errorf("credential_ref %q: %w: %w", ref, drain.ErrNoSignIn, err)
 	}
 	return path, nil
 }

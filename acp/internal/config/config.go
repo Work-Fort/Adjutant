@@ -85,6 +85,9 @@ type Config struct {
 	FromProfile bool
 	// AuthShareDir holds one credential folder per Hive credential_ref.
 	AuthShareDir string
+	// SecretsDir holds one secret file per Hive credential_ref for harnesses
+	// whose credential is a single token (copilot).
+	SecretsDir string
 	// ProfileRetryInterval is the first delay between attempts to apply a
 	// profile that cannot be used.
 	ProfileRetryInterval time.Duration
@@ -301,6 +304,7 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		AgentName: agentName,
 
 		AuthShareDir:         envString(getenv, "ADJUTANT_AUTH_SHARE_DIR", "/run/workfort-auth"),
+		SecretsDir:           envString(getenv, "ADJUTANT_SECRETS_DIR", "/run/secrets"),
 		ProfileRetryInterval: envDuration(getenv, "ADJUTANT_PROFILE_RETRY_INTERVAL", 5*time.Second),
 		NoticeChannel:        strings.TrimSpace(getenv("ADJUTANT_NOTICE_CHANNEL")),
 

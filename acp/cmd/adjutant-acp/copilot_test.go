@@ -201,8 +201,9 @@ func copilotProfile(ref string, revision int) string {
 // The env config is Claude; the profile switches to the Copilot CLI with a
 // shared token, which it gets only in its environment.
 func TestCopilotProfileDaemon(t *testing.T) {
-	d := newProfileDaemon(t, copilotProfile("gh", 2), map[string]string{"GH_TOKEN": "SHARED-TOKEN-env", "COPILOT_MODEL": "env-model"})
-	d.write("auth/gh/copilot-token", "SHARED-TOKEN-gh\n")
+	d := newProfileDaemon(t, copilotProfile("copilot-token", 2), map[string]string{"GH_TOKEN": "SHARED-TOKEN-env", "COPILOT_MODEL": "env-model"})
+	t.Setenv("ADJUTANT_SECRETS_DIR", filepath.Join(d.root, "secrets"))
+	d.write("secrets/copilot-token", "SHARED-TOKEN-gh\n")
 	d.script("tools/bin/copilot", fakeProfileACP)
 	d.start()
 	d.waitReady(2)
