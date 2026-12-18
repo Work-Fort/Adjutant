@@ -285,8 +285,9 @@ func TestDrainIdle(t *testing.T) {
 	}
 
 	// SIGTERM while drained exits 0 promptly; the next boot delivers once.
+	// The role handle is kept across the restart: no release on SIGTERM.
 	h.sigterm(5 * time.Second)
-	if got := readFile(t, h.handleLog); got != "claim tester\nrelease tester\n" {
+	if got := readFile(t, h.handleLog); got != "claim tester\n" {
 		t.Fatalf("handle calls after shutdown: %q", got)
 	}
 	if code, out, errOut := drainCLI("--status"); code != 1 || out != "" || !strings.Contains(errOut, "unreachable") {
@@ -302,6 +303,10 @@ func TestDrainIdle(t *testing.T) {
 	h.waitFor("later message", func() bool { return h.countPrompts("later") > 0 })
 	if n := h.countPrompts("while-drained"); n != 1 {
 		t.Fatalf("saved message delivered %d times, want once", n)
+	}
+	// Each boot claims the handle; no shutdown ever releases it.
+	if got := readFile(t, h.handleLog); got != "claim tester\nclaim tester\nclaim tester\n" {
+		t.Fatalf("handle calls across restarts: %q", got)
 	}
 }
 
