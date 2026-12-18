@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -17,6 +18,7 @@ import (
 	"github.com/Work-Fort/Adjutant/acp/internal/drain"
 	"github.com/Work-Fort/Adjutant/acp/internal/hook"
 	"github.com/Work-Fort/Adjutant/acp/internal/livez"
+	"github.com/Work-Fort/Adjutant/acp/internal/webhook"
 	"github.com/Work-Fort/Adjutant/acp/internal/workrecord"
 )
 
@@ -190,6 +192,14 @@ type Config struct {
 	WorkerRecord      bool // print a record of the agent's work (default true)
 	FlowRetryAttempts int
 	FlowRetryInterval time.Duration
+
+	// TLS is ADJUTANT_TLS_{CA,CERT,KEY}, the runner-wide CA bundle and mTLS
+	// client certificate (used by the webhook emitter).
+	TLS TLSConfig
+	// Webhook configures the outbound Standard Webhooks (ADJUTANT_WEBHOOK_*).
+	Webhook webhook.Config
+	// WebhookErr says why ADJUTANT_WEBHOOK_* is invalid; Webhook is then disabled.
+	WebhookErr error
 }
 
 // WorkerMode reports whether the runner should execute a single Flow work item and exit.
@@ -361,6 +371,10 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		FlowRetryAttempts: envInt(getenv, "ADJUTANT_FLOW_RETRY_ATTEMPTS", 5),
 		FlowRetryInterval: envDuration(getenv, "ADJUTANT_FLOW_RETRY_INTERVAL", 2*time.Second),
 	}
+	cfg.TLS = fallbackTLS
+	// Webhooks are fail-open: an invalid setting disables them (the runner
+	// logs WebhookErr) instead of stopping the runner.
+	cfg.Webhook, cfg.WebhookErr = webhook.LoadConfig(getenv, ReadSecretFile)
 	cfg.resolveAgent()
 
 	return cfg, nil
@@ -426,6 +440,21 @@ func (c *Config) resolveAgent() {
 // AgyTokenPath is where agy reads its OAuth token.
 func (c Config) AgyTokenPath() string {
 	return filepath.Join(c.GeminiDir, "antigravity-cli", "antigravity-oauth-token")
+}
+
+// WebhookHTTPClient returns the HTTP client of the webhook emitter. With
+// ADJUTANT_TLS_* it verifies sinks with ADJUTANT_TLS_CA and presents the mTLS
+// client certificate; otherwise the system roots apply, which include
+// ADJUTANT_EXTRA_CA_FILE.
+func WebhookHTTPClient(c Config) (*http.Client, error) {
+	if !c.TLS.Enabled() {
+		return webhook.NewHTTPClient(nil), nil
+	}
+	tlsCfg, err := BuildTLSConfig(c.TLS)
+	if err != nil {
+		return nil, fmt.Errorf("webhook TLS: %w", err)
+	}
+	return webhook.NewHTTPClient(tlsCfg), nil
 }
 
 // ReadSecretFile reads a secret from disk and trims surrounding whitespace.

@@ -58,8 +58,10 @@ func (c *Controller) Report() (Boot, Health) {
 func (c *Controller) StartFailed(reason Reason, detail string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	prev := c.snapLocked()
 	c.unhealthyLocked(reason, detail)
 	c.trackStartLocked(reason == ReasonStartFailed)
+	c.notifyLocked(prev, ChangeHealth)
 }
 
 // StartFailingSince returns since when every attempt to start the agent has
@@ -89,10 +91,12 @@ func (c *Controller) trackStartLocked(failing bool) {
 func (c *Controller) PromptFailed(reason Reason, detail string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	prev := c.snapLocked()
 	c.promptFailures++
 	if !c.health.Healthy || reason == ReasonSignIn || c.promptFailures >= maxPromptFailures {
 		c.unhealthyLocked(reason, detail)
 	}
+	c.notifyLocked(prev, ChangeHealth)
 }
 
 // TurnCompleted records a completed turn, which makes a ready agent healthy.
@@ -100,7 +104,9 @@ func (c *Controller) TurnCompleted() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.boot.Ready {
+		prev := c.snapLocked()
 		c.healthyLocked()
+		c.notifyLocked(prev, ChangeHealth)
 	}
 }
 
