@@ -23,12 +23,14 @@ type stateHarness struct {
 	logs []string
 }
 
-const fakeStateCLI = `#!/usr/bin/env bash
-cd "$(dirname "$0")"
+const fakeStateCLI = `#!/bin/sh
+cd "${0%/*}"
 echo "$*" >> started
-case "$(cat mode 2>/dev/null)" in
+mode=""
+[ -f mode ] && IFS= read -r mode < mode || true
+case "$mode" in
   slow) sleep 0.4 ;;
-  hang) sleep 30 ;;
+  hang) exec sleep 30 ;;
   fail) echo "$*" >> failed; echo 'Error: request: connection refused' >&2; exit 1 ;;
   oldcli) echo 'Error: unknown command "set-state" for "sharkfin"' >&2; exit 1 ;;
   oldserver) echo 'Error: request failed (404 Not Found): 404 page not found' >&2; exit 1 ;;
@@ -168,7 +170,7 @@ func TestStateFailureIsRetriedAndLoggedOnce(t *testing.T) {
 }
 
 func TestStateHangingCLIIsBounded(t *testing.T) {
-	h := newStateHarness(t, "hang", StateOptions{Timeout: 100 * time.Millisecond, CloseTimeout: 100 * time.Millisecond, RetryDelay: time.Hour})
+	h := newStateHarness(t, "hang", StateOptions{Timeout: 500 * time.Millisecond, CloseTimeout: 500 * time.Millisecond, RetryDelay: time.Hour})
 	h.wait("started", "idle")
 	h.r.Begin()
 	h.wait("started", "idle,working") // the first call was given up

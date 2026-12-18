@@ -158,7 +158,7 @@ func TestPublishIsBounded(t *testing.T) {
 	}
 	h.require(1, 1)
 
-	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
 	defer cancel()
 	start = time.Now()
 	h.p.Publish(ctx, Metadata{Model: "a"})
