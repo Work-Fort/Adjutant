@@ -51,13 +51,14 @@ func (u *Usage) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// Add adds the counts of o to u.
+// Add adds the counts of o to u; u is Reported once either is.
 func (u *Usage) Add(o Usage) {
 	u.PromptTokens += o.PromptTokens
 	u.CompletionTokens += o.CompletionTokens
 	u.TotalTokens += o.TotalTokens
 	u.CachedTokens = addCount(u.CachedTokens, o.CachedTokens)
 	u.ReasoningTokens = addCount(u.ReasoningTokens, o.ReasoningTokens)
+	u.Reported = u.Reported || o.Reported
 }
 
 func addCount(a, b *int) *int {

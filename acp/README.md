@@ -57,6 +57,10 @@ Because `agy` (`antigravity-cli`) and `claude-agent-acp` (via `@anthropic-ai/cla
 | `ADJUTANT_PROMPT_DONE_HOOK` | no | `""` (disabled) | Post-turn `prompt_done` hook executable; `auto` = `<ToolsDir>/bin/allot-push`; `off`/`none` force-disable. When unset, enabled only if `ALLOT_HUB_URL` is set **and** `<ToolsDir>/bin/allot-push` exists. See [Post-turn `prompt_done` hook](#post-turn-prompt_done-hook) |
 | `ADJUTANT_PROMPT_DONE_ARGS` | no | — | Whitespace-split argv passed to the hook (never put secrets here) |
 | `ADJUTANT_PROMPT_DONE_TIMEOUT` | no | `15s` | Hard cap per hook run; on expiry the hook's whole process group is `SIGKILL`ed |
+| `ADJUTANT_WEBHOOK_URLS` | no | — (disabled) | Comma-separated `http`/`https` sinks for the `workfort.adjutant.v1` Standard Webhooks (`turn.finished`, `agent.state_changed`). See [Outbound webhooks](#outbound-webhooks-workfortadjutantv1) |
+| `ADJUTANT_WEBHOOK_SECRET_FILE` | no | — (unsigned) | File with a Standard Webhooks signing secret (`whsec_<base64>`); sets `webhook-signature` |
+| `ADJUTANT_WEBHOOK_EVENTS` | no | `turn.finished,agent.state_changed` | Comma-separated event filter |
+| `ADJUTANT_WEBHOOK_TIMEOUT` | no | `5s` | Time limit of one delivery request |
 | `FLOW_WORK_ITEM_ID` | no | — | Enables one-shot [ephemeral worker mode](#ephemeral-flow-worker-mode---work-item) for this Flow work item (overridden by `--work-item`) |
 | `FLOW_INSTANCE_ID` | no | item's `instance_id` | Flow instance for worker mode (overridden by `--flow-instance`) |
 | `ADJUTANT_WORKER_TIMEOUT` | no | `45m` | Hard cap on all turns of a worker together (replaces `ADJUTANT_PROMPT_TIMEOUT`; `ADJUTANT_IDLE_TURN_TIMEOUT` still applies to each turn) |
@@ -274,6 +278,21 @@ After every turn, prompted or [self-started](#self-started-turns) (success, redi
   - `ADJUTANT_HOOK_EVENT=prompt_done`, `ADJUTANT_RUNTIME=acp`, `ADJUTANT_AGENT_NAME`, `ADJUTANT_STATE_DIR`, `ADJUTANT_WORKSPACE`
   - `ADJUTANT_TURN_STATUS=ok|cancelled|timeout|error`, `ADJUTANT_TURN_DURATION_MS`
   - `ADJUTANT_ACP_MODE`, plus `CLAUDE_CONFIG_DIR` (Claude modes) or `ADJUTANT_GEMINI_DIR` (`agy` mode)
+
+## Outbound webhooks (`workfort.adjutant.v1`)
+
+With `ADJUTANT_WEBHOOK_URLS` set, the runner sends its events from [Work-Fort/Proto](https://github.com/Work-Fort/Proto) `v0.8.0` `workfort.adjutant.v1` as [Standard Webhooks](https://www.standardwebhooks.com/) (`POST`, `Content-Type: application/json`, body `{"type", "timestamp", "data"}` encoded with `wire.MarshalStandardWebhook`) to every sink:
+
+- **`turn.finished`** (`TurnFinished`): after every turn, next to the [`prompt_done` hook](#post-turn-prompt_done-hook), which both stay unchanged. It carries `runtime=adjutant-acp`, harness, provider, account, model, `session_id`, `turn_id`, `status` (`ok|cancelled|timeout|error`), `started_at`, `finished_at`, `duration` and a redacted `error` when the status is not `ok`. ACP agents report no token counts, so `tokens` is absent.
+- **`agent.state_changed`** (`AgentStateChanged`): at start (`state=starting`, `reason=boot`), on every change of the drain state (`drain_requested`, `drained`, `drain_cancelled`, `idle_timeout`), of readiness or the boot result (`boot`), of health (`health_changed`, only when `healthy` or `unhealthy_reason` changes, not per failure), and at exit (`state=stopped`, `reason=shutdown`). States are `starting` (not ready yet), `running`, `draining`, `drained` and `stopped`; it also carries `ready`, `healthy`, `unhealthy_*`, `profile_revision`, `awaiting_sign_in` and a redacted `boot_error`.
+
+**Headers.** `webhook-id` (`msg_…`, one per event, the same for every sink; repeated in `data.meta.metadata.event_id`, and used as `turn_id` when the runtime has no turn ID), `webhook-timestamp` (Unix seconds) and, with `ADJUTANT_WEBHOOK_SECRET_FILE`, `webhook-signature: v1,<base64 HMAC-SHA256 of "<id>.<timestamp>.<body>">`. Without a secret file the header is left out: sinks behind mTLS need no shared `whsec_`.
+
+**Labels.** Every event has `labels`: `agent` (`ADJUTANT_AGENT_NAME`), `project` (the name of the `ADJUTANT_WORKSPACE` directory, reduced to `[A-Za-z0-9._-]`, never a path), `work_item` (`FLOW_WORK_ITEM_ID` or `--work-item`) and `flow_instance` (`FLOW_INSTANCE_ID`). Unset values are left out.
+
+**TLS.** With `ADJUTANT_TLS_CA`, `ADJUTANT_TLS_CERT` and `ADJUTANT_TLS_KEY` the client verifies sinks with that CA and presents the client certificate (Step B mTLS, for example to `allot-hub`). Without them the system roots apply, which include `ADJUTANT_EXTRA_CA_FILE`.
+
+**Fail-open and bounded.** Events are queued without waiting (256 at most; a full queue drops events with one warning). Each request is limited by `ADJUTANT_WEBHOOK_TIMEOUT` and is not retried; redirects are not followed. A failed delivery (error or non-2xx answer) only logs one line naming the sink by its position, never its URL. At exit the runner waits at most twice the timeout (10 s at most) for queued events. An invalid `ADJUTANT_WEBHOOK_*` setting is logged and disables the webhooks; the runner starts anyway. Payloads and logs never carry API keys, tokens, the signing secret or host paths.
 
 ## Ephemeral Flow Worker Mode (`--work-item`)
 

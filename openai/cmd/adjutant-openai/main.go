@@ -214,8 +214,13 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 	// Workers of a project share one Sharkfin identity and can run on different
 	// models, so each would put its own model on the messages of the others.
 	var metadata *watch.MetadataPublisher // nil (does nothing) for workers and one-shot runs
+	defer func() { stopWebhooks(ctl, cfg.Webhook.Timeout) }()
 	if oneShot {
 		cfg, prov, code = resolveConfig(ctx, configCode)
+		if code == 0 {
+			webhooks = startWebhooks(cfg, logf)
+			setWebhookAgent(cfg.AgentName)
+		}
 		if code == 0 && flowWorker {
 			reportState()
 		}
@@ -223,6 +228,8 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		if cfg, code = loadConfig(configCode); code != 0 {
 			return code
 		}
+		webhooks = startWebhooks(cfg, logf)
+		setWebhookAgent(cfg.AgentName)
 		ctl = drain.NewController(drain.Options{
 			IdleTimeout: cfg.DrainIdleTimeout,
 			BeforeDrained: func(ctx context.Context) {
@@ -230,8 +237,10 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 					beforeDrained(ctx)
 				}
 			},
-			Logf: logf,
+			Logf:     logf,
+			OnChange: onStateChange,
 		})
+		announceStart(ctl)
 		live.SetController(ctl)
 		openDrain()
 		endBoot = ctl.HoldBoot(ctx)
@@ -269,6 +278,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 	if prov.Agent.Name != "" {
 		agentName = prov.Agent.Name
 	}
+	setWebhookAgent(agentName)
 	if model == "" {
 		model = prov.Agent.Model
 	}
@@ -339,7 +349,9 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 	}
 
 	runner := loop.NewRunner(llmClient, model, systemPrompt(), cfg, bashEnv, nil)
-	runner.SetResponseFunc(usagelog.New(cfg.StateDir, cfg.Provider, cfg.Account, model, logf).Append)
+	usage := usagelog.New(cfg.StateDir, cfg.Provider, cfg.Account, model, logf)
+	turnSession.Store(&sessionInfo{id: usage.SessionID()})
+	runner.SetResponseFunc(usage.Append)
 	if cfg.HiveURL != "" {
 		runner.SetSystemPromptRefresher(func(refreshCtx context.Context) (string, error) {
 			refreshed, refErr := fetchProvisioning(refreshCtx, cfg, 2)
@@ -936,7 +948,10 @@ func turnStatus(ctx context.Context, err error) string {
 
 // runPromptDone invokes the bounded, fail-open prompt_done hook (no-op when
 // ADJUTANT_PROMPT_DONE_HOOK resolves to "").
+//
+// It also emits the turn.finished webhook (fail-open, never blocks).
 func runPromptDone(ctx context.Context, cfg config.Config, agentName, model string, usage llm.Usage, dur time.Duration, turnErr error) hook.Result {
+	emitTurnFinished(cfg, agentName, model, usage, dur, turnStatus(ctx, turnErr), turnErr)
 	return hook.RunPromptDone(ctx, hook.Config{
 		Hook:      cfg.PromptDoneHook,
 		Args:      cfg.PromptDoneArgs,

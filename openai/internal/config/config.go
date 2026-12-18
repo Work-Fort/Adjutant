@@ -17,6 +17,7 @@ import (
 	"github.com/Work-Fort/Adjutant/openai/internal/drain"
 	"github.com/Work-Fort/Adjutant/openai/internal/hook"
 	"github.com/Work-Fort/Adjutant/openai/internal/network"
+	"github.com/Work-Fort/Adjutant/openai/internal/webhook"
 	"github.com/Work-Fort/Adjutant/openai/internal/workrecord"
 )
 
@@ -329,8 +330,16 @@ type Config struct {
 	FlowBin           string
 	FlowRetryAttempts int
 	FlowRetryInterval time.Duration
-	WorkerTimeout     time.Duration
-	WorkerTaskWait    time.Duration // for background jobs after a turn
+
+	// TLS is ADJUTANT_TLS_{CA,CERT,KEY}, the runner-wide CA bundle and mTLS
+	// client certificate (used by the webhook emitter).
+	TLS TLSConfig
+	// Webhook configures the outbound Standard Webhooks (ADJUTANT_WEBHOOK_*).
+	Webhook webhook.Config
+	// WebhookErr says why ADJUTANT_WEBHOOK_* is invalid; Webhook is then disabled.
+	WebhookErr     error
+	WorkerTimeout  time.Duration
+	WorkerTaskWait time.Duration // for background jobs after a turn
 	// WorkerWrapup is the last turn after WorkerTimeout, to save the work;
 	// 0 turns it and the runner's own save off.
 	WorkerWrapup time.Duration
@@ -608,6 +617,10 @@ func parse(lookup func(string) (string, bool)) (Config, error) {
 	if cfg.LLMMaxRetries < 0 {
 		cfg.LLMMaxRetries = 0
 	}
+	cfg.TLS = fallbackTLS
+	// Webhooks are fail-open: an invalid setting disables them (the runner
+	// logs WebhookErr) instead of stopping the runner.
+	cfg.Webhook, cfg.WebhookErr = webhook.LoadConfig(getenv, ReadSecretFile)
 	return cfg, nil
 }
 
@@ -667,6 +680,21 @@ func firstNonEmpty(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+// WebhookHTTPClient returns the HTTP client of the webhook emitter. With
+// ADJUTANT_TLS_* it verifies sinks with ADJUTANT_TLS_CA and presents the mTLS
+// client certificate; otherwise the system roots apply, which include
+// ADJUTANT_EXTRA_CA_FILE.
+func WebhookHTTPClient(c Config) (*http.Client, error) {
+	if !c.TLS.Enabled() {
+		return webhook.NewHTTPClient(nil), nil
+	}
+	tlsCfg, err := BuildTLSConfig(c.TLS)
+	if err != nil {
+		return nil, fmt.Errorf("webhook TLS: %w", err)
+	}
+	return webhook.NewHTTPClient(tlsCfg), nil
 }
 
 // ReadSecretFile reads a secret from disk and trims surrounding whitespace.

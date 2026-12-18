@@ -194,6 +194,8 @@ func run() (exitCode int) {
 		defer livez.Serve(cfg.HealthAddr, &live, logf).Close()
 	}
 
+	webhooks = startWebhooks(cfg, logf)
+	setWebhookAgent(cfg.AgentName)
 	var beforeDrained func(context.Context) // set once the turn loop exists
 	ctl := drain.NewController(drain.Options{
 		IdleTimeout: cfg.DrainIdleTimeout,
@@ -202,8 +204,11 @@ func run() (exitCode int) {
 				beforeDrained(ctx)
 			}
 		},
-		Logf: logf,
+		Logf:     logf,
+		OnChange: onStateChange,
 	})
+	defer stopWebhooks(ctl, cfg.Webhook.Timeout)
+	announceStart(ctl)
 	live.SetController(ctl)
 
 	// openDrain starts answering `adjutant drain`. It is called again later in
@@ -264,6 +269,7 @@ func run() (exitCode int) {
 		}
 		if prov.Agent.Name != "" {
 			agentName = prov.Agent.Name
+			setWebhookAgent(agentName)
 		}
 	}
 
@@ -388,6 +394,7 @@ func run() (exitCode int) {
 	// it removes what an earlier session or run left there.
 	publishMetadata := func() {
 		m := agentMetadata(cfg, client)
+		turnSession.Store(&sessionInfo{id: sessionID, model: m.Model, harnessVersion: m.HarnessVersion})
 		metadata.Publish(ctx, m)
 		senderMetadata.Write(m)
 	}
@@ -553,6 +560,7 @@ func run() (exitCode int) {
 			prov = latest
 			if prov.Agent.Name != "" {
 				agentName = prov.Agent.Name
+				setWebhookAgent(agentName)
 			}
 			bootstrap = compose(agentName, prov)
 		}
@@ -633,7 +641,7 @@ func run() (exitCode int) {
 		text, err := client.PromptForText(turnCtx, sessionID, prompt, cfg.IdleTurnTimeout)
 		live.Progress()
 		state.End()
-		runPromptDone(ctx, cfg, agentName, time.Since(started), acpTurnStatus(ctx, err, false))
+		runPromptDone(ctx, cfg, agentName, time.Since(started), acpTurnStatus(ctx, err, false), err)
 		if err == nil {
 			ctl.TurnCompleted() // a failed handoff turn does not count, the drain can have cut it off
 		}
@@ -764,7 +772,7 @@ func run() (exitCode int) {
 		if err == nil && turn.Failed {
 			status = hook.StatusError
 		}
-		runPromptDone(ctx, cfg, agentName, turn.Ended.Sub(turn.Started), status)
+		runPromptDone(ctx, cfg, agentName, turn.Ended.Sub(turn.Started), status, err)
 		log.Printf("adjutant-acp: self-started turn ended (%s)", status)
 		switch failure := turnFailure(turnCtx, err, cfg.PromptTimeout); {
 		case ctx.Err() != nil || preempted:
@@ -955,7 +963,7 @@ func run() (exitCode int) {
 			cancel()
 			// Fail-open, bounded, and detached from ctx so usage still flushes
 			// when a SIGTERM (ephemeral worker shutdown) interrupted the turn.
-			runPromptDone(ctx, cfg, agentName, time.Since(turnStarted), acpTurnStatus(ctx, err, guard.preempted.Load()))
+			runPromptDone(ctx, cfg, agentName, time.Since(turnStarted), acpTurnStatus(ctx, err, guard.preempted.Load()), err)
 			if err == nil {
 				_ = guard.takePreempted()
 				sentBootstrap = true
@@ -1246,7 +1254,7 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 			record.TurnStarted()
 			err := s.prompt(wrapCtx, wrapup.Prompt, cfg.IdleTurnTimeout)
 			record.TurnEnded(err == nil)
-			runPromptDone(ctx, cfg, agentName, time.Since(started), workerTurnStatus(ctx, wrapCtx, err))
+			runPromptDone(ctx, cfg, agentName, time.Since(started), workerTurnStatus(ctx, wrapCtx, err), err)
 			cancelWrap()
 			if ctx.Err() != nil {
 				return shutdown()
@@ -1324,7 +1332,7 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 			record.TurnStarted()
 			err := s.prompt(workCtx, text, cfg.IdleTurnTimeout)
 			record.TurnEnded(err == nil)
-			runPromptDone(ctx, cfg, agentName, time.Since(started), workerTurnStatus(ctx, workCtx, err))
+			runPromptDone(ctx, cfg, agentName, time.Since(started), workerTurnStatus(ctx, workCtx, err), err)
 			if !sessionKept(err) || ctx.Err() != nil {
 				if ctx.Err() == nil {
 					log.Printf("adjutant-acp: worker: the turn for Sharkfin messages failed: %s", record.Filter(err.Error()))
@@ -1382,7 +1390,7 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 			messages = "" // the agent has them; else they go with the next prompt
 		}
 		// Flush usage after every turn, including on SIGTERM (hook is detached from ctx).
-		runPromptDone(ctx, cfg, agentName, time.Since(started), workerTurnStatus(ctx, workCtx, err))
+		runPromptDone(ctx, cfg, agentName, time.Since(started), workerTurnStatus(ctx, workCtx, err), err)
 		newSession = false
 
 		step := ""
@@ -1426,7 +1434,7 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 			if err == nil && turn.Failed {
 				status = hook.StatusError
 			}
-			runPromptDone(ctx, cfg, agentName, turn.Ended.Sub(turn.Started), status)
+			runPromptDone(ctx, cfg, agentName, turn.Ended.Sub(turn.Started), status, err)
 		}
 		if ctx.Err() != nil {
 			return shutdown()
@@ -1585,7 +1593,11 @@ func promptDoneMeta(cfg config.Config, agentName string, dur time.Duration, stat
 
 // runPromptDone invokes the bounded, fail-open prompt_done hook (no-op when
 // ADJUTANT_PROMPT_DONE_HOOK resolves to "").
-func runPromptDone(ctx context.Context, cfg config.Config, agentName string, dur time.Duration, status string) hook.Result {
+//
+// It also emits the turn.finished webhook (fail-open, never blocks); turnErr,
+// if given, is the turn's error, reported redacted.
+func runPromptDone(ctx context.Context, cfg config.Config, agentName string, dur time.Duration, status string, turnErr ...error) hook.Result {
+	emitTurnFinished(cfg, agentName, dur, status, errors.Join(turnErr...))
 	return hook.RunPromptDone(ctx, hook.Config{
 		Hook:      cfg.PromptDoneHook,
 		Args:      cfg.PromptDoneArgs,

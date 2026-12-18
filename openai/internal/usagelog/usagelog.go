@@ -52,6 +52,9 @@ func New(stateDir, provider, account, model string, logf func(string, ...any)) *
 	}
 }
 
+// SessionID returns the session_id of the log's entries.
+func (l *Log) SessionID() string { return l.base.SessionID }
+
 // Append records resp. A failure is only logged.
 func (l *Log) Append(resp llm.ChatResponse) {
 	e := l.base

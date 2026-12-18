@@ -45,6 +45,67 @@ type Options struct {
 	BeforeDrained func(ctx context.Context)
 	// Logf receives one line per state change.
 	Logf func(string, ...any)
+	// OnChange, if set, is called after every change of the drain state, the
+	// readiness, the boot result or the health reason. It is called with the
+	// Controller locked: it must not block or call the Controller.
+	OnChange func(Change)
+}
+
+// Change reasons reported in Change.Reason.
+const (
+	ChangeBoot           = "boot"
+	ChangeDrainRequested = "drain_requested"
+	ChangeDrained        = "drained"
+	ChangeDrainCancelled = "drain_cancelled"
+	ChangeIdleTimeout    = "idle_timeout"
+	ChangeHealth         = "health_changed"
+)
+
+// Change describes one change reported to Options.OnChange.
+type Change struct {
+	Previous      State
+	State         State
+	Since         time.Time // when State was entered
+	PreviousReady bool      // Boot.Ready before the change
+	Boot          Boot
+	Health        Health
+	Reason        string
+	At            time.Time
+}
+
+// snapshot is what a Change compares.
+type snapshot struct {
+	state  State
+	boot   Boot
+	health Health
+}
+
+func (c *Controller) snapLocked() snapshot {
+	return snapshot{state: c.state, boot: c.boot, health: c.health}
+}
+
+// notifyLocked calls OnChange if the state differs from prev. Health details
+// and times alone are no change, so repeated failures report once.
+func (c *Controller) notifyLocked(prev snapshot, reason string) {
+	if c.opts.OnChange == nil {
+		return
+	}
+	b, pb := c.boot, prev.boot
+	if c.state == prev.state && b.Ready == pb.Ready && b.Error == pb.Error && b.Reason == pb.Reason &&
+		b.AwaitingSignIn == pb.AwaitingSignIn && b.ProfileRevision == pb.ProfileRevision &&
+		c.health.Healthy == prev.health.Healthy && c.health.Reason == prev.health.Reason {
+		return
+	}
+	c.opts.OnChange(Change{
+		Previous:      prev.state,
+		State:         c.state,
+		Since:         c.since,
+		PreviousReady: pb.Ready,
+		Boot:          c.boot,
+		Health:        c.health,
+		Reason:        reason,
+		At:            time.Now(),
+	})
 }
 
 // Controller is the drain state machine shared by the turn loop, the watch
@@ -114,9 +175,10 @@ func (c *Controller) Status() (State, time.Time) {
 func (c *Controller) SetBoot(b Boot) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	wasReady := c.boot.Ready
+	prev := c.snapLocked()
 	c.boot = b
-	c.bootChangedLocked(wasReady)
+	c.bootChangedLocked(prev.boot.Ready)
+	c.notifyLocked(prev, ChangeBoot)
 }
 
 // Boot returns the last boot result.
@@ -146,8 +208,10 @@ func (c *Controller) Request() State {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.state == Running {
+		prev := c.snapLocked()
 		c.gen++
 		c.setLocked(Draining, "requested; finishing the current turn, starting no new ones")
+		c.notifyLocked(prev, ChangeDrainRequested)
 	}
 	return c.state
 }
@@ -157,7 +221,9 @@ func (c *Controller) Cancel() State {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.state != Running {
+		prev := c.snapLocked()
 		c.setLocked(Running, "cancelled; resuming work")
+		c.notifyLocked(prev, ChangeDrainCancelled)
 	}
 	return c.state
 }
@@ -281,7 +347,9 @@ func (c *Controller) markDrained(gen uint64) bool {
 	if c.state != Draining || c.gen != gen {
 		return false
 	}
+	prev := c.snapLocked()
 	c.setLocked(Drained, "idle; unhandled messages saved, safe to stop")
+	c.notifyLocked(prev, ChangeDrained)
 	if c.opts.IdleTimeout > 0 {
 		c.timer = time.AfterFunc(c.opts.IdleTimeout, func() { c.expire(gen) })
 	}
@@ -292,6 +360,8 @@ func (c *Controller) expire(gen uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.state == Drained && c.gen == gen {
+		prev := c.snapLocked()
 		c.setLocked(Running, "not stopped within "+c.opts.IdleTimeout.String()+"; resuming work")
+		c.notifyLocked(prev, ChangeIdleTimeout)
 	}
 }
