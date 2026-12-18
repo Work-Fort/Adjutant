@@ -72,6 +72,10 @@ func TestScheduleWakesIdleAgent(t *testing.T) {
 				t.Errorf("missing %q in %q", want, got)
 			}
 		}
+		// prompt_done runs before the reminder is committed; a firing in
+		// between is skipped as undelivered. The commit removes the saved
+		// file under the same lock that clears it in memory.
+		h.waitFor("reminder commit", func() bool { return h.savedJobs() == "" })
 	}
 	if code, _, errOut := cronCLI("rm", id); code != 0 {
 		t.Fatal(errOut)
