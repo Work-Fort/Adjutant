@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -18,12 +19,21 @@ import (
 	"github.com/Work-Fort/Adjutant/acp/internal/watch"
 )
 
+// preToolUsePayload is the input of a preToolUse hook: Claude Code's
+// (tool_name, tool_input) or the Copilot CLI's (toolName, toolArgs, where
+// toolArgs is an object or a JSON-encoded one).
 type preToolUsePayload struct {
 	ToolName  string `json:"tool_name"`
 	ToolInput struct {
 		Command string `json:"command"`
 	} `json:"tool_input"`
+
+	CopilotToolName string          `json:"toolName"`
+	CopilotToolArgs json.RawMessage `json:"toolArgs"`
 }
+
+// copilotShellTools are the Copilot CLI tools that run a shell command.
+var copilotShellTools = []string{"bash", "shell", "powershell", "run_shell_command"}
 
 func runGuardBash(stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string) int {
 	raw, err := io.ReadAll(io.LimitReader(stdin, 1<<20))
@@ -40,25 +50,47 @@ func runGuardBash(stdin io.Reader, stdout, stderr io.Writer, getenv func(string)
 		_, _ = fmt.Fprintf(stderr, "adjutant-acp --guard-bash: invalid hook JSON: %v\n", err)
 		return 2
 	}
-	if !strings.EqualFold(strings.TrimSpace(payload.ToolName), "Bash") {
+	copilot := payload.ToolName == "" && payload.CopilotToolName != ""
+	var command, reason string
+	switch {
+	case copilot:
+		if !slices.Contains(copilotShellTools, strings.ToLower(strings.TrimSpace(payload.CopilotToolName))) {
+			return 0
+		}
+		var ok bool
+		if command, ok = copilotCommand(payload.CopilotToolArgs); !ok {
+			reason = "Blocked by Adjutant bash guardrail: cannot read the command of the shell tool"
+		}
+	case strings.EqualFold(strings.TrimSpace(payload.ToolName), "Bash"):
+		command = payload.ToolInput.Command
+	default:
 		return 0
 	}
 
-	reason := ""
-	if err := guard.CheckBashCommand(payload.ToolInput.Command); err != nil {
-		reason = "Blocked by Adjutant bash guardrail: " + err.Error()
-	} else if guard.IsHandIn(payload.ToolInput.Command) {
-		reason = askHandInGate(getenv(watch.HandInSocketEnv), stderr)
+	if reason == "" {
+		if err := guard.CheckBashCommand(command); err != nil {
+			reason = "Blocked by Adjutant bash guardrail: " + err.Error()
+		} else if guard.IsHandIn(command) {
+			reason = askHandInGate(getenv(watch.HandInSocketEnv), stderr)
+		}
 	}
 	if reason == "" {
 		return 0
 	}
-	resp := map[string]any{
-		"hookSpecificOutput": map[string]string{
-			"hookEventName":            "PreToolUse",
+	var resp any
+	if copilot {
+		resp = map[string]string{
 			"permissionDecision":       "deny",
 			"permissionDecisionReason": reason,
-		},
+		}
+	} else {
+		resp = map[string]any{
+			"hookSpecificOutput": map[string]string{
+				"hookEventName":            "PreToolUse",
+				"permissionDecision":       "deny",
+				"permissionDecisionReason": reason,
+			},
+		}
 	}
 	enc, encErr := json.Marshal(resp)
 	if encErr != nil {
@@ -67,6 +99,22 @@ func runGuardBash(stdin io.Reader, stdout, stderr io.Writer, getenv func(string)
 	}
 	_, _ = stdout.Write(append(enc, '\n'))
 	return 0
+}
+
+// copilotCommand returns the command in the toolArgs of a Copilot CLI shell
+// tool, an object or a JSON string holding one.
+func copilotCommand(raw json.RawMessage) (string, bool) {
+	var encoded string
+	if json.Unmarshal(raw, &encoded) == nil {
+		raw = json.RawMessage(encoded)
+	}
+	var args struct {
+		Command *string `json:"command"`
+	}
+	if err := json.Unmarshal(raw, &args); err != nil || args.Command == nil {
+		return "", false
+	}
+	return *args.Command, true
 }
 
 // askHandInGate asks the worker's runner on its socket whether the hand-in is
@@ -84,17 +132,89 @@ func askHandInGate(socket string, stderr io.Writer) string {
 	return reason
 }
 
+// guardSelfBin returns selfBin, or this executable if it is "".
+func guardSelfBin(selfBin string) string {
+	if strings.TrimSpace(selfBin) != "" {
+		return selfBin
+	}
+	if exe, err := os.Executable(); err == nil && exe != "" {
+		return exe
+	}
+	return "/usr/local/bin/adjutant-acp"
+}
+
+// copilotHookFile is the file in COPILOT_HOME/hooks with the guard hook.
+const copilotHookFile = "adjutant-guard.json"
+
+// ensureCopilotHooks writes the Copilot CLI's preToolUse hook that runs
+// `<selfBin> --guard-bash`, a second guard after session/request_permission:
+// the CLI can run tools without asking for a permission. Other entries of the
+// file stay.
+func ensureCopilotHooks(copilotConfigDir, selfBin string) error {
+	if strings.TrimSpace(copilotConfigDir) == "" {
+		return nil
+	}
+	guardCmd := guardSelfBin(selfBin) + " --guard-bash"
+	dir := filepath.Join(copilotConfigDir, "hooks")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	path := filepath.Join(dir, copilotHookFile)
+	existingRaw, readErr := os.ReadFile(path)
+	root := make(map[string]any)
+	if readErr == nil {
+		if trimmed := bytes.TrimSpace(existingRaw); len(trimmed) > 0 {
+			if err := json.Unmarshal(trimmed, &root); err != nil || root == nil {
+				root = make(map[string]any) // the file is ours; replace it
+			}
+		}
+	} else if !errors.Is(readErr, os.ErrNotExist) {
+		return fmt.Errorf("read %s: %w", path, readErr)
+	}
+	root["version"] = 1
+	hooksMap := ensureStringAnyMap(root, "hooks")
+	desired := map[string]any{
+		"type":       "command",
+		"bash":       guardCmd,
+		"timeoutSec": 10,
+	}
+	var list []any
+	if existing, ok := hooksMap["preToolUse"].([]any); ok {
+		list = existing
+	}
+	replaced := false
+	for i, raw := range list {
+		entry, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		if cmd, _ := entry["bash"].(string); strings.Contains(cmd, "--guard-bash") {
+			list[i] = desired
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		list = append(list, desired)
+	}
+	hooksMap["preToolUse"] = list
+
+	encoded, err := json.MarshalIndent(root, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode %s: %w", path, err)
+	}
+	encoded = append(encoded, '\n')
+	if readErr == nil && bytes.Equal(existingRaw, encoded) {
+		return nil
+	}
+	return auth.WriteFileAtomic(path, encoded, 0o600)
+}
+
 func ensureClaudeSettings(claudeConfigDir, selfBin string, defaultTimeoutMS, maxTimeoutMS int) error {
 	if strings.TrimSpace(claudeConfigDir) == "" {
 		return nil
 	}
-	if strings.TrimSpace(selfBin) == "" {
-		if exe, err := os.Executable(); err == nil && exe != "" {
-			selfBin = exe
-		} else {
-			selfBin = "/usr/local/bin/adjutant-acp"
-		}
-	}
+	selfBin = guardSelfBin(selfBin)
 
 	settingsPath := filepath.Join(claudeConfigDir, "settings.json")
 	existingRaw, readErr := os.ReadFile(settingsPath)

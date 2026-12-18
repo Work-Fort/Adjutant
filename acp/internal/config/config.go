@@ -87,6 +87,9 @@ type Config struct {
 	FromProfile bool
 	// AuthShareDir holds one credential folder per Hive credential_ref.
 	AuthShareDir string
+	// SecretsDir holds one secret file per Hive credential_ref for harnesses
+	// whose credential is a single token (copilot).
+	SecretsDir string
 	// ProfileRetryInterval is the first delay between attempts to apply a
 	// profile that cannot be used.
 	ProfileRetryInterval time.Duration
@@ -96,13 +99,25 @@ type Config struct {
 
 	explicit explicitAgent
 
-	StateDir                 string
-	GeminiDir                string
-	GeminiTokenFile          string
-	ClaudeConfigDir          string
-	ClaudeCredentialsFile    string
-	ClaudeCodeExecutable     string
-	AnthropicAPIKey          string
+	StateDir              string
+	GeminiDir             string
+	GeminiTokenFile       string
+	ClaudeConfigDir       string
+	ClaudeCredentialsFile string
+	ClaudeCodeExecutable  string
+	AnthropicAPIKey       string
+	// CopilotConfigDir is the Copilot CLI's COPILOT_HOME.
+	CopilotConfigDir string
+	// CopilotGitHubTokenFile holds the GitHub token of the Copilot CLI. It is
+	// read for each session, so a rotated token is used. It takes precedence
+	// over CopilotGitHubToken.
+	CopilotGitHubTokenFile string
+	// CopilotGitHubToken is the token from COPILOT_GITHUB_TOKEN.
+	CopilotGitHubToken string
+	// CopilotAvailableTools and CopilotExcludedTools are passed to the Copilot
+	// CLI as --available-tools and --excluded-tools ("" = not passed).
+	CopilotAvailableTools    string
+	CopilotExcludedTools     string
 	AuthSentinel             string
 	AuthPollInterval         time.Duration
 	AuthKeeper               bool
@@ -273,6 +288,11 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 	geminiTokenFile := strings.TrimSpace(getenv("ADJUTANT_GEMINI_TOKEN_FILE"))
 	claudeConfigDir := envString(getenv, "ADJUTANT_CLAUDE_CONFIG_DIR", filepath.Join(stateDir, "claude"))
 	claudeCredentialsFile := strings.TrimSpace(getenv("ADJUTANT_CLAUDE_CREDENTIALS_FILE"))
+	copilotTokenFile := strings.TrimSpace(getenv("ADJUTANT_COPILOT_GITHUB_TOKEN_FILE"))
+	copilotToken := ""
+	if copilotTokenFile == "" { // like ANTHROPIC_API_KEY_FILE, the file wins
+		copilotToken = strings.TrimSpace(getenv("COPILOT_GITHUB_TOKEN"))
+	}
 
 	authKeeperClaudeOut := strings.TrimSpace(getenv("ADJUTANT_AUTH_KEEPER_CLAUDE_OUT"))
 	if authKeeperClaudeOut == "" {
@@ -294,6 +314,7 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		AgentName: agentName,
 
 		AuthShareDir:         envString(getenv, "ADJUTANT_AUTH_SHARE_DIR", "/run/workfort-auth"),
+		SecretsDir:           envString(getenv, "ADJUTANT_SECRETS_DIR", "/run/secrets"),
 		ProfileRetryInterval: envDuration(getenv, "ADJUTANT_PROFILE_RETRY_INTERVAL", 5*time.Second),
 		NoticeChannel:        strings.TrimSpace(getenv("ADJUTANT_NOTICE_CHANNEL")),
 
@@ -303,6 +324,11 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		ClaudeConfigDir:          claudeConfigDir,
 		ClaudeCredentialsFile:    claudeCredentialsFile,
 		AnthropicAPIKey:          anthropicAPIKey,
+		CopilotConfigDir:         envString(getenv, "ADJUTANT_COPILOT_CONFIG_DIR", filepath.Join(stateDir, "copilot")),
+		CopilotGitHubTokenFile:   copilotTokenFile,
+		CopilotGitHubToken:       copilotToken,
+		CopilotAvailableTools:    strings.TrimSpace(getenv("ADJUTANT_COPILOT_AVAILABLE_TOOLS")),
+		CopilotExcludedTools:     strings.TrimSpace(getenv("ADJUTANT_COPILOT_EXCLUDED_TOOLS")),
 		AuthPollInterval:         envDuration(getenv, "ADJUTANT_AUTH_POLL_INTERVAL", 5*time.Second),
 		AuthKeeper:               authKeeper,
 		AuthKeeperInterval:       envDuration(getenv, "ADJUTANT_AUTH_KEEPER_INTERVAL", 15*time.Second),
@@ -404,20 +430,28 @@ func (c *Config) resolveAgent() {
 	c.ACPBin = c.explicit.bin
 	if c.ACPBin == "" {
 		name := HarnessAgy
-		if claude {
+		switch {
+		case claude:
 			name = HarnessClaude
+		case c.ACPMode == HarnessCopilot:
+			name = "copilot"
 		}
 		c.ACPBin = resolveToolsBinary(c.ToolsDir, name, "/usr/local/bin/"+name)
 	}
 
 	c.ACPArgs = c.explicit.args
-	if len(c.ACPArgs) == 0 && c.ACPMode == HarnessAgy {
-		c.ACPArgs = []string{
-			"acp",
-			"--stdio",
-			"--gemini-dir", c.GeminiDir,
-			"--dangerously-skip-permissions",
-			"--disable-telemetry",
+	if len(c.ACPArgs) == 0 {
+		switch c.ACPMode {
+		case HarnessAgy:
+			c.ACPArgs = []string{
+				"acp",
+				"--stdio",
+				"--gemini-dir", c.GeminiDir,
+				"--dangerously-skip-permissions",
+				"--disable-telemetry",
+			}
+		case HarnessCopilot:
+			c.ACPArgs = c.copilotArgs(c.CopilotAvailableTools, true)
 		}
 	}
 
@@ -433,8 +467,50 @@ func (c *Config) resolveAgent() {
 			c.AuthSentinel = c.ClaudeCredentialsFile
 		case claude:
 			c.AuthSentinel = filepath.Join(c.ClaudeConfigDir, ".credentials.json")
+		case c.ACPMode == HarnessCopilot && c.CopilotGitHubToken != "":
+		case c.ACPMode == HarnessCopilot && c.CopilotGitHubTokenFile != "":
+			c.AuthSentinel = c.CopilotGitHubTokenFile
+		case c.ACPMode == HarnessCopilot:
+			c.AuthSentinel = filepath.Join(c.CopilotConfigDir, "config.json")
 		}
 	}
+}
+
+// copilotArgs are the default arguments of the Copilot CLI. Without onlyIfSet,
+// --available-tools is passed also when availableTools is "" (no tools).
+func (c Config) copilotArgs(availableTools string, onlyIfSet bool) []string {
+	args := []string{"--acp", "--stdio"}
+	if availableTools != "" || !onlyIfSet {
+		args = append(args, "--available-tools", availableTools)
+	}
+	if c.CopilotExcludedTools != "" {
+		args = append(args, "--excluded-tools", c.CopilotExcludedTools)
+	}
+	return args
+}
+
+// CheckACPArgs are the arguments of the agent for a provider test (--check).
+// The Copilot CLI gets no tools there, unless ADJUTANT_ACP_ARGS replaces them:
+// it may run a tool without asking for the permission that the test refuses.
+func (c Config) CheckACPArgs() []string {
+	if c.ACPMode == HarnessCopilot && len(c.explicit.args) == 0 {
+		return c.copilotArgs("", false)
+	}
+	return c.ACPArgs
+}
+
+// CopilotToken returns the GitHub token for the Copilot CLI, read anew from
+// CopilotGitHubTokenFile, or "" if the CLI uses its own sign-in. An unreadable
+// or empty token file gives an ErrNoKey error.
+func (c Config) CopilotToken() (string, error) {
+	if c.CopilotGitHubTokenFile != "" {
+		token, err := ReadSecretFile(c.CopilotGitHubTokenFile)
+		if err != nil {
+			return "", keyError{fmt.Errorf("copilot github token: %w", err)}
+		}
+		return token, nil
+	}
+	return c.CopilotGitHubToken, nil
 }
 
 // AgyTokenPath is where agy reads its OAuth token.
@@ -508,6 +584,8 @@ func DefaultExpectedRuntimes(mode string) []string {
 		return []string{"acp", "agy", "antigravity"}
 	case isClaudeACPMode(mode):
 		return []string{"acp", "claude", "claude-agent-acp"}
+	case mode == HarnessCopilot:
+		return []string{"acp", "copilot"}
 	default:
 		return []string{"acp"}
 	}
@@ -535,6 +613,8 @@ func agentProvider(explicit, mode string) string {
 			return "anthropic"
 		case mode == HarnessAgy:
 			return "google"
+		case mode == HarnessCopilot:
+			return "github-copilot"
 		}
 	}
 	return ""

@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -140,7 +141,7 @@ func run() (exitCode int) {
 
 	fs := flag.NewFlagSet("adjutant-acp", flag.ContinueOnError)
 	authKeeperFlag := fs.Bool("auth-keeper", false, "run single-writer OAuth credential keeper instead of ACP worker")
-	guardBashFlag := fs.Bool("guard-bash", false, "run Claude PreToolUse Bash guardrail hook on stdin and exit")
+	guardBashFlag := fs.Bool("guard-bash", false, "run the Bash guardrail hook (Claude Code PreToolUse or Copilot CLI preToolUse) on stdin and exit")
 	workItemFlag := fs.String("work-item", "", "run one-shot ephemeral worker for this Flow work item id (overrides FLOW_WORK_ITEM_ID)")
 	flowInstanceFlag := fs.String("flow-instance", "", "Flow instance id for --work-item (overrides FLOW_INSTANCE_ID)")
 	checkFlag := fs.Bool(check.Command, false, "test the agent and its provider with one tiny prompt, print the result as JSON and exit")
@@ -418,13 +419,17 @@ func run() (exitCode int) {
 		if _, err := syncWorkerCredentials(cfg); err != nil {
 			return fmt.Errorf("sync shared credentials: %w", err)
 		}
+		secretEnv, err := agentSecretEnv(cfg)
+		if err != nil {
+			return err
+		}
+		env := append(slices.Clip(procEnv), secretEnv...)
 		dropEnv := append(cfg.AccountEnv(), cfg.ModelEnv()...)
 		var c *acpclient.Client
-		var err error
 		if record != nil {
-			c, err = acpclient.StartWithLog(&agentLog{w: os.Stderr, record: record}, cfg.ACPBin, cfg.ACPArgs, cfg.Workspace, procEnv, dropEnv...)
+			c, err = acpclient.StartWithLog(&agentLog{w: os.Stderr, record: record}, cfg.ACPBin, cfg.ACPArgs, cfg.Workspace, env, dropEnv...)
 		} else {
-			c, err = acpclient.Start(cfg.ACPBin, cfg.ACPArgs, cfg.Workspace, procEnv, dropEnv...)
+			c, err = acpclient.Start(cfg.ACPBin, cfg.ACPArgs, cfg.Workspace, env, dropEnv...)
 		}
 		if err != nil {
 			return err
@@ -1078,6 +1083,9 @@ func run() (exitCode int) {
 
 // prepareAgent writes the settings of the agent and returns its environment.
 func prepareAgent(cfg config.Config) ([]string, error) {
+	if cfg.Harness() == config.HarnessCopilot {
+		return prepareCopilot(cfg)
+	}
 	if cfg.Harness() != config.HarnessClaude {
 		return nil, nil
 	}
@@ -1095,6 +1103,34 @@ func prepareAgent(cfg config.Config) ([]string, error) {
 		env = append(env, "ANTHROPIC_API_KEY="+cfg.AnthropicAPIKey)
 	}
 	return env, nil
+}
+
+// prepareCopilot writes the guard hook of the Copilot CLI and returns its
+// environment, without the token (see agentSecretEnv).
+func prepareCopilot(cfg config.Config) ([]string, error) {
+	if err := os.MkdirAll(cfg.CopilotConfigDir, 0o700); err != nil {
+		return nil, fmt.Errorf("copilot config dir error: %w", err)
+	}
+	if err := ensureCopilotHooks(cfg.CopilotConfigDir, ""); err != nil {
+		// Unlike Claude's settings, the hook is the only guard of the tools
+		// that the CLI runs without asking.
+		return nil, fmt.Errorf("copilot guard hook: %w", err)
+	}
+	return []string{"COPILOT_HOME=" + cfg.CopilotConfigDir}, nil
+}
+
+// agentSecretEnv returns the credentials that the agent gets in its
+// environment, read anew for each start so that a rotated token is used. They
+// are never in its arguments.
+func agentSecretEnv(cfg config.Config) ([]string, error) {
+	if cfg.Harness() != config.HarnessCopilot {
+		return nil, nil
+	}
+	token, err := cfg.CopilotToken()
+	if err != nil || token == "" {
+		return nil, err
+	}
+	return []string{"COPILOT_GITHUB_TOKEN=" + token}, nil
 }
 
 // clientCapabilities are what the runner tells the agent about itself.
@@ -1587,6 +1623,8 @@ func promptDoneMeta(cfg config.Config, agentName string, dur time.Duration, stat
 		meta.ClaudeConfigDir = cfg.ClaudeConfigDir
 	case cfg.ACPMode == "agy":
 		meta.GeminiDir = cfg.GeminiDir
+	case cfg.ACPMode == config.HarnessCopilot:
+		meta.CopilotHome = cfg.CopilotConfigDir
 	}
 	return meta
 }

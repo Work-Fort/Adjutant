@@ -91,6 +91,8 @@ func TestRunPromptDonePassesStructuredEnv(t *testing.T) {
 	t.Setenv("HIVE_TOKEN", "hive-should-not-leak")
 	t.Setenv("ADJUTANT_TURN_STATUS", "stale")
 	t.Setenv("ADJUTANT_GEMINI_DIR", "/stale/gemini")
+	t.Setenv("COPILOT_GITHUB_TOKEN", "ghp-should-not-leak")
+	t.Setenv("COPILOT_HOME", "/stale/copilot")
 
 	cfg := Config{Hook: hookPath, Args: []string{"--once", "--quiet"}, Timeout: 5 * time.Second, Workspace: ws}
 	meta := Meta{
@@ -134,7 +136,7 @@ func TestRunPromptDonePassesStructuredEnv(t *testing.T) {
 			t.Errorf("env %s = %q, want %q", k, env[k], v)
 		}
 	}
-	for _, k := range []string{"ANTHROPIC_API_KEY", "HIVE_TOKEN", "ADJUTANT_GEMINI_DIR"} {
+	for _, k := range []string{"ANTHROPIC_API_KEY", "HIVE_TOKEN", "ADJUTANT_GEMINI_DIR", "COPILOT_GITHUB_TOKEN", "COPILOT_HOME"} {
 		if _, ok := env[k]; ok {
 			t.Errorf("env %s must not be passed to hook", k)
 		}
@@ -146,6 +148,35 @@ func TestRunPromptDonePassesStructuredEnv(t *testing.T) {
 	}
 	if got := strings.TrimSpace(string(args)); got != ws+"|--once --quiet" {
 		t.Fatalf("cwd/args = %q", got)
+	}
+}
+
+// A Copilot runner passes its own COPILOT_HOME once; an inherited copy is dropped.
+func TestRunPromptDoneCopilotHomeIsManaged(t *testing.T) {
+	dir := t.TempDir()
+	dump := filepath.Join(dir, "env.txt")
+	hookPath := writeScript(t, dir, "hook", fmt.Sprintf("env > %q\n", dump))
+	t.Setenv("COPILOT_HOME", "/stale/copilot")
+	t.Setenv("COPILOT_GITHUB_TOKEN", "ghp-should-not-leak")
+
+	cfg := Config{Hook: hookPath, Timeout: 5 * time.Second, Workspace: dir}
+	res := RunPromptDone(context.Background(), cfg, Meta{ACPMode: "copilot", CopilotHome: "/state/copilot"}, t.Logf)
+	if !res.Ran || res.Err != nil {
+		t.Fatalf("unexpected result: %+v", res)
+	}
+	data, err := os.ReadFile(dump)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(data), "COPILOT_HOME="); n != 1 {
+		t.Errorf("COPILOT_HOME appears %d times", n)
+	}
+	env := readEnvDump(t, dump)
+	if env["COPILOT_HOME"] != "/state/copilot" {
+		t.Errorf("COPILOT_HOME = %q", env["COPILOT_HOME"])
+	}
+	if _, ok := env["COPILOT_GITHUB_TOKEN"]; ok {
+		t.Error("COPILOT_GITHUB_TOKEN must not be passed to hook")
 	}
 }
 

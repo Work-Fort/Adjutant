@@ -130,6 +130,8 @@ func checkModel(cfg config.Config) string {
 		return strings.TrimSpace(os.Getenv("ANTHROPIC_MODEL"))
 	case config.HarnessAgy:
 		return strings.TrimSpace(os.Getenv("AGY_CLI_MODEL"))
+	case config.HarnessCopilot:
+		return strings.TrimSpace(os.Getenv("COPILOT_MODEL"))
 	}
 	return ""
 }
@@ -173,6 +175,11 @@ func askAgent(ctx context.Context, cfg config.Config, closeTime time.Duration) (
 	if err != nil {
 		return "", &localError{err}
 	}
+	secretEnv, err := agentSecretEnv(cfg)
+	if err != nil {
+		return "", &localError{err}
+	}
+	env = append(env, secretEnv...)
 	var sessionMeta map[string]any
 	switch cfg.Harness() { // the agents report a limit at once only without retries
 	case config.HarnessClaude:
@@ -191,7 +198,9 @@ func askAgent(ctx context.Context, cfg config.Config, closeTime time.Duration) (
 		defer os.RemoveAll(dir)
 	}
 
-	c, err := acpclient.StartForCheck(cfg.ACPBin, cfg.ACPArgs, dir, env, append(cfg.AccountEnv(), cfg.ModelEnv()...)...)
+	// No tools for the Copilot CLI, which may run one without asking for the
+	// permission that StartForCheck refuses.
+	c, err := acpclient.StartForCheck(cfg.ACPBin, cfg.CheckACPArgs(), dir, env, append(cfg.AccountEnv(), cfg.ModelEnv()...)...)
 	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) || errors.Is(err, syscall.ENOEXEC) {
 		return "", errCheckNoTool
 	}
