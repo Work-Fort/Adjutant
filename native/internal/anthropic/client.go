@@ -56,6 +56,17 @@ type Client struct {
 	opts Options
 	// samplingWarning logs dropped temperature / top_p once per process.
 	samplingWarning sync.Once
+	// unsupported remembers, per model, the thinking / effort controls the
+	// API rejected, so later requests leave them out (see learnUnsupported).
+	mu          sync.Mutex
+	unsupported map[string]modelLimits
+}
+
+// modelLimits are the request controls a model rejected with a 400.
+type modelLimits struct {
+	noAdaptive bool // "adaptive thinking is not supported on this model" (Claude 4.5 and older)
+	noEnabled  bool // "thinking.type.enabled is not supported" (newer models: adaptive only)
+	noEffort   bool // "This model does not support the effort parameter."
 }
 
 // NewClient builds a Messages API client. SDK environment defaults
@@ -99,12 +110,73 @@ func NewClient(o Options) (*Client, error) {
 // API exposes the underlying SDK client (model listing).
 func (c *Client) API() *sdk.Client { return &c.api }
 
-// Complete runs one streamed Messages API request.
+// maxCapabilityRetries bounds how often one Complete call resends a request
+// after learning that the model rejects a thinking or effort control (each
+// 400 names one control, so at most two can be learned).
+const maxCapabilityRetries = 2
+
+// Complete runs one streamed Messages API request. When the model rejects the
+// configured thinking type or effort with a 400, the request is resent once
+// per learned limit without that control and the limit is remembered for the
+// model.
 func (c *Client) Complete(ctx context.Context, req llm.ChatRequest) (llm.ChatResponse, error) {
-	params, err := c.buildParams(req)
-	if err != nil {
-		return llm.ChatResponse{}, err
+	for attempt := 0; ; attempt++ {
+		params, err := c.buildParams(req)
+		if err != nil {
+			return llm.ChatResponse{}, err
+		}
+		resp, err := c.stream(ctx, params)
+		if err == nil {
+			return resp, nil
+		}
+		if attempt < maxCapabilityRetries && c.learnUnsupported(req.Model, params, err) {
+			continue
+		}
+		return llm.ChatResponse{}, classifyError(err)
 	}
+}
+
+// learnUnsupported records a thinking / effort control that model rejected
+// in params and reports whether resending without it can help.
+func (c *Client) learnUnsupported(model string, params sdk.MessageNewParams, err error) bool {
+	var apiErr *sdk.Error
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusBadRequest {
+		return false
+	}
+	lower := strings.ToLower(apiErr.RawJSON())
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	lim := c.unsupported[model]
+	before := lim
+	switch {
+	case params.Thinking.OfAdaptive != nil && strings.Contains(lower, "adaptive thinking is not supported"):
+		lim.noAdaptive = true
+	case params.Thinking.OfEnabled != nil && strings.Contains(lower, "thinking.type.enabled") && strings.Contains(lower, "not supported"):
+		lim.noEnabled = true
+	case params.OutputConfig.Effort != "" && strings.Contains(lower, "does not support the effort parameter"):
+		lim.noEffort = true
+	}
+	if lim == before {
+		return false
+	}
+	if c.unsupported == nil {
+		c.unsupported = map[string]modelLimits{}
+	}
+	c.unsupported[model] = lim
+	log.Printf("adjutant-native: anthropic model %s rejected a request control; resending without it (adaptive=%t enabled=%t effort=%t)",
+		model, !lim.noAdaptive, !lim.noEnabled, !lim.noEffort)
+	return true
+}
+
+func (c *Client) limits(model string) modelLimits {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.unsupported[model]
+}
+
+// stream sends params and accumulates the streamed message. Errors are
+// returned unclassified so Complete can inspect the SDK error.
+func (c *Client) stream(ctx context.Context, params sdk.MessageNewParams) (llm.ChatResponse, error) {
 	stream := c.api.Messages.NewStreaming(ctx, params, c.extraBodyOptions()...)
 	var msg sdk.Message
 	for stream.Next() {
@@ -115,7 +187,7 @@ func (c *Client) Complete(ctx context.Context, req llm.ChatRequest) (llm.ChatRes
 	}
 	if err := stream.Err(); err != nil {
 		_ = stream.Close()
-		return llm.ChatResponse{}, classifyError(err)
+		return llm.ChatResponse{}, err
 	}
 	_ = stream.Close()
 	return toChatResponse(msg)
@@ -178,7 +250,18 @@ func (c *Client) buildParams(req llm.ChatRequest) (sdk.MessageNewParams, error) 
 		params.ToolChoice = sdk.ToolChoiceUnionParam{OfAuto: &sdk.ToolChoiceAutoParam{}}
 	}
 
-	switch c.opts.Thinking {
+	effort, thinkingOff := requestEffort(req.ReasoningEffort, c.opts.Effort)
+	lim := c.limits(req.Model)
+	thinking := c.opts.Thinking
+	switch {
+	case thinkingOff:
+		thinking = "off"
+	case thinking == "enabled" && lim.noEnabled:
+		thinking = "adaptive"
+	case thinking != "off" && thinking != "enabled" && lim.noAdaptive:
+		thinking = "enabled"
+	}
+	switch thinking {
 	case "off":
 	case "enabled":
 		budget := req.ReasoningBudgetTokens
@@ -188,8 +271,8 @@ func (c *Client) buildParams(req llm.ChatRequest) (sdk.MessageNewParams, error) 
 	default:
 		params.Thinking = sdk.ThinkingConfigParamUnion{OfAdaptive: &sdk.ThinkingConfigAdaptiveParam{}}
 	}
-	if c.opts.Effort != "" {
-		params.OutputConfig = sdk.OutputConfigParam{Effort: sdk.OutputConfigEffort(c.opts.Effort)}
+	if effort != "" && !lim.noEffort {
+		params.OutputConfig = sdk.OutputConfigParam{Effort: sdk.OutputConfigEffort(effort)}
 	}
 	temp, topP := req.Temperature, req.TopP
 	if temp == nil {
@@ -220,6 +303,24 @@ func (c *Client) buildParams(req llm.ChatRequest) (sdk.MessageNewParams, error) 
 		params.TopP = sdk.Float(*topP)
 	}
 	return params, nil
+}
+
+// requestEffort picks the output_config.effort of a request: the request's
+// reasoning effort (ADJUTANT_REASONING_EFFORT / ADJUTANT_COMPACT_REASONING_EFFORT
+// or Hive settings.reasoning_effort / compact_reasoning_effort) when set, else
+// ADJUTANT_ANTHROPIC_EFFORT. The OpenAI names map onto Anthropic's: "none"
+// turns thinking off for the request and "minimal" becomes "low".
+func requestEffort(reqEffort, fallback string) (effort string, thinkingOff bool) {
+	switch e := strings.ToLower(strings.TrimSpace(reqEffort)); e {
+	case "":
+		return fallback, false
+	case "none":
+		return "", true
+	case "minimal":
+		return "low", false
+	default:
+		return e, false
+	}
 }
 
 func toInputSchema(params any) (sdk.ToolInputSchemaParam, error) {

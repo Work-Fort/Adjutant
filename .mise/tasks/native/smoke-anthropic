@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Live Anthropic Messages API smoke test (thinking + bash loop, prompt cache, view_image, compaction); skipped unless ADJUTANT_NATIVE_API_KEY_FILE or ADJUTANT_ANTHROPIC_API_KEY_FILE is set"
+set -euo pipefail
+
+# Low-RAM hosts: linking anthropic-sdk-go can OOM a ~2 GB VM with the default
+# parallelism. Below 3 GiB of RAM, build one package at a time and collect
+# garbage more eagerly unless GOFLAGS/GOGC are already set (ADJUTANT_LOW_RAM=1
+# forces this, ADJUTANT_LOW_RAM=0 disables it).
+mem_kib=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo 2>/dev/null || echo 0)
+if [ "${ADJUTANT_LOW_RAM:-}" = 1 ] || { [ "${ADJUTANT_LOW_RAM:-}" != 0 ] && [ "${mem_kib:-0}" -gt 0 ] && [ "${mem_kib}" -lt 3145728 ]; }; then
+  export GOFLAGS="${GOFLAGS:--p=1}" GOGC="${GOGC:-25}"
+fi
+
+key_file="${ADJUTANT_NATIVE_API_KEY_FILE:-${ADJUTANT_ANTHROPIC_API_KEY_FILE:-}}"
+if [ -z "${key_file}" ]; then
+  echo "native:smoke-anthropic: ADJUTANT_NATIVE_API_KEY_FILE and ADJUTANT_ANTHROPIC_API_KEY_FILE are unset; skipping live Anthropic smoke test"
+  exit 0
+fi
+if [ ! -r "${key_file}" ]; then
+  echo "native:smoke-anthropic: the API key file is not readable" >&2
+  exit 1
+fi
+
+cd "$(dirname "$0")/../../../native"
+ADJUTANT_ANTHROPIC_SMOKE=1 go test -count=1 -v -timeout 15m -run '^TestAnthropicLiveSmoke$' ./internal/anthropic/
