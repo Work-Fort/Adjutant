@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package workrecord prints a short record of what the agent of a Flow worker
-// did to the log, so that a lead can see why a hand-in looks wrong: git pushes
-// and failed commands as they happen, and the agent's final message at the end.
+// did to the log, so that a lead can see why a hand-in looks wrong: git pushes,
+// hand-ins and failed commands as they happen, and the agent's final message at
+// the end.
 //
 // The record must never harm the worker: it is bounded, does not use the
 // network, and a failure in it is only logged. The methods of a nil Recorder do
@@ -121,6 +122,7 @@ type command struct {
 	id     string
 	text   string
 	pushes []push
+	handIn bool // the command hands the work item in
 }
 
 // New returns a Recorder that prints to the standard logger.
@@ -272,6 +274,7 @@ func (r *Recorder) Command(id, text string) {
 	}
 	c.text = text
 	c.pushes = r.findPushes(text)
+	c.handIn = findHandIn(text)
 	for _, p := range c.pushes {
 		r.pushed = r.pushed || !p.dryRun
 	}
@@ -289,7 +292,7 @@ func (r *Recorder) CommandEnded(id string, res Result) {
 		r.mu.Unlock()
 		return
 	}
-	text, pushes := c.text, c.pushes
+	text, pushes, handIn := c.text, c.pushes, c.handIn
 	r.mu.Unlock()
 
 	failed := res.Failed
@@ -302,14 +305,23 @@ func (r *Recorder) CommandEnded(id string, res Result) {
 		push  bool
 	}
 	var entries []entry
-	if failed || len(pushes) > 0 {
+	if failed || len(pushes) > 0 || handIn {
 		r.secrets.refresh(refreshWait)
 		explained := false
 		for _, e := range r.describePushes(pushes, res) {
 			entries = append(entries, entry{e.lines, true})
 			explained = explained || e.explains
 		}
-		if failed && !explained {
+		// A hand-in uses the budget of pushes, so that failed commands
+		// cannot crowd it out.
+		switch {
+		case handIn && !failed && res.Exit == nil:
+			entries = append(entries, entry{[]string{"hand-in command, result unknown: " + r.handInLine(text)}, true})
+		case handIn && !failed:
+			entries = append(entries, entry{[]string{"hand-in command: " + r.handInLine(text)}, true})
+		case handIn && !explained:
+			entries = append(entries, entry{[]string{"hand-in command failed, " + failureHow(res) + ": " + r.handInLine(text)}, true})
+		case failed && !explained:
 			entries = append(entries, entry{[]string{r.describeFailure(text, res)}, false})
 		}
 	}
@@ -339,14 +351,24 @@ func (r *Recorder) find(id string) *command {
 	return nil
 }
 
-// abandon prints the pushes of a command whose end was not seen.
+// abandon prints the pushes and the hand-in of a command whose end was not
+// seen. Flow stops the worker as soon as a hand-in succeeds, so the hand-in
+// command often has not ended when Finish runs.
 func (r *Recorder) abandon(c *command) {
 	for _, p := range c.pushes {
 		r.entry([]string{"git push, result unknown (it had not ended): " + r.describeTarget(p, "")}, true)
 	}
+	if c.handIn {
+		r.entry([]string{"hand-in command, result unknown (it had not ended): " + r.handInLine(c.text)}, true)
+	}
 }
 
 func (r *Recorder) describeFailure(text string, res Result) string {
+	return "command failed, " + failureHow(res) + ": " + r.commandLine(text)
+}
+
+// failureHow says how a failed command ended.
+func failureHow(res Result) string {
 	reason := res.Reason
 	if reason == "" {
 		reason = endReason(res.Output)
@@ -360,7 +382,7 @@ func (r *Recorder) describeFailure(text string, res Result) string {
 	case reason != "":
 		how = reason
 	}
-	return "command failed, " + how + ": " + r.commandLine(text)
+	return how
 }
 
 // Lines of agent tools about a command that they ended.
@@ -391,6 +413,35 @@ func (r *Recorder) commandLine(text string) string {
 	}
 	line, _, _ := strings.Cut(strings.TrimSpace(r.filter(text)), "\n")
 	return cutChars(line, maxCommandChars)
+}
+
+// findHandIn tells whether a command hands the work item in.
+func findHandIn(text string) bool {
+	if !strings.Contains(text, handInTransition) || len(text) > maxCommandBytes {
+		return false
+	}
+	return parseHandIn(text, 0)
+}
+
+// handInLine returns the line of a command that hands in: the first one that
+// names the transition, else the first one.
+func (r *Recorder) handInLine(text string) string {
+	switch {
+	case strings.TrimSpace(text) == "":
+		return "(command unknown)"
+	case len(text) > maxCommandBytes:
+		// Cutting before the filter could hide a secret from it.
+		return fmt.Sprintf("(not shown: longer than %d KiB)", maxCommandBytes>>10)
+	}
+	lines := strings.Split(strings.TrimSpace(r.filter(text)), "\n")
+	line := lines[0]
+	for _, l := range lines {
+		if strings.Contains(l, handInTransition) {
+			line = l
+			break
+		}
+	}
+	return cutChars(strings.TrimSpace(line), maxCommandChars)
 }
 
 // entry prints one live entry, or keeps it for the end if the limit is reached.

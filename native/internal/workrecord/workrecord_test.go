@@ -566,3 +566,119 @@ func TestSecret(t *testing.T) {
 		t.Error("a nil Recorder found a secret")
 	}
 }
+
+func TestFindsHandIns(t *testing.T) {
+	for script, want := range map[string]bool{
+		"flow items transition wi_1 --transition trn_df_review":                                        true,
+		"flow items transition wi_1 --transition=trn_df_review":                                        true,
+		"flow --transition trn_df_review items transition wi_1":                                        true,
+		"/usr/local/bin/flow items transition --transition=trn_df_review wi_1":                         true,
+		"git push origin feat/a && flow items transition wi_1 --transition trn_df_review":              true,
+		"git push\nflow items transition wi_1 --transition trn_df_review":                              true,
+		"cd /workspace; FLOW_URL=x mise exec -- flow items transition wi_1 --transition trn_df_review": true,
+		"timeout 60 flow items transition wi_1 --transition trn_df_review":                             true,
+		"bash -c 'flow items transition wi_1 --transition trn_df_review'":                              true,
+		"eval flow items transition wi_1 --transition trn_df_review":                                   true,
+		"echo $(flow items transition wi_1 --transition trn_df_review)":                                true,
+		"echo 'flow items transition wi_1 --transition trn_df_review'":                                 false,
+		`echo "flow items transition wi_1 --transition trn_df_review"`:                                 false,
+		"# flow items transition wi_1 --transition trn_df_review\ntrue":                                false,
+		"cat <<'EOF'\nflow items transition wi_1 --transition trn_df_review\nEOF":                      false,
+		"grep trn_df_review notes.md":                                                                  false,
+		"flow items show wi_1 | grep trn_df_review":                                                    false,
+		"flow items transition wi_1 --transition trn_df_reject":                                        false,
+		"git commit -m 'flow items transition wi_1 --transition trn_df_review'":                        false,
+		"flowx items transition wi_1 --transition trn_df_review":                                       false,
+	} {
+		if got := findHandIn(script); got != want {
+			t.Errorf("%q: got %v", script, got)
+		}
+	}
+	if findHandIn("flow items transition wi_1 --transition trn_df_review " + strings.Repeat("x", maxCommandBytes)) {
+		t.Error("a command beyond the limit was parsed")
+	}
+}
+
+func TestHandIn(t *testing.T) {
+	r, out := newTest(t, Options{})
+	run(r, "1", "flow items transition wi_1 --transition trn_df_review", 0, "")
+	run(r, "2", "git push origin feat/a && flow items transition wi_1 --transition=trn_df_review", 0, acceptedOutput)
+	run(r, "3", "git push origin feat/a\nflow items transition wi_1 --transition trn_df_review", 0, acceptedOutput)
+	r.Command("4", "flow items transition wi_1 --transition trn_df_review")
+	r.CommandEnded("4", Result{})
+	run(r, "5", "flow items transition wi_1 --transition trn_df_review", 1, "error: held")
+	r.Command("6", "flow items transition wi_1 --transition trn_df_review")
+	r.CommandEnded("6", Result{Failed: true, Reason: "stopped"})
+	run(r, "7", "echo 'flow items transition wi_1 --transition trn_df_review'", 0, "")
+	run(r, "8", "cat <<'EOF'\nflow items transition wi_1 --transition trn_df_review\nEOF", 1, "")
+	want := []string{
+		"hand-in command: flow items transition wi_1 --transition trn_df_review",
+		"git push accepted: branch feat/a, commit 2222222",
+		"hand-in command: git push origin feat/a && flow items transition wi_1 --transition=trn_df_review",
+		"git push accepted: branch feat/a, commit 2222222",
+		"hand-in command: flow items transition wi_1 --transition trn_df_review",
+		"hand-in command, result unknown: flow items transition wi_1 --transition trn_df_review",
+		"hand-in command failed, exit code 1: flow items transition wi_1 --transition trn_df_review",
+		"hand-in command failed, stopped: flow items transition wi_1 --transition trn_df_review",
+		"command failed, exit code 1: cat <<'EOF'",
+	}
+	if got := texts(t, out.String()); strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("got\n%s", strings.Join(got, "\n"))
+	}
+}
+
+// Flow stops the worker as soon as the hand-in succeeds, before the command
+// ends.
+func TestRunningHandInAtTheEnd(t *testing.T) {
+	r, out := newTest(t, Options{})
+	r.Command("1", "git push origin feat/a && flow items transition wi_1 --transition trn_df_review")
+	r.Command("2", "sleep 100")
+	r.Finish()
+	got := texts(t, out.String())
+	want := []string{
+		"git push, result unknown (it had not ended): branch feat/a, commit unknown",
+		"hand-in command, result unknown (it had not ended): git push origin feat/a && flow items transition wi_1 --transition trn_df_review",
+		StartLine,
+	}
+	if len(got) < len(want) || strings.Join(got[:len(want)], "\n") != strings.Join(want, "\n") {
+		t.Errorf("got\n%s", strings.Join(got, "\n"))
+	}
+}
+
+// A held hand-in is printed even after failed commands reached their limit.
+func TestHandInAfterManyFailedCommands(t *testing.T) {
+	r, out := newTest(t, Options{})
+	for range 200 {
+		run(r, "x", "cmd "+strings.Repeat("ü", maxCommandChars), 1, "")
+	}
+	before := len(out.String())
+	if !strings.Contains(out.String(), failedNotice) {
+		t.Fatal("the limit for failed commands was not reached")
+	}
+	run(r, "y", "flow items transition wi_1 --transition trn_df_review", 1, "")
+	run(r, "z", "flow items transition wi_1 --transition trn_df_review", 0, "")
+	got := texts(t, out.String()[before:])
+	want := []string{
+		"hand-in command failed, exit code 1: flow items transition wi_1 --transition trn_df_review",
+		"hand-in command: flow items transition wi_1 --transition trn_df_review",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("got\n%s", strings.Join(got, "\n"))
+	}
+}
+
+func TestHandInLineIsFiltered(t *testing.T) {
+	r, out := newTest(t, Options{})
+	const secret = "Zq8vN3kTr7Lp2Wx9"
+	r.AddSecrets([]string{secret}, nil)
+	run(r, "1", "export FLOW_TOKEN="+secret+"\nFLOW_TOKEN="+secret+" flow items transition wi_1 --transition trn_df_review", 0, "")
+	r.Command("2", "flow --token "+secret+" items transition wi_1 --transition trn_df_review")
+	r.Finish()
+	got := texts(t, out.String())
+	if strings.Contains(out.String(), secret) || !has(got, "hand-in command: ") || !has(got, "hand-in command, result unknown (it had not ended): flow ") {
+		t.Errorf("got\n%s", strings.Join(got, "\n"))
+	}
+	if strings.Contains(got[0], "export") {
+		t.Errorf("the line of the hand-in was not chosen: %s", got[0])
+	}
+}
