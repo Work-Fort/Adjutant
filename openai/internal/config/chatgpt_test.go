@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -215,5 +216,130 @@ func TestParseChatGPTProviderAndHarness(t *testing.T) {
 		if _, err := ParseHarness(harness, ProviderOpenAIChatGPT); (err == nil) != ok {
 			t.Errorf("%q: err = %v", harness, err)
 		}
+	}
+}
+
+// writeShareToken writes <share>/<ref>/access-token as the ChatGPT keeper does.
+func writeShareToken(t *testing.T, share, ref, val string) string {
+	t.Helper()
+	dir := filepath.Join(share, ref)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeSecret(t, dir, "access-token", val)
+	return filepath.Join(dir, "access-token")
+}
+
+// TestChatGPTCredentialRefAuthShare: provider openai-chatgpt resolves
+// credential_ref from the keeper's auth share first and falls back to the
+// secrets directory only when the share has no access-token file.
+func TestChatGPTCredentialRefAuthShare(t *testing.T) {
+	token := fakeJWT(t, map[string]any{"scope": "openid " + ChatGPTTokenScope})
+	other := fakeJWT(t, map[string]any{"scope": "openid " + ChatGPTTokenScope, "sub": "other"})
+
+	t.Run("share wins", func(t *testing.T) {
+		secrets, share := t.TempDir(), t.TempDir()
+		path := writeShareToken(t, share, "chatgpt-plan", token)
+		writeSecret(t, secrets, "chatgpt-plan", other)
+		cfg := Config{SecretsDir: secrets, AuthShareDir: share}
+		if err := cfg.ApplyProfile(chatGPTProfile(t)); err != nil {
+			t.Fatal(err)
+		}
+		if cfg.OpenAIAPIKeyFile != path || cfg.OpenAIAPIKey != token || cfg.CredentialRef != "chatgpt-plan" {
+			t.Fatalf("file=%q ref=%q", cfg.OpenAIAPIKeyFile, cfg.CredentialRef)
+		}
+	})
+
+	t.Run("share without secret", func(t *testing.T) {
+		share := t.TempDir()
+		path := writeShareToken(t, share, "chatgpt-plan", token)
+		cfg := Config{SecretsDir: t.TempDir(), AuthShareDir: share}
+		if err := cfg.ApplyProfile(chatGPTProfile(t)); err != nil {
+			t.Fatal(err)
+		}
+		if err := cfg.Finalize(); err != nil {
+			t.Fatal(err)
+		}
+		if cfg.OpenAIAPIKeyFile != path {
+			t.Fatalf("file=%q", cfg.OpenAIAPIKeyFile)
+		}
+	})
+
+	t.Run("fallback to secrets", func(t *testing.T) {
+		secrets := t.TempDir()
+		writeSecret(t, secrets, "chatgpt-plan", token)
+		cfg := Config{SecretsDir: secrets, AuthShareDir: t.TempDir()}
+		if err := cfg.ApplyProfile(chatGPTProfile(t)); err != nil {
+			t.Fatal(err)
+		}
+		if cfg.OpenAIAPIKeyFile != filepath.Join(secrets, "chatgpt-plan") || cfg.OpenAIAPIKey != token {
+			t.Fatalf("file=%q", cfg.OpenAIAPIKeyFile)
+		}
+	})
+
+	t.Run("empty share token does not fall back", func(t *testing.T) {
+		secrets, share := t.TempDir(), t.TempDir()
+		path := writeShareToken(t, share, "chatgpt-plan", "")
+		writeSecret(t, secrets, "chatgpt-plan", token)
+		cfg := Config{SecretsDir: secrets, AuthShareDir: share}
+		err := cfg.ApplyProfile(chatGPTProfile(t))
+		if !errors.Is(err, drain.ErrNoSignIn) || !errors.Is(err, ErrNoKey) || errors.Is(err, ErrProfile) || !strings.Contains(err.Error(), path) {
+			t.Fatalf("err = %v", err)
+		}
+		if cfg.OpenAIAPIKeyFile != "" {
+			t.Fatalf("fell back to %q", cfg.OpenAIAPIKeyFile)
+		}
+	})
+
+	t.Run("neither exists", func(t *testing.T) {
+		share := t.TempDir()
+		cfg := Config{SecretsDir: t.TempDir(), AuthShareDir: share}
+		err := cfg.ApplyProfile(chatGPTProfile(t))
+		want := filepath.Join(share, "chatgpt-plan", "access-token")
+		if !errors.Is(err, drain.ErrNoSignIn) || errors.Is(err, ErrProfile) || !strings.Contains(err.Error(), want) {
+			t.Fatalf("err = %v", err)
+		}
+	})
+
+	t.Run("env credential ref", func(t *testing.T) {
+		share := t.TempDir()
+		path := writeShareToken(t, share, "chatgpt-plan", token)
+		cfg, err := envLoader(map[string]string{
+			"ADJUTANT_PROVIDER":       "openai-chatgpt",
+			"ADJUTANT_OPENAI_MODEL":   "m",
+			"ADJUTANT_CREDENTIAL_REF": "chatgpt-plan",
+			"ADJUTANT_SECRETS_DIR":    t.TempDir(),
+			"ADJUTANT_AUTH_SHARE_DIR": share,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.OpenAIAPIKeyFile != path || cfg.OpenAIAPIKey != token || cfg.CredentialRef != "chatgpt-plan" {
+			t.Fatalf("file=%q ref=%q", cfg.OpenAIAPIKeyFile, cfg.CredentialRef)
+		}
+	})
+}
+
+// TestOtherProvidersIgnoreAuthShare: only openai-chatgpt reads the auth share.
+func TestOtherProvidersIgnoreAuthShare(t *testing.T) {
+	for _, provider := range []string{"anthropic", "openai-compatible"} {
+		t.Run(provider, func(t *testing.T) {
+			secrets, share := t.TempDir(), t.TempDir()
+			writeShareToken(t, share, "acct", "share-token")
+			writeSecret(t, secrets, "acct", "secret-token")
+			cfg := Config{SecretsDir: secrets, AuthShareDir: share}
+			if err := cfg.ApplyProfile(&Profile{Provider: provider, CredentialRef: "acct"}); err != nil {
+				t.Fatal(err)
+			}
+			if cfg.OpenAIAPIKeyFile != filepath.Join(secrets, "acct") || cfg.OpenAIAPIKey != "secret-token" {
+				t.Fatalf("file=%q", cfg.OpenAIAPIKeyFile)
+			}
+
+			// No secret: the share token is never used.
+			cfg = Config{SecretsDir: t.TempDir(), AuthShareDir: share}
+			if err := cfg.ApplyProfile(&Profile{Provider: provider, CredentialRef: "acct"}); !errors.Is(err, drain.ErrNoSignIn) {
+				t.Fatalf("err = %v", err)
+			}
+		})
 	}
 }

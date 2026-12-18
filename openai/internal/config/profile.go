@@ -199,21 +199,58 @@ func checkChatGPTProfile(p *Profile) error {
 	return nil
 }
 
-// useCredentialRef reads the API key from <SecretsDir>/<ref>. A missing or
-// unreadable secret is a (retryable) error, not ErrProfile.
+// useCredentialRef reads the API key for a Hive credential_ref. Provider
+// openai-chatgpt reads the keeper's access token from
+// <AuthShareDir>/<ref>/access-token first and falls back to <SecretsDir>/<ref>
+// only when that file does not exist; every other provider reads
+// <SecretsDir>/<ref>. A missing or unreadable credential is a (retryable)
+// drain.ErrNoSignIn error, not ErrProfile.
 func (c *Config) useCredentialRef(ref string) error {
 	if !credentialRefPattern.MatchString(ref) {
 		return fmt.Errorf("%w: credential_ref %q must match %s", ErrProfile, ref, credentialRefPattern)
+	}
+	if c.Provider == ProviderOpenAIChatGPT && c.AuthShareDir != "" {
+		return c.useChatGPTCredentialRef(ref)
 	}
 	path := filepath.Join(c.SecretsDir, ref)
 	key, err := ReadSecretFile(path)
 	if err != nil {
 		return keyError{fmt.Errorf("credential_ref %q: %w: %w", ref, drain.ErrNoSignIn, err)}
 	}
+	c.setCredential(ref, key, path)
+	return nil
+}
+
+// useChatGPTCredentialRef resolves an openai-chatgpt credential_ref from the
+// keeper's auth share, falling back to the secrets directory only when the
+// share has no access-token file. An access-token file that exists but cannot
+// be used (empty, unreadable) never falls back.
+func (c *Config) useChatGPTCredentialRef(ref string) error {
+	sharePath := filepath.Join(c.AuthShareDir, ref, "access-token")
+	key, shareErr := ReadSecretFile(sharePath)
+	if shareErr == nil {
+		c.setCredential(ref, key, sharePath)
+		return nil
+	}
+	if !errors.Is(shareErr, os.ErrNotExist) {
+		return keyError{fmt.Errorf("credential_ref %q (%s): %w: %w", ref, sharePath, drain.ErrNoSignIn, shareErr)}
+	}
+	secretPath := filepath.Join(c.SecretsDir, ref)
+	key, err := ReadSecretFile(secretPath)
+	if err == nil {
+		c.setCredential(ref, key, secretPath)
+		return nil
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return keyError{fmt.Errorf("credential_ref %q (%s): %w: %w", ref, sharePath, drain.ErrNoSignIn, shareErr)}
+	}
+	return keyError{fmt.Errorf("credential_ref %q (%s): %w: %w", ref, secretPath, drain.ErrNoSignIn, err)}
+}
+
+func (c *Config) setCredential(ref, key, path string) {
 	c.CredentialRef = ref
 	c.OpenAIAPIKey = key
 	c.OpenAIAPIKeyFile = path
-	return nil
 }
 
 func parseExtraBody(raw string) (map[string]json.RawMessage, error) {

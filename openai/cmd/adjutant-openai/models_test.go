@@ -13,6 +13,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/Work-Fort/Adjutant/openai/internal/catalog"
 	"github.com/Work-Fort/Adjutant/openai/internal/config"
 )
 
@@ -122,5 +123,101 @@ func TestModelsChatGPTPlan(t *testing.T) {
 	}
 	if err := modelsRound(context.Background(), cfg, "chatgpt-plan", false, false, 0, io.Discard); err == nil || listed != 1 {
 		t.Fatalf("API key: err=%v after %d list(s)", err, listed)
+	}
+}
+
+// TestModelsPushNonAgentIdentity: `models --push --account` with a Hive
+// identity that is not a registered agent (HTTP 403/404 on /v1/agents/me*)
+// uses the env config and still pushes; 401 and 5xx still fail.
+func TestModelsPushNonAgentIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		status   int
+		wantCode int
+	}{
+		{http.StatusForbidden, 0},
+		{http.StatusNotFound, 0},
+		{http.StatusUnauthorized, 1},
+		{http.StatusInternalServerError, 1},
+	} {
+		t.Run(http.StatusText(tc.status), func(t *testing.T) {
+			var mu sync.Mutex
+			var pushed []string
+			var pushBody string
+			hive := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/agents/me"):
+					http.Error(w, "not an agent", tc.status)
+				case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/v1/catalog/accounts/"):
+					b, _ := io.ReadAll(r.Body)
+					mu.Lock()
+					pushed = append(pushed, r.URL.Path)
+					pushBody = string(b)
+					mu.Unlock()
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = io.WriteString(w, `{}`)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer hive.Close()
+
+			dir := t.TempDir()
+			keyFile := filepath.Join(dir, "access-token")
+			if err := os.WriteFile(keyFile, []byte("opaque-chatgpt-token\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			for k, v := range map[string]string{
+				"HIVE_URL":                     hive.URL,
+				"HIVE_TOKEN":                   "catalog-push-token",
+				"HIVE_TOKEN_FILE":              "",
+				"ADJUTANT_HIVE_RETRY_ATTEMPTS": "1",
+				"ADJUTANT_EXPECTED_RUNTIME":    "",
+				"ADJUTANT_PROVIDER":            "openai-chatgpt",
+				"ADJUTANT_OPENAI_MODEL":        "gpt-5.5",
+				"ADJUTANT_OPENAI_API_KEY":      "",
+				"ADJUTANT_OPENAI_API_KEY_FILE": keyFile,
+				"ADJUTANT_OPENAI_BASE_URL":     "",
+				"ADJUTANT_CREDENTIAL_REF":      "",
+				"ADJUTANT_HARNESS":             "",
+				"ADJUTANT_ACCOUNT":             "",
+				"ADJUTANT_SECRETS_DIR":         dir,
+				"ADJUTANT_AUTH_SHARE_DIR":      dir,
+				"FLOW_WORK_ITEM_ID":            "",
+				config.DispatchProfileEnv:      "",
+			} {
+				t.Setenv(k, v)
+			}
+
+			var seenCfg config.Config
+			orig := discoverModelsFn
+			discoverModelsFn = func(_ context.Context, cfg config.Config) ([]catalog.Model, error) {
+				seenCfg = cfg
+				return []catalog.Model{{ID: "gpt-5.5"}}, nil
+			}
+			defer func() { discoverModelsFn = orig }()
+
+			var out strings.Builder
+			code := runModels([]string{"--push", "--account", "chatgpt-plan"}, &out)
+			if code != tc.wantCode {
+				t.Fatalf("exit code %d, want %d", code, tc.wantCode)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if tc.wantCode != 0 {
+				if len(pushed) != 0 {
+					t.Fatalf("pushed despite HTTP %d: %v", tc.status, pushed)
+				}
+				return
+			}
+			if seenCfg.Provider != config.ProviderOpenAIChatGPT || seenCfg.OpenAIAPIKeyFile != keyFile {
+				t.Fatalf("discovery cfg: provider=%q key file=%q", seenCfg.Provider, seenCfg.OpenAIAPIKeyFile)
+			}
+			if strings.TrimSpace(out.String()) != "gpt-5.5" {
+				t.Fatalf("stdout = %q", out.String())
+			}
+			if len(pushed) != 1 || pushed[0] != "/v1/catalog/accounts/chatgpt-plan/models" || !strings.Contains(pushBody, "gpt-5.5") {
+				t.Fatalf("pushed %v body %s", pushed, pushBody)
+			}
+		})
 	}
 }
