@@ -12,10 +12,7 @@ import (
 	"time"
 )
 
-const (
-	handleClaimTimeout   = 10 * time.Second
-	handleReleaseTimeout = 5 * time.Second
-)
+const handleClaimTimeout = 10 * time.Second
 
 var knownRuntimeTokens = map[string]struct{}{
 	"acp":         {},
@@ -103,36 +100,6 @@ func ClaimHandle(ctx context.Context, sharkfinBin, handle string, logf func(stri
 		}
 	}
 	return false
-}
-
-// ReleaseHandle attempts a best-effort handle release on shutdown using a fresh
-// bounded context so cancelled signal contexts do not abort the request.
-func ReleaseHandle(sharkfinBin, handle string, logf func(string, ...any)) {
-	if handle == "" {
-		return
-	}
-	if sharkfinBin == "" {
-		sharkfinBin = "sharkfin"
-	}
-
-	relCtx, cancel := context.WithTimeout(context.Background(), handleReleaseTimeout)
-	defer cancel()
-
-	res, stderr, err := runHandleCLI(relCtx, sharkfinBin, "release", handle)
-	if err == nil {
-		if logf != nil && res.Changed {
-			logf("sharkfin: released handle @%s", handle)
-		}
-		return
-	}
-
-	if logf == nil {
-		return
-	}
-	if hasHTTPStatus(stderr, "403") || hasHTTPStatus(stderr, "404") || isUnknownHandleCmd(stderr) {
-		return
-	}
-	logf("sharkfin: handle release @%s error (ignoring on shutdown): %v (%s)", handle, err, stderr)
 }
 
 func runHandleCLI(ctx context.Context, sharkfinBin, action, handle string) (handleActionResponse, string, error) {

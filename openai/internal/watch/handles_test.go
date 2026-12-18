@@ -38,7 +38,7 @@ func TestResolveHandle(t *testing.T) {
 	}
 }
 
-func TestClaimAndReleaseHandleCLI(t *testing.T) {
+func TestClaimHandleCLI(t *testing.T) {
 	dir := t.TempDir()
 	logFile := filepath.Join(dir, "invocations.log")
 	stub := filepath.Join(dir, "sharkfin")
@@ -74,28 +74,27 @@ esac
 	if !ClaimHandle(context.Background(), stub, "adjutant", logf) {
 		t.Fatal("expected ClaimHandle=true on exit 0")
 	}
-	ReleaseHandle(stub, "adjutant", logf)
 
 	for _, mode := range []string{"404", "403", "unknown"} {
 		t.Setenv("MODE", mode)
 		if ClaimHandle(context.Background(), stub, "adjutant", logf) {
 			t.Fatalf("expected ClaimHandle=false for mode=%s", mode)
 		}
-		ReleaseHandle(stub, "adjutant", logf)
 	}
 
 	ClaimHandle(context.Background(), stub, "", logf)
-	ReleaseHandle(stub, "", logf)
 
 	raw, err := os.ReadFile(logFile)
 	if err != nil {
 		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
-	if len(lines) != 8 {
-		t.Fatalf("expected 8 invocations, got %d (%q)", len(lines), string(raw))
+	if len(lines) != 4 {
+		t.Fatalf("expected 4 invocations, got %d (%q)", len(lines), string(raw))
 	}
-	if lines[0] != "handle claim adjutant --format json" || lines[1] != "handle release adjutant --format json" {
-		t.Fatalf("unexpected CLI invocations: %v", lines[:2])
+	for i, line := range lines {
+		if line != "handle claim adjutant --format json" {
+			t.Fatalf("unexpected CLI invocation %d: %q", i, line)
+		}
 	}
 }

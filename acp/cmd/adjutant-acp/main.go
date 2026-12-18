@@ -647,7 +647,9 @@ func run() (exitCode int) {
 	}
 
 	sharkfinHandle := watch.ResolveHandle(agentName, cfg.SharkfinHandle, cfg.SharkfinHandleSet)
-	claimed := ctx.Err() == nil && watch.ClaimHandle(ctx, cfg.SharkfinBin, sharkfinHandle, log.Printf)
+	if ctx.Err() == nil {
+		watch.ClaimHandle(ctx, cfg.SharkfinBin, sharkfinHandle, log.Printf)
+	}
 
 	inbox := watch.OpenBurstInbox(filepath.Join(cfg.StateDir, watch.PendingFile), logf)
 	// The runner's own notices (reminders of schedules) have their own inbox, so
@@ -770,9 +772,8 @@ func run() (exitCode int) {
 		var wg sync.WaitGroup
 		wg.Go(closeSession)
 		wg.Go(state.Close)
-		if claimed {
-			wg.Go(func() { watch.ReleaseHandle(cfg.SharkfinBin, sharkfinHandle, log.Printf) })
-		}
+		// The role handle is kept across routine restarts: Sharkfin's listen
+		// grace covers the gap, and the next boot's claim is a no-op.
 		watchWG.Wait()
 		wakesWG.Wait()
 		schedules.Close()

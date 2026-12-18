@@ -16,7 +16,7 @@ Because `agy` (`antigravity-cli`) and `claude-agent-acp` (via `@anthropic-ai/cla
 | `ADJUTANT_PROVIDER` | no | provider of the mode | Only shown as `provider` in the [agent metadata](#agent-metadata-in-sharkfin): `anthropic`, `google`, `openai-compatible` or `github-copilot`. Other values are not published. A Hive profile overrides it |
 | `ADJUTANT_ACP_ARGS` | no | mode default (`copilot`: `--acp --stdio`, plus `--available-tools` / `--excluded-tools` when set below) | Explicit space-separated args passed to `ADJUTANT_ACP_BIN` |
 | `ADJUTANT_AGENT_NAME` | no | `adjutant-acp` | Identity name used in bootstrap prompt when `HIVE_URL` is unset (overridden by Hive `.Name` when set) |
-| `ADJUTANT_SHARKFIN_HANDLE` | no | auto (`agent-<project>-<runtime>`) | Override Sharkfin role handle claimed once at boot (`sharkfin handle claim <h>`) and released on `SIGTERM`; set to empty string (`""`) to skip |
+| `ADJUTANT_SHARKFIN_HANDLE` | no | auto (`agent-<project>-<runtime>`) | Override Sharkfin role handle claimed once at boot (`sharkfin handle claim <h>`) and kept across routine restarts (no release on `SIGTERM`; Sharkfin's listen grace covers the gap; step down with `sharkfin handle release <h>`); set to empty string (`""`) to skip |
 | `ADJUTANT_PROMPT_TIMEOUT` | no | `15m` | Hard wall-clock cap per ACP turn |
 | `ADJUTANT_IDLE_TURN_TIMEOUT` | no | `5m` | Inactivity cap with zero ACP stdout updates before sending `session/cancel` (`<= 0` disables) |
 | `ADJUTANT_SELF_TURN_QUIET` | no | `30s` | Silence that ends a [self-started turn](#self-started-turns) of an agent that does not report the end itself (not used for Claude) |

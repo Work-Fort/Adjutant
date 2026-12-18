@@ -596,9 +596,8 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		stop()
 		var wg sync.WaitGroup
 		wg.Go(state.Close)
-		if claimed {
-			wg.Go(func() { watch.ReleaseHandle(cfg.SharkfinBin, sharkfinHandle, log.Printf) })
-		}
+		// The role handle is kept across routine restarts: Sharkfin's listen
+		// grace covers the gap, and the next boot's claim is a no-op.
 		watchWG.Wait()
 		wakesWG.Wait()
 		background.Close()
