@@ -88,6 +88,60 @@ func parsePushes(script string, depth int) []push {
 	return out
 }
 
+// handInTransition is the Flow transition with which a worker hands in.
+const handInTransition = "trn_df_review"
+
+// parseHandIn tells whether a shell script runs a hand-in: `flow ... transition
+// ... trn_df_review`, with the arguments in any order. Words in quotes,
+// here-documents and comments are not commands, so they do not count.
+func parseHandIn(script string, depth int) bool {
+	if depth > maxNesting {
+		return false
+	}
+	for _, c := range splitShell(script) {
+		for _, n := range c.nested {
+			if parseHandIn(n, depth+1) {
+				return true
+			}
+		}
+		words, _ := stripPrefix(c.words)
+		if len(words) == 0 {
+			continue
+		}
+		switch name := path.Base(words[0]); {
+		case name == "flow":
+			if isHandInArgs(words[1:]) {
+				return true
+			}
+		case name == "eval":
+			if parseHandIn(strings.Join(words[1:], " "), depth+1) {
+				return true
+			}
+		case isShell(name):
+			if parseHandIn(shellScript(words[1:]), depth+1) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// isHandInArgs reads the arguments of flow.
+func isHandInArgs(args []string) bool {
+	transition, review := false, false
+	for _, a := range args {
+		switch {
+		case a == "transition", a == "--transition":
+			transition = true
+		case a == "--transition="+handInTransition:
+			transition, review = true, true
+		case a == handInTransition:
+			review = true
+		}
+	}
+	return transition && review
+}
+
 func isShell(name string) bool { return slices.Contains([]string{"sh", "bash", "dash", "zsh"}, name) }
 
 // shellScript returns the script of `bash -c script`.
@@ -129,7 +183,10 @@ func stripPrefix(words []string) (rest []string, plain bool) {
 		case slices.Contains([]string{"if", "then", "elif", "else", "while", "until", "do", "!"}, w):
 			plain = false
 		case slices.Contains(wrappers, path.Base(w)):
-			i := slices.IndexFunc(words, func(a string) bool { return path.Base(a) == "git" || isShell(path.Base(a)) })
+			i := slices.IndexFunc(words, func(a string) bool {
+				name := path.Base(a)
+				return name == "git" || name == "flow" || isShell(name)
+			})
 			if i < 0 {
 				return nil, plain
 			}
