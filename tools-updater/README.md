@@ -2,7 +2,7 @@
 
 # adjutant-tools-updater
 
-`ghcr.io/work-fort/adjutant-tools-updater` (built on `registry.fedoraproject.org/fedora-minimal:45` + Node.js 22) installs and updates external agent CLIs (`claude`, `agy`, `claude-agent-acp`, `voidable` and `sharkfin`; opt-in `copilot`, `hive`, `flow`, `combine`, `nexus` and `allot-push`) into a shared volume (`ADJUTANT_TOOLS_DIR`, default `/opt/workfort/tools`) so the public Adjutant runtime images (`adjutant-acp`, `adjutant-openai`) stay 100% free of proprietary binaries.
+`ghcr.io/work-fort/adjutant-tools-updater` (built on `registry.fedoraproject.org/fedora-minimal:45` + Node.js 22) installs and updates external agent CLIs (`claude`, `agy`, `claude-agent-acp`, `voidable` and `sharkfin`; opt-in `copilot`, `hive`, `flow`, `combine`, `nexus`, `allot` and `allot-push`) into a shared volume (`ADJUTANT_TOOLS_DIR`, default `/opt/workfort/tools`) so the public Adjutant runtime images (`adjutant-acp`, `adjutant-openai`) stay 100% free of proprietary binaries.
 
 ## Layout & Atomic Updates
 
@@ -19,6 +19,7 @@
 │   ├── flow             -> ../flow/current/flow           (opt-in)
 │   ├── combine          -> ../combine/current/combine     (opt-in)
 │   ├── nexus            -> ../nexus/current/nexus         (opt-in)
+│   ├── allot            -> ../allot/current/allot         (opt-in)
 │   └── allot-push       -> ../allot-push/current/allot-push   (opt-in)
 ├── claude/
 ├── claude-agent-acp/
@@ -49,6 +50,9 @@
 ├── nexus/
 │   ├── current -> versions/<ver>
 │   └── versions/<ver>/nexus
+├── allot/                                               (opt-in)
+│   ├── current -> versions/<ver>
+│   └── versions/<ver>/allot
 └── allot-push/
     ├── current -> versions/<ver>
     └── versions/<ver>/allot-push
@@ -120,6 +124,12 @@
 | `NEXUS_RELEASES_URL` | `https://github.com/work-fort/nexus/releases` | Release download base |
 | `NEXUS_API_URL` | `https://api.github.com/repos/work-fort/nexus/releases/latest` | Latest-release lookup (`.tag_name`) |
 | `NEXUS_ARCH` | `uname -m` | Architecture override |
+| `ALLOT_VERSION` | `""` (latest) | Pin a release (`0.1.0` or `v0.1.0`); unset resolves `releases/latest` |
+| `ALLOT_DOWNLOAD_URL` | `""` | Override artifact URL (`.xz`, tarball or raw binary); requires `ALLOT_DOWNLOAD_SHA256` |
+| `ALLOT_DOWNLOAD_SHA256` | `""` | Expected SHA-256 for `ALLOT_DOWNLOAD_URL` |
+| `ALLOT_RELEASES_URL` | `https://github.com/KazW/allot/releases` | Release download base |
+| `ALLOT_API_URL` | `https://api.github.com/repos/KazW/allot/releases/latest` | Latest-release lookup (`.tag_name`) |
+| `ALLOT_ARCH` | `uname -m` | Architecture override |
 | `ALLOT_PUSH_DOWNLOAD_URL` | `""` | Optional `allot-push` tarball (`.tar.gz`/`.tgz`/`.tar.xz`) or raw binary URL |
 | `ALLOT_PUSH_DOWNLOAD_SHA256` | `""` | Optional expected SHA-256 hex digest for `ALLOT_PUSH_DOWNLOAD_URL` (mismatch aborts without touching `current`) |
 | `ALLOT_PUSH_SOURCE_BIN` | `/host-tools/allot-push` | Fallback read-only seed path when no download URL is set |
@@ -165,9 +175,9 @@ podman run --rm --user 0:0 \
 
 With [`TOOLS_KEEP_VERSIONS`](#old-versions), a version staged in the same run is never pruned in that run, even with `TOOLS_KEEP_VERSIONS=1`. Later runs count it like any other version, so use `2` or more to keep a rollback target next to a staged version.
 
-### `voidable`, `sharkfin`, `hive`, `flow`, `combine` and `nexus`
+### `voidable`, `sharkfin`, `hive`, `flow`, `combine`, `nexus` and `allot`
 
-`tools/voidable.sh`, `tools/sharkfin.sh`, `tools/hive.sh`, `tools/flow.sh`, `tools/combine.sh` and `tools/nexus.sh` install the latest (or pinned) GitHub release for `linux/amd64` or `linux/arm64` (chosen by `uname -m`):
+`tools/voidable.sh`, `tools/sharkfin.sh`, `tools/hive.sh`, `tools/flow.sh`, `tools/combine.sh`, `tools/nexus.sh` and `tools/allot.sh` install the latest (or pinned) GitHub release for `linux/amd64` or `linux/arm64` (chosen by `uname -m`):
 
 | Tool | Release | Asset | Checksums |
 |---|---|---|---|
@@ -177,10 +187,11 @@ With [`TOOLS_KEEP_VERSIONS`](#old-versions), a version staged in the same run is
 | `flow` (opt-in) | `work-fort/flow` | `flow-linux-<arch>.xz` | `SHA256SUMS` |
 | `combine` (opt-in) | `work-fort/combine` | `combine-linux-<arch>.xz` | `SHA256SUMS` |
 | `nexus` (opt-in) | `work-fort/nexus` | `nexus-linux-<arch>.tar.xz` | `SHA256SUMS` |
+| `allot` (opt-in) | `KazW/allot` | `allot-linux-<arch>.xz` | `SHA256SUMS` |
 
 The asset's SHA-256 must match its entry in the release checksum file; a mismatch or missing entry aborts without touching `current`. With `<TOOL>_DOWNLOAD_URL`, `<TOOL>_DOWNLOAD_SHA256` is mandatory. When the resolved version equals the installed `current`, the handler exits 0 without downloading. Version directories use the release tag without the leading `v` (or the binary's `--version` for URL overrides). The latest-release lookup uses the unauthenticated GitHub API (60 requests/hour per IP); pin `<TOOL>_VERSION` or keep `UPDATE_INTERVAL` long on shared egress.
 
-`hive`, `flow`, `combine` and `nexus` are not in the default `TOOLS_ENABLED`; opt in by listing them, for example at image build time with pinned versions:
+`hive`, `flow`, `combine`, `nexus` and `allot` are not in the default `TOOLS_ENABLED`; opt in by listing them, for example at image build time with pinned versions:
 
 ```sh
 TOOLS_ENABLED=hive,flow,combine,nexus HIVE_VERSION=0.28.0 FLOW_VERSION=0.41.3 \
@@ -188,6 +199,8 @@ TOOLS_ENABLED=hive,flow,combine,nexus HIVE_VERSION=0.28.0 FLOW_VERSION=0.41.3 \
 ```
 
 The `nexus` tarball also contains the `nexus-*` host helpers and `nexus.service`; only the `nexus` binary is installed.
+
+`allot` is the standalone Qt-free Linux `allot` CLI. It coexists with [`allot-push`](#allot-push-opt-in): the two are separate handlers with separate `TOOLS_ENABLED` entries, folders (`allot/`, `allot-push/`) and settings (`ALLOT_VERSION`, `ALLOT_DOWNLOAD_URL`, ... vs. `ALLOT_PUSH_DOWNLOAD_URL`, ...), and enabling `allot` does not change how `allot-push` is installed.
 
 ### `copilot` (opt-in)
 
@@ -264,7 +277,7 @@ By default every version stays in `<tool>/versions/`. With `TOOLS_KEEP_VERSIONS=
 3. a version that a handler staged in this run without making it current (`AGY_STAGE_ONLY`), whatever `n` is;
 4. then the most recently installed others (by the modification time of their folder, not by version number).
 
-This applies to every tool with the `<tool>/current -> versions/<ver>` layout (`agy`, `claude-agent-acp`, `copilot`, `voidable`, `sharkfin`, `hive`, `flow`, `combine`, `nexus`, `allot-push`). `claude` manages its own versions and is never pruned; nor is a tool whose `current` link is missing or does not point into `versions/`. Entries starting with `.` are left alone. Pruning happens under the [lock](#one-run-per-folder); a version that cannot be deleted only causes a warning in the log. A program already running from a deleted version keeps the files it has open, but can fail when it loads more (such as `claude-agent-acp`'s Node.js modules), and `TOOLS_KEEP_VERSIONS=1` leaves nothing to roll back to; prefer `2` or more. A value that is not a whole number stops the updater with exit code `2` before anything runs.
+This applies to every tool with the `<tool>/current -> versions/<ver>` layout (`agy`, `claude-agent-acp`, `copilot`, `voidable`, `sharkfin`, `hive`, `flow`, `combine`, `nexus`, `allot`, `allot-push`). `claude` manages its own versions and is never pruned; nor is a tool whose `current` link is missing or does not point into `versions/`. Entries starting with `.` are left alone. Pruning happens under the [lock](#one-run-per-folder); a version that cannot be deleted only causes a warning in the log. A program already running from a deleted version keeps the files it has open, but can fail when it loads more (such as `claude-agent-acp`'s Node.js modules), and `TOOLS_KEEP_VERSIONS=1` leaves nothing to roll back to; prefer `2` or more. A value that is not a whole number stops the updater with exit code `2` before anything runs.
 
 ## Usage
 
