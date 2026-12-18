@@ -12,7 +12,7 @@ script='
   for tool in sharkfin hive combine flow; do
     "$tool" --version
   done
-  for dir in /state/claude /state/gemini; do
+  for dir in /state/claude /state/gemini /state/copilot; do
     got="$(stat -c "%u:%g %a" "$dir")"
     if [ "$got" != "1000:1000 700" ]; then
       echo "$dir is $got, expected 1000:1000 700" >&2
@@ -27,4 +27,4 @@ script='
 echo "== ${image}"
 docker run --rm --entrypoint bash "$image" -c "$script"
 echo "== ${image} with new volumes on the state folders"
-docker run --rm -v /state/claude -v /state/gemini --entrypoint bash "$image" -c "$script"
+docker run --rm -v /state/claude -v /state/gemini -v /state/copilot --entrypoint bash "$image" -c "$script"

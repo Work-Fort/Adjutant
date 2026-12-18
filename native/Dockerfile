@@ -89,8 +89,9 @@ RUN chmod 755 /usr/local/bin/adjutant-native /usr/local/bin/sharkfin /usr/local/
 # stay numeric. fedora-minimal ships without shadow-utils, so the passwd/group
 # entries are appended idempotently instead of via useradd/groupadd.
 #
-# /state/claude and /state/gemini exist so that Docker gives a new named volume
-# mounted there to this user; without the folder, the volume belongs to root.
+# /state/claude, /state/gemini and /state/copilot exist so that Docker gives a
+# new named volume mounted there to this user; without the folder, the volume
+# belongs to root.
 RUN set -eu; \
     if ! grep -q '^agent:' /etc/group; then \
       ! awk -F: '$3 == 1000 { found = 1 } END { exit !found }' /etc/group || { echo "GID 1000 already taken" >&2; exit 1; }; \
@@ -100,10 +101,10 @@ RUN set -eu; \
       ! awk -F: '$3 == 1000 { found = 1 } END { exit !found }' /etc/passwd || { echo "UID 1000 already taken" >&2; exit 1; }; \
       echo 'agent:x:1000:1000:Adjutant agent:/home/agent:/bin/bash' >> /etc/passwd; \
     fi; \
-    mkdir -p /etc/adjutant /home/agent /state/claude /state/gemini /workspace /opt/workfort/tools/bin; \
-    chown 1000:1000 /home/agent /state /state/claude /state/gemini /workspace; \
+    mkdir -p /etc/adjutant /home/agent /state/claude /state/gemini /state/copilot /workspace /opt/workfort/tools/bin; \
+    chown 1000:1000 /home/agent /state /state/claude /state/gemini /state/copilot /workspace; \
     chmod 0755 /home/agent /state /workspace /etc/adjutant; \
-    chmod 0700 /state/claude /state/gemini
+    chmod 0700 /state/claude /state/gemini /state/copilot
 COPY bootstrap.md /etc/adjutant/bootstrap.md
 RUN chmod 0644 /etc/adjutant/bootstrap.md
 
