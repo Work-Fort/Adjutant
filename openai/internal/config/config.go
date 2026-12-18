@@ -221,6 +221,10 @@ type Config struct {
 	// (ADJUTANT_CREDENTIAL_REF or Hive profile `credential_ref`).
 	CredentialRef string
 	SecretsDir    string
+	// AuthShareDir holds one credential folder per Hive credential_ref
+	// (ADJUTANT_AUTH_SHARE_DIR); only its entry names are reported, by
+	// `adjutant drain --status --json`.
+	AuthShareDir string
 	// ExtraBody is merged into every inference request body (settings.extra_body,
 	// ADJUTANT_EXTRA_BODY); it can never override model, messages or tools.
 	ExtraBody   map[string]json.RawMessage
@@ -523,6 +527,7 @@ func parse(lookup func(string) (string, bool)) (Config, error) {
 
 		Account:              strings.TrimSpace(getenv("ADJUTANT_ACCOUNT")),
 		SecretsDir:           envString(getenv, "ADJUTANT_SECRETS_DIR", "/run/secrets"),
+		AuthShareDir:         envString(getenv, "ADJUTANT_AUTH_SHARE_DIR", "/run/workfort-auth"),
 		ExtraBody:            extraBody,
 		LocalMode:            localMode,
 		AnthropicAuthScheme:  authScheme,

@@ -13,6 +13,7 @@ Minimal, container-native Go runtime (`CGO_ENABLED=0`) built on `registry.fedora
 | `ADJUTANT_OPENAI_PLAN_USAGE` | no | `false` | The bearer credential uses a ChatGPT plan: send only what OpenAI accepts for one. Needs `responses-loop` and an `api.openai.com` base URL |
 | `ADJUTANT_CREDENTIAL_REF` | no | — | API key file name under `ADJUTANT_SECRETS_DIR` (`^[a-z0-9][a-z0-9._-]*$`); overrides `*_API_KEY_FILE`. A Hive profile `credential_ref` takes precedence |
 | `ADJUTANT_SECRETS_DIR` | no | `/run/secrets` | Directory `credential_ref` names resolve in |
+| `ADJUTANT_AUTH_SHARE_DIR` | no | `/run/workfort-auth` | Credential folders directory; only its entry names are reported as `auth_refs` by [`adjutant drain --status --json`](#graceful-drain-adjutant-drain) |
 | `ADJUTANT_EXTRA_BODY` | no | — | JSON object merged into every inference request (Hive `settings.extra_body` replaces it). `model`, `messages`, `tools` are refused; `stream`/`stream_options` (and `system` for Anthropic) are never overridden |
 | `ADJUTANT_LOCAL_MODE` | no | unset | Scope local mode: rewrite a loopback base URL (`localhost`, `127.0.0.0/8`, `::1`) to the container host gateway. `docker` → `host.docker.internal`, `podman` → `host.containers.internal`, a hostname is used verbatim, any other truthy value auto-detects (Podman when `/run/.containerenv` exists). Unset/`false` = no rewrite |
 | `ADJUTANT_ACCOUNT` | no | — | Hive account name for `adjutant-openai models --push` when Hive has no profile |
@@ -150,7 +151,7 @@ adjutant drain --cancel   # return to normal work
 
 Exit codes: `0` with the state on stdout; `1` with a message on stderr when the runner is unreachable or refuses; `2` for usage errors. The runner answers from early in its boot, so `running` does not mean that the agent has started: use `ready` below for that.
 
-`--json` prints an object instead, for example `{"state":"running","since":"...","profile_revision":7,"ready":true,"healthy":true}`:
+`--json` prints an object instead, for example `{"state":"running","since":"...","profile_revision":7,"ready":true,"healthy":true,"auth_refs":["claude"],"secret_refs":[]}`:
 
 - `profile_revision`: the [Hive profile](#hive-profile) revision this process applied at boot; `0` when there is no profile and the environment is used.
 - `ready`: `true` once the runner can take turns with that configuration. A model that the provider refuses only shows in the first turn.
@@ -171,6 +172,7 @@ When `healthy` is `false`:
 
 - `unhealthy_since`: when it became unhealthy. Further failures do not move it.
 - `unhealthy_detail`: the latest failure in short, without secrets. Missing for `starting`.
+- `auth_refs` and `secret_refs`: always present, sorted, `[]` when none. The names (never the contents) of the credential refs mounted right now, rescanned on every request: `auth_refs` are folders under `ADJUTANT_AUTH_SHARE_DIR` with at least one readable non-empty file (dotfiles such as `.credentials.json` count), `secret_refs` are readable non-empty files under `ADJUTANT_SECRETS_DIR`. Symlinks are followed; names outside `^[a-z0-9][a-z0-9._-]*$` are left out. Hive uses them to check a `credential_ref` before it assigns a profile; older runners omit both keys.
 
 The reason and detail are those of the latest failure. Retries of one request (`ADJUTANT_LLM_MAX_RETRIES`) count once. Turns cut off by a shutdown do not count, and neither does a failed handoff turn. A plain HTTP 403 is `prompt_failed`, because some gateways use it for moderated prompts.
 

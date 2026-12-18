@@ -45,6 +45,12 @@ type Options struct {
 	BeforeDrained func(ctx context.Context)
 	// Logf receives one line per state change.
 	Logf func(string, ...any)
+	// AuthShareDir holds one credential folder per Hive credential_ref
+	// (default ADJUTANT_AUTH_SHARE_DIR, else /run/workfort-auth).
+	AuthShareDir string
+	// SecretsDir holds one secret file per Hive credential_ref (default
+	// ADJUTANT_SECRETS_DIR, else /run/secrets).
+	SecretsDir string
 	// OnChange, if set, is called after every change of the drain state, the
 	// readiness, the boot result or the health reason. It is called with the
 	// Controller locked: it must not block or call the Controller.
@@ -153,6 +159,8 @@ func NewController(opts Options) *Controller {
 	if opts.Logf == nil {
 		opts.Logf = func(string, ...any) {}
 	}
+	opts.AuthShareDir = dirOrEnv(opts.AuthShareDir, "ADJUTANT_AUTH_SHARE_DIR", DefaultAuthShareDir)
+	opts.SecretsDir = dirOrEnv(opts.SecretsDir, "ADJUTANT_SECRETS_DIR", DefaultSecretsDir)
 	now := time.Now()
 	return &Controller{
 		opts:         opts,

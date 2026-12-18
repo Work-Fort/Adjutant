@@ -47,6 +47,9 @@ type response struct {
 	Ready           bool   `json:"ready"`
 	BootError       string `json:"boot_error,omitempty"`
 	Health          Health `json:"health"`
+	// AuthRefs and SecretRefs name the mounted credential refs (never contents).
+	AuthRefs   []string `json:"auth_refs"`
+	SecretRefs []string `json:"secret_refs"`
 
 	Result json.RawMessage `json:"result,omitempty"` // of an additional action
 }
@@ -152,6 +155,7 @@ func handle(conn net.Conn, ctl *Controller, refusal string, extra map[string]Han
 		health.Since = health.Since.UTC().Truncate(time.Second)
 		resp.ProfileRevision, resp.Ready, resp.BootError = boot.ProfileRevision, boot.Ready, boot.Error
 		resp.Health = health
+		resp.AuthRefs, resp.SecretRefs = ctl.ScanRefs() // live: mounts can change at any time
 	}
 	_ = json.NewEncoder(conn).Encode(resp)
 }
