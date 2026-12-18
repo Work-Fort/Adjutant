@@ -358,7 +358,7 @@ A positive integer; there is no env counterpart for `openai-loop` and `responses
 - The value is sent as given. Each model accepts only some of the names and the provider rejects the others, so check the model's documentation. A name outside the list is a configuration error.
 - A `reasoning_effort` key in `extra_body` wins for every request, normal and compaction. On other `openai-compatible` endpoints, so does a `reasoning_budget_tokens` key.
 - `responses-loop` sends the effort as `reasoning.effort` and never a numeric budget. See [OpenAI Responses API](#openai-responses-api-harnessresponses-loop).
-- `anthropic-loop` ignores both settings; use `ADJUTANT_ANTHROPIC_EFFORT`.
+- `anthropic-loop` sends the effort as `output_config.effort` and the budget only with `ADJUTANT_ANTHROPIC_THINKING=enabled`. `ADJUTANT_REASONING_EFFORT` / `ADJUTANT_COMPACT_REASONING_EFFORT` (or Hive `settings.reasoning_effort` / `compact_reasoning_effort`) win over `ADJUTANT_ANTHROPIC_EFFORT`, which applies when they are unset. `none` turns thinking off for the request and `minimal` is sent as `low`. See [Native Anthropic](#native-anthropic-harnessanthropic-loop).
 
 ## Images (`view_image`)
 
@@ -447,11 +447,21 @@ The keeper's private state (`0700` directory, `0600` files) holds the host ID, t
 | `ADJUTANT_ANTHROPIC_AUTH_SCHEME` | `x-api-key` | `bearer` sends `Authorization: Bearer` for gateways that expect it |
 | `ADJUTANT_ANTHROPIC_MAX_TOKENS` | `64000` | `max_tokens` per request (Hive `settings.max_output_tokens` overrides, see [Output limit](#output-limit-settingsmax_output_tokens)) |
 | `ADJUTANT_ANTHROPIC_THINKING` | `adaptive` | `adaptive` (`thinking: {type: adaptive}`), `enabled` (legacy `budget_tokens` = `ADJUTANT_REASONING_BUDGET_TOKENS`, only when ≥1024 and < max tokens), or `off` |
-| `ADJUTANT_ANTHROPIC_EFFORT` | unset | `low`/`medium`/`high`/`xhigh`/`max` → `output_config.effort` |
+| `ADJUTANT_ANTHROPIC_EFFORT` | unset | `low`/`medium`/`high`/`xhigh`/`max` → `output_config.effort`. `ADJUTANT_REASONING_EFFORT` / Hive `settings.reasoning_effort` (and the compaction variants) win when set, see [Reasoning](#reasoning-effort-and-budget) |
 | `ADJUTANT_ANTHROPIC_PROMPT_CACHE` | `true` | Cache breakpoints on the system prompt and the last message each request |
 | `ADJUTANT_ANTHROPIC_TLS_CA` / `_CERT` / `_KEY` | — | Custom CA (added to the system roots; TLS 1.2 or later) / mTLS (falls back to `ADJUTANT_OPENAI_TLS_*`, then `ADJUTANT_TLS_*`) |
 
 Behaviour: thinking blocks (with signatures) are replayed unchanged in history; tool results are folded into the next user turn; a prompt-too-long `400` maps to the existing reactive compaction; `429`/`529` use the SDK's retries (`ADJUTANT_LLM_MAX_RETRIES`) and then surface the quota notice; `stop_reason: refusal` fails the turn. `ADJUTANT_TURN_PROMPT_TOKENS` includes cache read/write tokens so it matches OpenAI's `prompt_tokens`. With thinking on, Anthropic requires `temperature` unset (or `1`) and `top_p` of at least `0.95`, so the runner omits `temperature` and any lower `top_p` and logs once. Values in `extra_body` are sent as given. Claude Opus 4.7 and later reject non-default sampling values even with thinking off.
+
+Model differences: Claude 4.5 models and older reject adaptive thinking and `output_config.effort`, and newer models reject `thinking: {type: enabled}`. When a model answers such a request with a `400` naming the control, the runner sends it again without it (adaptive becomes `enabled` with `ADJUTANT_REASONING_BUDGET_TOKENS`, `enabled` becomes adaptive, and the effort is dropped), logs it once and remembers it for that model until the process ends, so one runner config works for every model.
+
+```sh
+# optional live check: thinking + multi-step Bash task (signed thinking replay), prompt-cache
+# accounting, view_image, compaction and a follow-up turn, on claude-haiku-5-5 (or
+# ADJUTANT_ANTHROPIC_SMOKE_MODEL) and on claude-haiku-4-5-20251001 for the fallback above
+# (ADJUTANT_ANTHROPIC_SMOKE_LEGACY_MODEL, "none" skips it); skipped when no key file is set
+ADJUTANT_ANTHROPIC_API_KEY_FILE=/path/to/key mise run native:smoke-anthropic
+```
 
 ## Model catalog CLI (`adjutant-native models`)
 
@@ -598,4 +608,5 @@ The time limit is 60 seconds in total, changed with `--check-timeout <duration>`
 mise run native:test
 mise run native:build
 ADJUTANT_GOOGLE_API_KEY_FILE=/path/to/key mise run native:smoke-gemini   # optional live check; skipped when unset
+ADJUTANT_ANTHROPIC_API_KEY_FILE=/path/to/key mise run native:smoke-anthropic   # optional live check; skipped when unset
 ```
