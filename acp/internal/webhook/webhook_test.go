@@ -286,7 +286,7 @@ func TestNilEmitter(t *testing.T) {
 func TestAgentStateChangedEvent(t *testing.T) {
 	now := time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC)
 	ev := webhook.AgentStateChangedEvent("msg_1", webhook.State{
-		AgentName: "a", Runtime: "adjutant-openai", PreviousState: "running", State: "running", Reason: "health_changed",
+		AgentName: "a", Runtime: "adjutant-native", PreviousState: "running", State: "running", Reason: "health_changed",
 		Since: now, OccurredAt: now.Add(time.Second), Ready: true, UnhealthyReason: "sign_in", UnhealthySince: now,
 		UnhealthyDetail: "refused", ProfileRevision: 7, AwaitingSignIn: true, BootError: "x",
 	}, map[string]string{"agent": "a"})

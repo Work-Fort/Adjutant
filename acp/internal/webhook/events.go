@@ -82,7 +82,7 @@ type Tokens struct {
 type Turn struct {
 	AgentID         string
 	AgentName       string
-	Runtime         string // "adjutant-acp", "adjutant-openai"
+	Runtime         string // "adjutant-acp", "adjutant-native"
 	Harness         string
 	HarnessVersion  string
 	Provider        string

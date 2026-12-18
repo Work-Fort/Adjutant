@@ -8,7 +8,7 @@ cd "$(dirname "$0")/../../.."
 failed=0
 for tool in SHARKFIN HIVE COMBINE FLOW; do
   expected=""
-  for file in acp/Dockerfile openai/Dockerfile; do
+  for file in acp/Dockerfile native/Dockerfile; do
     image="$(sed -n "s/^ARG ${tool}_IMAGE=//p" "$file")"
     if [ -z "$image" ]; then
       echo "::error file=${file}::${file} does not set ${tool}_IMAGE" >&2

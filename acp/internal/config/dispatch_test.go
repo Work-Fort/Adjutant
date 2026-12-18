@@ -26,7 +26,7 @@ func TestParseDispatchProfile(t *testing.T) {
 		"null":               `null`,
 		"empty":              `{}`,
 		"trailing data":      `{"account":"a"} {}`,
-		"wrong runtime":      `{"account":"a","runtime":"adjutant-openai"}`,
+		"wrong runtime":      `{"account":"a","runtime":"adjutant-native"}`,
 		"bad credential_ref": `{"account":"a","credential_ref":"../etc/passwd"}`,
 	} {
 		p, err := ParseDispatchProfile(raw, "acp")

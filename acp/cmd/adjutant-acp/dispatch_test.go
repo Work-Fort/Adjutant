@@ -19,7 +19,7 @@ import (
 const dispatchB = `{"account":"acct-b","account_kind":"claude-acp","runtime":"adjutant-acp","harness":"claude-agent-acp","provider":"anthropic","model":"opus-b","credential_ref":"acct-b","profile_revision":9}`
 
 // dispatchWorker is a worker with the dispatch profile dispatch. Its Hive
-// agent record and profile are for adjutant-openai, which this runner refuses
+// agent record and profile are for adjutant-native, which this runner refuses
 // (ADJUTANT_EXPECTED_RUNTIME=acp). Only acct-b has a sign-in; acct-c is
 // mounted without one. The hook also writes the account metadata to metaLog.
 func dispatchWorker(t *testing.T, mode, dispatch string, env map[string]string) (h workerHarness, metaLog string) {
@@ -31,7 +31,7 @@ func dispatchWorker(t *testing.T, mode, dispatch string, env map[string]string) 
 		}
 		fmt.Fprint(w, `{"agent":{"id":"a1","name":"widget-dev","runtime":"openai"},`+
 			`"base_prompts":[{"id":"bp_1","name":"rules","content":"Hive base prompt marker."}],`+
-			`"profile":{"account":"hive-acct","runtime":"adjutant-openai","harness":"openai-loop","provider":"openai-compatible","model":"hive-model","credential_ref":"hive-key"}}`)
+			`"profile":{"account":"hive-acct","runtime":"adjutant-native","harness":"openai-loop","provider":"openai-compatible","model":"hive-model","credential_ref":"hive-key"}}`)
 	}))
 	t.Cleanup(hive.Close)
 	share := t.TempDir()
@@ -114,7 +114,7 @@ func TestWorkerDispatchProfileFailsClosed(t *testing.T) {
 	}{
 		{"invalid JSON", `{"account":`, 2, "dispatch profile cannot be used"},
 		{"empty", `{}`, 2, "dispatch profile cannot be used"},
-		{"wrong runtime", strings.Replace(dispatchB, `"adjutant-acp"`, `"adjutant-openai"`, 1), 2, "dispatch profile cannot be used"},
+		{"wrong runtime", strings.Replace(dispatchB, `"adjutant-acp"`, `"adjutant-native"`, 1), 2, "dispatch profile cannot be used"},
 		{"bad credential_ref", strings.Replace(dispatchB, `"credential_ref":"acct-b"`, `"credential_ref":"../acct-b"`, 1), 2, "dispatch profile cannot be used"},
 		{"unknown harness", strings.Replace(dispatchB, `"claude-agent-acp"`, `"nope"`, 1), 2, "dispatch profile cannot be used"},
 		{"missing sign-in", strings.Replace(dispatchB, `"credential_ref":"acct-b"`, `"credential_ref":"acct-c"`, 1), 77, noSignInLog},

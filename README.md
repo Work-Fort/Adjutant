@@ -8,7 +8,7 @@ An *adjutant* is whatever is running inside an agent VM: the thing that holds th
 
 | Folder | Image | Status | Notes |
 |---|---|---|---|
-| [`openai/`](openai/) | `ghcr.io/work-fort/adjutant-openai` | active | Static Go loop for OpenAI-compatible endpoints + Bash tools + KV-preserving self-compaction + `sharkfin watch`. |
+| [`native/`](native/) | `ghcr.io/work-fort/adjutant-native` (deprecated alias `ghcr.io/work-fort/adjutant-openai`) | active | Static Go loop for OpenAI-compatible, Google Gemini, Anthropic Messages and ChatGPT/Responses endpoints + Bash tools + KV-preserving self-compaction + `sharkfin watch`. |
 | [`acp/`](acp/) | `ghcr.io/work-fort/adjutant-acp` | active | Minimal Go ACP supervisor for `agy acp`, `claude-agent-acp`, and generic stdio ACP agents + Bash tools + `pending-auth` gate. |
 | [`tools-updater/`](tools-updater/) | `ghcr.io/work-fort/adjutant-tools-updater` | active | Proprietary-free helper that installs/updates external agent CLIs (`claude`, `agy`, `claude-agent-acp`) into a shared `/opt/workfort/tools` volume. |
 
@@ -25,29 +25,29 @@ All variants prefer **TLS 1.3 mTLS** (`ADJUTANT_TLS_CERT`, `ADJUTANT_TLS_KEY`, `
 | `ADJUTANT_TLS_CERT` / `_KEY` / `_CA` | shared | Fallback TLS 1.3 mTLS client cert, key, and CA PEM paths |
 | `SHARKFIN_DAEMON`, `SHARKFIN_CLIENT_*`, `SHARKFIN_CREDENTIALS_FILE` | shared | Sharkfin daemon endpoint and mTLS or `0600` key auth |
 | `HIVE_URL`, `HIVE_CLIENT_*`, `HIVE_TOKEN_FILE` | shared | Optional Hive provisioning (`/v1/agents/me/provisioning` with `/v1/agents/me` `403`/`404` fallback, 10×2s boot retry) |
-| `ADJUTANT_HIVE_MEMORY_MAX_BYTES` | `openai` / `acp` | Max inline bytes of Hive agent memory hydrated before overflowing to a `hive memory get <id>` index (default `16384`) |
-| `ADJUTANT_HIVE_TEAM_MEMORY_MAX_BYTES` | `openai` / `acp` | Same, for the memory documents shared by the agent's Hive team; a separate budget (default `8192`) |
-| `ADJUTANT_HIVE_ORG_MEMORY_MAX_BYTES` | `openai` / `acp` | Same, for Hive organization memory shared by every agent; a separate budget (default `8192`) |
-| `ADJUTANT_HIVE_PROJECT_MEMORY_MAX_BYTES` | `openai` / `acp` | Same, for Hive project memory shared by the agent's project; a separate budget (default `8192`) |
-| `ADJUTANT_GIT_REPO`, `ADJUTANT_GIT_SSH_KEY_FILE`, `ADJUTANT_GIT_TOKEN_FILE` | `openai` / `acp` | Non-interactive Git sync (`GIT_TERMINAL_PROMPT=0`) |
+| `ADJUTANT_HIVE_MEMORY_MAX_BYTES` | `native` / `acp` | Max inline bytes of Hive agent memory hydrated before overflowing to a `hive memory get <id>` index (default `16384`) |
+| `ADJUTANT_HIVE_TEAM_MEMORY_MAX_BYTES` | `native` / `acp` | Same, for the memory documents shared by the agent's Hive team; a separate budget (default `8192`) |
+| `ADJUTANT_HIVE_ORG_MEMORY_MAX_BYTES` | `native` / `acp` | Same, for Hive organization memory shared by every agent; a separate budget (default `8192`) |
+| `ADJUTANT_HIVE_PROJECT_MEMORY_MAX_BYTES` | `native` / `acp` | Same, for Hive project memory shared by the agent's project; a separate budget (default `8192`) |
+| `ADJUTANT_GIT_REPO`, `ADJUTANT_GIT_SSH_KEY_FILE`, `ADJUTANT_GIT_TOKEN_FILE` | `native` / `acp` | Non-interactive Git sync (`GIT_TERMINAL_PROMPT=0`) |
 | `ADJUTANT_PROXY_FILE`, `ADJUTANT_EXTRA_CA_FILE` | shared | Proxy and additional certificates of a company network. See [Company proxy and extra certificates](docs/deployment.md#company-proxy-and-extra-certificates) |
 | `ADJUTANT_TOOLS_DIR` | shared | Shared external tools mount (`/opt/workfort/tools`; `/opt/workfort/tools/bin` on `PATH`) |
 
 ### Provider test
 
-`--check` on both runtimes (or `adjutant check`) tests the configured provider with one tiny request and exits. It prints one JSON line, and the exit code gives the result: `0` ok, `1` failed, `2` invalid configuration, `77` sign-in rejected, `78` model not found, `79` unreachable, `80` limit reached, `81` tool missing, `82` timeout. See [`openai/README.md`](openai/README.md#provider-test---check) and [`acp/README.md`](acp/README.md#provider-test---check).
+`--check` on both runtimes (or `adjutant check`) tests the configured provider with one tiny request and exits. It prints one JSON line, and the exit code gives the result: `0` ok, `1` failed, `2` invalid configuration, `77` sign-in rejected, `78` model not found, `79` unreachable, `80` limit reached, `81` tool missing, `82` timeout. See [`native/README.md`](native/README.md#provider-test---check) and [`acp/README.md`](acp/README.md#provider-test---check).
 
 ### Reminders and version
 
-Both runtimes have `adjutant cron` for reminders the agent sets for itself, repeating (`--every`, `--schedule`) or one-time (`--in`, `--at`), and `adjutant version` (or `--version`), which prints the runner's release. See [`openai/README.md`](openai/README.md#reminders-adjutant-cron) and [`acp/README.md`](acp/README.md#reminders-adjutant-cron).
+Both runtimes have `adjutant cron` for reminders the agent sets for itself, repeating (`--every`, `--schedule`) or one-time (`--in`, `--at`), and `adjutant version` (or `--version`), which prints the runner's release. See [`native/README.md`](native/README.md#reminders-adjutant-cron) and [`acp/README.md`](acp/README.md#reminders-adjutant-cron).
 
 ## Building
 
 Each variant has its own mise task under `.mise/tasks/<variant>/`:
 
 ```sh
-mise run openai:test           # run openai unit tests
-mise run openai:build          # build adjutant-openai:local
+mise run native:test           # run native unit tests
+mise run native:build          # build adjutant-native:local
 mise run acp:test              # run acp unit tests
 mise run acp:build             # build adjutant-acp:local
 mise run check:bundled-tools   # check that all images bundle the same Sharkfin, Hive, Combine and Flow
@@ -58,7 +58,7 @@ mise run tools-updater:build   # build adjutant-tools-updater:local
 ```
 
 `mise.toml` pins the Go toolchain (`mise install` fetches it). On hosts with less than 3 GiB of RAM, the Go test tasks
-(`openai:test`, `acp:test`, `openai:smoke-gemini`, `openai:smoke-responses`) set `GOFLAGS=-p=1 GOGC=25` automatically, because linking
+(`native:test`, `acp:test`, `native:smoke-gemini`, `native:smoke-responses`) set `GOFLAGS=-p=1 GOGC=25` automatically, because linking
 `anthropic-sdk-go` with default parallelism can run a 2 GB VM out of memory. Existing `GOFLAGS`/`GOGC` values win;
 `ADJUTANT_LOW_RAM=1` forces the low-RAM settings and `ADJUTANT_LOW_RAM=0` turns them off.
 

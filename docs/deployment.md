@@ -1,6 +1,6 @@
 # Deployment & Secret Hygiene Guide
 
-This guide defines the runtime authentication, secret-handling, and container mount patterns across all active Adjutant variants (`openai/`, `acp/`, and `tools-updater/`).
+This guide defines the runtime authentication, secret-handling, and container mount patterns across all active Adjutant variants (`native/`, `acp/`, and `tools-updater/`).
 
 ## Secret Hygiene Rules
 
@@ -12,11 +12,11 @@ This guide defines the runtime authentication, secret-handling, and container mo
 
 ## Variant Summary
 
-### 1. `openai/` (`ghcr.io/work-fort/adjutant-openai`)
+### 1. `native/` (`ghcr.io/work-fort/adjutant-native`)
 - **Inbound ports:** None by default. `ADJUTANT_HEALTH_ADDR` opens one for the [liveness endpoint](#liveness-endpoint-livez).
-- **Required env:** `ADJUTANT_OPENAI_BASE_URL`, `ADJUTANT_OPENAI_MODEL` (unless provided by `HIVE_URL`); optionally set `ADJUTANT_AGENT_NAME` when running standalone without Hive and `ADJUTANT_HIVE_MEMORY_MAX_BYTES` (default `16384`) and `ADJUTANT_HIVE_TEAM_MEMORY_MAX_BYTES`, `ADJUTANT_HIVE_ORG_MEMORY_MAX_BYTES` and `ADJUTANT_HIVE_PROJECT_MEMORY_MAX_BYTES` (each default `8192`) to bound inline Hive agent, team, organization and project memory hydration. When `HIVE_URL` is set, `adjutant-openai` fetches `/v1/agents/me/provisioning` (falling back to `/v1/agents/me` on HTTP `403`/`404`) and refreshes after context compaction without disturbing the compaction prefix cache.
+- **Required env:** `ADJUTANT_NATIVE_BASE_URL`, `ADJUTANT_NATIVE_MODEL` (or the compat `ADJUTANT_OPENAI_BASE_URL`, `ADJUTANT_OPENAI_MODEL`; unless provided by `HIVE_URL`); optionally set `ADJUTANT_AGENT_NAME` when running standalone without Hive and `ADJUTANT_HIVE_MEMORY_MAX_BYTES` (default `16384`) and `ADJUTANT_HIVE_TEAM_MEMORY_MAX_BYTES`, `ADJUTANT_HIVE_ORG_MEMORY_MAX_BYTES` and `ADJUTANT_HIVE_PROJECT_MEMORY_MAX_BYTES` (each default `8192`) to bound inline Hive agent, team, organization and project memory hydration. When `HIVE_URL` is set, `adjutant-native` fetches `/v1/agents/me/provisioning` (falling back to `/v1/agents/me` on HTTP `403`/`404`) and refreshes after context compaction without disturbing the compaction prefix cache.
 - **Lifecycle & guardrails:** Runs under `catatonit` (`PID 1` zombie reaper), bundles `sharkfin:v0.69.2`, claims its Sharkfin role handle once at boot (`ADJUTANT_SHARKFIN_HANDLE` override) and keeps it across routine restarts (no release on `SIGTERM`; Sharkfin's handle listen grace covers the gap), blocks unbounded polling loops (`guard.CheckBashCommand`) before `bash` execution, kills child process groups on timeout, and injects urgent human `@mentions` directly into conversation history between tool steps without cancelling the active turn.
-- **Ephemeral Flow workers:** `FLOW_WORK_ITEM_ID` alone (as set by Flow's `spawn_worker`) runs one work item and exits, as in `adjutant-acp` below, with any provider including keyless local models. Sharkfin and Hive are optional. Exit code `0` means handed in or `SIGTERM`, `77` a rejected API key, `2` a configuration error and `1` any other failure. See `openai/README.md`.
+- **Ephemeral Flow workers:** `FLOW_WORK_ITEM_ID` alone (as set by Flow's `spawn_worker`) runs one work item and exits, as in `adjutant-acp` below, with any provider including keyless local models. Sharkfin and Hive are optional. Exit code `0` means handed in or `SIGTERM`, `77` a rejected API key, `2` a configuration error and `1` any other failure. See `native/README.md`.
 - **Mounts:** Writable `/state` (Sharkfin watch cursor and file-backed `git-askpass.sh`) and `/workspace`; read-only `0600` key/cert files.
 - **Gemini API fallback:** `ADJUTANT_PROVIDER=google` with a `0600` key file (`ADJUTANT_OPENAI_API_KEY_FILE`) runs on Google AI Studio's OpenAI-compatible endpoint; see [gemini-api-mode.md](gemini-api-mode.md).
 - **Hosted OpenAI-compatible providers (Novita / Kimi K2):** see [openai-compatible-providers.md](openai-compatible-providers.md), including `ADJUTANT_OPENAI_ECHO_REASONING_CONTENT`.
@@ -60,7 +60,7 @@ Flow workers of both variants print a short record of the agent's work to their 
 
 - **Who can read it:** everybody who can read the worker's log. Flow keeps the end of the log for some days after the item closes.
 - **Secrets:** known values and known formats are removed, and command output is not printed. **Remaining risk:** a secret in an unknown format that the agent writes in its own message or in the first line of a failed command cannot always be recognised.
-- **Off switch:** `ADJUTANT_WORKER_RECORD=0`. Agent logs and provider errors in the worker's log are filtered in any case, and `adjutant-openai` workers do not print the agent's last answer to stdout.
+- **Off switch:** `ADJUTANT_WORKER_RECORD=0`. Agent logs and provider errors in the worker's log are filtered in any case, and `adjutant-native` workers do not print the agent's last answer to stdout.
 - **Final message:** a Flow version that reads the log before it asks the worker to stop usually misses the end part. The pushes and failed commands from before the hand-in are in the log anyway.
 
 ## Claude Code Settings Overlay
@@ -81,7 +81,7 @@ ADJUTANT_CLAUDE_SETTINGS_JSON_FILE=/etc/adjutant/claude-settings.json
 
 ## Company Proxy and Extra Certificates
 
-Two files make `adjutant-openai`, `adjutant-acp` and `tools-updater` work in a network with a proxy, or with one that inspects TLS traffic. The variables hold paths, because a proxy URL can contain a password. Flow sets both for its workers.
+Two files make `adjutant-native`, `adjutant-acp` and `tools-updater` work in a network with a proxy, or with one that inspects TLS traffic. The variables hold paths, because a proxy URL can contain a password. Flow sets both for its workers.
 
 | Variable | File |
 |---|---|
@@ -116,11 +116,11 @@ curl -i http://<vm-address>:17990/livez
 - **Network:** plain HTTP without authentication. Keep the port inside the VM network.
 - **Default:** off. Ephemeral Flow workers never serve it, even if the variable is set.
 
-See [acp/README.md](../acp/README.md#liveness-endpoint-livez) and [openai/README.md](../openai/README.md#liveness-endpoint-livez) for the exact rules.
+See [acp/README.md](../acp/README.md#liveness-endpoint-livez) and [native/README.md](../native/README.md#liveness-endpoint-livez) for the exact rules.
 
 ## Rolling Updates (`adjutant drain`)
 
-Replace persistent agents one at a time, starting with a canary, without cutting off a turn or losing messages. `adjutant drain` works the same in `adjutant-acp` and `adjutant-openai`; see [acp/README.md](../acp/README.md#graceful-drain-adjutant-drain) for its behaviour.
+Replace persistent agents one at a time, starting with a canary, without cutting off a turn or losing messages. `adjutant drain` works the same in `adjutant-acp` and `adjutant-native`; see [acp/README.md](../acp/README.md#graceful-drain-adjutant-drain) for its behaviour.
 
 **Before you start:** `ADJUTANT_STATE_DIR` (`/state`) must be on an attached drive. Unhandled messages, the Sharkfin cursor and the handoff attempt counter are saved there, and an image update discards the root filesystem.
 
@@ -139,20 +139,20 @@ For each VM:
    nexus vm exec <vm> -- adjutant drain --cancel
    ```
 3. Once `drained`, stop the VM, update its image and start it. Do this within 15 minutes (`ADJUTANT_DRAIN_IDLE_TIMEOUT`), or the agent goes back to work. A drained runner exits well within the 10 seconds Nexus allows.
-4. Wait until `adjutant drain --status --json` shows `"ready":true` and the agent is online in Sharkfin. `"state":"running"` alone is not enough: the runner answers before the agent has started. If it stays `false`, `unhealthy_reason` and `error` say why. The agent resumes from its handoff note and then gets its saved messages. An `openai` agent also gets a [list of recent messages](../openai/README.md#recent-messages-after-a-restart). Stop the rollout if this fails.
+4. Wait until `adjutant drain --status --json` shows `"ready":true` and the agent is online in Sharkfin. `"state":"running"` alone is not enough: the runner answers before the agent has started. If it stays `false`, `unhealthy_reason` and `error` say why. The agent resumes from its handoff note and then gets its saved messages. An `adjutant-native` agent also gets a [list of recent messages](../native/README.md#recent-messages-after-a-restart). Stop the rollout if this fails.
 
-- **Handoff notes:** need a Hive with `/v1/agents/me/handoff`; update Hive first. The agent saves its note with `hive handoff`, so the `hive` CLI in the shared tools volume must have that command too. Without either, updates still work: see [acp/README.md](../acp/README.md#handoff-note) and [openai/README.md](../openai/README.md#handoff-note).
+- **Handoff notes:** need a Hive with `/v1/agents/me/handoff`; update Hive first. The agent saves its note with `hive handoff`, so the `hive` CLI in the shared tools volume must have that command too. Without either, updates still work: see [acp/README.md](../acp/README.md#handoff-note) and [native/README.md](../native/README.md#handoff-note).
 - **First update to a version with `drain`:** the old image does not have the command, so do that update while the agent is idle.
 - **Emergency stop:** a plain stop (`SIGTERM`) still ends the runner immediately and cuts off the active turn. Messages waiting for a turn are saved.
 - **Ephemeral Flow workers:** never drained; the command returns an error. They finish on the old image and new ones start on the new image.
 
 ## Non-Root Runtime User (`USER 1000:1000`)
 
-All three base images (`adjutant-acp`, `adjutant-openai`, `adjutant-tools-updater`) run as the numeric user `USER 1000:1000` by default, with `HOME=/home/agent`. No process in these containers runs as `uid 0`, and files they create on Nexus drives are owned `1000:1000` rather than `root:root`.
+All three base images (`adjutant-acp`, `adjutant-native`, `adjutant-tools-updater`) run as the numeric user `USER 1000:1000` by default, with `HOME=/home/agent`. No process in these containers runs as `uid 0`, and files they create on Nexus drives are owned `1000:1000` rather than `root:root`.
 
 - **Identity:** `agent:x:1000:1000:Adjutant agent:/home/agent:/bin/bash` in `/etc/passwd` and `agent:x:1000:` in `/etc/group`, so `id -un`, `ssh`, `git`, `mise`, `go`, and `npm` resolve UID/GID `1000` cleanly. `fedora-minimal:45` has no `shadow-utils`, so the entries are appended idempotently (the build fails if UID or GID `1000` is already taken by another name).
 - **Why numeric:** Nexus (`internal/infra/containerd/spec.go`, `parseNumericUser`) reads the image config `User` without mounting the rootfs and accepts only numeric `UID` or `UID:GID`. A named `USER agent` fails container creation, and a bare `USER 1000` leaves the GID at `0`. `Exec`, `ExecStream`, and `ExecConsole` copy `spec.Process`, and `Recreate` re-reads the image `User`, so `1000:1000` applies on start, exec, and recreate. This matches Nexus drive subvolumes, `*-secrets/client.key` (`0600`), and `/srv/workfort/auth*` (`0700`), which are owned by host `1000:1000`.
-- **Ownership:** `/home/agent` (`0755`), `/state`, and `/workspace` are owned `1000:1000` in `acp` and `openai`. So are the empty folders `/state/claude` and `/state/gemini` (`0700`): a new Docker named volume mounted on one of them takes its owner from the image. `/etc/adjutant` and `/usr/local/bin/*` stay root-owned and world-readable (`0755`/`0644`). In `tools-updater`, `/home/agent` and `/opt/workfort/tools` are owned `1000:1000`, still with `umask 0022` and `a+rX` for NFSv4.2 `root_squash` readers.
+- **Ownership:** `/home/agent` (`0755`), `/state`, and `/workspace` are owned `1000:1000` in `acp` and `native`. So are the empty folders `/state/claude` and `/state/gemini` (`0700`): a new Docker named volume mounted on one of them takes its owner from the image. `/etc/adjutant` and `/usr/local/bin/*` stay root-owned and world-readable (`0755`/`0644`). In `tools-updater`, `/home/agent` and `/opt/workfort/tools` are owned `1000:1000`, still with `umask 0022` and `a+rX` for NFSv4.2 `root_squash` readers.
 - **`PATH`:** `/opt/workfort/tools/bin:/home/agent/.local/share/mise/shims:/usr/local/bin:/usr/bin:/bin` (no `/root` entries).
 
 ### Agents that need extra tools

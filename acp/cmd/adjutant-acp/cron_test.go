@@ -14,7 +14,7 @@ import (
 	"github.com/Work-Fort/Adjutant/acp/internal/cron"
 )
 
-// The same tests as in adjutant-openai, against the ACP runner.
+// The same tests as in adjutant-native, against the ACP runner.
 
 const reminderMarker = "Scheduled reminder from the runner"
 

@@ -1,0 +1,261 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Package hook runs optional, bounded, strictly fail-open post-turn hooks
+// (currently the prompt_done event consumed by allot-push).
+package hook
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+// Turn status values exported to hooks via ADJUTANT_TURN_STATUS.
+const (
+	StatusOK        = "ok"
+	StatusCancelled = "cancelled"
+	StatusTimeout   = "timeout"
+	StatusError     = "error"
+)
+
+// EventPromptDone is the ADJUTANT_HOOK_EVENT value for post-turn hooks.
+const EventPromptDone = "prompt_done"
+
+// DefaultTimeout bounds a hook when Config.Timeout is unset.
+const DefaultTimeout = 15 * time.Second
+
+// waitDelay bounds how long Wait blocks on stdio pipes still held by
+// descendants after the process group has been killed.
+const waitDelay = 2 * time.Second
+
+// maxOutputBytes caps captured hook stdout/stderr kept for diagnostics.
+const maxOutputBytes = 4096
+
+// secretEnvKeys are stripped from the inherited environment so hooks never
+// receive direct credentials; file-path based credentials (ALLOT_TOKEN_FILE,
+// ADJUTANT_TLS_*, FLOW_*) are passed through unchanged.
+var secretEnvKeys = map[string]struct{}{
+	"ANTHROPIC_API_KEY":          {},
+	"ADJUTANT_NATIVE_API_KEY":    {},
+	"ADJUTANT_OPENAI_API_KEY":    {},
+	"ADJUTANT_ANTHROPIC_API_KEY": {},
+	"ANTHROPIC_AUTH_TOKEN":       {},
+	"OPENAI_API_KEY":             {},
+	"HIVE_TOKEN":                 {},
+	"CLAUDE_CODE_OAUTH_TOKEN":    {},
+	"GH_TOKEN":                   {},
+	"GITHUB_TOKEN":               {},
+}
+
+// managedEnvKeys are owned by Env: inherited copies are dropped so stale
+// parent values (e.g. ADJUTANT_ACP_MODE in a native runner) never leak.
+var managedEnvKeys = map[string]struct{}{
+	"ADJUTANT_HOOK_EVENT":             {},
+	"ADJUTANT_AGENT_NAME":             {},
+	"ADJUTANT_RUNTIME":                {},
+	"ADJUTANT_PROVIDER":               {},
+	"ADJUTANT_ACP_MODE":               {},
+	"ADJUTANT_STATE_DIR":              {},
+	"ADJUTANT_WORKSPACE":              {},
+	"CLAUDE_CONFIG_DIR":               {},
+	"ADJUTANT_GEMINI_DIR":             {},
+	"ADJUTANT_ACCOUNT":                {},
+	"ADJUTANT_MODEL":                  {},
+	"ADJUTANT_TURN_STATUS":            {},
+	"ADJUTANT_TURN_DURATION_MS":       {},
+	"ADJUTANT_OPENAI_MODEL":           {},
+	"ADJUTANT_TURN_PROMPT_TOKENS":     {},
+	"ADJUTANT_TURN_COMPLETION_TOKENS": {},
+	"ADJUTANT_TURN_TOTAL_TOKENS":      {},
+}
+
+// Config controls whether and how the prompt_done hook runs.
+type Config struct {
+	// Hook is the resolved executable path; empty disables the hook.
+	Hook string
+	// Args are passed verbatim as argv (must never contain secrets).
+	Args []string
+	// Timeout bounds the hook; zero means DefaultTimeout.
+	Timeout time.Duration
+	// Workspace is the hook's working directory.
+	Workspace string
+}
+
+// Usage carries per-turn accumulated LLM token usage (adjutant-native only).
+type Usage struct {
+	Model            string
+	PromptTokens     int
+	CompletionTokens int
+	TotalTokens      int
+}
+
+// Meta describes the finished turn. Empty string fields are omitted.
+type Meta struct {
+	AgentName string
+	Runtime   string
+	// Account, Provider and Model are the effective profile's (a worker's
+	// dispatch profile, else Hive's or the env config's).
+	Account         string
+	Provider        string
+	Model           string
+	ACPMode         string
+	StateDir        string
+	Workspace       string
+	ClaudeConfigDir string
+	GeminiDir       string
+	Status          string
+	Duration        time.Duration
+	Usage           *Usage
+}
+
+// Result reports what happened; callers may ignore it (the hook is fail-open).
+type Result struct {
+	Ran      bool
+	TimedOut bool
+	Err      error
+}
+
+// Env returns the structured, non-secret ADJUTANT_* variables for meta.
+func Env(meta Meta) []string {
+	env := []string{"ADJUTANT_HOOK_EVENT=" + EventPromptDone}
+	add := func(k, v string) {
+		if v != "" {
+			env = append(env, k+"="+v)
+		}
+	}
+	add("ADJUTANT_AGENT_NAME", meta.AgentName)
+	add("ADJUTANT_RUNTIME", meta.Runtime)
+	add("ADJUTANT_ACCOUNT", meta.Account)
+	add("ADJUTANT_PROVIDER", meta.Provider)
+	add("ADJUTANT_MODEL", meta.Model)
+	add("ADJUTANT_ACP_MODE", meta.ACPMode)
+	add("ADJUTANT_STATE_DIR", meta.StateDir)
+	add("ADJUTANT_WORKSPACE", meta.Workspace)
+	add("CLAUDE_CONFIG_DIR", meta.ClaudeConfigDir)
+	add("ADJUTANT_GEMINI_DIR", meta.GeminiDir)
+	status := meta.Status
+	if status == "" {
+		status = StatusOK
+	}
+	add("ADJUTANT_TURN_STATUS", status)
+	add("ADJUTANT_TURN_DURATION_MS", strconv.FormatInt(meta.Duration.Milliseconds(), 10))
+	if meta.Usage != nil {
+		add("ADJUTANT_OPENAI_MODEL", meta.Usage.Model)
+		add("ADJUTANT_TURN_PROMPT_TOKENS", strconv.Itoa(meta.Usage.PromptTokens))
+		add("ADJUTANT_TURN_COMPLETION_TOKENS", strconv.Itoa(meta.Usage.CompletionTokens))
+		add("ADJUTANT_TURN_TOTAL_TOKENS", strconv.Itoa(meta.Usage.TotalTokens))
+	}
+	return env
+}
+
+// RunPromptDone executes the configured prompt_done hook, if any. It never
+// returns an error to abort the turn: failures, non-zero exits, and timeouts
+// are logged concisely via logf and reported in Result only.
+//
+// The hook runs detached from ctx cancellation (so final-turn usage still
+// flushes during graceful SIGTERM shutdown) but is always bounded by
+// cfg.Timeout. It runs in its own process group, which is SIGKILLed as a whole
+// on timeout so grandchildren cannot linger.
+func RunPromptDone(ctx context.Context, cfg Config, meta Meta, logf func(string, ...any)) Result {
+	if logf == nil {
+		logf = func(string, ...any) {}
+	}
+	if strings.TrimSpace(cfg.Hook) == "" {
+		return Result{}
+	}
+	timeout := cfg.Timeout
+	if timeout <= 0 {
+		timeout = DefaultTimeout
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	hookCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(hookCtx, cfg.Hook, cfg.Args...)
+	cmd.Dir = cfg.Workspace
+	cmd.Env = append(inheritedEnv(), Env(meta)...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return nil
+		}
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+	cmd.WaitDelay = waitDelay
+	out := &limitedBuffer{max: maxOutputBytes}
+	cmd.Stdout = out
+	cmd.Stderr = out
+
+	err := cmd.Run()
+	// Reap any descendants left in the group even on a clean exit.
+	if cmd.Process != nil {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+	res := Result{Ran: true, Err: err}
+	switch {
+	case err == nil:
+		return res
+	case errors.Is(hookCtx.Err(), context.DeadlineExceeded):
+		res.TimedOut = true
+		logf("prompt_done hook %q timed out after %s (killed process group; continuing)", cfg.Hook, timeout)
+	default:
+		logf("prompt_done hook %q failed (continuing): %v%s", cfg.Hook, err, lastLine(out.String()))
+	}
+	return res
+}
+
+func inheritedEnv() []string {
+	src := os.Environ()
+	out := make([]string, 0, len(src))
+	for _, kv := range src {
+		k, _, _ := strings.Cut(kv, "=")
+		if _, secret := secretEnvKeys[k]; secret {
+			continue
+		}
+		if _, managed := managedEnvKeys[k]; managed {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
+}
+
+func lastLine(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	if i := strings.LastIndexByte(s, '\n'); i >= 0 {
+		s = s[i+1:]
+	}
+	if len(s) > 200 {
+		s = s[:200] + "..."
+	}
+	return ": " + s
+}
+
+type limitedBuffer struct {
+	buf bytes.Buffer
+	max int
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	if room := b.max - b.buf.Len(); room > 0 {
+		if len(p) > room {
+			b.buf.Write(p[:room])
+		} else {
+			b.buf.Write(p)
+		}
+	}
+	return len(p), nil
+}
+
+func (b *limitedBuffer) String() string { return b.buf.String() }

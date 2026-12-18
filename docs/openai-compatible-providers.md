@@ -1,14 +1,14 @@
-# OpenAI-compatible providers (`adjutant-openai`, `ADJUTANT_PROVIDER=openai-compatible`)
+# OpenAI-compatible providers (`adjutant-native`, `ADJUTANT_PROVIDER=openai-compatible`)
 
-`adjutant-openai` talks to any endpoint that serves OpenAI Chat Completions (`POST <base>/chat/completions`, SSE
+`adjutant-native` talks to any endpoint that serves OpenAI Chat Completions (`POST <base>/chat/completions`, SSE
 streaming, `tools`). This page collects per-provider settings for hosted endpoints. For Gemini, use the
 `google` preset instead: see [gemini-api-mode.md](gemini-api-mode.md).
 
 OpenAI itself (`api.openai.com`) uses the Responses API by default instead: see
-[`responses-loop`](../openai/README.md#openai-responses-api-harnessresponses-loop). Set `ADJUTANT_HARNESS` to choose.
+[`responses-loop`](../native/README.md#openai-responses-api-harnessresponses-loop). Set `ADJUTANT_HARNESS` to choose.
 
 A ChatGPT plan (no API key) uses its own provider, `openai-chatgpt`: see
-[Provider `openai-chatgpt`](../openai/README.md#provider-openai-chatgpt). It always uses `https://api.openai.com/v1`
+[Provider `openai-chatgpt`](../native/README.md#provider-openai-chatgpt). It always uses `https://api.openai.com/v1`
 and `responses-loop`, refuses a `base_url`, `extra_body`, `temperature`, `top_p`, `max_output_tokens` and
 `echo_reasoning_content`, and never sends an OpenAI API key.
 
@@ -58,7 +58,7 @@ The names are `none`, `minimal`, `low`, `medium`, `high`, `xhigh` and `max`. Eac
 ([OpenAI's reasoning guide](https://developers.openai.com/api/docs/guides/reasoning)); the runner sends the name
 unchanged and does not convert a budget into an effort. In Hive, use `settings.reasoning_effort` and
 `settings.compact_reasoning_effort`. The full rules are in the
-[runner README](../openai/README.md#reasoning-effort-and-budget).
+[runner README](../native/README.md#reasoning-effort-and-budget).
 
 ## Novita (Kimi K2)
 
@@ -77,7 +77,7 @@ OpenAI-compatible endpoint with bearer-key auth.
 
 ```sh
 # image
-ghcr.io/work-fort/adjutant-openai:<release-tag>
+ghcr.io/work-fort/adjutant-native:<release-tag>
 
 # env
 ADJUTANT_PROVIDER=openai-compatible

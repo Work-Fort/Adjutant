@@ -13,7 +13,7 @@ import (
 	"github.com/Work-Fort/Adjutant/acp/internal/flowclient/flowtest"
 )
 
-// The same tests as in adjutant-openai, against the ACP runner.
+// The same tests as in adjutant-native, against the ACP runner.
 
 const flowReminderMarker = "Scheduled reminder from Flow"
 

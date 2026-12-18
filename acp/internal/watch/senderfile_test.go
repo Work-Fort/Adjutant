@@ -64,7 +64,7 @@ func TestSenderJSONLimits(t *testing.T) {
 	}
 	for _, char := range []string{`"`, "\x01", " ", "\xff", "é", "\\"} {
 		long := "a" + strings.Repeat(char, 300) + "a"
-		m := Metadata{Runtime: "adjutant-openai", Provider: "openai-compatible", Harness: long, HarnessVersion: long, Model: long, AdjutantVersion: long}
+		m := Metadata{Runtime: "adjutant-native", Provider: "openai-compatible", Harness: long, HarnessVersion: long, Model: long, AdjutantVersion: long}
 		got := decodeSender(t, m.SenderJSON())
 		if got["model"] == "" || got["harness"] == "" || got["runtime"] == "" {
 			t.Errorf("%q: %v", char, got)

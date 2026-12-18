@@ -2,7 +2,7 @@
 
 // Package network applies the proxy and the extra certificates of a company
 // network to the runner and to every program it starts. The package is the same
-// in adjutant-openai and adjutant-acp, except for transport.go.
+// in adjutant-native and adjutant-acp, except for transport.go.
 package network
 
 import (

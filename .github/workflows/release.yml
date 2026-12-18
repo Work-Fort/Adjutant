@@ -44,7 +44,7 @@ jobs:
           default_bump: false
           release_branches: ^master$
           tag_prefix: v
-          path_filter: openai,acp,tools-updater
+          path_filter: native,acp,tools-updater
 
       - name: Check if new tag was created
         id: check_tag
@@ -65,18 +65,18 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - variant: openai
-            image: ghcr.io/work-fort/adjutant-openai
+          - variant: native
+            image: ghcr.io/work-fort/adjutant-native
             platform: linux/amd64
             runner: ubuntu-latest
-            context: ./openai
-            file: ./openai/Dockerfile
-          - variant: openai
-            image: ghcr.io/work-fort/adjutant-openai
+            context: ./native
+            file: ./native/Dockerfile
+          - variant: native
+            image: ghcr.io/work-fort/adjutant-native
             platform: linux/arm64
             runner: ubuntu-24.04-arm
-            context: ./openai
-            file: ./openai/Dockerfile
+            context: ./native
+            file: ./native/Dockerfile
           - variant: acp
             image: ghcr.io/work-fort/adjutant-acp
             platform: linux/amd64
@@ -165,8 +165,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - variant: openai
-            image: ghcr.io/work-fort/adjutant-openai
+          # alias_image: the deprecated former name, published from the same
+          # build (same digests) while consumers move to adjutant-native.
+          - variant: native
+            image: ghcr.io/work-fort/adjutant-native
+            alias_image: ghcr.io/work-fort/adjutant-openai
           - variant: acp
             image: ghcr.io/work-fort/adjutant-acp
           - variant: tools-updater
@@ -190,16 +193,18 @@ jobs:
         env:
           TAG: ${{ needs.tag.outputs.new_tag }}
           IMAGE: ${{ matrix.image }}
+          ALIAS_IMAGE: ${{ matrix.alias_image }}
         run: |
           cd digests
           refs=()
           for f in *; do
             refs+=("${IMAGE}@sha256:${f}")
           done
-          docker buildx imagetools create \
-            -t "${IMAGE}:${TAG}" \
-            -t "${IMAGE}:latest" \
-            "${refs[@]}"
+          tags=(-t "${IMAGE}:${TAG}" -t "${IMAGE}:latest")
+          if [ -n "${ALIAS_IMAGE}" ]; then
+            tags+=(-t "${ALIAS_IMAGE}:${TAG}" -t "${ALIAS_IMAGE}:latest")
+          fi
+          docker buildx imagetools create "${tags[@]}" "${refs[@]}"
 
   release:
     name: Create GitHub Release
@@ -223,10 +228,12 @@ jobs:
           ## Container Images
 
           \`\`\`bash
-          docker pull ghcr.io/work-fort/adjutant-openai:${TAG}
+          docker pull ghcr.io/work-fort/adjutant-native:${TAG}
           docker pull ghcr.io/work-fort/adjutant-acp:${TAG}
           docker pull ghcr.io/work-fort/adjutant-tools-updater:${TAG}
           \`\`\`
+
+          \`ghcr.io/work-fort/adjutant-openai:${TAG}\` is a deprecated alias of \`ghcr.io/work-fort/adjutant-native:${TAG}\` (same image), published until the rename is complete.
           EOF
 
       - name: Create GitHub Release

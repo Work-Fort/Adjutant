@@ -299,7 +299,7 @@ func TestUnusableProfileRecovers(t *testing.T) {
 		{"bad ref", claudeProfile("m", "../claude", 5), "must match"},
 		{"account name is no ref", claudeProfile("m", "", 5), "needs a credential_ref"},
 		{"missing mount", claudeProfile("m", "claude-work", 5), "auth/claude-work is not mounted"},
-		{"wrong runtime", `{"account":"a","runtime":"adjutant-openai","harness":"openai-loop","provider":"google","model":"m","credential_ref":"claude","profile_revision":5}`, `does not contain runtime "adjutant-openai"`},
+		{"wrong runtime", `{"account":"a","runtime":"adjutant-native","harness":"openai-loop","provider":"google","model":"m","credential_ref":"claude","profile_revision":5}`, `does not contain runtime "adjutant-native"`},
 		{"unknown harness", strings.Replace(claudeProfile("m", "claude", 5), "claude-agent-acp", "codex", 1), `unknown harness "codex"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

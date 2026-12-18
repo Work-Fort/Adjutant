@@ -1,0 +1,1079 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"github.com/Work-Fort/Adjutant/native/internal/anthropic"
+	"github.com/Work-Fort/Adjutant/native/internal/check"
+	"github.com/Work-Fort/Adjutant/native/internal/config"
+	"github.com/Work-Fort/Adjutant/native/internal/cron"
+	"github.com/Work-Fort/Adjutant/native/internal/drain"
+	"github.com/Work-Fort/Adjutant/native/internal/flowclient"
+	"github.com/Work-Fort/Adjutant/native/internal/gitauthor"
+	"github.com/Work-Fort/Adjutant/native/internal/handoff"
+	"github.com/Work-Fort/Adjutant/native/internal/hive"
+	"github.com/Work-Fort/Adjutant/native/internal/hook"
+	"github.com/Work-Fort/Adjutant/native/internal/jobs"
+	"github.com/Work-Fort/Adjutant/native/internal/livez"
+	"github.com/Work-Fort/Adjutant/native/internal/llm"
+	"github.com/Work-Fort/Adjutant/native/internal/loop"
+	"github.com/Work-Fort/Adjutant/native/internal/network"
+	"github.com/Work-Fort/Adjutant/native/internal/profileboot"
+	"github.com/Work-Fort/Adjutant/native/internal/retry"
+	"github.com/Work-Fort/Adjutant/native/internal/usagelog"
+	"github.com/Work-Fort/Adjutant/native/internal/watch"
+	"github.com/Work-Fort/Adjutant/native/internal/workspace"
+)
+
+const maxPromptFileBytes = 4 << 20
+
+// Clock of the schedules, replaced by tests.
+var (
+	cronNow     = time.Now
+	cronMaxWait = cron.DefaultMaxWait
+)
+
+// Waits between retries of kept messages, replaced by tests.
+var retryFirstWait, retryMaxWait = retry.FirstWait, retry.MaxWait
+
+const defaultBootstrapPrompt = `You are a WorkFort agent running inside a container environment.
+Use your bash tool and installed CLI utilities (such as sharkfin, git, mise, jq, and curl) to inspect context and carry out tasks.
+Always reply to Sharkfin messages before starting work, and never print or commit secret keys or credentials.`
+
+const defaultHeadlessBootstrapPrompt = `You are a WorkFort agent running in one-shot headless mode inside a container environment.
+Use your bash tool and installed CLI utilities directly in your workspace to carry out and verify the requested task, then return a concise final answer.
+Never print or commit secret keys or credentials.`
+
+// defaultWorkerBootstrapPrompt is the same as in adjutant-acp.
+const defaultWorkerBootstrapPrompt = `You are a one-shot ephemeral WorkFort worker spawned by Flow for a single work item.
+Use bash and installed CLI utilities (such as flow, combine, hive, git, mise, jq, and curl) directly.
+There is no Sharkfin chat loop: do not run sharkfin watch or wait for messages; execute the assigned work item below and finish by submitting it for review.
+Never print or commit secret keys, credentials, or internal deployment hostnames.`
+
+func main() {
+	if isVersionCommand(os.Args[1:]) {
+		printVersion(os.Stdout)
+		os.Exit(0)
+	}
+	if len(os.Args) > 1 && os.Args[1] == jobs.Action {
+		os.Exit(jobs.RunCLI(os.Args[2:], os.Getenv, os.Stdout, os.Stderr))
+	}
+	if len(os.Args) > 1 && os.Args[1] == cron.Action {
+		os.Exit(cron.RunCLI(os.Args[2:], os.Getenv, os.Stdout, os.Stderr))
+	}
+	if len(os.Args) > 1 && os.Args[1] == check.Command {
+		os.Exit(run(append([]string{"--" + check.Command}, os.Args[2:]...), os.Stdin, os.Stdout))
+	}
+	if code, handled := drain.Dispatch(os.Args, os.Getenv, os.Stdout, os.Stderr); handled {
+		os.Exit(code)
+	}
+	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout))
+}
+
+func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
+	log.SetFlags(log.LstdFlags | log.LUTC)
+
+	if len(args) > 0 && args[0] == "models" {
+		return runModels(args[1:], stdout)
+	}
+
+	fs := flag.NewFlagSet("adjutant-native", flag.ContinueOnError)
+	promptFile := fs.String("prompt-file", "", "Run one prompt turn from file path ('-' for stdin) and exit")
+	checkFlag := fs.Bool(check.Command, false, "Test the provider with one tiny request, print the result as JSON and exit")
+	checkTimeout := fs.Duration("check-timeout", check.DefaultTimeout, "Time limit for --check in total")
+	authKeeperFlag := fs.Bool("auth-keeper", false, "Run the ChatGPT plan keeper (sign-in through Hive, renewal, access token file) instead of an agent")
+	usageError := func() int {
+		if *checkFlag || check.Requested(args) {
+			check.Report{Result: check.Failed}.Write(stdout)
+		}
+		return 2
+	}
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return usageError()
+	}
+	if fs.NArg() > 0 {
+		log.Printf("adjutant-native: unexpected positional arguments: %v", fs.Args())
+		return usageError()
+	}
+	if *checkFlag {
+		if *checkTimeout <= 0 {
+			log.Printf("adjutant-native: --check-timeout must be positive")
+			return usageError()
+		}
+		return runCheck(*checkTimeout, stdout)
+	}
+	if err := network.Setup(); err != nil {
+		log.Printf("adjutant-native: network settings: %v", err)
+		return 2
+	}
+	if keeper, err := config.LoadKeeper(os.Getenv); err != nil {
+		log.Printf("adjutant-native: auth-keeper configuration error: %v", err)
+		return 2
+	} else if keeper.Enabled || *authKeeperFlag {
+		return runAuthKeeper(keeper)
+	}
+
+	var oneShotPrompt string
+	if *promptFile != "" {
+		var err error
+		oneShotPrompt, err = readPromptInput(*promptFile, stdin)
+		if err != nil {
+			log.Printf("adjutant-native: read prompt-file failed: %v", err)
+			return 1
+		}
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
+
+	logf := func(format string, args ...any) { log.Printf("adjutant-native: "+format, args...) }
+	workItem := strings.TrimSpace(os.Getenv("FLOW_WORK_ITEM_ID"))
+	flowWorker := workItem != ""
+	fetchItem := flowWorker && *promptFile == "" // the work item is the prompt
+	oneShot := flowWorker || *promptFile != ""
+	configCode := configExitCode
+	booting := true
+	if fetchItem {
+		configCode = func(error) int { return 2 }
+		defer func() {
+			// A shutdown during the boot makes one of its steps fail.
+			if booting && code != 0 && ctx.Err() != nil {
+				logf("worker: shutdown signal received before start; exiting")
+				code = 0
+			}
+		}()
+	}
+
+	var live livez.Monitor
+	if !oneShot {
+		defer livez.Serve(strings.TrimSpace(os.Getenv(livez.AddrEnv)), &live, logf).Close()
+	}
+
+	var (
+		cfg  config.Config
+		prov hive.ProvisioningResponse
+
+		ctl           *drain.Controller
+		beforeDrained func(context.Context) // set once the turn loop exists
+		drainServer   *drain.Server
+		endBoot       func()                       // unset for one-shot runs
+		jobManager    atomic.Pointer[jobs.Manager] // nil until jobs can be started
+		cronManager   atomic.Pointer[cron.Manager] // nil until schedules run
+	)
+	defer func() { drainServer.Close() }()
+	// openDrain starts answering `adjutant drain`. It is called again later in
+	// case another runner still had the socket.
+	openDrain := func() {
+		if drainServer != nil {
+			return
+		}
+		srv, err := drain.Serve(cfg.DrainSocket, ctl, "", map[string]drain.Handler{
+			jobs.Action: func(payload json.RawMessage) (any, error) {
+				if m := jobManager.Load(); m != nil {
+					return m.Handle(payload)
+				}
+				return nil, errors.New("the runner is still starting and cannot run background jobs yet")
+			},
+			cron.Action: func(payload json.RawMessage) (any, error) {
+				if m := cronManager.Load(); m != nil {
+					return m.Handle(payload)
+				}
+				if flowclient.Enabled(os.Getenv) {
+					return nil, errors.New("Flow keeps the schedules: run `adjutant cron` with FLOW_URL set")
+				}
+				return nil, errors.New("the runner is still starting and cannot change schedules yet")
+			},
+		})
+		if err != nil {
+			log.Printf("adjutant-native: drain control, background jobs and schedule changes unavailable: %v", err)
+			return
+		}
+		drainServer = srv
+	}
+	var state *watch.StateReporter // nil (does nothing) for one-shot runs without a work item
+	defer func() { state.Close() }()
+	reportState := func() {
+		state = watch.StartStateReporter(watch.StateOptions{
+			SharkfinBin: cfg.SharkfinBin,
+			WorkItem:    workItem,
+			WorkingOnly: flowWorker,
+			Logf:        logf,
+		})
+	}
+	// Workers of a project share one Sharkfin identity and can run on different
+	// models, so each would put its own model on the messages of the others.
+	var metadata *watch.MetadataPublisher // nil (does nothing) for workers and one-shot runs
+	defer func() { stopWebhooks(ctl, cfg.Webhook.Timeout) }()
+	if oneShot {
+		cfg, prov, code = resolveConfig(ctx, configCode, flowWorker)
+		if code == 0 {
+			webhooks = startWebhooks(cfg, logf)
+			setWebhookAgent(cfg.AgentName)
+		}
+		if code == 0 && flowWorker {
+			reportState()
+		}
+	} else {
+		if cfg, code = loadConfig(configCode); code != 0 {
+			return code
+		}
+		webhooks = startWebhooks(cfg, logf)
+		setWebhookAgent(cfg.AgentName)
+		ctl = drain.NewController(drain.Options{
+			IdleTimeout:  cfg.DrainIdleTimeout,
+			AuthShareDir: cfg.AuthShareDir,
+			SecretsDir:   cfg.SecretsDir,
+			BeforeDrained: func(ctx context.Context) {
+				if beforeDrained != nil {
+					beforeDrained(ctx)
+				}
+			},
+			Logf:     logf,
+			OnChange: onStateChange,
+		})
+		announceStart(ctl)
+		live.SetController(ctl)
+		openDrain()
+		endBoot = ctl.HoldBoot(ctx)
+		defer func() {
+			// A drained runner does not exit on its own, also if a boot step fails.
+			if booting && code != 0 && !ctl.WaitRunning(ctx) {
+				log.Printf("adjutant-native: shutting down")
+				code = 0
+			}
+		}()
+		prov, code = bootstrapFromHive(ctx, cfg)
+		if code == 0 {
+			reportState() // idle, also while a profile cannot be used
+			metadata = &watch.MetadataPublisher{SharkfinBin: cfg.SharkfinBin, Logf: logf}
+			cfg, prov, code = applyProfileOrWait(ctx, cfg, prov, ctl, func() {
+				openDrain()
+				// Remove what an earlier run left there: no model is in use.
+				metadata.Publish(ctx, runnerMetadata())
+			}, logf)
+		}
+	}
+	if code != 0 {
+		return code
+	}
+	if !oneShot {
+		ctl.WaitRunning(ctx)
+	}
+	if ctx.Err() != nil {
+		log.Printf("adjutant-native: shutting down")
+		return 0
+	}
+
+	model := cfg.OpenAIModel
+	agentName := cfg.AgentName
+	if prov.Agent.Name != "" {
+		agentName = prov.Agent.Name
+	}
+	setWebhookAgent(agentName)
+	if model == "" {
+		model = prov.Agent.Model
+	}
+	if model == "" {
+		err := errors.New("no model configured via ADJUTANT_NATIVE_MODEL (or ADJUTANT_OPENAI_MODEL) or Hive")
+		log.Printf("adjutant-native: %v", err)
+		return configCode(err)
+	}
+
+	if err := workspace.Sync(ctx, cfg.Workspace, cfg.GitRepo, cfg.GitBranch, cfg.StateDir, cfg.GitSSHKeyFile, cfg.GitTokenFile); err != nil {
+		log.Printf("adjutant-native: workspace sync failed: %v", err)
+		return 1
+	}
+	if !oneShot && !ctl.WaitRunning(ctx) {
+		log.Printf("adjutant-native: shutting down")
+		return 0
+	}
+
+	bashEnv, err := workspace.GitEnv(cfg.StateDir, cfg.GitSSHKeyFile, cfg.GitTokenFile)
+	if err != nil {
+		log.Printf("adjutant-native: git env setup failed: %v", err)
+		return 1
+	}
+	// Export the canonical provider (Sharkfin agent metadata `provider`, see
+	// wi_85318dd0) to the bash tool; the prompt_done hook receives it too.
+	bashEnv = append(bashEnv, "ADJUTANT_PROVIDER="+cfg.Provider)
+	var author gitauthor.Author // of a worker
+	if flowWorker {
+		author = workerAuthor(ctx, cfg, bashEnv)
+		bashEnv = append(bashEnv, author.Env...)
+	}
+	if oneShot && cfg.StateDir != "" {
+		// Workers share their Sharkfin identity and cannot publish metadata on
+		// it, so the Sharkfin CLI puts this file's on each message instead.
+		path := filepath.Join(cfg.StateDir, watch.SenderMetadataFile)
+		(&watch.MetadataFile{Path: path, Logf: logf}).Write(modelMetadata(cfg, model))
+		bashEnv = append(bashEnv, watch.SenderMetadataEnv+"="+path)
+	}
+
+	headlessDefault := *promptFile != "" && !cfg.BootstrapFileSet
+	var note *handoff.Keeper // nil (does nothing) without Hive and for one-shot runs
+	if cfg.HiveURL != "" && !oneShot {
+		store, err := hive.NewHandoffClient(cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, cfg.HiveRetryInterval)
+		if err != nil {
+			log.Printf("adjutant-native: handoff notes unavailable: %v", err)
+		} else {
+			note = handoff.Open(ctx, store, prov.Handoff, cfg.StateDir, logf)
+		}
+	}
+	promptName, promptProv := agentName, prov
+	memoryBudget := hive.MemoryBudget{
+		Org:     cfg.HiveOrgMemoryMaxBytes,
+		Team:    cfg.HiveTeamMemoryMaxBytes,
+		Project: cfg.HiveProjectMemoryMaxBytes,
+		Agent:   cfg.HiveMemoryMaxBytes,
+	}
+	systemPrompt := func() string {
+		if fetchItem {
+			return composeWorkerSystemPrompt(promptName, promptProv, memoryBudget)
+		}
+		return note.Extend(composeSystemPrompt(cfg.BootstrapFile, headlessDefault, promptName, promptProv, memoryBudget))
+	}
+
+	llmClient, err := newCompleter(cfg)
+	if err != nil {
+		log.Printf("adjutant-native: llm client init failed: %v", err)
+		return configCode(err)
+	}
+
+	runner := loop.NewRunner(llmClient, model, systemPrompt(), cfg, bashEnv, nil)
+	usage := usagelog.New(cfg.StateDir, cfg.Provider, cfg.Account, model, logf)
+	turnSession.Store(&sessionInfo{id: usage.SessionID()})
+	runner.SetResponseFunc(usage.Append)
+	if cfg.HiveURL != "" {
+		runner.SetSystemPromptRefresher(func(refreshCtx context.Context) (string, error) {
+			refreshed, refErr := fetchProvisioning(refreshCtx, cfg, 2)
+			if refErr != nil {
+				// Rebuild from the last known state, which drops a used handoff note.
+				log.Printf("adjutant-native: provisioning refresh failed during compaction: %v", refErr)
+				return systemPrompt(), nil
+			}
+			promptName, promptProv = cfg.AgentName, refreshed
+			if refreshed.Agent.Name != "" {
+				promptName = refreshed.Agent.Name
+			}
+			return systemPrompt(), nil
+		})
+	}
+
+	if oneShot {
+		log.Printf("adjutant-native: running one-shot prompt as %s (provider=%s, harness=%s, model=%s, workspace=%s, bytes=%d)", agentName, cfg.Provider, cfg.Harness, model, cfg.Workspace, len(oneShotPrompt))
+		turn := func(turnCtx context.Context, prompt string) (string, error) {
+			started := time.Now()
+			state.Begin()
+			reply, err := runner.HandleBurst(turnCtx, prompt)
+			state.End()
+			if err != nil && ctx.Err() == nil && turnCtx.Err() != nil && !errors.Is(err, turnCtx.Err()) {
+				err = fmt.Errorf("%w: %v", turnCtx.Err(), err) // reported as a timeout
+			}
+			runPromptDone(ctx, cfg, agentName, model, runner.LastTurnUsage(), time.Since(started), err)
+			return reply, err
+		}
+		if flowWorker {
+			booting = false
+			record := newWorkRecord(cfg)
+			runner.SetObserver(&recordObserver{ctx: ctx, record: record})
+			background := openWorkerJobs(cfg, bashEnv, record, logf)
+			defer background.Close()
+			return runFlowWorker(ctx, cfg, workItem, oneShotPrompt, author, background, record, turn, runner.SetNoticeFunc, runner.SetHoldFunc)
+		}
+		reply, err := turn(ctx, oneShotPrompt)
+		if err != nil {
+			log.Printf("adjutant-native: one-shot turn failed: %v", err)
+			return 1
+		}
+		if trimmed := strings.TrimSpace(reply); trimmed != "" {
+			_, _ = fmt.Fprintln(stdout, trimmed)
+		}
+		return 0
+	}
+
+	log.Printf("adjutant-native: bootstrapped as %s (provider=%s, harness=%s, model=%s, workspace=%s)", agentName, cfg.Provider, cfg.Harness, model, cfg.Workspace)
+	notifier := &watch.Notifier{SharkfinBin: cfg.SharkfinBin, Cooldown: quotaNoticeCooldown}
+
+	sharkfinHandle := watch.ResolveHandle(agentName, cfg.SharkfinHandle, cfg.SharkfinHandleSet)
+	claimed := ctx.Err() == nil && watch.ClaimHandle(ctx, cfg.SharkfinBin, sharkfinHandle, log.Printf)
+
+	inbox := watch.OpenBurstInbox(filepath.Join(cfg.StateDir, watch.PendingFile), logf)
+	steerInbox := watch.OpenBurstInbox(filepath.Join(cfg.StateDir, watch.PendingSteerFile), logf)
+	// requeueSteers moves steers the model never saw to the main inbox. They are
+	// saved there before leaving the steer file.
+	requeueSteers := func() {
+		steerInbox.Rollback()
+		if leftover := steerInbox.Next(); leftover != "" {
+			inbox.Push(leftover)
+			steerInbox.Commit()
+		}
+	}
+	requeueSteers() // left by a previous run
+	// The runner's own notices (background jobs and schedules) have their own
+	// inbox, so that text in them is never searched for mentions or for a channel
+	// to reply to.
+	noticeInbox := watch.OpenBurstInbox(filepath.Join(cfg.StateDir, watch.PendingJobsFile), logf)
+	kept := retry.Open(retry.Options{
+		Path:      filepath.Join(cfg.StateDir, retry.File),
+		FirstWait: retryFirstWait,
+		MaxWait:   retryMaxWait,
+		Logf:      logf,
+	})
+	// Given to the active turn, but not yet seen by the model.
+	newSteers, newNotices := "", ""
+	runner.SetSteerFunc(func() string {
+		steer := steerInbox.Next()
+		if steer != "" {
+			newSteers = strings.TrimSpace(newSteers + "\n" + steer)
+		}
+		return steer
+	})
+	runner.SetProgressFunc(live.Progress)
+	answered := false // the conversation holds at least one model response
+	seen := false     // the same for the active turn
+	runner.SetAcceptedFunc(func() {
+		answered, seen = true, true
+		kept.Seen(newSteers, newNotices)
+		newSteers, newNotices = "", ""
+		inbox.Commit()
+		steerInbox.Commit()
+		noticeInbox.Commit()
+	})
+
+	// publishMetadata is called before each turn, but sends only after a failure:
+	// nothing changes while the runner runs.
+	publishMetadata := func() { metadata.Publish(ctx, modelMetadata(cfg, model)) }
+
+	var background *jobs.Manager // set below, before the first turn
+	// handoffTurn asks the agent for its note. The fallback is a summary of the
+	// conversation.
+	handoffTurn := func(ctx context.Context, prompt string) func(context.Context) (string, error) {
+		turnCtx, cancel := context.WithTimeout(ctx, cfg.HandoffTimeout)
+		defer cancel()
+		publishMetadata()
+		started := time.Now()
+		state.Begin()
+		_, err := runner.HandleBurst(turnCtx, prompt+background.HandoffNotice())
+		live.Progress()
+		state.End()
+		runPromptDone(ctx, cfg, agentName, model, runner.LastTurnUsage(), time.Since(started), err)
+		if err != nil {
+			log.Printf("adjutant-native: handoff turn failed: %v", err)
+		} else {
+			ctl.TurnCompleted() // a failed handoff turn does not count, the drain can have cut it off
+		}
+		return func(ctx context.Context) (string, error) {
+			sumCtx, cancel := context.WithTimeout(ctx, min(cfg.HandoffTimeout, handoffSummaryTimeout))
+			defer cancel()
+			started := time.Now()
+			state.Begin()
+			summary, err := runner.SummarizeForHandoff(sumCtx, hive.MaxHandoffBytes)
+			live.Progress()
+			state.End()
+			runPromptDone(ctx, cfg, agentName, model, runner.LastTurnUsage(), time.Since(started), err)
+			return summary, err
+		}
+	}
+	endBoot() // from here on the main loop completes drains
+	booting = false
+	beforeDrained = func(ctx context.Context) {
+		if cfg.HandoffTimeout <= 0 {
+			return
+		}
+		if kept.Blocked() {
+			log.Printf("adjutant-native: waiting to retry an interrupted turn; skipping the handoff turn, which would fail too")
+			return
+		}
+		note.Save(ctx, answered, func(ctx context.Context) (string, error) {
+			p, err := fetchProvisioning(ctx, cfg, 2)
+			return p.ShutdownHandoffPrompt, err
+		}, handoffTurn)
+	}
+	background = jobs.Open(jobs.Options{
+		StateDir:    cfg.StateDir,
+		Workspace:   cfg.Workspace,
+		Env:         bashEnv,
+		MaxJobs:     cfg.BgMaxJobs,
+		Timeout:     cfg.BgTimeout,
+		MaxTimeout:  cfg.BgMaxTimeout,
+		LogMaxBytes: int64(cfg.BgLogMaxBytes),
+		Notify:      noticeInbox.Push,
+		Refuse: func() string {
+			if ctl.Active() {
+				return "the runner is about to be restarted, which would stop the job; start it after the restart"
+			}
+			return ""
+		},
+		Logf: logf,
+	})
+	// Stop jobs as soon as a shutdown begins, not only after the active turn.
+	context.AfterFunc(ctx, background.Close)
+	// With FLOW_URL set, Flow keeps the schedules and sends their firings as
+	// wakes over an outbound stream; the local timer does not run.
+	var schedules *cron.Manager
+	var wakesWG sync.WaitGroup
+	if flowclient.Enabled(os.Getenv) {
+		cron.WarnLegacy(cfg.StateDir, logf)
+		if fc, err := flowclient.NewFromEnv(os.Getenv); err != nil {
+			log.Printf("adjutant-native: flow wakes unavailable: %v", err)
+		} else {
+			waker := flowclient.NewWaker(flowclient.WakerOptions{
+				Client:  fc,
+				Notices: noticeInbox,
+				Gate:    ctl,
+				Logf:    logf,
+			})
+			wakesWG.Go(func() { waker.Run(ctx) })
+		}
+	} else {
+		schedules = cron.Open(cron.Options{
+			StateDir:       cfg.StateDir,
+			MaxSchedules:   cfg.CronMaxSchedules,
+			MinInterval:    cfg.CronMinInterval,
+			MaxPromptBytes: cfg.CronMaxPromptBytes,
+			Notices:        noticeInbox,
+			Now:            cronNow,
+			MaxWait:        cronMaxWait,
+			Logf:           logf,
+		})
+		cronManager.Store(schedules)
+	}
+	jobManager.Store(background)
+	// There is no agent process: the runner is ready once it can take a turn.
+	// A model the provider refuses only shows in the first one.
+	ctl.SetBoot(drain.Boot{ProfileRevision: cfg.ProfileRevision, Ready: true})
+	openDrain()
+	publishMetadata()
+
+	var turnMu sync.Mutex
+	var turnActive bool
+
+	heldHandle := ""
+	if claimed {
+		heldHandle = sharkfinHandle
+	}
+	recent := watch.StartRecent(ctx, watch.RecentOptions{ // nil (empty) after the first turn
+		SharkfinBin: cfg.SharkfinBin,
+		StateDir:    cfg.StateDir,
+		Names:       []string{agentName, prov.Agent.ID},
+		Handle:      heldHandle,
+		MaxMessages: cfg.RecentMessagesMax,
+		MaxBytes:    cfg.RecentMessagesMaxBytes,
+		Logf:        logf,
+	})
+
+	var watchWG sync.WaitGroup
+	watchWG.Add(1)
+	go func() {
+		defer watchWG.Done()
+		watch.StartWatchLoop(ctx, cfg.SharkfinBin, cfg.WatchBurst, cfg.StateDir, nil, func(b string) {
+			turnMu.Lock()
+			defer turnMu.Unlock()
+			// During a drain the last turn is not redirected; messages wait in the inbox.
+			if turnActive && !ctl.Active() && watch.IsUrgentHumanMention(b, agentName, sharkfinHandle) {
+				log.Printf("adjutant-native: urgent user mention received mid-turn; queueing soft steer for next step")
+				steerInbox.Push(b)
+				return
+			}
+			inbox.Push(b)
+		}, state.WatchRestarted, log.Printf)
+	}()
+	defer func() {
+		// Each step is bounded by a few seconds; run them together so the
+		// process exits well within the 10s a VM stop allows.
+		stop()
+		var wg sync.WaitGroup
+		wg.Go(state.Close)
+		// The role handle is kept across routine restarts: Sharkfin's listen
+		// grace covers the gap, and the next boot's claim is a no-op.
+		watchWG.Wait()
+		wakesWG.Wait()
+		background.Close()
+		schedules.Close()
+		// Saves retry here only if one failed earlier (logged).
+		_ = inbox.Flush()
+		_ = steerInbox.Flush()
+		_ = noticeInbox.Flush()
+		_ = kept.Flush()
+		wg.Wait()
+	}()
+
+	notice := ""
+	live.SetStuckAfter(stuckAfter(cfg))
+	for {
+		live.Progress()
+		drainChanged := ctl.Changed()
+		if ctx.Err() != nil {
+			log.Printf("adjutant-native: shutting down")
+			return 0
+		}
+		if ctl.Active() {
+			ctl.Hold(ctx, func() error {
+				live.Progress()
+				err := errors.Join(inbox.Flush(), noticeInbox.Flush(), kept.Flush())
+				if err == nil {
+					live.Idle() // drained
+				}
+				return err
+			})
+			live.Progress()
+			if note.DrainEnded(ctx) {
+				notice = handoff.CancelledNotice
+			}
+			continue
+		}
+		// The first turn after a restart resumes from the handoff note on its
+		// own; saved messages follow in the next turn.
+		resumeOnly := note.Due()
+		if wait := kept.Wait(); !resumeOnly && wait > 0 {
+			// Newer messages and notices stay in their inboxes until the retry.
+			live.Idle()
+			select {
+			case <-ctx.Done():
+			case <-drainChanged:
+			case <-time.After(wait):
+			}
+			continue
+		}
+		burst := ""
+		if !resumeOnly {
+			burst = inbox.Next()
+		}
+		retrying := !resumeOnly && kept.Held()
+		// Includes interrupted jobs and missed reminders after a restart, which the
+		// resume turn needs.
+		notices := noticeInbox.Next()
+		if burst == "" && notices == "" && !resumeOnly && !retrying {
+			live.Idle()
+			select {
+			case <-ctx.Done():
+			case <-drainChanged:
+			case <-inbox.Notify():
+			case <-noticeInbox.Notify():
+			}
+			continue
+		}
+
+		turnMu.Lock()
+		turnActive = true
+		turnMu.Unlock()
+
+		turnText := notice + burst
+		if retrying {
+			turnText = notice + kept.Prompt(burst)
+		}
+		if notices != "" {
+			turnText = strings.TrimLeft(turnText+"\n\n"+notices, "\n")
+		}
+		if list := recent.Text(kept.Messages() + "\n" + inbox.Pending() + "\n" + steerInbox.Pending()); list != "" {
+			turnText = strings.TrimSpace(list + "\n\n" + turnText)
+		}
+		resuming := note.Pending()
+		if resuming {
+			turnText = strings.TrimSpace(handoff.ResumePrompt + "\n\n" + turnText)
+			note.Begin()
+		}
+		if !resumeOnly {
+			kept.Begin(burst)
+			if kept.Saved() {
+				inbox.Commit() // burst is saved with the retry now
+			}
+		}
+		seen, newSteers, newNotices = false, "", notices
+
+		publishMetadata()
+		started := time.Now()
+		state.Begin()
+		_, err := runner.HandleBurst(ctx, turnText)
+		live.Progress()
+		state.End()
+		runPromptDone(ctx, cfg, agentName, model, runner.LastTurnUsage(), time.Since(started), err)
+
+		turnMu.Lock()
+		turnActive = false
+		turnMu.Unlock()
+		reason := failureReason(err)
+		keep := err != nil && ctx.Err() == nil && retry.Retryable(reason)
+		if keep {
+			// What the model has not seen leaves the conversation and is sent
+			// again; the rest stays there and is not repeated.
+			runner.Withdraw()
+			kept.Fail(reason, llm.RetryAfter(err))
+			inbox.Commit()
+			noticeInbox.Rollback()
+		} else if ctx.Err() == nil {
+			// Normally already committed by the first completion; a turn that
+			// failed before it is reported below, not retried. On shutdown an
+			// unseen burst stays saved for the next boot instead.
+			inbox.Commit()
+			noticeInbox.Commit()
+			kept.Done(err == nil)
+		}
+		if seen || !keep { // added once: any other failed turn stays in the conversation
+			notice, recent = "", nil
+		}
+		requeueSteers()
+		if resuming && keep {
+			note.Postpone()
+		} else if resuming && ctx.Err() == nil {
+			note.End(ctx, err == nil)
+			if err != nil && !note.Pending() {
+				runner.SetSystemPrompt(systemPrompt()) // given up: withdraw the note
+			}
+		}
+
+		if err == nil {
+			ctl.TurnCompleted()
+		} else {
+			if ctx.Err() != nil {
+				log.Printf("adjutant-native: shutting down during turn")
+				return 0
+			}
+			ctl.PromptFailed(reason, healthDetail(cfg, err))
+			log.Printf("adjutant-native: turn error: %v", err)
+			if errors.Is(err, llm.ErrRateLimited) && !kept.Notified() {
+				if keep {
+					burst = kept.Messages()
+				}
+				if surfaceQuotaError(ctx, notifier, burst, cfg.Provider, model, err, keep) {
+					kept.SetNotified()
+				}
+			}
+		}
+	}
+}
+
+// resolveConfig loads env config, overlays the Hive profile (when HIVE_URL is
+// set and Hive returns one) and finalizes it. A non-zero code is the process
+// exit status (2 = configuration error, do not restart-loop); exitCode gives
+// the one of a configuration error. A worker's dispatch profile
+// (ADJUTANT_DISPATCH_PROFILE_JSON) replaces the Hive profile; if it cannot be
+// used, the code is 2, or worker.ExitSignIn for a missing secret.
+func resolveConfig(ctx context.Context, exitCode func(error) int, worker bool) (config.Config, hive.ProvisioningResponse, int) {
+	return resolveConfigOpts(ctx, exitCode, worker, false)
+}
+
+// resolveConfigOpts is resolveConfig; with allowNonAgent, a Hive identity that
+// is not a registered agent (HTTP 403/404 on /v1/agents/me*) falls back to the
+// env config instead of failing.
+func resolveConfigOpts(ctx context.Context, exitCode func(error) int, worker, allowNonAgent bool) (config.Config, hive.ProvisioningResponse, int) {
+	var prov hive.ProvisioningResponse
+	base, code := loadConfig(exitCode)
+	if code != 0 {
+		return base, prov, code
+	}
+	dispatch, err := dispatchProfile(base, worker, os.Getenv)
+	if err != nil {
+		log.Printf("adjutant-native: worker: the dispatch profile cannot be used: %s", profileboot.Sanitize(err))
+		return base, prov, 2
+	}
+	base.Dispatched = dispatch != nil
+	if prov, code = bootstrapFromHiveOpts(ctx, base, allowNonAgent); code != 0 {
+		return base, prov, code
+	}
+	if dispatch != nil {
+		prov.Profile = dispatch
+		log.Printf("adjutant-native: worker: using the dispatch profile (account=%s, provider=%s, model=%s) instead of the Hive profile", dispatch.Account, dispatch.Provider, dispatch.Model)
+	}
+	cfg, err := applyConfig(base, prov.Profile)
+	if err != nil {
+		if dispatch != nil {
+			// Never the Hive profile or the env config instead: another account.
+			code := dispatchExitCode(err)
+			log.Printf("adjutant-native: worker: the dispatch profile cannot be used (exiting with code %d): %s", code, profileboot.Sanitize(err))
+			return cfg, prov, code
+		}
+		log.Printf("adjutant-native: %v", err)
+		return cfg, prov, exitCode(err)
+	}
+	return cfg, prov, 0
+}
+
+// loadConfig loads the unresolved env config. A failure is logged and returns a
+// non-zero exit code.
+func loadConfig(exitCode func(error) int) (config.Config, int) {
+	cfg, err := config.LoadUnresolved()
+	if err != nil {
+		log.Printf("adjutant-native: config error: %v", err)
+		return cfg, exitCode(err)
+	}
+	return cfg, 0
+}
+
+// bootstrapFromHive gets the provisioning, which is empty without Hive. A
+// failure is logged and returns a non-zero exit code.
+func bootstrapFromHive(ctx context.Context, cfg config.Config) (hive.ProvisioningResponse, int) {
+	return bootstrapFromHiveOpts(ctx, cfg, false)
+}
+
+func bootstrapFromHiveOpts(ctx context.Context, cfg config.Config, allowNonAgent bool) (hive.ProvisioningResponse, int) {
+	if cfg.HiveURL == "" {
+		return hive.ProvisioningResponse{}, 0
+	}
+	prov, err := fetchProvisioning(ctx, cfg, cfg.HiveRetryAttempts)
+	if err != nil {
+		if allowNonAgent && hive.IsNotAgentError(err) && !errors.Is(err, hive.ErrRuntimeMismatch) {
+			log.Printf("adjutant-native: this Hive identity is not a registered agent (%v); using the env config without a Hive profile", err)
+			return hive.ProvisioningResponse{}, 0
+		}
+		log.Printf("adjutant-native: hive bootstrap failed: %v", err)
+		if errors.Is(err, hive.ErrRuntimeMismatch) {
+			return prov, 2
+		}
+		return prov, 1
+	}
+	return prov, 0
+}
+
+func configExitCode(err error) int {
+	if errors.Is(err, config.ErrInvalidProvider) || errors.Is(err, config.ErrProfile) {
+		return 2
+	}
+	return 1
+}
+
+// applyConfig overlays profile (may be nil) on base and finalizes the result.
+func applyConfig(base config.Config, profile *config.Profile) (config.Config, error) {
+	cfg := base
+	if profile != nil {
+		if err := cfg.ApplyProfile(profile); err != nil {
+			return cfg, fmt.Errorf("hive profile error: %w", err)
+		}
+	}
+	before := cfg.OpenAIBaseURL
+	if err := cfg.Finalize(); err != nil {
+		return cfg, fmt.Errorf("config error: %w", err)
+	}
+	if profile != nil {
+		log.Printf("adjutant-native: applied hive profile (account=%s, provider=%s, harness=%s, model=%s, profile_revision=%d, keyed=%t)",
+			profile.Account, cfg.Provider, cfg.Harness, cfg.OpenAIModel, cfg.ProfileRevision, cfg.OpenAIAPIKey != "")
+	}
+	if cfg.LocalMode != "" && before != "" && before != cfg.OpenAIBaseURL {
+		log.Printf("adjutant-native: local mode: rewrote loopback base URL to %s", config.HostGateway(cfg.LocalMode))
+	}
+	return cfg, nil
+}
+
+// newCompleter builds the inference client for cfg.Harness: the Chat
+// Completions client (openai-loop), the Responses API client (responses-loop)
+// or the Anthropic Messages API client (anthropic-loop).
+func newCompleter(cfg config.Config) (loop.Completer, error) {
+	if cfg.Harness == config.HarnessAnthropicLoop {
+		return anthropic.NewClient(anthropic.Options{
+			BaseURL:     cfg.OpenAIBaseURL,
+			APIKey:      cfg.OpenAIAPIKey,
+			AuthScheme:  cfg.AnthropicAuthScheme,
+			TLS:         cfg.OpenAITLS,
+			MaxTokens:   cfg.AnthropicMaxTokens,
+			Thinking:    cfg.AnthropicThinking,
+			Effort:      cfg.AnthropicEffort,
+			PromptCache: cfg.AnthropicPromptCache,
+			MaxRetries:  cfg.LLMMaxRetries,
+			Temperature: cfg.Temperature,
+			TopP:        cfg.TopP,
+			ExtraBody:   cfg.ExtraBody,
+		})
+	}
+	retry := llm.DefaultRetryPolicy()
+	retry.MaxRetries = cfg.LLMMaxRetries
+	if cfg.LLMRetryMaxDelay > 0 {
+		retry.MaxDelay = cfg.LLMRetryMaxDelay
+	}
+	if cfg.Harness == config.HarnessResponsesLoop {
+		return llm.NewResponsesClient(llm.ResponsesOptions{
+			BaseURL:     cfg.OpenAIBaseURL,
+			APIKey:      cfg.OpenAIAPIKey,
+			KeyFile:     cfg.OpenAIAPIKeyFile,
+			TLS:         cfg.OpenAITLS,
+			Retry:       retry,
+			PlanUsage:   cfg.PlanUsage,
+			Temperature: cfg.Temperature,
+			TopP:        cfg.TopP,
+			ExtraBody:   cfg.ExtraBody,
+		})
+	}
+	c, err := llm.NewClient(cfg.OpenAIBaseURL, cfg.OpenAIAPIKey, cfg.OpenAITLS)
+	if err != nil {
+		return nil, err
+	}
+	c.SetKeyFile(cfg.OpenAIAPIKeyFile)
+	c.SetProvider(cfg.Provider)
+	c.SetEchoReasoningContent(cfg.EchoReasoningContent)
+	c.SetExtraBody(cfg.ExtraBody)
+	c.SetSampling(cfg.Temperature, cfg.TopP)
+	c.SetRetryPolicy(retry)
+	return c, nil
+}
+
+// handoffSummaryTimeout bounds the fallback summary after a handoff turn that
+// saved no note.
+const handoffSummaryTimeout = time.Minute
+
+// quotaNoticeCooldown bounds quota notices to one per channel per window.
+const quotaNoticeCooldown = 15 * time.Minute
+
+// surfaceQuotaError tells the requesting channel that the provider quota / rate
+// limit is exhausted, and whether the messages are kept for a retry. The runner
+// keeps running (no crash-loop). It reports whether the notice was posted.
+func surfaceQuotaError(ctx context.Context, n *watch.Notifier, burst, provider, model string, turnErr error, kept bool) bool {
+	channel := watch.ChannelFromBurst(burst)
+	if channel == "" {
+		log.Printf("adjutant-native: quota exhausted; no channel found in burst to notify")
+		return false
+	}
+	outcome := "I could not process the last message after bounded retries. Please resend later or switch provider."
+	if kept {
+		outcome = "I keep the messages I have not finished and try again by myself until it works; there is no need to resend them."
+	}
+	text := fmt.Sprintf("⚠️ LLM provider quota / rate limit exhausted (provider=%s, model=%s). %s Detail: %s",
+		provider, model, outcome, truncate(turnErr.Error(), 300))
+	sent, err := n.Notify(ctx, channel, text)
+	switch {
+	case err != nil:
+		log.Printf("adjutant-native: quota notice to #%s failed: %v", channel, err)
+	case sent:
+		log.Printf("adjutant-native: posted quota notice to #%s", channel)
+	}
+	return sent && err == nil
+}
+
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n] + "…"
+}
+
+// runnerMetadata describes this runner without a usable configuration.
+func runnerMetadata() watch.Metadata {
+	return watch.Metadata{Runtime: config.RuntimeName, AdjutantVersion: adjutantVersion()}
+}
+
+// modelMetadata describes this runner on the resolved cfg and model. The
+// harness is part of the runner, so it has no version of its own.
+func modelMetadata(cfg config.Config, model string) watch.Metadata {
+	m := runnerMetadata()
+	m.Harness, m.Provider, m.Model = cfg.Harness, cfg.Provider, model
+	return m
+}
+
+// turnStatus maps a HandleBurst outcome to ADJUTANT_TURN_STATUS.
+func turnStatus(ctx context.Context, err error) string {
+	switch {
+	case err == nil:
+		return hook.StatusOK
+	case errors.Is(err, context.DeadlineExceeded):
+		return hook.StatusTimeout
+	case ctx.Err() != nil || errors.Is(err, context.Canceled):
+		return hook.StatusCancelled
+	default:
+		return hook.StatusError
+	}
+}
+
+// runPromptDone invokes the bounded, fail-open prompt_done hook (no-op when
+// ADJUTANT_PROMPT_DONE_HOOK resolves to "").
+//
+// It also emits the turn.finished webhook (fail-open, never blocks).
+func runPromptDone(ctx context.Context, cfg config.Config, agentName, model string, usage llm.Usage, dur time.Duration, turnErr error) hook.Result {
+	emitTurnFinished(cfg, agentName, model, usage, dur, turnStatus(ctx, turnErr), turnErr)
+	return hook.RunPromptDone(ctx, hook.Config{
+		Hook:      cfg.PromptDoneHook,
+		Args:      cfg.PromptDoneArgs,
+		Timeout:   cfg.PromptDoneTimeout,
+		Workspace: cfg.Workspace,
+	}, hook.Meta{
+		AgentName: agentName,
+		Runtime:   "openai",
+		Account:   cfg.Account,
+		Provider:  cfg.Provider,
+		Model:     model,
+		StateDir:  cfg.StateDir,
+		Workspace: cfg.Workspace,
+		Status:    turnStatus(ctx, turnErr),
+		Duration:  dur,
+		Usage: &hook.Usage{
+			Model:            model,
+			PromptTokens:     usage.PromptTokens,
+			CompletionTokens: usage.CompletionTokens,
+			TotalTokens:      usage.TotalTokens,
+		},
+	}, func(format string, args ...any) {
+		log.Printf("adjutant-native: "+format, args...)
+	})
+}
+
+func readPromptInput(path string, stdin io.Reader) (string, error) {
+	var data []byte
+	var err error
+	if path == "-" {
+		data, err = io.ReadAll(io.LimitReader(stdin, maxPromptFileBytes+1))
+	} else {
+		f, openErr := os.Open(path)
+		if openErr != nil {
+			return "", openErr
+		}
+		defer f.Close()
+		data, err = io.ReadAll(io.LimitReader(f, maxPromptFileBytes+1))
+	}
+	if err != nil {
+		return "", err
+	}
+	if len(data) > maxPromptFileBytes {
+		return "", fmt.Errorf("prompt exceeds %d byte limit", maxPromptFileBytes)
+	}
+	prompt := strings.TrimSpace(string(data))
+	if prompt == "" {
+		return "", errors.New("prompt is empty")
+	}
+	return prompt, nil
+}
+
+func composeSystemPrompt(path string, headlessDefault bool, agentName string, prov hive.ProvisioningResponse, budget hive.MemoryBudget) string {
+	base := loadBootstrapPrompt(path, headlessDefault, agentName)
+	formatted := hive.FormatProvisioning(prov, budget)
+	if formatted == "" {
+		return base
+	}
+	return base + "\n\n---\n\n" + formatted
+}
+
+// composeWorkerSystemPrompt is what adjutant-acp tells a Flow worker before the
+// work item.
+func composeWorkerSystemPrompt(agentName string, prov hive.ProvisioningResponse, budget hive.MemoryBudget) string {
+	base := fmt.Sprintf("Agent identity: %s\n\n%s", agentName, defaultWorkerBootstrapPrompt)
+	if formatted := hive.FormatProvisioning(prov, budget); formatted != "" {
+		return base + "\n\n---\n\n" + formatted
+	}
+	return base
+}
+
+func loadBootstrapPrompt(path string, headlessDefault bool, agentName string) string {
+	if headlessDefault {
+		return fmt.Sprintf("Agent identity: %s\n\n%s", agentName, defaultHeadlessBootstrapPrompt)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || strings.TrimSpace(string(data)) == "" {
+		return fmt.Sprintf("Agent identity: %s\n\n%s", agentName, defaultBootstrapPrompt)
+	}
+	return fmt.Sprintf("Agent identity: %s\n\n%s", agentName, strings.TrimSpace(string(data)))
+}

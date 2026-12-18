@@ -22,6 +22,7 @@ var knownRuntimeTokens = map[string]struct{}{
 	"codex":       {},
 	"gemini":      {},
 	"generic":     {},
+	"native":      {},
 	"openai":      {},
 	"opencode":    {},
 }

@@ -2,7 +2,7 @@
 
 # adjutant-tools-updater
 
-`ghcr.io/work-fort/adjutant-tools-updater` (built on `registry.fedoraproject.org/fedora-minimal:45` + Node.js 22) installs and updates external agent CLIs (`claude`, `agy`, `claude-agent-acp`, `voidable` and `sharkfin`; opt-in `copilot`, `hive`, `flow`, `combine`, `nexus`, `allot` and `allot-push`) into a shared volume (`ADJUTANT_TOOLS_DIR`, default `/opt/workfort/tools`) so the public Adjutant runtime images (`adjutant-acp`, `adjutant-openai`) stay 100% free of proprietary binaries.
+`ghcr.io/work-fort/adjutant-tools-updater` (built on `registry.fedoraproject.org/fedora-minimal:45` + Node.js 22) installs and updates external agent CLIs (`claude`, `agy`, `claude-agent-acp`, `voidable` and `sharkfin`; opt-in `copilot`, `hive`, `flow`, `combine`, `nexus`, `allot` and `allot-push`) into a shared volume (`ADJUTANT_TOOLS_DIR`, default `/opt/workfort/tools`) so the public Adjutant runtime images (`adjutant-acp`, `adjutant-native`) stay 100% free of proprietary binaries.
 
 ## Layout & Atomic Updates
 
@@ -210,7 +210,7 @@ The `nexus` tarball also contains the `nexus-*` host helpers and `nexus.service`
 
 `tools/allot-push.sh` stages the Qt-free `allot-push` binary from `KazW/allot` Slice 5 (`docs/fleet-rollup.md`), which pushes per-turn usage readings to `allot hub`. It is **not** in the default `TOOLS_ENABLED` until Slice 5 publishes a release artifact; opt in with `TOOLS_ENABLED=claude,agy,claude-agent-acp,voidable,sharkfin,allot-push`. The version directory comes from `allot-push --version` (sanitized), falling back to `sha256-<12hex>`. If no URL or seed is available but a previous install exists, the handler keeps it and exits 0.
 
-The runners invoke it through the `prompt_done` hook (`ADJUTANT_PROMPT_DONE_HOOK`); see `acp/README.md` / `openai/README.md`.
+The runners invoke it through the `prompt_done` hook (`ADJUTANT_PROMPT_DONE_HOOK`); see `acp/README.md` / `native/README.md`.
 
 ## Result file
 

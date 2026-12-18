@@ -5,7 +5,7 @@
 # tasks live in .mise/tasks/<variant>/. See README.md for the variant list.
 
 [tools]
-# Go toolchain for the openai and acp runtimes (`mise run openai:test`,
-# `acp:test`, `openai:smoke-gemini`). Keep in step with the go.mod files
+# Go toolchain for the native and acp runtimes (`mise run native:test`,
+# `acp:test`, `native:smoke-gemini`). Keep in step with the go.mod files
 # and the Dockerfile builder images.
 go = "1.26.12"

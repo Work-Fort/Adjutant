@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Build the native adjutant image (adjutant-native:local)"
+set -euo pipefail
+
+cd "$(dirname "$0")/../../.."
+
+build_args=(--build-arg "ADJUTANT_VERSION=${ADJUTANT_VERSION:-$(git describe --tags --always --dirty 2>/dev/null || true)}")
+if [ -n "${SHARKFIN_IMAGE:-}" ]; then
+  build_args+=(--build-arg "SHARKFIN_IMAGE=${SHARKFIN_IMAGE}")
+fi
+if [ -n "${HIVE_IMAGE:-}" ]; then
+  build_args+=(--build-arg "HIVE_IMAGE=${HIVE_IMAGE}")
+fi
+if [ -n "${COMBINE_IMAGE:-}" ]; then
+  build_args+=(--build-arg "COMBINE_IMAGE=${COMBINE_IMAGE}")
+fi
+if [ -n "${FLOW_IMAGE:-}" ]; then
+  build_args+=(--build-arg "FLOW_IMAGE=${FLOW_IMAGE}")
+fi
+
+docker build "${build_args[@]}" -t adjutant-native:local native/
+echo "Built adjutant-native:local"

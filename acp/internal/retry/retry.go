@@ -19,7 +19,7 @@ import (
 
 const (
 	// File is the file under ADJUTANT_STATE_DIR holding the kept messages. The
-	// acp and openai runners use the same name and format, because a restart
+	// acp and native runners use the same name and format, because a restart
 	// can change the runner.
 	File = "retry-messages.json"
 
