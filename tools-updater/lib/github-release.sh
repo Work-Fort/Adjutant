@@ -2,7 +2,7 @@
 # shellcheck shell=bash
 #
 # Shared installer for tools shipped as GitHub release assets (sourced by
-# tools/{voidable,sharkfin,hive,flow,combine,nexus}.sh, not run).
+# tools/{voidable,sharkfin,hive,flow,combine,nexus,allot}.sh, not run).
 #
 # Installs or updates <TOOL> from the latest (or pinned) release into
 # <TOOLS_DIR>/<TOOL>/versions/<ver>/<TOOL> and atomically swaps
