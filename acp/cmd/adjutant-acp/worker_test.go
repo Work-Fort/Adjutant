@@ -364,6 +364,33 @@ func TestWorkerModeWorkerTimeoutExitsOne(t *testing.T) {
 	}
 }
 
+// An idle timeout is not a credential problem: even with shared credentials
+// the worker exits 1 without re-syncing and prompting again.
+func TestWorkerModeIdleTimeoutWithSharedCredentialsDoesNotRetry(t *testing.T) {
+	root := t.TempDir()
+	shared := filepath.Join(root, "shared", ".credentials.json")
+	if err := os.MkdirAll(filepath.Dir(shared), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(shared, []byte(`{"claudeAiOauth":{"accessToken":"tok"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h := newWorkerHarness(t, "idle", map[string]string{
+		"ANTHROPIC_API_KEY":                "",
+		"ADJUTANT_CLAUDE_CREDENTIALS_FILE": shared,
+		"ADJUTANT_IDLE_TURN_TIMEOUT":       "300ms",
+	})
+	if code := runWithArgs(t, "--work-item", "wi_e2e"); code != 1 {
+		t.Fatalf("exit code %d, want 1 on idle timeout", code)
+	}
+	if n := strings.Count(readLog(t, h.promptLog), "session/prompt"); n != 1 {
+		t.Fatalf("idle timeout must not retry with shared credentials, got %d prompts", n)
+	}
+	if got := readLog(t, h.hookLog); got != "prompt_done timeout agent-worker-test\n" {
+		t.Fatalf("unexpected hook log %q", got)
+	}
+}
+
 func TestWorkerModeFetchFailureExitsOneWithoutACP(t *testing.T) {
 	h := newWorkerHarness(t, "ok", map[string]string{"FAKE_FLOW_FAIL": "1"})
 	if code := runWithArgs(t, "--work-item", "wi_e2e"); code != 1 {

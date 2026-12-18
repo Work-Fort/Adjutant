@@ -200,7 +200,7 @@ case "${SELF_UPDATE}" in
 esac
 
 step "could not write the new version to the tools folder"
-raw_ver=$("${staged_bin}" --version 2>/dev/null | head -n1 | awk '{for(i=1;i<=NF;i++) if($i ~ /^[0-9]/){print $i; exit}}' || true)
+raw_ver=$(timeout "${TU_VERSION_PROBE_TIMEOUT:-10s}" "${staged_bin}" --version 2>/dev/null </dev/null | head -n1 | awk '{for(i=1;i<=NF;i++) if($i ~ /^[0-9]/){print $i; exit}}' || true)
 ver=$(printf '%s' "${raw_ver}" | tr -cd 'A-Za-z0-9._-')
 if [ -z "${ver}" ]; then
   ver="sha256-$(sha256sum "${staged_bin}" | awk '{print substr($1,1,12)}')"

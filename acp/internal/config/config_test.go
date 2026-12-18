@@ -3,7 +3,9 @@
 package config
 
 import (
+	"bytes"
 	"crypto/tls"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -534,5 +536,44 @@ func TestScheduleLimits(t *testing.T) {
 	}
 	if got := load(map[string]string{"ADJUTANT_CRON_MIN_INTERVAL": "-1m"}); got[1] != 300 {
 		t.Errorf("negative interval: %v", got)
+	}
+}
+
+func TestWorkerTimeoutNonPositiveFallsBack(t *testing.T) {
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+	for _, v := range []string{"0", "0s", "-5m"} {
+		buf.Reset()
+		cfg, err := LoadFromEnv(func(k string) string {
+			if k == "ADJUTANT_WORKER_TIMEOUT" {
+				return v
+			}
+			return ""
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.WorkerTimeout != DefaultWorkerTimeout {
+			t.Fatalf("ADJUTANT_WORKER_TIMEOUT=%q: WorkerTimeout = %s, want %s", v, cfg.WorkerTimeout, DefaultWorkerTimeout)
+		}
+		if !strings.Contains(buf.String(), "ADJUTANT_WORKER_TIMEOUT") || !strings.Contains(buf.String(), "warning") {
+			t.Fatalf("ADJUTANT_WORKER_TIMEOUT=%q: no warning logged: %q", v, buf.String())
+		}
+	}
+
+	buf.Reset()
+	cfg, err := LoadFromEnv(func(k string) string {
+		if k == "ADJUTANT_WORKER_TIMEOUT" {
+			return "30m"
+		}
+		return ""
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.WorkerTimeout != 30*time.Minute || strings.Contains(buf.String(), "ADJUTANT_WORKER_TIMEOUT") {
+		t.Fatalf("positive timeout: got %s, log %q", cfg.WorkerTimeout, buf.String())
 	}
 }
