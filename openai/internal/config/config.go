@@ -220,7 +220,12 @@ type Config struct {
 	// CredentialRef names the API key file under SecretsDir
 	// (ADJUTANT_CREDENTIAL_REF or Hive profile `credential_ref`).
 	CredentialRef string
-	SecretsDir    string
+	// Dispatched reports that the profile of this worker comes from
+	// ADJUTANT_DISPATCH_PROFILE_JSON: the runtime of its Hive agent record then
+	// does not matter, and Hive's profile is never applied.
+	Dispatched bool
+
+	SecretsDir string
 	// AuthShareDir holds one credential folder per Hive credential_ref
 	// (ADJUTANT_AUTH_SHARE_DIR); only its entry names are reported, by
 	// `adjutant drain --status --json`.

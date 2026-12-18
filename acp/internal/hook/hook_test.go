@@ -91,6 +91,8 @@ func TestRunPromptDonePassesStructuredEnv(t *testing.T) {
 	t.Setenv("HIVE_TOKEN", "hive-should-not-leak")
 	t.Setenv("ADJUTANT_TURN_STATUS", "stale")
 	t.Setenv("ADJUTANT_GEMINI_DIR", "/stale/gemini")
+	t.Setenv("ADJUTANT_ACCOUNT", "stale-account")
+	t.Setenv("ADJUTANT_MODEL", "stale-model")
 	t.Setenv("COPILOT_GITHUB_TOKEN", "ghp-should-not-leak")
 	t.Setenv("COPILOT_HOME", "/stale/copilot")
 
@@ -98,6 +100,9 @@ func TestRunPromptDonePassesStructuredEnv(t *testing.T) {
 	meta := Meta{
 		AgentName:       "agent-x",
 		Runtime:         "acp",
+		Account:         "acct-b",
+		Provider:        "anthropic",
+		Model:           "claude-opus-5-5",
 		ACPMode:         "claude",
 		StateDir:        "/state",
 		Workspace:       ws,
@@ -116,6 +121,9 @@ func TestRunPromptDonePassesStructuredEnv(t *testing.T) {
 		"ADJUTANT_HOOK_EVENT":             "prompt_done",
 		"ADJUTANT_AGENT_NAME":             "agent-x",
 		"ADJUTANT_RUNTIME":                "acp",
+		"ADJUTANT_ACCOUNT":                "acct-b",
+		"ADJUTANT_PROVIDER":               "anthropic",
+		"ADJUTANT_MODEL":                  "claude-opus-5-5",
 		"ADJUTANT_ACP_MODE":               "claude",
 		"ADJUTANT_STATE_DIR":              "/state",
 		"ADJUTANT_WORKSPACE":              ws,
@@ -282,5 +290,29 @@ func TestResolvePromptDoneHook(t *testing.T) {
 		if got := ResolvePromptDoneHook(tc.raw, tc.hub, tc.tools); got != tc.want {
 			t.Errorf("%s: got %q want %q", tc.name, got, tc.want)
 		}
+	}
+}
+
+// Stale parent values of the account metadata never reach the hook.
+func TestRunPromptDoneAccountMetadataIsManaged(t *testing.T) {
+	dir := t.TempDir()
+	dump := filepath.Join(dir, "env.txt")
+	hookPath := writeScript(t, dir, "hook", fmt.Sprintf("env > %q\n", dump))
+	t.Setenv("ADJUTANT_ACCOUNT", "stale-account")
+	t.Setenv("ADJUTANT_PROVIDER", "stale-provider")
+	t.Setenv("ADJUTANT_MODEL", "stale-model")
+	t.Setenv("ALLOT_ACCOUNT", "allot-b")
+	res := RunPromptDone(context.Background(), Config{Hook: hookPath, Timeout: 5 * time.Second, Workspace: dir}, Meta{AgentName: "agent-x"}, t.Logf)
+	if !res.Ran || res.Err != nil {
+		t.Fatalf("unexpected result: %+v", res)
+	}
+	env := readEnvDump(t, dump)
+	for _, k := range []string{"ADJUTANT_ACCOUNT", "ADJUTANT_PROVIDER", "ADJUTANT_MODEL"} {
+		if v, ok := env[k]; ok {
+			t.Errorf("env %s = %q, want it unset", k, v)
+		}
+	}
+	if env["ALLOT_ACCOUNT"] != "allot-b" {
+		t.Errorf("ALLOT_ACCOUNT = %q, want it passed through", env["ALLOT_ACCOUNT"])
 	}
 }

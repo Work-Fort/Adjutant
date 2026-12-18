@@ -19,6 +19,7 @@ import (
 const (
 	refusedLog  = "the provider rejected the sign-in or API key; work item wi_e2e was NOT handed in; exiting with code 77"
 	noSignInLog = "the sign-in is missing; work item wi_e2e was NOT handed in; exiting with code 77"
+	limitLog    = "the provider's rate limit or quota is used up; work item wi_e2e was NOT handed in; exiting with code 80"
 )
 
 // sharedSignIn returns env for a shared Claude sign-in, with more added to it.
@@ -49,8 +50,12 @@ func TestWorkerExitCodeOfFailedTurns(t *testing.T) {
 		{"shared sign-in refused twice", "error", true, nil, 77, 2, "error error", refusedLog},
 		{"refused after the hand-in", "errlate", false, nil, 0, 1, "error", handedInLog},
 		{"shared sign-in refused after the hand-in", "errlate", true, nil, 0, 1, "error", handedInLog},
-		{"provider limit", "error", false, map[string]string{"FAKE_ACP_ERROR": `{"code":-32603,"message":"Internal error","data":{"errorKind":"rate_limit"}}`}, 1, 1, "error", "prompt failed; work item wi_e2e was NOT handed in"},
-		{"provider limit with a shared sign-in", "error", true, map[string]string{"FAKE_ACP_ERROR": `{"code":-32003,"message":"quota"}`}, 1, 2, "error error", "prompt failed; work item wi_e2e was NOT handed in"},
+		{"provider limit", "error", false, map[string]string{"FAKE_ACP_ERROR": `{"code":-32603,"message":"Internal error","data":{"errorKind":"rate_limit"}}`}, 80, 1, "error", limitLog},
+		// No re-sync of the shared sign-in: it would not help.
+		{"provider limit with a shared sign-in", "error", true, map[string]string{"FAKE_ACP_ERROR": `{"code":-32003,"message":"quota"}`}, 80, 1, "error", limitLog},
+		{"provider limit after the hand-in", "errlate", true, map[string]string{"FAKE_ACP_ERROR": `{"code":-32003,"message":"quota"}`}, 0, 1, "error", handedInLog},
+		{"session start limited", "ok", true, map[string]string{"FAKE_ACP_LIMITED_FROM": "1"}, 80, 0, "", limitLog},
+		{"session restart limited", "error", true, map[string]string{"FAKE_ACP_LIMITED_FROM": "2"}, 80, 1, "error", limitLog},
 		{"session refused", "ok", false, map[string]string{"FAKE_ACP_REFUSED_STARTS": "9"}, 77, 0, "", refusedLog},
 		{"session refused twice with a shared sign-in", "ok", true, map[string]string{"FAKE_ACP_REFUSED_STARTS": "2"}, 77, 0, "", refusedLog},
 		{"session refused once with a shared sign-in", "ok", true, map[string]string{"FAKE_ACP_REFUSED_STARTS": "1"}, 0, 1, "ok", handedInLog},

@@ -34,6 +34,7 @@ import (
 	"github.com/Work-Fort/Adjutant/openai/internal/llm"
 	"github.com/Work-Fort/Adjutant/openai/internal/loop"
 	"github.com/Work-Fort/Adjutant/openai/internal/network"
+	"github.com/Work-Fort/Adjutant/openai/internal/profileboot"
 	"github.com/Work-Fort/Adjutant/openai/internal/retry"
 	"github.com/Work-Fort/Adjutant/openai/internal/usagelog"
 	"github.com/Work-Fort/Adjutant/openai/internal/watch"
@@ -216,7 +217,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 	var metadata *watch.MetadataPublisher // nil (does nothing) for workers and one-shot runs
 	defer func() { stopWebhooks(ctl, cfg.Webhook.Timeout) }()
 	if oneShot {
-		cfg, prov, code = resolveConfig(ctx, configCode)
+		cfg, prov, code = resolveConfig(ctx, configCode, flowWorker)
 		if code == 0 {
 			webhooks = startWebhooks(cfg, logf)
 			setWebhookAgent(cfg.AgentName)
@@ -758,18 +759,36 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 // resolveConfig loads env config, overlays the Hive profile (when HIVE_URL is
 // set and Hive returns one) and finalizes it. A non-zero code is the process
 // exit status (2 = configuration error, do not restart-loop); exitCode gives
-// the one of a configuration error.
-func resolveConfig(ctx context.Context, exitCode func(error) int) (config.Config, hive.ProvisioningResponse, int) {
+// the one of a configuration error. A worker's dispatch profile
+// (ADJUTANT_DISPATCH_PROFILE_JSON) replaces the Hive profile; if it cannot be
+// used, the code is 2, or worker.ExitSignIn for a missing secret.
+func resolveConfig(ctx context.Context, exitCode func(error) int, worker bool) (config.Config, hive.ProvisioningResponse, int) {
 	var prov hive.ProvisioningResponse
 	base, code := loadConfig(exitCode)
-	if code == 0 {
-		prov, code = bootstrapFromHive(ctx, base)
-	}
 	if code != 0 {
 		return base, prov, code
 	}
+	dispatch, err := dispatchProfile(base, worker, os.Getenv)
+	if err != nil {
+		log.Printf("adjutant-openai: worker: the dispatch profile cannot be used: %s", profileboot.Sanitize(err))
+		return base, prov, 2
+	}
+	base.Dispatched = dispatch != nil
+	if prov, code = bootstrapFromHive(ctx, base); code != 0 {
+		return base, prov, code
+	}
+	if dispatch != nil {
+		prov.Profile = dispatch
+		log.Printf("adjutant-openai: worker: using the dispatch profile (account=%s, provider=%s, model=%s) instead of the Hive profile", dispatch.Account, dispatch.Provider, dispatch.Model)
+	}
 	cfg, err := applyConfig(base, prov.Profile)
 	if err != nil {
+		if dispatch != nil {
+			// Never the Hive profile or the env config instead: another account.
+			code := dispatchExitCode(err)
+			log.Printf("adjutant-openai: worker: the dispatch profile cannot be used (exiting with code %d): %s", code, profileboot.Sanitize(err))
+			return cfg, prov, code
+		}
 		log.Printf("adjutant-openai: %v", err)
 		return cfg, prov, exitCode(err)
 	}
@@ -962,7 +981,9 @@ func runPromptDone(ctx context.Context, cfg config.Config, agentName, model stri
 	}, hook.Meta{
 		AgentName: agentName,
 		Runtime:   "openai",
+		Account:   cfg.Account,
 		Provider:  cfg.Provider,
+		Model:     model,
 		StateDir:  cfg.StateDir,
 		Workspace: cfg.Workspace,
 		Status:    turnStatus(ctx, turnErr),

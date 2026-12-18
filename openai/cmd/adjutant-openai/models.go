@@ -11,7 +11,9 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -53,7 +55,7 @@ func runModels(args []string, stdout io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 
-	cfg, _, code := resolveConfig(ctx, configExitCode)
+	cfg, _, code := resolveConfig(ctx, configExitCode, strings.TrimSpace(os.Getenv("FLOW_WORK_ITEM_ID")) != "")
 	if code != 0 {
 		return code
 	}

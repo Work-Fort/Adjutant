@@ -11,6 +11,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/Work-Fort/Adjutant/acp/internal/auth"
 	"github.com/Work-Fort/Adjutant/acp/internal/config"
@@ -23,13 +24,28 @@ import (
 
 // fetchProvisioning gets the agent's provisioning. With a profile, the
 // profile's runtime decides instead of the agent record's, unless
-// ADJUTANT_EXPECTED_RUNTIME is set.
+// ADJUTANT_EXPECTED_RUNTIME is set. A worker with a dispatch profile
+// (cfg.Dispatched) only takes prompts and memory from Hive, so the agent
+// record's runtime does not matter.
 func fetchProvisioning(ctx context.Context, cfg config.Config, attempts int) (hive.ProvisioningResponse, error) {
 	prov, err := hive.FetchProvisioning(ctx, cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, attempts, cfg.HiveRetryInterval, cfg.ExpectedRuntimes...)
-	if errors.Is(err, hive.ErrRuntimeMismatch) && prov.Profile != nil && !cfg.ExpectedRuntimeSet {
+	if errors.Is(err, hive.ErrRuntimeMismatch) && (cfg.Dispatched || prov.Profile != nil && !cfg.ExpectedRuntimeSet) {
 		err = nil
 	}
 	return prov, err
+}
+
+// dispatchProfile returns the profile Flow chose for this worker in
+// ADJUTANT_DISPATCH_PROFILE_JSON, or nil without one. Only workers use it.
+func dispatchProfile(cfg config.Config, getenv func(string) string) (*config.Profile, error) {
+	raw := getenv(config.DispatchProfileEnv)
+	if !cfg.WorkerMode() {
+		if strings.TrimSpace(raw) != "" {
+			log.Printf("adjutant-acp: %s is ignored: only one-shot workers (FLOW_WORK_ITEM_ID) use it; the Hive profile applies", config.DispatchProfileEnv)
+		}
+		return nil, nil
+	}
+	return config.ParseDispatchProfile(raw, cfg.ExpectedRuntimes...)
 }
 
 // profileConfig applies profile over base and puts its credentials in place.

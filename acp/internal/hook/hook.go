@@ -63,6 +63,9 @@ var managedEnvKeys = map[string]struct{}{
 	"CLAUDE_CONFIG_DIR":               {},
 	"COPILOT_HOME":                    {},
 	"ADJUTANT_GEMINI_DIR":             {},
+	"ADJUTANT_ACCOUNT":                {},
+	"ADJUTANT_MODEL":                  {},
+	"ADJUTANT_PROVIDER":               {},
 	"ADJUTANT_TURN_STATUS":            {},
 	"ADJUTANT_TURN_DURATION_MS":       {},
 	"ADJUTANT_OPENAI_MODEL":           {},
@@ -101,9 +104,14 @@ type Meta struct {
 	ClaudeConfigDir string
 	GeminiDir       string
 	CopilotHome     string
-	Status          string
-	Duration        time.Duration
-	Usage           *Usage
+	// Account, Provider and Model are the effective profile's (a worker's
+	// dispatch profile, else Hive's or the env config's).
+	Account  string
+	Provider string
+	Model    string
+	Status   string
+	Duration time.Duration
+	Usage    *Usage
 }
 
 // Result reports what happened; callers may ignore it (the hook is fail-open).
@@ -129,6 +137,9 @@ func Env(meta Meta) []string {
 	add("CLAUDE_CONFIG_DIR", meta.ClaudeConfigDir)
 	add("ADJUTANT_GEMINI_DIR", meta.GeminiDir)
 	add("COPILOT_HOME", meta.CopilotHome)
+	add("ADJUTANT_ACCOUNT", meta.Account)
+	add("ADJUTANT_PROVIDER", meta.Provider)
+	add("ADJUTANT_MODEL", meta.Model)
 	status := meta.Status
 	if status == "" {
 		status = StatusOK

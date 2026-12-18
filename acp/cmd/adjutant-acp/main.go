@@ -181,6 +181,14 @@ func run() (exitCode int) {
 		cfg.AuthKeeper = true
 	}
 	cfg.ApplyWorkerOverrides(*workItemFlag, *flowInstanceFlag)
+	// A worker's dispatch profile replaces the agent's Hive profile. An unusable
+	// one never falls back to Hive's profile or the env config.
+	dispatch, err := dispatchProfile(cfg, os.Getenv)
+	if err != nil {
+		log.Printf("adjutant-acp: worker: the dispatch profile cannot be used: %s", profileboot.Sanitize(err))
+		return 2
+	}
+	cfg.Dispatched = dispatch != nil
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
@@ -274,6 +282,10 @@ func run() (exitCode int) {
 			agentName = prov.Agent.Name
 			setWebhookAgent(agentName)
 		}
+	}
+	if dispatch != nil {
+		prov.Profile = dispatch
+		log.Printf("adjutant-acp: worker: using the dispatch profile (account=%s, harness=%s, model=%s) instead of the Hive profile", dispatch.Account, dispatch.Harness, dispatch.Model)
 	}
 
 	var signIn *signInWait
@@ -507,6 +519,11 @@ func run() (exitCode int) {
 		// another account.
 		maxDelay, applied := profileboot.MaxCheckDelay, int64(0)
 		next, err := profileConfig(base, profile)
+		if err != nil && dispatch != nil && !signInMissing(err) {
+			record.Finish()
+			log.Printf("adjutant-acp: worker: the dispatch profile cannot be used; work item %s was NOT handed in: %s", cfg.FlowWorkItemID, profileboot.Sanitize(err))
+			return 2
+		}
 		if err == nil {
 			cfg = next
 			if code, ok := setup(); !ok {
@@ -537,6 +554,10 @@ func run() (exitCode int) {
 				return exitNoSignIn(record, cfg)
 			}
 		}
+		// Flow can give the work item to a worker on another account.
+		if cfg.WorkerMode() && ctx.Err() == nil && startFailureReason(err) == drain.ReasonProviderLimit {
+			return exitLimitReached(record, cfg, err)
+		}
 		// A worker does not wait for another sign-in once the provider refused
 		// this one. Shared credentials are synced again for one more attempt.
 		if refused := cfg.WorkerMode() && startFailureReason(err) == drain.ReasonSignIn; ctx.Err() == nil && refused {
@@ -546,6 +567,16 @@ func run() (exitCode int) {
 			startRefused = true
 		} else {
 			startRefused = false
+		}
+		// A dispatch profile is not replaced by Hive's: there is nothing to wait
+		// for, except the one more attempt after a refused sign-in.
+		if dispatch != nil && ctx.Err() == nil {
+			if startRefused {
+				continue
+			}
+			record.Finish()
+			log.Printf("adjutant-acp: worker: the agent did not start with the dispatch profile; work item %s was NOT handed in: %s", cfg.FlowWorkItemID, record.Filter(healthDetail(cfg, err)))
+			return 1
 		}
 		if ctx.Err() == nil {
 			openDrain()
@@ -1404,6 +1435,11 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 				}
 				continue // any other error comes back
 			}
+			if startFailureReason(err) == drain.ReasonProviderLimit {
+				record.Finish() // this is the end, and closing the session can take a while
+				s.close()
+				return exitLimitReached(record, cfg, err)
+			}
 			if startFailureReason(err) == drain.ReasonSignIn {
 				if credRetried || !hasSharedCredentials(cfg) {
 					return exitSignInRefused(record, cfg, err)
@@ -1479,6 +1515,13 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 		}
 		if ctx.Err() != nil {
 			return shutdown()
+		}
+		// Not handed in, and no retry helps: Flow can give the work item to a
+		// worker on another account.
+		if err != nil && failureReason(err, drain.ReasonPromptFailed) == drain.ReasonProviderLimit {
+			record.Finish() // this is the end, and closing the session can take a while
+			s.close()
+			return exitLimitReached(record, cfg, err)
 		}
 
 		if err != nil && warnDue() {
@@ -1570,6 +1613,15 @@ func exitSignInRefused(record *workrecord.Recorder, cfg config.Config, err error
 	return worker.ExitSignIn
 }
 
+// exitLimitReached ends a worker whose provider answered err, a used-up rate
+// limit, quota or capacity. The last log line has no provider output.
+func exitLimitReached(record *workrecord.Recorder, cfg config.Config, err error) int {
+	record.Finish()
+	log.Printf("adjutant-acp: worker: the provider answered: %s", record.Filter(healthDetail(cfg, err)))
+	log.Printf("adjutant-acp: worker: the provider's rate limit or quota is used up; work item %s was NOT handed in; exiting with code %d", cfg.FlowWorkItemID, worker.ExitLimitReached)
+	return worker.ExitLimitReached
+}
+
 // exitNoSignIn ends a worker whose sign-in is missing.
 func exitNoSignIn(record *workrecord.Recorder, cfg config.Config) int {
 	record.Finish()
@@ -1620,8 +1672,14 @@ func promptDoneMeta(cfg config.Config, agentName string, dur time.Duration, stat
 		ACPMode:   cfg.ACPMode,
 		StateDir:  cfg.StateDir,
 		Workspace: cfg.Workspace,
+		Account:   cfg.Account,
+		Provider:  cfg.Provider,
+		Model:     cfg.Model,
 		Status:    status,
 		Duration:  dur,
+	}
+	if s := turnSession.Load(); meta.Model == "" && s != nil {
+		meta.Model = s.model // what the agent chose by itself
 	}
 	switch {
 	case cfg.ACPMode == "claude" || cfg.ACPMode == "claude-agent-acp":

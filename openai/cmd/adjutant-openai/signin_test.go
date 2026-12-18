@@ -14,6 +14,8 @@ import (
 
 const refusedLog = "the provider rejected the sign-in or API key; work item wi_1 was NOT handed in; exiting with code 77"
 
+const limitLog = "the provider's rate limit or quota is used up; work item wi_1 was NOT handed in; exiting with code 80"
+
 // failOn answers the given turn with an HTTP error. handIn hands the item in
 // first.
 func failOn(turn, status int, body string, handIn bool) onTurnFunc {
@@ -60,7 +62,9 @@ func TestWorkerExitCodeOfRefusedKey(t *testing.T) {
 			{"refused", failOn(1, 401, p.refused, false), 77, 1, refusedLog},
 			{"refused later", failOn(2, 401, p.refused, false), 77, 2, refusedLog},
 			{"refused after the hand-in", failOn(1, 401, p.refused, true), 0, 1, handedIn},
-			{"provider limit", failOn(1, 429, p.limit, false), 1, 1, "turn failed; work item wi_1 was NOT handed in"},
+			{"provider limit", failOn(1, 429, p.limit, false), 80, 1, limitLog},
+			{"provider limit later", failOn(2, 429, p.limit, false), 80, 2, limitLog},
+			{"provider limit after the hand-in", failOn(1, 429, p.limit, true), 0, 1, handedIn},
 			{"other failure", failOn(1, 400, p.other, false), 1, 1, "turn failed; work item wi_1 was NOT handed in"},
 		} {
 			for mode, args := range map[string][]string{"work item": nil, "prompt file": {"--prompt-file", "-"}} {

@@ -53,6 +53,7 @@ Minimal, container-native Go runtime (`CGO_ENABLED=0`) built on `registry.fedora
 | `ADJUTANT_COMPACT_MAX_BYTES` | no | `8192` | Max summary size before issuing a shorter-summary retry |
 | `FLOW_WORK_ITEM_ID` | no | — | Runs the runner as a one-shot [Flow worker](#flow-work-items) for this work item, with the item as its prompt or with `--prompt-file` |
 | `FLOW_INSTANCE_ID` | no | item's `instance_id` | Flow instance shown in the prompt of such a worker |
+| `ADJUTANT_DISPATCH_PROFILE_JSON` | no | — | Workers only: the [dispatch profile](#dispatch-profile-workers) Flow chose for this work item, which replaces the Hive profile. Persistent runners ignore it |
 | `ADJUTANT_WORKER_TIMEOUT` | no | `45m` | Hard cap on all turns of a Flow worker together |
 | `ADJUTANT_WORKER_TASK_WAIT` | no | `10m` | How long a Flow worker whose turn ended waits for background jobs before it reminds the agent to continue |
 | `ADJUTANT_WORKER_WRAPUP` | no | `5m` | Last turn after `ADJUTANT_WORKER_TIMEOUT`, after which the runner pushes what is left to `wip/<item>`; `0` turns both off (the warning at 80 % stays). See [Time limit](#time-limit-warning-last-turn-and-saved-work) |
@@ -291,8 +292,8 @@ After every turn (success, redirect/cancel, idle or prompt timeout, error — an
 - **Environment:** inherits the runner environment (so `ALLOT_*`, `ADJUTANT_TLS_*`, `FLOW_*` pass through) minus direct secret variables (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ADJUTANT_OPENAI_API_KEY`, `ADJUTANT_ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `HIVE_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN`); use file-based credentials such as `ALLOT_TOKEN_FILE` or mTLS cert/key paths. Account attribution must come from an explicit non-secret `ALLOT_ACCOUNT`. The runner sets:
   - `ADJUTANT_HOOK_EVENT=prompt_done`, `ADJUTANT_RUNTIME=openai`, `ADJUTANT_AGENT_NAME`, `ADJUTANT_STATE_DIR`, `ADJUTANT_WORKSPACE`
   - `ADJUTANT_TURN_STATUS=ok|cancelled|timeout|error`, `ADJUTANT_TURN_DURATION_MS`
-  - `ADJUTANT_PROVIDER` (`openai-compatible` | `google` | `anthropic`)
-  - `ADJUTANT_OPENAI_MODEL`, `ADJUTANT_TURN_PROMPT_TOKENS`, `ADJUTANT_TURN_COMPLETION_TOKENS`, `ADJUTANT_TURN_TOTAL_TOKENS` (summed across every tool step and compaction call of the burst; also in `--prompt-file` mode)
+  - `ADJUTANT_PROVIDER` (`openai-compatible` | `google` | `anthropic`), `ADJUTANT_ACCOUNT` and `ADJUTANT_MODEL`: provider, account and model of the effective profile (a worker's [dispatch profile](#dispatch-profile-workers), else the Hive profile or the env config). Unset values are left out, and inherited values of these names are never passed through. `ALLOT_ACCOUNT` (set by Flow from Hive's `allot.account`) passes through unchanged
+  - `ADJUTANT_OPENAI_MODEL` (the same as `ADJUTANT_MODEL`, kept for older hooks), `ADJUTANT_TURN_PROMPT_TOKENS`, `ADJUTANT_TURN_COMPLETION_TOKENS`, `ADJUTANT_TURN_TOTAL_TOKENS` (summed across every tool step and compaction call of the burst; also in `--prompt-file` mode)
 
 ## Outbound webhooks (`workfort.adjutant.v1`)
 
@@ -459,9 +460,20 @@ Sharkfin is optional: the worker reports its [turn state](#turn-state-in-sharkfi
 The runner reads the item's current step after every turn. If the item is still In Progress, the runner prompts the agent to continue in the same conversation, at most 5 times and within `ADJUTANT_WORKER_TIMEOUT`. If [background jobs](#background-jobs-adjutant-bg) are running, it first waits for them (at most `ADJUTANT_WORKER_TASK_WAIT`) and gives the agent their result, which does not count as a reminder.
 
 - Exit code `0`: the item was handed in (log: `handed in (step ... -> ...); exiting`), or `SIGTERM`/`SIGINT` (log: `stopped by a shutdown signal (normal after a hand-in); work item ...`, or `shutdown signal received` before the item started). Flow stops the worker this way after a normal hand-in, so this line is not an error.
-- Exit code `1`: the item could not be fetched, not handed in, a turn that failed for any reason but the API key (such as a provider limit), the time limit, or the step could not be read. Hive or the workspace repository being unavailable also gives `1`.
-- Exit code `2`: a configuration error. With `--prompt-file`, some configuration errors (such as a missing base URL, model or secret file) give `1`.
-- Exit code `77`: the provider rejected the API key (reason `sign_in`; log: `the provider rejected the sign-in or API key`). If the item was handed in before that, the exit code is `0`. The last log line contains no provider output; the line before it has the provider's answer with secrets removed.
+- Exit code `1`: the item could not be fetched, not handed in, a turn that failed for any reason but the API key or a provider limit, the time limit, or the step could not be read. Hive or the workspace repository being unavailable also gives `1`.
+- Exit code `2`: a configuration error, also a [dispatch profile](#dispatch-profile-workers) that cannot be used (log: `dispatch profile cannot be used`). With `--prompt-file`, some configuration errors (such as a missing base URL, model or secret file) give `1`.
+- Exit code `77`: the provider rejected the API key (reason `sign_in`; log: `the provider rejected the sign-in or API key`), or the secret file of the dispatch profile is missing or empty.
+- Exit code `80`: the provider's rate limit, quota or capacity is used up (reason `provider_limit`: HTTP `429`/`529`, `resource_exhausted`, no credit; log: `the provider's rate limit or quota is used up`), after the client's bounded retries. Flow can give the item to a worker on another account.
+
+If the item was handed in before a `77` or `80`, the exit code is `0`. The last log line of `77` and `80` contains no provider output; the line before it has the provider's answer with secrets removed. The `prompt_done` hook and the `turn.finished` webhook of the failed turn run before the exit.
+
+### Dispatch profile (workers)
+
+With multi-account routing, Flow picks the account of each worker and passes its profile in `ADJUTANT_DISPATCH_PROFILE_JSON`, in the JSON shape of a Hive profile (`account`, `account_kind`, `runtime`, `harness`, `provider`, `model`, `base_url`, `credential_ref`, `settings`, `profile_revision`). Only workers (`FLOW_WORK_ITEM_ID` set) use it; persistent runners ignore it and stay driven by Hive.
+
+- It replaces the Hive profile. Hive provisioning is still fetched (with `HIVE_URL`) for base prompts, role instructions and memory, and the runtime of the Hive agent record and its profile do not matter, so a worker can run on this image for an agent whose static profile is for another runtime. It also works without `HIVE_URL`.
+- `runtime` may be empty, `adjutant-openai` or `ADJUTANT_EXPECTED_RUNTIME` (default `openai`).
+- It fails closed: the worker never falls back to the Hive profile or the env config (another account). Invalid JSON, an empty profile, another runtime, an invalid `credential_ref`, an unknown provider or harness, or any other configuration error gives `2`; a missing or empty secret file (`ADJUTANT_SECRETS_DIR/<credential_ref>`) gives `77`.
 
 The last log line says which.
 

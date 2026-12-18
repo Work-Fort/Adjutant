@@ -33,6 +33,9 @@ func requireWorker(t *testing.T, h workerHarness, wantCode, wantPrompts int, wan
 	if last := lines[len(lines)-1]; !strings.Contains(last, wantLog) || wantCode == 77 && strings.Contains(last, "auth expired") {
 		t.Fatalf("last log line %q, want %q", last, wantLog)
 	}
+	if wantCode == 80 && strings.Contains(logs, "sk-ant-api-LEAK") {
+		t.Fatalf("the provider's key was logged:\n%s", logs)
+	}
 	if wantPrompts > 0 || wantCode == 77 { // otherwise the agent may not have been started
 		requireRecord(t, logs)
 	}
