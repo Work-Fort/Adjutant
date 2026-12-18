@@ -109,7 +109,16 @@ const (
 	ProviderGoogle           = "google"
 	ProviderAnthropic        = "anthropic"
 	ProviderGitHubCopilot    = "github-copilot"
+	// ProviderOpenAIChatGPT serves a ChatGPT plan through the token sharing
+	// interface (https://developers.openai.com/siwc/token-sharing-open-source):
+	// only the official endpoint, only the responses-loop harness, and only
+	// a ChatGPT access token, never an API key.
+	ProviderOpenAIChatGPT = "openai-chatgpt"
 )
+
+// OpenAIChatGPTBaseURL is the only base URL of ADJUTANT_PROVIDER=openai-chatgpt:
+// the plan's access token is never sent anywhere else.
+const OpenAIChatGPTBaseURL = "https://api.openai.com/v1"
 
 // GoogleOpenAIBaseURL is the default base URL for ADJUTANT_PROVIDER=google.
 const GoogleOpenAIBaseURL = "https://generativelanguage.googleapis.com/v1beta/openai"
@@ -145,8 +154,8 @@ const (
 const RuntimeName = "adjutant-openai"
 
 // ParseProvider normalizes ADJUTANT_PROVIDER. Empty, "openai-compatible" and
-// the alias "openai" yield openai-compatible; "google" and "anthropic" yield
-// themselves. "github-copilot" is reserved (Copilot runs as an ACP mode).
+// the alias "openai" yield openai-compatible; "openai-chatgpt", "google" and
+// "anthropic" yield themselves. "github-copilot" is reserved (Copilot runs as an ACP mode).
 func ParseProvider(raw string) (string, error) {
 	switch v := strings.ToLower(strings.TrimSpace(raw)); v {
 	case "", ProviderOpenAICompatible, "openai":
@@ -155,10 +164,12 @@ func ParseProvider(raw string) (string, error) {
 		return ProviderGoogle, nil
 	case ProviderAnthropic:
 		return ProviderAnthropic, nil
+	case ProviderOpenAIChatGPT:
+		return ProviderOpenAIChatGPT, nil
 	case ProviderGitHubCopilot:
-		return "", fmt.Errorf("%w: %q is reserved and is not supported by adjutant-openai (use openai-compatible, google or anthropic)", ErrInvalidProvider, v)
+		return "", fmt.Errorf("%w: %q is reserved and is not supported by adjutant-openai (use openai-compatible, openai-chatgpt, google or anthropic)", ErrInvalidProvider, v)
 	default:
-		return "", fmt.Errorf("%w: unknown provider %q (valid: openai-compatible, openai, google, anthropic)", ErrInvalidProvider, raw)
+		return "", fmt.Errorf("%w: unknown provider %q (valid: openai-compatible, openai, openai-chatgpt, google, anthropic)", ErrInvalidProvider, raw)
 	}
 }
 
@@ -166,11 +177,16 @@ func ParseProvider(raw string) (string, error) {
 // selects the default for the provider and its endpoint.
 func ParseHarness(raw, provider string) (string, error) {
 	switch v := strings.ToLower(strings.TrimSpace(raw)); v {
-	case "", HarnessOpenAILoop:
+	case "":
+		return v, nil
+	case HarnessOpenAILoop:
+		if provider == ProviderOpenAIChatGPT {
+			return "", fmt.Errorf("%w: provider %s requires harness %s, got %q", ErrInvalidProvider, provider, HarnessResponsesLoop, v)
+		}
 		return v, nil
 	case HarnessResponsesLoop:
-		if provider != ProviderOpenAICompatible {
-			return "", fmt.Errorf("%w: harness %q requires provider openai-compatible, got %q", ErrInvalidProvider, v, provider)
+		if provider != ProviderOpenAICompatible && provider != ProviderOpenAIChatGPT {
+			return "", fmt.Errorf("%w: harness %q requires provider openai-compatible or openai-chatgpt, got %q", ErrInvalidProvider, v, provider)
 		}
 		return v, nil
 	case HarnessAnthropicLoop:
@@ -190,6 +206,9 @@ func defaultHarness(provider, baseURL string) string {
 	if provider == ProviderAnthropic {
 		return HarnessAnthropicLoop
 	}
+	if provider == ProviderOpenAIChatGPT {
+		return HarnessResponsesLoop
+	}
 	if provider == ProviderOpenAICompatible && isOpenAI(baseURL) {
 		return HarnessResponsesLoop
 	}
@@ -201,13 +220,15 @@ func defaultHarness(provider, baseURL string) string {
 // The OpenAI* endpoint fields hold the resolved inference endpoint for every
 // harness (for anthropic they are filled from ADJUTANT_ANTHROPIC_*).
 type Config struct {
-	// Provider is the canonical ADJUTANT_PROVIDER value (openai-compatible, google or anthropic).
+	// Provider is the canonical ADJUTANT_PROVIDER value (openai-compatible,
+	// openai-chatgpt, google or anthropic).
 	Provider string
 	// Harness is the loop wire protocol (openai-loop, responses-loop or
 	// anthropic-loop). Before Finalize, "" means that none is configured.
 	Harness string
 	// PlanUsage (ADJUTANT_OPENAI_PLAN_USAGE) says that the credential uses a
-	// ChatGPT plan, for which OpenAI accepts fewer request fields.
+	// ChatGPT plan, for which OpenAI accepts fewer request fields. Provider
+	// openai-chatgpt switches it on by itself.
 	PlanUsage     bool
 	OpenAIBaseURL string
 	OpenAIModel   string
@@ -443,6 +464,11 @@ func parse(lookup func(string) (string, bool)) (Config, error) {
 		if err != nil {
 			return Config{}, err
 		}
+	case ProviderOpenAIChatGPT:
+		openAIKey, openAIKeyFile, err = resolveChatGPTKey(getenv)
+		if err != nil {
+			return Config{}, err
+		}
 	case ProviderAnthropic:
 		openAIKeyFile = strings.TrimSpace(firstNonEmpty(getenv("ADJUTANT_ANTHROPIC_API_KEY_FILE"), getenv("ADJUTANT_OPENAI_API_KEY_FILE")))
 		openAIKey, err = resolveSecret(openAIKeyFile, firstNonEmpty(getenv("ADJUTANT_ANTHROPIC_API_KEY"), getenv("ADJUTANT_OPENAI_API_KEY")))
@@ -509,6 +535,14 @@ func parse(lookup func(string) (string, bool)) (Config, error) {
 	echoReasoning, err := envBool(getenv, "ADJUTANT_OPENAI_ECHO_REASONING_CONTENT", false)
 	if err != nil {
 		return Config{}, err
+	}
+	if provider == ProviderOpenAIChatGPT {
+		if extraBody != nil {
+			return Config{}, fmt.Errorf("%w: ADJUTANT_PROVIDER=%s refuses ADJUTANT_EXTRA_BODY", ErrInvalidProvider, provider)
+		}
+		if echoReasoning {
+			return Config{}, fmt.Errorf("%w: ADJUTANT_PROVIDER=%s refuses ADJUTANT_OPENAI_ECHO_REASONING_CONTENT", ErrInvalidProvider, provider)
+		}
 	}
 
 	planUsage, err := envBool(getenv, "ADJUTANT_OPENAI_PLAN_USAGE", false)
@@ -646,6 +680,11 @@ func parse(lookup func(string) (string, bool)) (Config, error) {
 // validates the resolved endpoint, key and model. Call it once after the
 // (optional) Hive profile has been applied.
 func (c *Config) Finalize() error {
+	if c.Provider == ProviderOpenAIChatGPT {
+		if err := c.finalizeChatGPT(); err != nil {
+			return err
+		}
+	}
 	if c.OpenAIBaseURL == "" {
 		switch c.Provider {
 		case ProviderGoogle:
@@ -665,6 +704,11 @@ func (c *Config) Finalize() error {
 	}
 	if c.PlanUsage && (c.Harness != HarnessResponsesLoop || !isOpenAI(c.OpenAIBaseURL)) {
 		return errors.New("ADJUTANT_OPENAI_PLAN_USAGE requires harness responses-loop and an api.openai.com base URL")
+	}
+	if c.PlanUsage && c.Provider != ProviderOpenAIChatGPT && c.OpenAIAPIKey != "" {
+		if err := CheckPlanCredential(c.OpenAIAPIKey); err != nil {
+			return keyError{fmt.Errorf("ADJUTANT_OPENAI_PLAN_USAGE: %w: %w", drain.ErrNoSignIn, err)}
+		}
 	}
 	if c.LocalMode != "" {
 		c.OpenAIBaseURL = RewriteLoopback(c.OpenAIBaseURL, HostGateway(c.LocalMode))
@@ -726,6 +770,52 @@ func ReadSecretFile(path string) (string, error) {
 		return "", fmt.Errorf("secret file %s is empty", path)
 	}
 	return val, nil
+}
+
+// finalizeChatGPT pins provider openai-chatgpt to the official endpoint and
+// plan usage, and refuses everything that could send the request elsewhere or
+// bill it as API usage: another base URL, settings the plan does not accept,
+// and a credential that is not a ChatGPT access token.
+func (c *Config) finalizeChatGPT() error {
+	if c.OpenAIBaseURL != "" && strings.TrimRight(c.OpenAIBaseURL, "/") != OpenAIChatGPTBaseURL {
+		return fmt.Errorf("%w: ADJUTANT_PROVIDER=%s only uses %s; ADJUTANT_OPENAI_BASE_URL cannot override it", ErrInvalidProvider, c.Provider, OpenAIChatGPTBaseURL)
+	}
+	if c.Harness != "" && c.Harness != HarnessResponsesLoop {
+		return fmt.Errorf("%w: provider %s requires harness %s, got %q", ErrInvalidProvider, c.Provider, HarnessResponsesLoop, c.Harness)
+	}
+	if c.ExtraBody != nil || c.EchoReasoningContent || c.Temperature != nil || c.TopP != nil || c.MaxOutputTokens != 0 {
+		return fmt.Errorf("%w: provider %s refuses extra_body, echo_reasoning_content, temperature, top_p and max_output_tokens", ErrInvalidProvider, c.Provider)
+	}
+	c.OpenAIBaseURL = OpenAIChatGPTBaseURL
+	c.Harness = HarnessResponsesLoop
+	c.PlanUsage = true
+	if c.OpenAIAPIKeyFile == "" || c.OpenAIAPIKey == "" {
+		return keyError{fmt.Errorf("ADJUTANT_PROVIDER=%s requires a credential_ref (or ADJUTANT_OPENAI_API_KEY_FILE) holding the ChatGPT access token: %w", c.Provider, drain.ErrNoSignIn)}
+	}
+	if err := CheckPlanCredential(c.OpenAIAPIKey); err != nil {
+		return keyError{fmt.Errorf("ADJUTANT_PROVIDER=%s: %w: %w", c.Provider, drain.ErrNoSignIn, err)}
+	}
+	return nil
+}
+
+// resolveChatGPTKey reads the ChatGPT access token for
+// ADJUTANT_PROVIDER=openai-chatgpt. Only a file is accepted, because the
+// keeper replaces the token every hour; a token in an env value is refused.
+func resolveChatGPTKey(getenv func(string) string) (key, path string, err error) {
+	path = strings.TrimSpace(getenv("ADJUTANT_OPENAI_API_KEY_FILE"))
+	if path == "" {
+		if strings.TrimSpace(getenv("ADJUTANT_OPENAI_API_KEY")) != "" {
+			return "", "", fmt.Errorf("%w: ADJUTANT_PROVIDER=%s refuses ADJUTANT_OPENAI_API_KEY in an env value; use a credential_ref or ADJUTANT_OPENAI_API_KEY_FILE", ErrInvalidProvider, ProviderOpenAIChatGPT)
+		}
+		// A credential_ref (env or Hive profile) may still supply the token;
+		// Finalize reports a missing one.
+		return "", "", nil
+	}
+	key, err = ReadSecretFile(path)
+	if err != nil {
+		return "", "", keyError{fmt.Errorf("chatgpt access token: %w: %w", drain.ErrNoSignIn, err)}
+	}
+	return key, path, nil
 }
 
 // resolveGoogleKey reads the Gemini API key for ADJUTANT_PROVIDER=google.

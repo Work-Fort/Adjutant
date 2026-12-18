@@ -183,3 +183,37 @@ func TestPushContextWindow(t *testing.T) {
 		t.Fatalf("push body:\n got %s\nwant %s", raw, want)
 	}
 }
+
+// A ChatGPT plan's GET /v1/models lists models[] with slug, display_name and
+// visibility; hidden models are not offered.
+func TestListOpenAIChatGPTPlanModels(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer plan-token" {
+			t.Errorf("auth %q", r.Header.Get("Authorization"))
+		}
+		_, _ = w.Write([]byte(`{"models":[
+			{"slug":"gpt-5.5","display_name":"GPT-5.5","visibility":"list","context_window":272000,"max_output_tokens":128000},
+			{"slug":"gpt-5.5-mini","display_name":"GPT-5.5 mini","visibility":"list"},
+			{"slug":"internal-preview","display_name":"Hidden","visibility":"hide"},
+			{"slug":"no-visibility","name":"ignored"}
+		]}`))
+	}))
+	defer srv.Close()
+	models, err := ListOpenAI(context.Background(), srv.Client(), srv.URL+"/v1", "plan-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := make([]string, len(models))
+	for i, m := range models {
+		ids[i] = m.ID
+	}
+	if !reflect.DeepEqual(ids, []string{"gpt-5.5", "gpt-5.5-mini", "no-visibility"}) {
+		t.Fatalf("ids = %v", ids)
+	}
+	if m := models[0]; m.DisplayName != "GPT-5.5" || m.ContextWindow != 272000 || m.DefaultSettings == nil || m.DefaultSettings.MaxOutputTokens != 128000 {
+		t.Fatalf("model = %+v (defaults %+v)", m, m.DefaultSettings)
+	}
+	if models[1].ContextWindow != 0 || models[1].DefaultSettings != nil {
+		t.Fatalf("model without limits = %+v", models[1])
+	}
+}

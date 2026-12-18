@@ -84,8 +84,21 @@ func (c *Config) ApplyProfile(p *Profile) error {
 			c.OpenAIAPIKey = ""
 			c.OpenAIAPIKeyFile = ""
 			c.Harness = ""
+			if provider == ProviderOpenAIChatGPT {
+				// Nor do request settings the plan refuses.
+				c.Temperature = nil
+				c.TopP = nil
+				c.MaxOutputTokens = 0
+				c.EchoReasoningContent = false
+				c.ExtraBody = nil
+			}
 		}
 		c.Provider = provider
+	}
+	if c.Provider == ProviderOpenAIChatGPT {
+		if err := checkChatGPTProfile(p); err != nil {
+			return err
+		}
 	}
 	harness, err := ParseHarness(p.Harness, c.Provider)
 	if err != nil {
@@ -156,6 +169,33 @@ func (c *Config) ApplyProfile(p *Profile) error {
 		c.ExtraBody = s.ExtraBody
 	}
 	c.ProfileRevision = p.ProfileRevision
+	return nil
+}
+
+// chatGPTRefusedSettings are the profile settings provider openai-chatgpt
+// refuses (#workfort#812): the plan does not accept them, and extra_body could
+// add any of them back.
+var chatGPTRefusedSettings = []string{"temperature", "top_p", "max_output_tokens", "echo_reasoning_content", "extra_body"}
+
+// checkChatGPTProfile refuses a base_url and the settings in
+// chatGPTRefusedSettings for provider openai-chatgpt.
+func checkChatGPTProfile(p *Profile) error {
+	if strings.TrimSpace(p.BaseURL) != "" {
+		return fmt.Errorf("%w: provider %s only uses %s and refuses a base_url", ErrProfile, ProviderOpenAIChatGPT, OpenAIChatGPTBaseURL)
+	}
+	s := p.Settings
+	set := map[string]bool{
+		"temperature":            s.Temperature != nil,
+		"top_p":                  s.TopP != nil,
+		"max_output_tokens":      len(s.MaxOutputTokens) > 0 && string(s.MaxOutputTokens) != "null",
+		"echo_reasoning_content": s.EchoReasoningContent != nil,
+		"extra_body":             s.ExtraBody != nil,
+	}
+	for _, k := range chatGPTRefusedSettings {
+		if set[k] {
+			return fmt.Errorf("%w: provider %s refuses settings.%s (allowed: context_window, compact_threshold, reasoning_effort, compact_reasoning_effort)", ErrProfile, ProviderOpenAIChatGPT, k)
+		}
+	}
 	return nil
 }
 

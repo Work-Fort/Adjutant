@@ -8,9 +8,9 @@ Minimal, container-native Go runtime (`CGO_ENABLED=0`) built on `registry.fedora
 
 | Variable | Required | Default | Purpose |
 |---|---|---|---|
-| `ADJUTANT_PROVIDER` | no | `openai-compatible` | Provider preset: `openai-compatible` (alias `openai`), `google` (Gemini API, see [docs/gemini-api-mode.md](../docs/gemini-api-mode.md)) or `anthropic` (native Messages API, see [Native Anthropic](#native-anthropic-harnessanthropic-loop)). `github-copilot` is reserved and rejected; unknown values exit `2`. Exported to the bash tool and `prompt_done` hook as `ADJUTANT_PROVIDER` |
-| `ADJUTANT_HARNESS` | no | `anthropic-loop` for `anthropic`, `responses-loop` for OpenAI itself, else `openai-loop` | Loop wire protocol: `openai-loop` (Chat Completions), `responses-loop` (OpenAI Responses API, requires `openai-compatible`; see [OpenAI Responses API](#openai-responses-api-harnessresponses-loop)) or `anthropic-loop` (Messages API; requires `anthropic`) |
-| `ADJUTANT_OPENAI_PLAN_USAGE` | no | `false` | The bearer credential uses a ChatGPT plan: send only what OpenAI accepts for one. Needs `responses-loop` and an `api.openai.com` base URL |
+| `ADJUTANT_PROVIDER` | no | `openai-compatible` | Provider preset: `openai-compatible` (alias `openai`), `openai-chatgpt` (a ChatGPT plan, see [Provider `openai-chatgpt`](#provider-openai-chatgpt)), `google` (Gemini API, see [docs/gemini-api-mode.md](../docs/gemini-api-mode.md)) or `anthropic` (native Messages API, see [Native Anthropic](#native-anthropic-harnessanthropic-loop)). `github-copilot` is reserved and rejected; unknown values exit `2`. Exported to the bash tool and `prompt_done` hook as `ADJUTANT_PROVIDER` |
+| `ADJUTANT_HARNESS` | no | `anthropic-loop` for `anthropic`, `responses-loop` for `openai-chatgpt` and OpenAI itself, else `openai-loop` | Loop wire protocol: `openai-loop` (Chat Completions), `responses-loop` (OpenAI Responses API, requires `openai-compatible` or `openai-chatgpt`; see [OpenAI Responses API](#openai-responses-api-harnessresponses-loop)) or `anthropic-loop` (Messages API; requires `anthropic`) |
+| `ADJUTANT_OPENAI_PLAN_USAGE` | no | `false` | The bearer credential uses a ChatGPT plan: send only what OpenAI accepts for one. Needs `responses-loop` and an `api.openai.com` base URL. Provider `openai-chatgpt` switches it on by itself. An OpenAI API key (`sk-…`) is then refused |
 | `ADJUTANT_CREDENTIAL_REF` | no | — | API key file name under `ADJUTANT_SECRETS_DIR` (`^[a-z0-9][a-z0-9._-]*$`); overrides `*_API_KEY_FILE`. A Hive profile `credential_ref` takes precedence |
 | `ADJUTANT_SECRETS_DIR` | no | `/run/secrets` | Directory `credential_ref` names resolve in |
 | `ADJUTANT_AUTH_SHARE_DIR` | no | `/run/workfort-auth` | Credential folders directory; only its entry names are reported as `auth_refs` by [`adjutant drain --status --json`](#graceful-drain-adjutant-drain) |
@@ -272,7 +272,7 @@ The runner publishes what it really runs on with `sharkfin metadata set`, so tha
 | `harness` | `openai-loop`, `responses-loop` or `anthropic-loop` |
 | `harness_version` | Never set: the loop is part of the runner |
 | `model` | Model sent to the provider, from the Hive profile, `ADJUTANT_OPENAI_MODEL` or the Hive agent record |
-| `provider` | `openai-compatible`, `google` or `anthropic` |
+| `provider` | `openai-compatible`, `openai-chatgpt`, `google` or `anthropic` |
 | `adjutant_version` | Release of the image, or the commit of a local build |
 | `label` | `<harness> · <model>` |
 
@@ -292,7 +292,7 @@ After every turn (success, redirect/cancel, idle or prompt timeout, error — an
 - **Environment:** inherits the runner environment (so `ALLOT_*`, `ADJUTANT_TLS_*`, `FLOW_*` pass through) minus direct secret variables (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ADJUTANT_OPENAI_API_KEY`, `ADJUTANT_ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `HIVE_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN`); use file-based credentials such as `ALLOT_TOKEN_FILE` or mTLS cert/key paths. Account attribution must come from an explicit non-secret `ALLOT_ACCOUNT`. The runner sets:
   - `ADJUTANT_HOOK_EVENT=prompt_done`, `ADJUTANT_RUNTIME=openai`, `ADJUTANT_AGENT_NAME`, `ADJUTANT_STATE_DIR`, `ADJUTANT_WORKSPACE`
   - `ADJUTANT_TURN_STATUS=ok|cancelled|timeout|error`, `ADJUTANT_TURN_DURATION_MS`
-  - `ADJUTANT_PROVIDER` (`openai-compatible` | `google` | `anthropic`), `ADJUTANT_ACCOUNT` and `ADJUTANT_MODEL`: provider, account and model of the effective profile (a worker's [dispatch profile](#dispatch-profile-workers), else the Hive profile or the env config). Unset values are left out, and inherited values of these names are never passed through. `ALLOT_ACCOUNT` (set by Flow from Hive's `allot.account`) passes through unchanged
+  - `ADJUTANT_PROVIDER` (`openai-compatible` | `openai-chatgpt` | `google` | `anthropic`), `ADJUTANT_ACCOUNT` and `ADJUTANT_MODEL`: provider, account and model of the effective profile (a worker's [dispatch profile](#dispatch-profile-workers), else the Hive profile or the env config). Unset values are left out, and inherited values of these names are never passed through. `ALLOT_ACCOUNT` (set by Flow from Hive's `allot.account`) passes through unchanged
   - `ADJUTANT_OPENAI_MODEL` (the same as `ADJUTANT_MODEL`, kept for older hooks), `ADJUTANT_TURN_PROMPT_TOKENS`, `ADJUTANT_TURN_COMPLETION_TOKENS`, `ADJUTANT_TURN_TOTAL_TOKENS` (summed across every tool step and compaction call of the burst; also in `--prompt-file` mode)
 
 ## Outbound webhooks (`workfort.adjutant.v1`)
@@ -387,13 +387,34 @@ Runs the same Bash loop over `POST <base_url>/responses`, streamed. OpenAI's new
 ADJUTANT_OPENAI_API_KEY_FILE=/path/to/key ADJUTANT_OPENAI_MODEL=<model> mise run openai:smoke-responses
 ```
 
+### Provider `openai-chatgpt`
+
+Provider `openai-chatgpt` runs an agent on one authorized ChatGPT plan through OpenAI's [token sharing interface](https://developers.openai.com/siwc/token-sharing-open-source), with no API key and no separately billed API usage. Hive (`v0.25.0` or newer) returns this profile for an account of kind `openai-chatgpt`:
+
+```json
+{"account": "chatgpt-plan", "account_kind": "openai-chatgpt", "runtime": "adjutant-openai",
+ "provider": "openai-chatgpt", "harness": "responses-loop", "model": "<model>",
+ "credential_ref": "chatgpt-plan",
+ "settings": {"context_window": 272000, "compact_threshold": 0.8, "reasoning_effort": "high", "compact_reasoning_effort": "low"}}
+```
+
+- **Official endpoint only:** requests go to `https://api.openai.com/v1` and nowhere else. A profile `base_url` (any value) is refused (`ErrProfile`, exit `2`), and so is an `ADJUTANT_OPENAI_BASE_URL` other than that one, so the plan's token can never be sent to another host.
+- **Harness:** `responses-loop` (the default); `openai-loop` and `anthropic-loop` are refused. [Plan usage](#openai-responses-api-harnessresponses-loop) is on by itself.
+- **Settings:** `context_window`, `compact_threshold`, `reasoning_effort` and `compact_reasoning_effort`. A profile that sets `temperature`, `top_p`, `max_output_tokens`, `echo_reasoning_content` or `extra_body` is refused, and so are `ADJUTANT_EXTRA_BODY` and `ADJUTANT_OPENAI_ECHO_REASONING_CONTENT=true`. When a profile switches an agent to this provider, such settings of the env config are dropped.
+- **Credential:** the access token that the [ChatGPT plan keeper](#chatgpt-plan-keeper---auth-keeper) publishes, named by `credential_ref` (or `ADJUTANT_OPENAI_API_KEY_FILE`). A token in `ADJUTANT_OPENAI_API_KEY` is refused. The file is read again before every request.
+- **No API billing:** an OpenAI API key (`sk-…`) is refused at boot and whenever the file is read again, before anything is sent; so is a JWT whose `scope`/`scp` claim lacks `chatgpt.tokens.use.direct`. There is no fallback to an API key.
+- **Sign-in versus used-up plan:** a missing, empty or refused token is a sign-in problem (`sign_in` health reason): persistent agents keep their messages and continue when a right token is back, Flow workers exit `77`. A used-up plan (`subscription_sharing_usage_limit_exceeded`) is a limit (`provider_limit`): it is reported in the channel, and Flow workers exit `80`.
+- **Models:** `adjutant-openai models --push` reads the plan's `GET /v1/models` list (`models[]` with `slug`, `display_name`, `visibility`), leaves out models whose `visibility` is not `list` (such as `hide`), and pushes IDs, names and context windows to Hive's catalog, without default settings (the provider refuses them).
+- **Live check:** `ADJUTANT_PROVIDER=openai-chatgpt ADJUTANT_OPENAI_API_KEY_FILE=/path/to/access-token ADJUTANT_OPENAI_MODEL=<model> mise run openai:smoke-responses` runs the smoke test above on the plan.
+- **Version:** Adjutant releases before this provider refuse it (`unknown provider`, exit `2`): update the agent's image before Hive assigns it such a profile.
+
 ## ChatGPT plan keeper (`--auth-keeper`)
 
 `adjutant-openai --auth-keeper` (or `ADJUTANT_AUTH_KEEPER=true`) runs the keeper of one ChatGPT sign-in instead of an agent: no Sharkfin watch, no `/livez`, no model loop. It follows OpenAI's [self-hosted VM model](https://developers.openai.com/siwc/token-sharing-open-source/self-hosted-vms) and runs in its own VM, one keeper per Hive account and host. Agent VMs never see the refresh token: the keeper publishes only the access token (one hour) to a file on a share that is read-only in every agent VM, such as `/run/workfort-auth/<ref>/access-token`.
 
 1. **Sign-in through Hive:** the keeper keeps one request open under `/v1/catalog/accounts/<account>/sign-in`, with its host ID (`urn:uuid:…`, created once and kept) and a new X25519 key pair per request. The WorkFort app signs the user in ("Continue with ChatGPT" in Hive) and posts the result encrypted with `age`. The keeper collects it, checks the request, account, host, `chatgpt.tokens.use.direct` permission and version 1, saves it and only then reports `connected`. A refused delivery is reported as `failed` with a reason, and the keeper opens a new request with a new key. A sign-in with another ChatGPT account (another `sub`) is refused and the old one stays: use another Hive account for it.
 2. **Renewal:** the keeper renews the sign-in at `auth.openai.com` within `ADJUTANT_AUTH_KEEPER_REFRESH_LEAD` of its expiry (not before `earliest_refresh_at`), saves the rotated refresh token and then replaces the access token file atomically. Network and server errors are retried with backoff (30s to 15m). If OpenAI refuses the refresh token for good (`invalid_grant`, `refresh_token_expired`, `refresh_token_invalidated`, `refresh_token_reused`), the keeper removes the access token file, reports `sign_in_required`, and waits for a new sign-in; so does an expired access token.
-3. **Agents:** point `ADJUTANT_OPENAI_API_KEY_FILE` (or a `credential_ref`) of a `responses-loop` agent at the file and set `ADJUTANT_OPENAI_PLAN_USAGE=true`. Key files are read again before every request, so a renewed token is used without a restart; a request refused with HTTP 401 while the file got a new token is sent once more. While the file is missing or empty, persistent agents keep their messages and continue when a token is back; Flow workers exit 77.
+3. **Agents:** give the agent a Hive profile with [provider `openai-chatgpt`](#provider-openai-chatgpt) whose `credential_ref` names the file (or set `ADJUTANT_PROVIDER=openai-chatgpt` and `ADJUTANT_OPENAI_API_KEY_FILE`); a `responses-loop` agent of provider `openai-compatible` with `ADJUTANT_OPENAI_PLAN_USAGE=true` works as well. Key files are read again before every request, so a renewed token is used without a restart; a request refused with HTTP 401 while the file got a new token is sent once more. While the file is missing or empty, persistent agents keep their messages and continue when a token is back; Flow workers exit 77.
 
 The keeper's private state (`0700` directory, `0600` files) holds the host ID, the open request with its private key (kept until it is completed or replaced, also across restarts) and the sign-in. A lock on the directory allows one keeper per state directory. The keeper uses its own Hive identity (`HIVE_TOKEN`/`HIVE_TOKEN_FILE`, mTLS with `HIVE_CLIENT_*`), which Hive limits to that one account (account field `keeper`), and the network settings of the runner (`ADJUTANT_TLS_*`, proxy and CA files) for OpenAI. Tokens and keys never appear in logs or reports.
 

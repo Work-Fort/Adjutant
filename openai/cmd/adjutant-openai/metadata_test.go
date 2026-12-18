@@ -38,6 +38,7 @@ func TestModelMetadataHasNothingPrivate(t *testing.T) {
 		{config.HarnessOpenAILoop, config.ProviderOpenAICompatible},
 		{config.HarnessOpenAILoop, config.ProviderGoogle},
 		{config.HarnessAnthropicLoop, config.ProviderAnthropic},
+		{config.HarnessResponsesLoop, config.ProviderOpenAIChatGPT},
 	} {
 		got := modelMetadata(config.Config{
 			Harness: tc.harness, Provider: tc.provider, OpenAIBaseURL: "https://llm.example.invalid/v1",

@@ -52,7 +52,8 @@ type ResponsesOptions struct {
 	TLS     config.TLSConfig
 	Retry   RetryPolicy
 	// PlanUsage restricts requests to what OpenAI accepts for a credential
-	// that uses a ChatGPT plan.
+	// that uses a ChatGPT plan, and refuses a credential that is not a plan's
+	// access token (config.CheckPlanCredential).
 	PlanUsage   bool
 	Temperature *float64
 	TopP        *float64
@@ -271,6 +272,11 @@ func responsesInput(msgs []Message) []any {
 
 func (c *ResponsesClient) completeOnce(ctx context.Context, payload []byte, limited bool) (ChatResponse, error) {
 	cred := credential{key: c.opts.APIKey, file: c.opts.KeyFile}
+	if c.opts.PlanUsage {
+		// Never bill a plan's work as API usage: a key file swapped for an
+		// API key is refused.
+		cred.check = config.CheckPlanCredential
+	}
 	return withCredential(cred, func(key string) (ChatResponse, error) {
 		return c.post(ctx, payload, limited, key)
 	})

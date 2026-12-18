@@ -142,7 +142,8 @@ func Normalize(in []Model, max int) ([]Model, int) {
 
 // ListOpenAI lists models from an OpenAI-compatible GET {baseURL}/models.
 // No Authorization header is sent when apiKey is empty (keyless endpoints).
-// Gemini's "models/" ID prefix is stripped. ContextWindow is set when the
+// Gemini's "models/" ID prefix is stripped. A {"models":[...]} list (Ollama,
+// or a ChatGPT plan's slug/display_name/visibility entries) is read as well. ContextWindow is set when the
 // server reports a limit in one of the contextLimits fields, DefaultSettings
 // and Features when it reports any of the modelDefaults fields.
 func ListOpenAI(ctx context.Context, httpClient *http.Client, baseURL, apiKey string) ([]Model, error) {
@@ -175,9 +176,14 @@ func ListOpenAI(ctx context.Context, httpClient *http.Client, baseURL, apiKey st
 			modelDefaults
 		} `json:"data"`
 		Models []struct {
-			Name        string `json:"name"`
-			Model       string `json:"model"`
-			DisplayName string `json:"displayName"`
+			Slug             string `json:"slug"`
+			Name             string `json:"name"`
+			Model            string `json:"model"`
+			DisplayName      string `json:"displayName"`
+			DisplayNameSnake string `json:"display_name"`
+			Visibility       string `json:"visibility"`
+			contextLimits
+			modelDefaults
 		} `json:"models"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
@@ -197,13 +203,21 @@ func ListOpenAI(ctx context.Context, httpClient *http.Client, baseURL, apiKey st
 			Features:        d.features(),
 		})
 	}
-	// Ollama-style {"models":[{"name"|"model":...}]}.
+	// Ollama-style {"models":[{"name"|"model":...}]}, and the ChatGPT plan's
+	// {"models":[{"slug","display_name","visibility"}]}: a model with a
+	// visibility other than "list" (such as "hide") is not offered.
 	for _, m := range parsed.Models {
-		id := m.Model
-		if id == "" {
-			id = m.Name
+		if v := strings.TrimSpace(m.Visibility); v != "" && v != "list" {
+			continue
 		}
-		out = append(out, Model{ID: strings.TrimPrefix(id, "models/"), DisplayName: m.DisplayName})
+		id := firstSet(m.Slug, m.Model, m.Name)
+		out = append(out, Model{
+			ID:              strings.TrimPrefix(id, "models/"),
+			DisplayName:     firstSet(m.DisplayName, m.DisplayNameSnake),
+			ContextWindow:   m.tokens(),
+			DefaultSettings: m.settings(),
+			Features:        m.features(),
+		})
 	}
 	return out, nil
 }
@@ -281,6 +295,15 @@ func Push(ctx context.Context, hiveURL, token string, tlsCfg config.TLSConfig, a
 		return fmt.Errorf("push catalog: HTTP %d: %s", resp.StatusCode, truncate(strings.TrimSpace(string(respBody)), 300))
 	}
 	return nil
+}
+
+func firstSet(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 func truncate(s string, n int) string {
