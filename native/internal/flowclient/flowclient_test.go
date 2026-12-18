@@ -18,7 +18,9 @@ import (
 
 	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
 	"github.com/Work-Fort/Proto/wire"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/durationpb"
+	"google.golang.org/protobuf/types/known/structpb"
 
 	"github.com/Work-Fort/Adjutant/native/internal/flowclient"
 	"github.com/Work-Fort/Adjutant/native/internal/flowclient/flowtest"
@@ -404,6 +406,56 @@ func TestDeliverable(t *testing.T) {
 	} {
 		if got := flowclient.Deliverable(flowtest.Wake("w", tc.reason, tc.prompt)); got != tc.want {
 			t.Errorf("%s/%q = %v", tc.reason, tc.prompt, got)
+		}
+	}
+}
+
+func TestWakeNoticeWorkItem(t *testing.T) {
+	now := time.Now()
+	withCtx := func(w *flowv1.AgentWake, fields map[string]*structpb.Value) *flowv1.AgentWake {
+		w.Context = &structpb.Struct{Fields: fields}
+		return w
+	}
+	const cronHint = "Schedule: sch_0001 (remove it with `adjutant cron rm sch_0001`)\n"
+
+	// A regular schedule wake: the cron rm hint, no work item.
+	got := flowclient.WakeNotice(flowtest.Wake("wk_1", "schedule", "p"), now)
+	if !strings.Contains(got, cronHint) || strings.Contains(got, "Work item:") {
+		t.Fatalf("regular wake:\n%s", got)
+	}
+
+	// Bound to a work item: no cron rm hint, the work item after Name.
+	got = flowclient.WakeNotice(withCtx(flowtest.Wake("wk_2", "schedule", "p"), map[string]*structpb.Value{
+		"work_item_id": structpb.NewStringValue(" wi_1234abcd\r\n"),
+	}), now)
+	if !strings.Contains(got, "Schedule: sch_0001\nName: standup\nWork item: wi_1234abcd\n") || strings.Contains(got, "adjutant cron rm") {
+		t.Fatalf("work item wake:\n%s", got)
+	}
+
+	// A manual wake without a schedule still names its work item.
+	w := withCtx(flowtest.Wake("wk_3", "manual", "p"), map[string]*structpb.Value{
+		"work_item_id": structpb.NewStringValue("wi_1234abcd"),
+	})
+	w.ScheduleId = ""
+	got = flowclient.WakeNotice(w, now)
+	if !strings.Contains(got, "Work item: wi_1234abcd\n") || strings.Contains(got, "Schedule:") {
+		t.Fatalf("manual work item wake:\n%s", got)
+	}
+
+	// Empty, whitespace or non-string work_item_id is ignored.
+	for name, v := range map[string]*structpb.Value{
+		"empty":      structpb.NewStringValue(""),
+		"whitespace": structpb.NewStringValue(" \r\n\t"),
+		"number":     structpb.NewNumberValue(42),
+		"bool":       structpb.NewBoolValue(true),
+		"null":       structpb.NewNullValue(),
+	} {
+		base := flowtest.Wake("wk_4", "schedule", "p")
+		bound := proto.Clone(base).(*flowv1.AgentWake)
+		withCtx(bound, map[string]*structpb.Value{"work_item_id": v})
+		got, want := flowclient.WakeNotice(bound, now), flowclient.WakeNotice(base, now)
+		if got != want || !strings.Contains(got, cronHint) || strings.Contains(got, "Work item:") {
+			t.Fatalf("%s: work_item_id not ignored:\n%s\nwant:\n%s", name, got, want)
 		}
 	}
 }
