@@ -1094,7 +1094,10 @@ func prepareAgent(cfg config.Config) ([]string, error) {
 	if err := os.MkdirAll(cfg.ClaudeConfigDir, 0o700); err != nil {
 		return nil, fmt.Errorf("claude config dir error: %w", err)
 	}
-	if err := ensureClaudeSettings(cfg.ClaudeConfigDir, "", cfg.BashDefaultTimeoutMS, cfg.BashMaxTimeoutMS); err != nil {
+	if cfg.ClaudeSettingsOverlayErr != nil {
+		log.Printf("adjutant-acp: claude settings overlay ignored: %s", profileboot.Sanitize(cfg.ClaudeSettingsOverlayErr))
+	}
+	if err := ensureClaudeSettings(cfg.ClaudeConfigDir, "", cfg.BashDefaultTimeoutMS, cfg.BashMaxTimeoutMS, cfg.ClaudeSettingsOverlay); err != nil {
 		log.Printf("adjutant-acp: claude settings update warning: %v", err)
 	}
 	env := []string{"CLAUDE_CONFIG_DIR=" + cfg.ClaudeConfigDir}

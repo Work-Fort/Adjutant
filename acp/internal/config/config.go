@@ -217,6 +217,13 @@ type Config struct {
 	Webhook webhook.Config
 	// WebhookErr says why ADJUTANT_WEBHOOK_* is invalid; Webhook is then disabled.
 	WebhookErr error
+
+	// ClaudeSettingsOverlay is merged into Claude Code's settings.json
+	// (ADJUTANT_CLAUDE_SETTINGS_JSON or ADJUTANT_CLAUDE_SETTINGS_JSON_FILE;
+	// nil = none).
+	ClaudeSettingsOverlay map[string]any
+	// ClaudeSettingsOverlayErr says why the overlay is not used.
+	ClaudeSettingsOverlayErr error
 }
 
 // WorkerMode reports whether the runner should execute a single Flow work item and exit.
@@ -403,6 +410,9 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 	// Webhooks are fail-open: an invalid setting disables them (the runner
 	// logs WebhookErr) instead of stopping the runner.
 	cfg.Webhook, cfg.WebhookErr = webhook.LoadConfig(getenv, ReadSecretFile)
+	// The settings overlay is fail-open too: an unusable one is logged and
+	// skipped.
+	cfg.ClaudeSettingsOverlay, cfg.ClaudeSettingsOverlayErr = loadClaudeSettingsOverlay(getenv)
 	cfg.resolveAgent()
 
 	return cfg, nil

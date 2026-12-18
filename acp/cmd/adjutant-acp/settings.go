@@ -210,7 +210,11 @@ func ensureCopilotHooks(copilotConfigDir, selfBin string) error {
 	return auth.WriteFileAtomic(path, encoded, 0o600)
 }
 
-func ensureClaudeSettings(claudeConfigDir, selfBin string, defaultTimeoutMS, maxTimeoutMS int) error {
+// ensureClaudeSettings merges overlay (may be nil) into settings.json of
+// claudeConfigDir, then the bash timeouts (unless the overlay sets them) and
+// the `<selfBin> --guard-bash` PreToolUse hook. The file is only written when
+// it changes.
+func ensureClaudeSettings(claudeConfigDir, selfBin string, defaultTimeoutMS, maxTimeoutMS int, overlay map[string]any) error {
 	if strings.TrimSpace(claudeConfigDir) == "" {
 		return nil
 	}
@@ -232,13 +236,18 @@ func ensureClaudeSettings(claudeConfigDir, selfBin string, defaultTimeoutMS, max
 		return fmt.Errorf("read %s: %w", settingsPath, readErr)
 	}
 
+	mergeJSONObject(root, overlay)
+	overlayEnv, _ := overlay["env"].(map[string]any)
+
 	envMap := ensureStringAnyMap(root, "env")
-	if defaultTimeoutMS > 0 {
+	if _, set := overlayEnv["BASH_DEFAULT_TIMEOUT_MS"]; !set && defaultTimeoutMS > 0 {
 		envMap["BASH_DEFAULT_TIMEOUT_MS"] = strconv.Itoa(defaultTimeoutMS)
 	}
-	if maxTimeoutMS > 0 {
+	if _, set := overlayEnv["BASH_MAX_TIMEOUT_MS"]; !set && maxTimeoutMS > 0 {
 		envMap["BASH_MAX_TIMEOUT_MS"] = strconv.Itoa(maxTimeoutMS)
 	}
+
+	// After the overlay, so that it cannot drop the guard.
 
 	hooksMap := ensureStringAnyMap(root, "hooks")
 	upsertGuardBashHook(hooksMap, selfBin+" --guard-bash")
@@ -252,6 +261,40 @@ func ensureClaudeSettings(claudeConfigDir, selfBin string, defaultTimeoutMS, max
 		return nil
 	}
 	return auth.WriteFileAtomic(settingsPath, encoded, 0o600)
+}
+
+// mergeJSONObject deep-merges src into dst: objects merge recursively, other
+// values of src (scalars, arrays, null) replace those of dst. Values are
+// copied, so later changes of dst do not change src.
+func mergeJSONObject(dst, src map[string]any) {
+	for k, v := range src {
+		if srcObj, ok := v.(map[string]any); ok {
+			if dstObj, ok := dst[k].(map[string]any); ok && dstObj != nil {
+				mergeJSONObject(dstObj, srcObj)
+				continue
+			}
+		}
+		dst[k] = cloneJSONValue(v)
+	}
+}
+
+func cloneJSONValue(v any) any {
+	switch t := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(t))
+		for k, e := range t {
+			out[k] = cloneJSONValue(e)
+		}
+		return out
+	case []any:
+		out := make([]any, len(t))
+		for i, e := range t {
+			out[i] = cloneJSONValue(e)
+		}
+		return out
+	default:
+		return v
+	}
 }
 
 func ensureStringAnyMap(parent map[string]any, key string) map[string]any {

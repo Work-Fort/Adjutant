@@ -22,6 +22,8 @@ Because `agy` (`antigravity-cli`) and `claude-agent-acp` (via `@anthropic-ai/cla
 | `ADJUTANT_SELF_TURN_QUIET` | no | `30s` | Silence that ends a [self-started turn](#self-started-turns) of an agent that does not report the end itself (not used for Claude) |
 | `ADJUTANT_BASH_DEFAULT_TIMEOUT_MS` | no | `120000` | `BASH_DEFAULT_TIMEOUT_MS` merged into `$CLAUDE_CONFIG_DIR/settings.json` for Claude ACP modes |
 | `ADJUTANT_BASH_MAX_TIMEOUT_MS` | no | `300000` | `BASH_MAX_TIMEOUT_MS` merged into `$CLAUDE_CONFIG_DIR/settings.json` for Claude ACP modes |
+| `ADJUTANT_CLAUDE_SETTINGS_JSON` | no | — | JSON object deep-merged into `$CLAUDE_CONFIG_DIR/settings.json` for Claude ACP modes (see [deployment](../docs/deployment.md#claude-code-settings-overlay)) |
+| `ADJUTANT_CLAUDE_SETTINGS_JSON_FILE` | no | — | File with such a JSON object; `ADJUTANT_CLAUDE_SETTINGS_JSON` takes precedence |
 | `ADJUTANT_PREEMPT_GRACE` | no | `15s` | Minimum active turn age before direct human `@mention` bursts issue `session/cancel` for a clean medium redirect (preserves the live `sessionId` when the cancel reply lands within grace, resetting the session only on timeout or exit) |
 | `ADJUTANT_STATE_DIR` | no | `/state` | Private writable directory for `/state/gemini`, `/state/claude`, `/state/copilot`, and `/state/sharkfin-watch.state` |
 | `ADJUTANT_GEMINI_DIR` | no | `/state/gemini` | Writable persistent `--gemini-dir` passed to `agy acp` |
