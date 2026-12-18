@@ -53,6 +53,7 @@ type daemonHarness struct {
 
 	mu        sync.Mutex
 	seen      []string // last message of each request
+	models    []string // model of each request
 	systems   []string // system prompt of each request
 	convs     []string // all messages of each request
 	gate      chan struct{}
@@ -157,6 +158,7 @@ func (h *daemonHarness) launch() {
 
 func (h *daemonHarness) complete(w http.ResponseWriter, r *http.Request) {
 	var req struct {
+		Model    string `json:"model"`
 		Messages []struct {
 			Content string `json:"content"`
 		} `json:"messages"`
@@ -168,6 +170,7 @@ func (h *daemonHarness) complete(w http.ResponseWriter, r *http.Request) {
 	h.mu.Lock()
 	last := req.Messages[len(req.Messages)-1].Content
 	h.seen = append(h.seen, last)
+	h.models = append(h.models, req.Model)
 	h.systems = append(h.systems, req.Messages[0].Content)
 	var conv strings.Builder
 	for _, m := range req.Messages {

@@ -48,6 +48,7 @@ type Runner struct {
 	model                 string
 	cfg                   config.Config
 	execBash              BashExecutor
+	defaultBash           bool // execBash is defaultBashExecutor, rebuilt by Reconfigure
 	tools                 []llm.Tool
 	history               []llm.Message
 	lastPromptTokens      int
@@ -170,18 +171,36 @@ func (r *Runner) appendPendingSteer() bool {
 
 // NewRunner constructs a Runner with the given system prompt and optional extra env for bash.
 func NewRunner(client Completer, model, systemPrompt string, cfg config.Config, bashEnv []string, customBash BashExecutor) *Runner {
-	if customBash == nil {
+	defaultBash := customBash == nil
+	if defaultBash {
 		customBash = defaultBashExecutor(cfg.Workspace, cfg.BashTimeout, cfg.BashMaxOutputBytes, bashEnv)
 	}
 	return &Runner{
-		client:   client,
-		model:    model,
-		cfg:      cfg,
-		execBash: customBash,
-		tools:    defaultTools(),
+		client:      client,
+		model:       model,
+		cfg:         cfg,
+		execBash:    customBash,
+		defaultBash: defaultBash,
+		tools:       defaultTools(),
 		history: []llm.Message{
 			{Role: "system", Content: systemPrompt},
 		},
+	}
+}
+
+// Reconfigure switches the runner to another client, model and config between
+// turns, for example after a new Hive profile. The conversation is kept; token
+// measurements of the old model are dropped, so the next compaction check
+// estimates. With a non-nil bashEnv, the default bash tool gets that
+// environment.
+func (r *Runner) Reconfigure(client Completer, model string, cfg config.Config, bashEnv []string) {
+	r.client = client
+	r.model = model
+	r.cfg = cfg
+	r.lastPromptTokens = 0
+	r.measured = measuredPrompt{}
+	if r.defaultBash && bashEnv != nil {
+		r.execBash = defaultBashExecutor(cfg.Workspace, cfg.BashTimeout, cfg.BashMaxOutputBytes, bashEnv)
 	}
 }
 

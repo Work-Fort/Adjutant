@@ -55,6 +55,12 @@ func New(stateDir, provider, account, model string, logf func(string, ...any)) *
 // SessionID returns the session_id of the log's entries.
 func (l *Log) SessionID() string { return l.base.SessionID }
 
+// Retarget sets the provider, account and model of later entries, after the
+// runner switched to another profile. The session ID stays.
+func (l *Log) Retarget(provider, account, model string) {
+	l.base.Provider, l.base.Account, l.base.Model = provider, account, model
+}
+
 // Append records resp. A failure is only logged.
 func (l *Log) Append(resp llm.ChatResponse) {
 	e := l.base

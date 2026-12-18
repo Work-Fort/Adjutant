@@ -80,7 +80,7 @@ Because `agy` (`antigravity-cli`) and `claude-agent-acp` (via `@anthropic-ai/cla
 
 ## Hive profile
 
-When Hive provisioning returns a `profile`, the runner applies it over the environment, **once, at boot**. A later change applies at the next restart. Without a profile the environment variables above apply unchanged. If Hive answers provisioning with `403` or `404`, the runner cannot see a profile, says so in the log and uses the environment.
+When Hive provisioning returns a `profile`, the runner applies it over the environment at boot. A later change applies at the next turn when it can, see [profile changes](#profile-changes-between-turns), else at the next restart. Without a profile the environment variables above apply unchanged. If Hive answers provisioning with `403` or `404`, the runner cannot see a profile, says so in the log and uses the environment.
 
 | Profile field | Effect |
 |---|---|
@@ -96,6 +96,20 @@ When Hive provisioning returns a `profile`, the runner applies it over the envir
 **Model.** The runner selects the model with ACP `session/set_config_option` after `session/new`, and logs what the agent selected. Variables are not reliable: in `claude-agent-acp` (checked live with 0.117.1) `env.ANTHROPIC_MODEL` in `settings.json` wins over the process environment, and a name that matches nothing silently gives the default model. The ACP option wins over both, and the agent refuses a model it cannot use. `ANTHROPIC_MODEL` (and `AGY_CLI_MODEL`, `COPILOT_MODEL`) is therefore not passed on when the profile has a model. `agy acp` (1.5.31) has no model flag; the option may be given by value or by display name. Setting it is not tested live with a logged-in `agy`.
 
 **Unusable profile.** Another runtime, a missing agent binary, an invalid `credential_ref`, a folder that is not mounted, or an agent that does not start or refuses the model: the runner logs the missing part and starts no agent, so it never works on another account. It stays up, retries with a delay that doubles up to 5 minutes (30 seconds while only files are missing), and retries at once when Hive has another `profile_revision`. It posts one Sharkfin notice per revision, without the reason, which can name the credential. Messages stay in Sharkfin until the runner works. Ephemeral workers do the same, except that they exit `77` if the sign-in file stays missing or the provider refuses the sign-in, see [exit codes](#ephemeral-flow-worker-mode---work-item).
+
+### Profile changes between turns
+
+A profile saved in Hive with `apply_immediately: false` gets a new `profile_revision` without a VM replacement. A persistent runner that runs on a Hive profile asks Hive for provisioning before each turn (one request, at most 5 seconds; a failure is logged once and the turn goes ahead on the current profile). On a new revision it applies the profile over the environment again:
+
+- Same agent and credentials, other `model`: the live session selects it with `session/set_config_option` and keeps its context. If the agent refuses, a new session starts.
+- Another `credential_ref` that is mounted, or another installed harness: the credentials are synced and a new session starts, as after a refresh of shared credentials.
+- Only `base_url` or `settings` changed: nothing to do but take the revision.
+
+Afterwards `adjutant drain --status --json` and `agent.state_changed` carry the new `profile_revision`, Sharkfin's agent metadata the new model, and Hive gets the [applied profile](#applied-profile-report). A revision that needs a replacement is skipped: another `runtime`, a harness that is not installed, a `credential_ref` that is not mounted, an invalid profile, or an agent that does not start on it (the runner then goes back to its profile). The runner logs that once per revision and keeps running on its profile, which stays the applied one, so Hive keeps showing the drift until the agent is replaced (`apply_immediately: true` or `POST /v1/agents/:id/replace`). Ephemeral workers never check.
+
+### Applied profile report
+
+A persistent runner with `HIVE_URL` and a Hive profile tells Hive what it runs on with `PUT /v1/agents/me/applied-profile` (`applied_profile_revision`, `runtime`, `harness` = the ACP mode, `model`): when the agent is ready at boot or after a failed start, and after each change between turns. It is sent in the background with a 5-second limit and never delays a boot or a turn; failures are logged, and a Hive without the endpoint (`404`, `405`, `501`) is logged once and not asked again. Workers do not report.
 
 ## Reminders (`adjutant cron`)
 
@@ -146,7 +160,7 @@ Exit codes: `0` with the state on stdout; `1` with a message on stderr when the 
 
 `--json` prints an object instead, for example `{"state":"running","since":"...","profile_revision":7,"ready":true,"healthy":true,"auth_refs":["claude"],"secret_refs":[]}`:
 
-- `profile_revision`: the [Hive profile](#hive-profile) revision this process applied at boot; `0` when there is no profile and the environment is used.
+- `profile_revision`: the [Hive profile](#hive-profile) revision this process runs on (applied at boot or between turns); `0` when there is no profile and the environment is used.
 - `ready`: `true` once the agent session started with that configuration. The runner starts it at boot, without waiting for a message. It stays `true` if a later session fails.
 - `error`: only while the runner cannot start on its configuration: a short reason without secrets. `ready` is then `false`. The runner also answers, and can be drained, in this state. While it is still starting or waits for a sign-in without a Hive profile, `ready` is `false` and there is no `error`.
 - `healthy`: always present. Whether the agent gets work done. It is only reported and changes nothing in the runner, and `ready` and `error` do not depend on it. It becomes `false` while `ready` is `false`, after a sign-in failure, after 3 failed prompts in a row, and when a later session does not start. After a first start that failed, it is `true` again as soon as the agent is ready. After any other failure only a completed turn makes it `true`, not a new session.
