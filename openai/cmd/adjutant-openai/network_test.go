@@ -80,12 +80,16 @@ func companyProxy(t *testing.T, version uint16) {
 				{config.ProviderGoogle, config.HarnessOpenAILoop, "/v1/chat/completions", "/v1/models"},
 				{config.ProviderOpenAICompatible, config.HarnessResponsesLoop, "/v1/responses", "/v1/models"},
 				{config.ProviderAnthropic, config.HarnessAnthropicLoop, "/v1/messages", "/v1/models"},
+				{config.ProviderOpenAIChatGPT, config.HarnessResponsesLoop, "/v1/responses", "/v1/models"},
 			} {
 				base := "https://llm.example/v1"
 				if tc.harness == config.HarnessAnthropicLoop {
 					base = "https://llm.example"
 				}
-				cfg := config.Config{Provider: tc.provider, Harness: tc.harness, OpenAIBaseURL: base, OpenAITLS: tlsCfg}
+				// The base URL is set directly: Finalize pins openai-chatgpt to
+				// the official one, which no test may reach.
+				cfg := config.Config{Provider: tc.provider, Harness: tc.harness, OpenAIBaseURL: base, OpenAITLS: tlsCfg,
+					PlanUsage: tc.provider == config.ProviderOpenAIChatGPT}
 				c, err := newCompleter(cfg)
 				if err != nil {
 					t.Fatal(err)

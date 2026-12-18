@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/Work-Fort/Adjutant/openai/internal/config"
 	"github.com/Work-Fort/Adjutant/openai/internal/drain"
 )
 
@@ -18,6 +19,9 @@ import (
 type credential struct {
 	key  string
 	file string
+	// check, if set, refuses a key that must not be sent, such as an OpenAI
+	// API key in the place of a ChatGPT plan's access token.
+	check func(key string) error
 }
 
 // get returns the key to send now. A missing or empty file is a refused sign-in
@@ -25,7 +29,7 @@ type credential struct {
 // messages until the file is back, workers exit 77.
 func (c credential) get() (string, error) {
 	if c.file == "" {
-		return c.key, nil
+		return c.key, c.verify(c.key)
 	}
 	data, err := os.ReadFile(c.file)
 	key := strings.TrimSpace(string(data))
@@ -37,7 +41,22 @@ func (c credential) get() (string, error) {
 	case key == "":
 		return "", fmt.Errorf("%w: %w: the key file is empty", ErrUnauthorized, drain.ErrNoSignIn)
 	}
+	if err := c.verify(key); err != nil {
+		return "", err
+	}
 	return key, nil
+}
+
+// verify applies check. A refused key is a refused sign-in, so that work is
+// kept until a right key is in place and never sent with the wrong one.
+func (c credential) verify(key string) error {
+	if c.check == nil || key == "" {
+		return nil
+	}
+	if err := c.check(key); err != nil {
+		return fmt.Errorf("%w: %w: %w", ErrUnauthorized, drain.ErrNoSignIn, err)
+	}
+	return nil
 }
 
 // ReadKeyFile returns the trimmed key in path, read now. A missing or empty
@@ -45,6 +64,12 @@ func (c credential) get() (string, error) {
 // drain.ErrNoSignIn).
 func ReadKeyFile(path string) (string, error) {
 	return credential{file: path}.get()
+}
+
+// ReadPlanKeyFile is ReadKeyFile for a ChatGPT plan: a key that
+// config.CheckPlanCredential refuses is refused like a missing one.
+func ReadPlanKeyFile(path string) (string, error) {
+	return credential{file: path, check: config.CheckPlanCredential}.get()
 }
 
 // renewed returns the key from the file when it differs from used, the key a

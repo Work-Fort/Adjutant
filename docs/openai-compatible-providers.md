@@ -7,6 +7,11 @@ streaming, `tools`). This page collects per-provider settings for hosted endpoin
 OpenAI itself (`api.openai.com`) uses the Responses API by default instead: see
 [`responses-loop`](../openai/README.md#openai-responses-api-harnessresponses-loop). Set `ADJUTANT_HARNESS` to choose.
 
+A ChatGPT plan (no API key) uses its own provider, `openai-chatgpt`: see
+[Provider `openai-chatgpt`](../openai/README.md#provider-openai-chatgpt). It always uses `https://api.openai.com/v1`
+and `responses-loop`, refuses a `base_url`, `extra_body`, `temperature`, `top_p`, `max_output_tokens` and
+`echo_reasoning_content`, and never sends an OpenAI API key.
+
 The general rules are the same for every provider:
 
 - The runner appends `/chat/completions` (or `/responses`) to `ADJUTANT_OPENAI_BASE_URL`, so set the base URL

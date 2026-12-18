@@ -129,7 +129,11 @@ func discoverModels(ctx context.Context, cfg config.Config) ([]catalog.Model, er
 	// A file-backed key (such as the ChatGPT keeper's hourly access token) is
 	// read again every round, so --interval keeps working after it rotates.
 	if cfg.OpenAIAPIKeyFile != "" {
-		key, err := llm.ReadKeyFile(cfg.OpenAIAPIKeyFile)
+		read := llm.ReadKeyFile
+		if cfg.PlanUsage {
+			read = llm.ReadPlanKeyFile
+		}
+		key, err := read(cfg.OpenAIAPIKeyFile)
 		if err != nil {
 			return nil, err
 		}
@@ -152,5 +156,14 @@ func discoverModels(ctx context.Context, cfg config.Config) ([]catalog.Model, er
 	if err != nil {
 		return nil, err
 	}
-	return catalog.ListOpenAI(ctx, &http.Client{Transport: transport, Timeout: 60 * time.Second}, cfg.OpenAIBaseURL, cfg.OpenAIAPIKey)
+	models, err := catalog.ListOpenAI(ctx, &http.Client{Transport: transport, Timeout: 60 * time.Second}, cfg.OpenAIBaseURL, cfg.OpenAIAPIKey)
+	if cfg.Provider == config.ProviderOpenAIChatGPT {
+		// Provider openai-chatgpt refuses every default setting (temperature,
+		// top_p, max_output_tokens, extra_body): pushing one would give Hive
+		// a profile this runner refuses.
+		for i := range models {
+			models[i].DefaultSettings = nil
+		}
+	}
+	return models, err
 }

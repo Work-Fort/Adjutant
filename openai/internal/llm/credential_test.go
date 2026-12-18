@@ -293,3 +293,44 @@ func TestChatClientKeyFile(t *testing.T) {
 		t.Errorf("Authorization headers %q", got)
 	}
 }
+
+// With a ChatGPT plan, a key file swapped for an OpenAI API key is refused
+// before anything is sent: the plan's work is never billed as API usage. The
+// agent waits as for a missing sign-in and resumes with a plan token.
+func TestPlanKeyFileRefusesAPIKey(t *testing.T) {
+	keyFile := filepath.Join(t.TempDir(), "access-token")
+	replaceFile(t, keyFile, "sk-proj-secret")
+	srv := newTokenServer(t, "sk-proj-secret", "plan-token")
+	c, err := llm.NewResponsesClient(llm.ResponsesOptions{
+		BaseURL: srv.URL + "/v1", KeyFile: keyFile, PlanUsage: true,
+		Retry: llm.RetryPolicy{MaxRetries: 0},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = ask(c)
+	if !errors.Is(err, llm.ErrUnauthorized) || !errors.Is(err, drain.ErrNoSignIn) || !errors.Is(err, config.ErrNotPlanCredential) {
+		t.Fatalf("got %v, want a refused sign-in", err)
+	}
+	if strings.Contains(err.Error(), "secret") {
+		t.Errorf("error repeats the key: %v", err)
+	}
+	if len(srv.seen) != 0 {
+		t.Fatalf("sent %d request(s) with an API key", len(srv.seen))
+	}
+	if _, err := llm.ReadPlanKeyFile(keyFile); !errors.Is(err, config.ErrNotPlanCredential) {
+		t.Errorf("ReadPlanKeyFile: %v", err)
+	}
+	replaceFile(t, keyFile, "plan-token")
+	if err := ask(c); err != nil || strings.Join(srv.seen, ",") != "plan-token" {
+		t.Fatalf("after the plan token: %v, sent %q", err, srv.seen)
+	}
+	// A fixed key is checked as well.
+	fixed, err := llm.NewResponsesClient(llm.ResponsesOptions{BaseURL: srv.URL + "/v1", APIKey: "sk-proj-secret", PlanUsage: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ask(fixed); !errors.Is(err, config.ErrNotPlanCredential) || len(srv.seen) != 1 {
+		t.Fatalf("fixed API key: %v after %d request(s)", err, len(srv.seen))
+	}
+}

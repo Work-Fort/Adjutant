@@ -78,3 +78,49 @@ func TestModelsRoundRereadsKeyFile(t *testing.T) {
 		})
 	}
 }
+
+// TestModelsChatGPTPlan: `models --push` with provider openai-chatgpt reads the
+// plan's models[] list, pushes no default settings (the provider refuses them
+// in a profile) and never lists models with an API key in the token file.
+func TestModelsChatGPTPlan(t *testing.T) {
+	var listed int
+	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		listed++
+		_, _ = io.WriteString(w, `{"models":[{"slug":"gpt-5.5","display_name":"GPT-5.5","visibility":"list","context_window":272000,"max_output_tokens":128000},{"slug":"hidden","visibility":"hide"}]}`)
+	}))
+	defer llmSrv.Close()
+	var pushed string
+	hiveSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPut || r.URL.Path != "/v1/catalog/accounts/chatgpt-plan/models" {
+			t.Errorf("hive request %s %s", r.Method, r.URL.Path)
+		}
+		b, _ := io.ReadAll(r.Body)
+		pushed = string(b)
+	}))
+	defer hiveSrv.Close()
+
+	keyFile := filepath.Join(t.TempDir(), "chatgpt-plan")
+	if err := os.WriteFile(keyFile, []byte("plan-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Config{
+		Provider:         config.ProviderOpenAIChatGPT,
+		Harness:          config.HarnessResponsesLoop,
+		PlanUsage:        true,
+		OpenAIBaseURL:    llmSrv.URL, // the test server; Finalize pins the real one
+		OpenAIAPIKeyFile: keyFile,
+		HiveURL:          hiveSrv.URL,
+	}
+	if err := modelsRound(context.Background(), cfg, "chatgpt-plan", true, true, 0, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"models":[{"id":"gpt-5.5","display_name":"GPT-5.5","context_window":272000}]}`; pushed != want {
+		t.Fatalf("pushed %s, want %s", pushed, want)
+	}
+	if err := os.WriteFile(keyFile, []byte("sk-proj-x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := modelsRound(context.Background(), cfg, "chatgpt-plan", false, false, 0, io.Discard); err == nil || listed != 1 {
+		t.Fatalf("API key: err=%v after %d list(s)", err, listed)
+	}
+}
