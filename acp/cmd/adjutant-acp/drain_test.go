@@ -63,8 +63,11 @@ while IFS= read -r line; do
       printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"cancelled"}}\n' "$pending" ;;
     *'"method":"session/prompt"'*)
       pending="$id"
+      # Decide before logging: once a test sees the prompt, changing fail
+      # only affects the next one.
+      failing=false; err=$(cat "$FAKE_DIR/fail" 2>/dev/null) && failing=true
       printf '%s\n' "$line" >> "$FAKE_DIR/prompts"
-      if err=$(cat "$FAKE_DIR/fail" 2>/dev/null); then printf '{"jsonrpc":"2.0","id":%s,"error":%s}\n' "$id" "${err:-$failed}"; continue; fi
+      if $failing; then printf '{"jsonrpc":"2.0","id":%s,"error":%s}\n' "$id" "${err:-$failed}"; continue; fi
       case "$line" in *HANDOFF-PLEASE*)
         [ ! -e "$FAKE_DIR/agent-note" ] || curl -sf -o /dev/null -X PUT --data-binary "@$FAKE_DIR/agent-note" "$HIVE_URL/v1/agents/me/handoff"
         [ ! -e "$FAKE_DIR/final-text" ] || printf '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":%s}}}}\n' "$(cat "$FAKE_DIR/final-text")" ;;
