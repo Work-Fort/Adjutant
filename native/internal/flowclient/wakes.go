@@ -14,6 +14,7 @@ import (
 
 	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
 	"github.com/Work-Fort/Proto/wire"
+	"google.golang.org/protobuf/types/known/structpb"
 )
 
 // WakeStreamPath is the outbound stream of the caller's wakes.
@@ -353,11 +354,20 @@ func WakeNotice(w *flowv1.AgentWake, now time.Time) string {
 	if w.GetReason() != "" && w.GetReason() != ReasonSchedule {
 		fmt.Fprintf(&b, "Reason: %s\n", w.GetReason())
 	}
+	workItem := wakeWorkItemID(w)
 	if id := w.GetScheduleId(); id != "" {
-		fmt.Fprintf(&b, "Schedule: %s (remove it with `adjutant cron rm %s`)\n", id, id)
+		if workItem != "" {
+			// Managed by Flow for the work item: not for the agent to remove.
+			fmt.Fprintf(&b, "Schedule: %s\n", id)
+		} else {
+			fmt.Fprintf(&b, "Schedule: %s (remove it with `adjutant cron rm %s`)\n", id, id)
+		}
 	}
 	if w.GetName() != "" {
 		fmt.Fprintf(&b, "Name: %s\n", w.GetName())
+	}
+	if workItem != "" {
+		fmt.Fprintf(&b, "Work item: %s\n", workItem)
 	}
 	if w.GetFiredAt() != nil {
 		fired := w.GetFiredAt().AsTime().UTC()
@@ -372,4 +382,18 @@ func WakeNotice(w *flowv1.AgentWake, now time.Time) string {
 	}
 	b.WriteString("Your saved prompt:\n| " + strings.ReplaceAll(prompt, "\n", "\n| ") + "\n")
 	return b.String()
+}
+
+// wakeWorkItemID is the Flow work item a wake is bound to: the string
+// context.work_item_id, on one line and trimmed, or "" if there is none.
+func wakeWorkItemID(w *flowv1.AgentWake) string {
+	v, ok := w.GetContext().GetFields()["work_item_id"]
+	if !ok {
+		return ""
+	}
+	sv, ok := v.GetKind().(*structpb.Value_StringValue)
+	if !ok {
+		return ""
+	}
+	return strings.Join(strings.Fields(sv.StringValue), " ")
 }
