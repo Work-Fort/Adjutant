@@ -594,13 +594,18 @@ func (k *Keeper) receive(ctx context.Context, sealed hive.SealedSignIn) bool {
 // key.
 func (k *Keeper) fail(ctx context.Context, requestID, reason string, rotate bool) bool {
 	k.logOnce("delivery", "refused the delivery for request %s: %s", requestID, reason)
+	// Keep the request open until the report is accepted: the delivery stays
+	// waiting in Hive, so a retry opens it again and reports the same reason.
+	if !k.putState(ctx, hive.SignInState{State: hive.SignInFailed, Connected: k.signIn.usable(), Reason: reason, RequestID: requestID}) {
+		return false
+	}
 	if rotate {
 		k.request, k.requestSent = nil, false
 		if _, err := removeFile(k.path(requestFile)); err != nil {
 			k.logf("cannot remove the refused request: %v", err)
 		}
 	}
-	return k.putState(ctx, hive.SignInState{State: hive.SignInFailed, Connected: k.signIn.usable(), Reason: reason, RequestID: requestID})
+	return true
 }
 
 // ensureRequest keeps one request open in Hive: it opens a new one when there

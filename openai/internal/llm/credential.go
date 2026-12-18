@@ -40,6 +40,13 @@ func (c credential) get() (string, error) {
 	return key, nil
 }
 
+// ReadKeyFile returns the trimmed key in path, read now. A missing or empty
+// file is refused like a request would be (ErrUnauthorized and
+// drain.ErrNoSignIn).
+func ReadKeyFile(path string) (string, error) {
+	return credential{file: path}.get()
+}
+
 // renewed returns the key from the file when it differs from used, the key a
 // request was refused with: the file was replaced while the request was under
 // way, such as at the end of an access token's life.

@@ -638,8 +638,8 @@ func TestFailedReportsAreRepeated(t *testing.T) {
 	h.hive.failState = 1
 	k.Step(context.Background())
 	k.Step(context.Background())
-	if st := h.hive.lastState(); st.State != "failed" || st.RequestID != req.RequestID {
-		t.Errorf("state %+v", st)
+	if st := h.hive.lastState(); st.State != "failed" || st.RequestID != req.RequestID || !strings.Contains(st.Reason, "base64") {
+		t.Errorf("state %+v: the retry lost the reason", st)
 	}
 }
 
