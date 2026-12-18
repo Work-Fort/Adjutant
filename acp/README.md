@@ -36,8 +36,8 @@ Because `agy` (`antigravity-cli`) and `claude-agent-acp` (via `@anthropic-ai/cla
 | `CLAUDE_CODE_EXECUTABLE` | no | `<ToolsDir>/bin/claude` if present | Explicit `claude` binary path passed to `claude-agent-acp` |
 | `ADJUTANT_AUTH_SENTINEL` | no | `<gemini-dir>/antigravity-cli/antigravity-oauth-token` (`agy`) or `<claude-config-dir>/.credentials.json` (`claude-agent-acp` without API key); `copilot`: the token file, none with `COPILOT_GITHUB_TOKEN`, else `<copilot-config-dir>/config.json` | File polled before starting ACP session (`pending-auth` gate) |
 | `ADJUTANT_WORKSPACE` | no | `/workspace` | Working directory for ACP session and Git repo |
-| `ADJUTANT_AUTH_SHARE_DIR` | no | `/run/workfort-auth` | Parent of the credential folders that a [Hive profile](#hive-profile) selects with `credential_ref` (Claude, `agy`) |
-| `ADJUTANT_SECRETS_DIR` | no | `/run/secrets` | Folder of secret files (Hive `secret_refs`) that a `copilot` [Hive profile](#hive-profile) selects with `credential_ref`: `<dir>/<ref>` holds the GitHub token |
+| `ADJUTANT_AUTH_SHARE_DIR` | no | `/run/workfort-auth` | Parent of the credential folders that a [Hive profile](#hive-profile) selects with `credential_ref` (Claude, `agy`); only its entry names are reported as `auth_refs` by [`adjutant drain --status --json`](#graceful-drain-adjutant-drain) |
+| `ADJUTANT_SECRETS_DIR` | no | `/run/secrets` | Folder of secret files (Hive `secret_refs`) that a `copilot` [Hive profile](#hive-profile) selects with `credential_ref`: `<dir>/<ref>` holds the GitHub token; only its entry names are reported as `secret_refs` by [`adjutant drain --status --json`](#graceful-drain-adjutant-drain) |
 | `ADJUTANT_PROFILE_RETRY_INTERVAL` | no | `5s` | First delay between attempts to run on an unusable profile; Hive is polled for a new revision at least every 6 intervals |
 | `ADJUTANT_NOTICE_CHANNEL` | no | project of the Hive agent id (`<project>-lead`, `-dev`, `-worker`), else the role handle | Sharkfin channel for the notice about an unusable profile; `none` disables it |
 | `ADJUTANT_EXPECTED_RUNTIME` | no | `acp` and the names of the `ADJUTANT_ACP_MODE` agent | Pins the runtime of the Hive agent record; a mismatch exits `2`. When unset, a Hive profile decides instead |
@@ -141,7 +141,7 @@ adjutant drain --cancel   # return to normal work
 
 Exit codes: `0` with the state on stdout; `1` with a message on stderr when the runner is unreachable or refuses; `2` for usage errors. The runner answers from early in its boot, so `running` does not mean that the agent has started: use `ready` below for that.
 
-`--json` prints an object instead, for example `{"state":"running","since":"...","profile_revision":7,"ready":true,"healthy":true}`:
+`--json` prints an object instead, for example `{"state":"running","since":"...","profile_revision":7,"ready":true,"healthy":true,"auth_refs":["claude"],"secret_refs":[]}`:
 
 - `profile_revision`: the [Hive profile](#hive-profile) revision this process applied at boot; `0` when there is no profile and the environment is used.
 - `ready`: `true` once the agent session started with that configuration. The runner starts it at boot, without waiting for a message. It stays `true` if a later session fails.
@@ -162,6 +162,7 @@ When `healthy` is `false`:
 
 - `unhealthy_since`: when it became unhealthy. Further failures do not move it.
 - `unhealthy_detail`: the latest failure in short, without secrets. Missing for `starting`.
+- `auth_refs` and `secret_refs`: always present, sorted, `[]` when none. The names (never the contents) of the credential refs mounted right now, rescanned on every request: `auth_refs` are folders under `ADJUTANT_AUTH_SHARE_DIR` with at least one readable non-empty file (dotfiles such as `.credentials.json` count), `secret_refs` are readable non-empty files under `ADJUTANT_SECRETS_DIR`. Symlinks are followed; names outside `^[a-z0-9][a-z0-9._-]*$` are left out. Hive uses them to check a `credential_ref` before it assigns a profile; older runners omit both keys.
 
 The reason and detail are those of the latest failure. A prompt that is retried with fresh shared credentials counts once, and a self-started turn counts like a prompt. Turns that were cancelled, redirected by an urgent mention, or cut off by a drain or shutdown do not count, and neither does a failed handoff turn. The sign-in and limit reasons come from the ACP error codes `-32000` and `-32003`, from `claude-agent-acp`'s `errorKind`, or else from the error text. The error texts of `agy` are not tested live, so it may report `prompt_failed` instead.
 

@@ -199,7 +199,9 @@ func run() (exitCode int) {
 	setWebhookAgent(cfg.AgentName)
 	var beforeDrained func(context.Context) // set once the turn loop exists
 	ctl := drain.NewController(drain.Options{
-		IdleTimeout: cfg.DrainIdleTimeout,
+		IdleTimeout:  cfg.DrainIdleTimeout,
+		AuthShareDir: cfg.AuthShareDir,
+		SecretsDir:   cfg.SecretsDir,
 		BeforeDrained: func(ctx context.Context) {
 			if beforeDrained != nil {
 				beforeDrained(ctx)

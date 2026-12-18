@@ -231,7 +231,9 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		webhooks = startWebhooks(cfg, logf)
 		setWebhookAgent(cfg.AgentName)
 		ctl = drain.NewController(drain.Options{
-			IdleTimeout: cfg.DrainIdleTimeout,
+			IdleTimeout:  cfg.DrainIdleTimeout,
+			AuthShareDir: cfg.AuthShareDir,
+			SecretsDir:   cfg.SecretsDir,
 			BeforeDrained: func(ctx context.Context) {
 				if beforeDrained != nil {
 					beforeDrained(ctx)

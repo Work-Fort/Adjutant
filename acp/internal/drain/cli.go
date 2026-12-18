@@ -30,7 +30,10 @@ replaced. Every form returns immediately and prints the resulting state
              not start) and healthy (the agent gets work done). If healthy
              is false, also unhealthy_reason (starting, start_failed,
              sign_in, provider_limit or prompt_failed), unhealthy_since
-             and unhealthy_detail
+             and unhealthy_detail. Always also auth_refs and secret_refs:
+             the names (never the contents) of the credential refs mounted
+             right now under ADJUTANT_AUTH_SHARE_DIR (folders with at least
+             one non-empty file) and ADJUTANT_SECRETS_DIR (non-empty files)
 `
 
 // statusJSON is the output of --json.
@@ -41,6 +44,8 @@ type statusJSON struct {
 	Ready           bool      `json:"ready"`
 	Error           string    `json:"error,omitempty"`
 	Health
+	AuthRefs   []string `json:"auth_refs"`
+	SecretRefs []string `json:"secret_refs"`
 }
 
 // Dispatch handles `drain` for argv. handled is false when argv should start
@@ -98,9 +103,18 @@ func RunCLI(args []string, getenv func(string) string, stdout, stderr io.Writer)
 		return 1
 	}
 	if *asJSON {
+		// Never null: absent keys mean an older runner, [] means none mounted.
+		authRefs, secretRefs := resp.AuthRefs, resp.SecretRefs
+		if authRefs == nil {
+			authRefs = []string{}
+		}
+		if secretRefs == nil {
+			secretRefs = []string{}
+		}
 		_ = json.NewEncoder(stdout).Encode(statusJSON{
 			State: resp.State, Since: resp.Since, ProfileRevision: resp.ProfileRevision,
 			Ready: resp.Ready, Error: resp.BootError, Health: resp.Health,
+			AuthRefs: authRefs, SecretRefs: secretRefs,
 		})
 	} else {
 		fmt.Fprintln(stdout, resp.State)

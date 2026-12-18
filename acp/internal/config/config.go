@@ -87,8 +87,10 @@ type Config struct {
 	FromProfile bool
 	// AuthShareDir holds one credential folder per Hive credential_ref.
 	AuthShareDir string
-	// SecretsDir holds one secret file per Hive credential_ref for harnesses
-	// whose credential is a single token (copilot).
+	// SecretsDir (ADJUTANT_SECRETS_DIR) holds one secret file per Hive
+	// credential_ref for harnesses whose credential is a single token
+	// (copilot). `adjutant drain --status --json` reports only its entry
+	// names, as secret_refs.
 	SecretsDir string
 	// ProfileRetryInterval is the first delay between attempts to apply a
 	// profile that cannot be used.

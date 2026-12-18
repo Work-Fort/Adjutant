@@ -183,7 +183,8 @@ func TestSocketAndCLI(t *testing.T) {
 		t.Fatalf("stale socket: code=%d err=%q", code, errOut)
 	}
 
-	ctl := NewController(Options{})
+	noRefs := filepath.Join(state, "none")
+	ctl := NewController(Options{AuthShareDir: noRefs, SecretsDir: noRefs})
 	srv, err := Serve(path, ctl, "", nil)
 	if err != nil {
 		t.Fatalf("Serve must replace a stale socket: %v", err)
@@ -233,7 +234,7 @@ func TestSocketAndCLI(t *testing.T) {
 		boot Boot
 		want string
 	}{
-		{Boot{ProfileRevision: 7, Ready: true}, `"profile_revision":7,"ready":true,"healthy":true}`},
+		{Boot{ProfileRevision: 7, Ready: true}, `"profile_revision":7,"ready":true,"healthy":true,"auth_refs":[],"secret_refs":[]}`},
 	} {
 		ctl.SetBoot(step.boot)
 		if code, out, _ := c.run("--status", "--json"); code != 0 || !strings.HasSuffix(strings.TrimSpace(out), step.want) {
@@ -248,7 +249,7 @@ func TestSocketAndCLI(t *testing.T) {
 	ctl.PromptFailed(ReasonSignIn, "login expired")
 	_, out, _ = c.run("--status", "--json")
 	if !strings.Contains(out, `"profile_revision":7,"ready":true,"healthy":false,"unhealthy_reason":"sign_in","unhealthy_since":"2`) ||
-		!strings.HasSuffix(out, `Z","unhealthy_detail":"login expired"}`+"\n") || strings.Contains(out, `"error"`) {
+		!strings.HasSuffix(out, `Z","unhealthy_detail":"login expired","auth_refs":[],"secret_refs":[]}`+"\n") || strings.Contains(out, `"error"`) {
 		t.Fatalf("--json after a sign-in failure: %q", out)
 	}
 	ctl.SetBoot(Boot{Error: "no folder"})
