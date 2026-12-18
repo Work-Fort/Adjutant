@@ -82,6 +82,7 @@ func (c *Config) ApplyProfile(p *Profile) error {
 			// Provider-specific env endpoints no longer apply.
 			c.OpenAIBaseURL = ""
 			c.OpenAIAPIKey = ""
+			c.OpenAIAPIKeyFile = ""
 			c.Harness = ""
 		}
 		c.Provider = provider
@@ -109,6 +110,7 @@ func (c *Config) ApplyProfile(p *Profile) error {
 	} else if c.Provider == ProviderOpenAICompatible {
 		c.CredentialRef = ""
 		c.OpenAIAPIKey = ""
+		c.OpenAIAPIKeyFile = ""
 	}
 	if p.Account != "" {
 		c.Account = p.Account
@@ -163,12 +165,14 @@ func (c *Config) useCredentialRef(ref string) error {
 	if !credentialRefPattern.MatchString(ref) {
 		return fmt.Errorf("%w: credential_ref %q must match %s", ErrProfile, ref, credentialRefPattern)
 	}
-	key, err := ReadSecretFile(filepath.Join(c.SecretsDir, ref))
+	path := filepath.Join(c.SecretsDir, ref)
+	key, err := ReadSecretFile(path)
 	if err != nil {
 		return keyError{fmt.Errorf("credential_ref %q: %w: %w", ref, drain.ErrNoSignIn, err)}
 	}
 	c.CredentialRef = ref
 	c.OpenAIAPIKey = key
+	c.OpenAIAPIKeyFile = path
 	return nil
 }
 

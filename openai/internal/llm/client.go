@@ -137,7 +137,7 @@ type ChatResponse struct {
 // Client talks to an OpenAI-compatible /chat/completions endpoint.
 type Client struct {
 	baseURL    string
-	apiKey     string
+	cred       credential
 	provider   string
 	httpClient *http.Client
 	retry      RetryPolicy
@@ -184,7 +184,7 @@ func NewClient(baseURL, apiKey string, tlsCfg config.TLSConfig) (*Client, error)
 	}
 	c := &Client{
 		baseURL:      strings.TrimRight(baseURL, "/"),
-		apiKey:       apiKey,
+		cred:         credential{key: apiKey},
 		httpClient:   httpClient,
 		provider:     ProviderOpenAICompatible,
 		retry:        DefaultRetryPolicy(),
@@ -204,6 +204,12 @@ func newHTTPClient(tlsCfg config.TLSConfig) (*http.Client, error) {
 
 // RequestTimeout bounds one HTTP request to the provider, with its response.
 const RequestTimeout = 10 * time.Minute
+
+// SetKeyFile makes the client read its key from path before every request
+// instead of using the key it was created with (see ResponsesOptions.KeyFile).
+func (c *Client) SetKeyFile(path string) {
+	c.cred.file = path
+}
 
 // SetProvider selects provider-specific request shaping ("google" enables the
 // Gemini OpenAI-compatibility adjustments). Empty means openai-compatible.
@@ -277,14 +283,20 @@ func (c *Client) Complete(ctx context.Context, req ChatRequest) (ChatResponse, e
 }
 
 func (c *Client) completeOnce(ctx context.Context, payload []byte) (ChatResponse, error) {
+	return withCredential(c.cred, func(key string) (ChatResponse, error) {
+		return c.post(ctx, payload, key)
+	})
+}
+
+func (c *Client) post(ctx context.Context, payload []byte, apiKey string) (ChatResponse, error) {
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/chat/completions", bytes.NewReader(payload))
 	if err != nil {
 		return ChatResponse{}, fmt.Errorf("build chat request: %w", err)
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "text/event-stream, application/json")
-	if c.apiKey != "" {
-		httpReq.Header.Set("Authorization", "Bearer "+c.apiKey)
+	if apiKey != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+apiKey)
 	}
 
 	resp, err := c.httpClient.Do(httpReq)

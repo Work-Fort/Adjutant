@@ -97,6 +97,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 	promptFile := fs.String("prompt-file", "", "Run one prompt turn from file path ('-' for stdin) and exit")
 	checkFlag := fs.Bool(check.Command, false, "Test the provider with one tiny request, print the result as JSON and exit")
 	checkTimeout := fs.Duration("check-timeout", check.DefaultTimeout, "Time limit for --check in total")
+	authKeeperFlag := fs.Bool("auth-keeper", false, "Run the ChatGPT plan keeper (sign-in through Hive, renewal, access token file) instead of an agent")
 	usageError := func() int {
 		if *checkFlag || check.Requested(args) {
 			check.Report{Result: check.Failed}.Write(stdout)
@@ -123,6 +124,12 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 	if err := network.Setup(); err != nil {
 		log.Printf("adjutant-openai: network settings: %v", err)
 		return 2
+	}
+	if keeper, err := config.LoadKeeper(os.Getenv); err != nil {
+		log.Printf("adjutant-openai: auth-keeper configuration error: %v", err)
+		return 2
+	} else if keeper.Enabled || *authKeeperFlag {
+		return runAuthKeeper(keeper)
 	}
 
 	var oneShotPrompt string
@@ -881,6 +888,7 @@ func newCompleter(cfg config.Config) (loop.Completer, error) {
 		return llm.NewResponsesClient(llm.ResponsesOptions{
 			BaseURL:     cfg.OpenAIBaseURL,
 			APIKey:      cfg.OpenAIAPIKey,
+			KeyFile:     cfg.OpenAIAPIKeyFile,
 			TLS:         cfg.OpenAITLS,
 			Retry:       retry,
 			PlanUsage:   cfg.PlanUsage,
@@ -893,6 +901,7 @@ func newCompleter(cfg config.Config) (loop.Completer, error) {
 	if err != nil {
 		return nil, err
 	}
+	c.SetKeyFile(cfg.OpenAIAPIKeyFile)
 	c.SetProvider(cfg.Provider)
 	c.SetEchoReasoningContent(cfg.EchoReasoningContent)
 	c.SetExtraBody(cfg.ExtraBody)

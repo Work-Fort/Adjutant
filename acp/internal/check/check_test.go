@@ -42,10 +42,10 @@ func TestRequested(t *testing.T) {
 }
 
 func TestLookup(t *testing.T) {
-	env := map[string]string{"FLOW_WORK_ITEM_ID": "wi", "HIVE_TOKEN_FILE": "/x", "ADJUTANT_PROVIDER": "google"}
+	env := map[string]string{"FLOW_WORK_ITEM_ID": "wi", "HIVE_TOKEN_FILE": "/x", "ADJUTANT_PROVIDER": "google", "ADJUTANT_AUTH_KEEPER": "true"}
 	lookup := func(k string) (string, bool) { v, ok := env[k]; return v, ok }
 	seen := func(k string) bool { _, ok := Lookup(lookup)(k); return ok }
-	if seen("FLOW_WORK_ITEM_ID") || seen("HIVE_TOKEN_FILE") || !seen("ADJUTANT_PROVIDER") {
+	if seen("FLOW_WORK_ITEM_ID") || seen("HIVE_TOKEN_FILE") || seen("ADJUTANT_AUTH_KEEPER") || !seen("ADJUTANT_PROVIDER") {
 		t.Error("wrong variables without HIVE_URL")
 	}
 	env["HIVE_URL"] = "http://hive"

@@ -20,6 +20,7 @@ import (
 	"github.com/Work-Fort/Adjutant/openai/internal/anthropic"
 	"github.com/Work-Fort/Adjutant/openai/internal/catalog"
 	"github.com/Work-Fort/Adjutant/openai/internal/config"
+	"github.com/Work-Fort/Adjutant/openai/internal/llm"
 	"github.com/Work-Fort/Adjutant/openai/internal/network"
 )
 
@@ -125,6 +126,15 @@ func modelsRound(ctx context.Context, cfg config.Config, account string, push, a
 }
 
 func discoverModels(ctx context.Context, cfg config.Config) ([]catalog.Model, error) {
+	// A file-backed key (such as the ChatGPT keeper's hourly access token) is
+	// read again every round, so --interval keeps working after it rotates.
+	if cfg.OpenAIAPIKeyFile != "" {
+		key, err := llm.ReadKeyFile(cfg.OpenAIAPIKeyFile)
+		if err != nil {
+			return nil, err
+		}
+		cfg.OpenAIAPIKey = key
+	}
 	if cfg.Harness == config.HarnessAnthropicLoop {
 		c, err := anthropic.NewClient(anthropic.Options{
 			BaseURL:    cfg.OpenAIBaseURL,
