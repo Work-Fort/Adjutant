@@ -11,6 +11,7 @@ VOIDABLE_SH="${SCRIPT_DIR}/tools/voidable.sh"
 SHARKFIN_SH="${SCRIPT_DIR}/tools/sharkfin.sh"
 
 CLAUDE_ACP_SH="${SCRIPT_DIR}/tools/claude-agent-acp.sh"
+COPILOT_SH="${SCRIPT_DIR}/tools/copilot.sh"
 TMP_ROOT="${TMPDIR:-${HOME}/.cache/tmp}"
 mkdir -p "${TMP_ROOT}"
 WORK=$(mktemp -d "${TMP_ROOT}/adjutant-tools-updater-test.XXXXXX")
@@ -982,6 +983,63 @@ expect_fail "claude installer download" run_claude "curl -fsSL file://${WORK}/mi
 check_eq "$(result "${tools9c}" claude)" "failed|null|Claude Code's installer could not be downloaded or failed"
 run_claude "${WORK}/stubs/install-claude.sh"
 check_eq "$(result "${tools9c}" claude)" "installed|2.1.0|null"
+
+# --- 9d. copilot.sh: the vendor's npm package through a fake npm (offline) ---
+# copilot is opt-in: not in the default TOOLS_ENABLED, so a run lists it skipped.
+# shellcheck disable=SC2016 # the literal line in entrypoint.sh
+grep -q '^TOOLS_ENABLED="${TOOLS_ENABLED:-claude,agy,claude-agent-acp,voidable,sharkfin}"$' "${ENTRYPOINT}"
+check_eq "$(result "${tools9v}" copilot)" "skipped|null|not selected in TOOLS_ENABLED"
+fakenpm="${WORK}/fakenpm"
+mkdir -p "${fakenpm}"
+cat > "${fakenpm}/npm" <<'NPM_EOF'
+#!/usr/bin/env bash
+# Fake npm: `npm install --prefix <dir> ... <pkg>@<ver>` stages a copilot bin.
+set -euo pipefail
+printf '%s\n' "$*" >> "${FAKE_NPM_LOG}"
+[ -z "${FAKE_NPM_FAIL:-}" ] || exit 1
+prefix="" spec=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --prefix) prefix="$2"; shift 2 ;;
+    -*|install) shift ;;
+    *) spec="$1"; shift ;;
+  esac
+done
+ver="${spec##*@}"
+[ "${ver}" != latest ] || ver="${FAKE_NPM_LATEST:-1.0.0}"
+pkg="${prefix}/node_modules/@github/copilot"
+mkdir -p "${pkg}" "${prefix}/node_modules/.bin"
+printf '{"name":"@github/copilot","version":"%s","bin":{"copilot":"index.js"}}\n' "${ver}" > "${pkg}/package.json"
+printf '#!/usr/bin/env bash\necho "GitHub Copilot CLI %s"\n' "${ver}" > "${pkg}/index.js"
+chmod 0700 "${pkg}/index.js"
+[ -n "${FAKE_NPM_NO_BIN:-}" ] || ln -sfn ../@github/copilot/index.js "${prefix}/node_modules/.bin/copilot"
+NPM_EOF
+chmod 0755 "${fakenpm}/npm"
+export FAKE_NPM_LOG="${WORK}/fakenpm.log"
+tools9p="${WORK}/tools9p"
+PATH="${fakenpm}:${PATH}" FAKE_NPM_LATEST=1.0.3 "${COPILOT_SH}" "${tools9p}" 2>/dev/null
+grep -q -- '--no-save @github/copilot@latest$' "${FAKE_NPM_LOG}"
+check_eq "$(readlink "${tools9p}/bin/copilot")" "../copilot/current/node_modules/.bin/copilot"
+check_eq "$(readlink "${tools9p}/copilot/current")" "versions/1.0.3"
+check_eq "$("${tools9p}/bin/copilot")" "GitHub Copilot CLI 1.0.3"
+check_eq "$(stat -c '%a' "$(readlink -f "${tools9p}/bin/copilot")")" "755"
+run9p() {
+  env PATH="${fakenpm}:${PATH}" ADJUTANT_TOOLS_DIR="${tools9p}" TOOLS_HANDLERS_DIR="${SCRIPT_DIR}/tools" \
+    UPDATE_INTERVAL=0 TOOLS_ENABLED=copilot "$@" "${ENTRYPOINT}" 2>/dev/null
+}
+# COPILOT_VERSION pins a version; TOOLS_KEEP_VERSIONS prunes old ones
+run9p COPILOT_VERSION=1.0.4 TOOLS_KEEP_VERSIONS=1
+grep -q -- '--no-save @github/copilot@1.0.4$' "${FAKE_NPM_LOG}"
+check_eq "$(result "${tools9p}" copilot)" "updated|1.0.4|null"
+check_eq "$("${tools9p}/bin/copilot")" "GitHub Copilot CLI 1.0.4"
+check_eq "$(find "${tools9p}/copilot/versions" -mindepth 1 -maxdepth 1 -printf '%f\n' | tr '\n' ' ')" "1.0.4 "
+# A failed npm or a package without the program keeps the installed version
+expect_fail "copilot npm failure" run9p FAKE_NPM_FAIL=1
+check_eq "$(result "${tools9p}" copilot)" "failed|1.0.4|npm could not download or install the Copilot CLI"
+expect_fail "copilot without its program" run9p FAKE_NPM_NO_BIN=1 COPILOT_VERSION=1.0.5
+check_eq "$(result "${tools9p}" copilot)" "failed|1.0.4|the installed package has no copilot program"
+check_eq "$("${tools9p}/bin/copilot")" "GitHub Copilot CLI 1.0.4"
+unset FAKE_NPM_LOG
 
 # --- 10. Company network: a proxy with a password and a private CA ---
 net="${WORK}/net"

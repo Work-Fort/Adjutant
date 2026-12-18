@@ -98,6 +98,7 @@ type Meta struct {
 	Workspace       string
 	ClaudeConfigDir string
 	GeminiDir       string
+	CopilotHome     string
 	Status          string
 	Duration        time.Duration
 	Usage           *Usage
@@ -125,6 +126,7 @@ func Env(meta Meta) []string {
 	add("ADJUTANT_WORKSPACE", meta.Workspace)
 	add("CLAUDE_CONFIG_DIR", meta.ClaudeConfigDir)
 	add("ADJUTANT_GEMINI_DIR", meta.GeminiDir)
+	add("COPILOT_HOME", meta.CopilotHome)
 	status := meta.Status
 	if status == "" {
 		status = StatusOK

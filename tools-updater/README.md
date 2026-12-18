@@ -2,7 +2,7 @@
 
 # adjutant-tools-updater
 
-`ghcr.io/work-fort/adjutant-tools-updater` (built on `registry.fedoraproject.org/fedora-minimal:45` + Node.js 22) installs and updates external agent CLIs (`claude`, `agy`, `claude-agent-acp`, `voidable` and `sharkfin`; opt-in `hive`, `flow`, `combine`, `nexus` and `allot-push`) into a shared volume (`ADJUTANT_TOOLS_DIR`, default `/opt/workfort/tools`) so the public Adjutant runtime images (`adjutant-acp`, `adjutant-openai`) stay 100% free of proprietary binaries.
+`ghcr.io/work-fort/adjutant-tools-updater` (built on `registry.fedoraproject.org/fedora-minimal:45` + Node.js 22) installs and updates external agent CLIs (`claude`, `agy`, `claude-agent-acp`, `voidable` and `sharkfin`; opt-in `copilot`, `hive`, `flow`, `combine`, `nexus` and `allot-push`) into a shared volume (`ADJUTANT_TOOLS_DIR`, default `/opt/workfort/tools`) so the public Adjutant runtime images (`adjutant-acp`, `adjutant-openai`) stay 100% free of proprietary binaries.
 
 ## Layout & Atomic Updates
 
@@ -12,6 +12,7 @@
 │   ├── claude           -> ../claude/.local/share/claude/versions/<ver>
 │   ├── claude-agent-acp -> ../claude-agent-acp/current/node_modules/.bin/claude-agent-acp
 │   ├── agy              -> ../agy/current/agy
+│   ├── copilot          -> ../copilot/current/node_modules/.bin/copilot   (opt-in)
 │   ├── voidable         -> ../voidable/current/voidable
 │   ├── sharkfin         -> ../sharkfin/current/sharkfin
 │   ├── hive             -> ../hive/current/hive           (opt-in)
@@ -21,6 +22,9 @@
 │   └── allot-push       -> ../allot-push/current/allot-push   (opt-in)
 ├── claude/
 ├── claude-agent-acp/
+│   ├── current -> versions/<ver>
+│   └── versions/<ver>/node_modules/...
+├── copilot/                                             (opt-in)
 │   ├── current -> versions/<ver>
 │   └── versions/<ver>/node_modules/...
 ├── agy/
@@ -70,6 +74,9 @@
 | `CLAUDE_INSTALL_CMD` | `curl -fsSL https://claude.ai/install.sh \| bash` | Bootstrap command when `claude` is not yet installed |
 | `CLAUDE_AGENT_ACP_PKG` | `@agentclientprotocol/claude-agent-acp` | npm package installed by `claude-agent-acp.sh` |
 | `CLAUDE_AGENT_ACP_VERSION` | `latest` | npm version or dist-tag passed to `npm install` |
+| `COPILOT_PKG` | `@github/copilot` | npm package installed by `copilot.sh` (opt-in, see [`copilot`](#copilot-opt-in)) |
+| `COPILOT_VERSION` | `latest` | npm version or dist-tag of the Copilot CLI passed to `npm install` |
+| `COPILOT_INSTALL_CMD` | — | Replaces `npm install`: a command that installs into `node_modules` of `$COPILOT_STAGE_DIR` |
 | `AGY_DOWNLOAD_URL` | `""` | Optional tarball (`.tar.gz`/`.tgz`/`.tar.xz`) or raw binary URL |
 | `AGY_DOWNLOAD_SHA256` | `""` | Optional expected SHA-256 hex digest for `AGY_DOWNLOAD_URL` |
 | `AGY_SOURCE_BIN` | `/host-tools/agy` | Read-only seed path (e.g., host `/usr/bin/agy`), used when `AGY_DOWNLOAD_URL` is not set |
@@ -182,6 +189,10 @@ TOOLS_ENABLED=hive,flow,combine,nexus HIVE_VERSION=0.28.0 FLOW_VERSION=0.41.3 \
 
 The `nexus` tarball also contains the `nexus-*` host helpers and `nexus.service`; only the `nexus` binary is installed.
 
+### `copilot` (opt-in)
+
+`tools/copilot.sh` installs the GitHub Copilot CLI straight from the vendor's npm package (`@github/copilot`) into `copilot/versions/<ver>/node_modules` and points `copilot/current` and `bin/copilot` at it, in the same way as `claude-agent-acp`. Adjutant images never contain the CLI. It is **not** in the default `TOOLS_ENABLED`; opt in by listing it, for example `TOOLS_ENABLED=claude,agy,claude-agent-acp,voidable,sharkfin,copilot` (pin with `COPILOT_VERSION=<ver>`). `adjutant-acp` runs it with `ADJUTANT_ACP_MODE=copilot`; see `acp/README.md`.
+
 ### `allot-push` (opt-in)
 
 `tools/allot-push.sh` stages the Qt-free `allot-push` binary from `KazW/allot` Slice 5 (`docs/fleet-rollup.md`), which pushes per-turn usage readings to `allot hub`. It is **not** in the default `TOOLS_ENABLED` until Slice 5 publishes a release artifact; opt in with `TOOLS_ENABLED=claude,agy,claude-agent-acp,voidable,sharkfin,allot-push`. The version directory comes from `allot-push --version` (sanitized), falling back to `sha256-<12hex>`. If no URL or seed is available but a previous install exists, the handler keeps it and exits 0.
@@ -253,7 +264,7 @@ By default every version stays in `<tool>/versions/`. With `TOOLS_KEEP_VERSIONS=
 3. a version that a handler staged in this run without making it current (`AGY_STAGE_ONLY`), whatever `n` is;
 4. then the most recently installed others (by the modification time of their folder, not by version number).
 
-This applies to every tool with the `<tool>/current -> versions/<ver>` layout (`agy`, `claude-agent-acp`, `voidable`, `sharkfin`, `hive`, `flow`, `combine`, `nexus`, `allot-push`). `claude` manages its own versions and is never pruned; nor is a tool whose `current` link is missing or does not point into `versions/`. Entries starting with `.` are left alone. Pruning happens under the [lock](#one-run-per-folder); a version that cannot be deleted only causes a warning in the log. A program already running from a deleted version keeps the files it has open, but can fail when it loads more (such as `claude-agent-acp`'s Node.js modules), and `TOOLS_KEEP_VERSIONS=1` leaves nothing to roll back to; prefer `2` or more. A value that is not a whole number stops the updater with exit code `2` before anything runs.
+This applies to every tool with the `<tool>/current -> versions/<ver>` layout (`agy`, `claude-agent-acp`, `copilot`, `voidable`, `sharkfin`, `hive`, `flow`, `combine`, `nexus`, `allot-push`). `claude` manages its own versions and is never pruned; nor is a tool whose `current` link is missing or does not point into `versions/`. Entries starting with `.` are left alone. Pruning happens under the [lock](#one-run-per-folder); a version that cannot be deleted only causes a warning in the log. A program already running from a deleted version keeps the files it has open, but can fail when it loads more (such as `claude-agent-acp`'s Node.js modules), and `TOOLS_KEEP_VERSIONS=1` leaves nothing to roll back to; prefer `2` or more. A value that is not a whole number stops the updater with exit code `2` before anything runs.
 
 ## Usage
 

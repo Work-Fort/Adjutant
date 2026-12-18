@@ -28,6 +28,8 @@ const RuntimeName = "adjutant-acp"
 const (
 	HarnessClaude = "claude-agent-acp"
 	HarnessAgy    = "agy"
+	// HarnessCopilot is the GitHub Copilot CLI (`copilot --acp`).
+	HarnessCopilot = "copilot"
 )
 
 // Profile is the resolved effective profile from Hive provisioning.
@@ -93,6 +95,7 @@ func (c *Config) ApplyProfile(p *Profile) error {
 
 	ref := strings.TrimSpace(p.CredentialRef)
 	c.AnthropicAPIKey, c.ClaudeCredentialsFile, c.GeminiTokenFile = "", "", ""
+	c.CopilotGitHubTokenFile, c.CopilotGitHubToken = "", ""
 	switch harness {
 	case HarnessClaude:
 		if ref == "" {
@@ -104,6 +107,12 @@ func (c *Config) ApplyProfile(p *Profile) error {
 	case HarnessAgy:
 		if ref != "" {
 			if c.GeminiTokenFile, err = c.sharedCredential(ref, "antigravity-oauth-token"); err != nil {
+				return err
+			}
+		}
+	case HarnessCopilot:
+		if ref != "" {
+			if c.CopilotGitHubTokenFile, err = c.sharedCredential(ref, "copilot-token"); err != nil {
 				return err
 			}
 		}
@@ -125,7 +134,7 @@ func (c *Config) ApplyProfile(p *Profile) error {
 
 func profileHarness(p *Profile, envMode string) (string, error) {
 	switch h := strings.ToLower(strings.TrimSpace(p.Harness)); h {
-	case HarnessClaude, HarnessAgy:
+	case HarnessClaude, HarnessAgy, HarnessCopilot:
 		return h, nil
 	case "":
 		switch {
@@ -133,10 +142,12 @@ func profileHarness(p *Profile, envMode string) (string, error) {
 			return HarnessClaude, nil
 		case p.Provider == "google", p.Provider == "" && envMode == HarnessAgy:
 			return HarnessAgy, nil
+		case p.Provider == "github-copilot", p.Provider == "" && envMode == HarnessCopilot:
+			return HarnessCopilot, nil
 		}
 		return "", fmt.Errorf("%w: it names no harness", ErrProfile)
 	default:
-		return "", fmt.Errorf("%w: unknown harness %q (valid: %s, %s)", ErrProfile, p.Harness, HarnessClaude, HarnessAgy)
+		return "", fmt.Errorf("%w: unknown harness %q (valid: %s, %s, %s)", ErrProfile, p.Harness, HarnessClaude, HarnessAgy, HarnessCopilot)
 	}
 }
 
@@ -169,6 +180,8 @@ func (c Config) AccountEnv() []string {
 		return nil
 	case c.ACPMode == HarnessAgy:
 		return []string{"GEMINI_API_KEY", "GOOGLE_API_KEY", "AGY_CLI_TOKEN", "AGY_ADC_AUTH", "AGY_LLM_GATEWAY_API_KEY"}
+	case c.ACPMode == HarnessCopilot:
+		return []string{"COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"}
 	default:
 		return []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"}
 	}
@@ -181,5 +194,5 @@ func (c Config) ModelEnv() []string {
 	if c.Model == "" {
 		return nil
 	}
-	return []string{"ANTHROPIC_MODEL", "AGY_CLI_MODEL"}
+	return []string{"ANTHROPIC_MODEL", "AGY_CLI_MODEL", "COPILOT_MODEL"}
 }

@@ -25,7 +25,7 @@ const (
 // These find the cause in the message of an agent that gives neither an ACP
 // code nor an error kind.
 var (
-	signInText = regexp.MustCompile(`(?i)\b(?:(?:HTTP|status|code|error)[ :=]+401\b|unauthenticated\b|unauthorized\b|invalid_grant\b|authentication[ _](?:required|failed|error)|not (?:logged|signed) in\b|run /login\b|(?:invalid|expired) (?:x-)?api[ -]key|API key (?:not valid|expired))`)
+	signInText = regexp.MustCompile(`(?i)\b(?:(?:HTTP|status|code|error)[ :=]+401\b|unauthenticated\b|unauthorized\b|invalid_grant\b|authentication[ _](?:required|failed|error)|not (?:logged|signed) in\b|run /login\b|copilot login\b|bad credentials\b|no authentication information found|not authorized to use (?:GitHub )?Copilot\b|(?:GitHub |Copilot )?token (?:is )?(?:invalid|expired|revoked)\b|(?:invalid|expired) (?:x-)?api[ -]key|API key (?:not valid|expired))`)
 	limitText  = regexp.MustCompile(`(?i)\b(?:(?:HTTP|status|code|error)[ :=]+(?:429|529)\b|resource_exhausted\b|rate[ _-]?limit|(?:usage|session|weekly) limit\b|quota\b|overloaded)`)
 )
 
@@ -77,7 +77,7 @@ func turnFailure(turnCtx context.Context, err error, promptTimeout time.Duration
 
 // healthDetail returns err for the health report, without secrets.
 func healthDetail(cfg config.Config, err error) string {
-	return profileboot.SanitizeDetail(err, cfg.AnthropicAPIKey, cfg.HiveToken)
+	return profileboot.SanitizeDetail(err, cfg.AnthropicAPIKey, cfg.CopilotGitHubToken, cfg.HiveToken)
 }
 
 // stuckAfter returns how long the main loop may take for one step before

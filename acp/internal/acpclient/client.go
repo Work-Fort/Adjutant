@@ -167,10 +167,12 @@ func start(bin string, args []string, workDir string, extraEnv, dropEnv []string
 	if workDir != "" {
 		cmd.Dir = workDir
 	}
-	env := slices.DeleteFunc(append(os.Environ(), extraEnv...), func(kv string) bool {
+	// Only inherited variables are dropped: extraEnv may set one of them.
+	env := slices.DeleteFunc(os.Environ(), func(kv string) bool {
 		name, _, _ := strings.Cut(kv, "=")
 		return slices.Contains(dropEnv, name)
 	})
+	env = append(env, extraEnv...)
 	env = append(env,
 		"DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent",
 		"GIT_TERMINAL_PROMPT=0",

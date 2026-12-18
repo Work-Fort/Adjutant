@@ -43,6 +43,11 @@ func profileConfig(base config.Config, profile *config.Profile) (config.Config, 
 			return cfg, err
 		}
 	}
+	if cfg.ACPMode == config.HarnessCopilot && cfg.CopilotGitHubTokenFile == "" {
+		if !auth.Ready(cfg.AuthSentinel) {
+			return cfg, fmt.Errorf("%w: the profile has no credential_ref and the Copilot CLI has no login of its own in %s (run: COPILOT_HOME=%s %s login)", drain.ErrNoSignIn, cfg.CopilotConfigDir, cfg.CopilotConfigDir, cfg.ACPBin)
+		}
+	}
 	if cfg.ACPMode == config.HarnessAgy && cfg.GeminiTokenFile == "" {
 		if err := dropSharedAgyToken(cfg.AgyTokenPath(), base.GeminiTokenFile); err != nil {
 			return cfg, err
@@ -131,6 +136,12 @@ func waitForEnvAgent(ctx context.Context, cfg config.Config, ctl *drain.Controll
 				log.Printf("adjutant-acp: pending-auth — waiting for shared Claude credentials at %s", cfg.AuthSentinel)
 			} else {
 				log.Printf("adjutant-acp: pending-auth — waiting for %s (run: CLAUDE_CONFIG_DIR=%s claude /login, or set ANTHROPIC_API_KEY_FILE)", cfg.AuthSentinel, cfg.ClaudeConfigDir)
+			}
+		} else if cfg.ACPMode == config.HarnessCopilot {
+			if cfg.CopilotGitHubTokenFile != "" {
+				log.Printf("adjutant-acp: pending-auth — waiting for the shared GitHub token for Copilot at %s", cfg.AuthSentinel)
+			} else {
+				log.Printf("adjutant-acp: pending-auth — waiting for %s (run: COPILOT_HOME=%s %s login, or set ADJUTANT_COPILOT_GITHUB_TOKEN_FILE)", cfg.AuthSentinel, cfg.CopilotConfigDir, cfg.ACPBin)
 			}
 		} else if cfg.GeminiTokenFile != "" {
 			log.Printf("adjutant-acp: pending-auth — waiting for shared Antigravity credentials at %s", cfg.AuthSentinel)
