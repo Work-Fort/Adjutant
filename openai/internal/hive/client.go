@@ -195,6 +195,23 @@ func newHTTPClient(tlsCfg config.TLSConfig) (*http.Client, error) {
 	}, nil
 }
 
+// HTTPError is a non-2xx answer of Hive to a GET of fetchWithRetry; unlike
+// StatusError it keeps the (bounded) response body for the log.
+type HTTPError struct {
+	StatusCode int
+	Body       string
+}
+
+func (e *HTTPError) Error() string { return fmt.Sprintf("HTTP %d: %s", e.StatusCode, e.Body) }
+
+// IsNotAgentError reports whether err is Hive answering HTTP 403 or 404 on
+// /v1/agents/me*: the identity is valid but is not a registered agent (such as
+// a catalog-push or admin identity).
+func IsNotAgentError(err error) bool {
+	var se *HTTPError
+	return errors.As(err, &se) && (se.StatusCode == http.StatusForbidden || se.StatusCode == http.StatusNotFound)
+}
+
 func fetchWithRetry(ctx context.Context, client *http.Client, endpoint, token string, attempts int, interval time.Duration) (int, []byte, error) {
 	if attempts < 1 {
 		attempts = 1
@@ -242,10 +259,10 @@ func fetchOnce(ctx context.Context, client *http.Client, endpoint, token string)
 	}
 
 	if resp.StatusCode >= 500 {
-		return resp.StatusCode, body, true, fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(body))
+		return resp.StatusCode, body, true, &HTTPError{StatusCode: resp.StatusCode, Body: string(body)}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return resp.StatusCode, body, false, fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(body))
+		return resp.StatusCode, body, false, &HTTPError{StatusCode: resp.StatusCode, Body: string(body)}
 	}
 	return resp.StatusCode, body, false, nil
 }

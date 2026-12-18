@@ -244,7 +244,8 @@ type Config struct {
 	// Account is the Hive provider account name (profile `account`,
 	// ADJUTANT_ACCOUNT); used only by `adjutant-openai models --push`.
 	Account string
-	// CredentialRef names the API key file under SecretsDir
+	// CredentialRef names the API key file under SecretsDir, or for provider
+	// openai-chatgpt the folder under AuthShareDir holding access-token
 	// (ADJUTANT_CREDENTIAL_REF or Hive profile `credential_ref`).
 	CredentialRef string
 	// Dispatched reports that the profile of this worker comes from
@@ -254,8 +255,9 @@ type Config struct {
 
 	SecretsDir string
 	// AuthShareDir holds one credential folder per Hive credential_ref
-	// (ADJUTANT_AUTH_SHARE_DIR); only its entry names are reported, by
-	// `adjutant drain --status --json`.
+	// (ADJUTANT_AUTH_SHARE_DIR); provider openai-chatgpt reads its
+	// credential_ref from <AuthShareDir>/<ref>/access-token, and
+	// `adjutant drain --status --json` reports the entry names.
 	AuthShareDir string
 	// ExtraBody is merged into every inference request body (settings.extra_body,
 	// ADJUTANT_EXTRA_BODY); it can never override model, messages or tools.

@@ -769,6 +769,13 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 // (ADJUTANT_DISPATCH_PROFILE_JSON) replaces the Hive profile; if it cannot be
 // used, the code is 2, or worker.ExitSignIn for a missing secret.
 func resolveConfig(ctx context.Context, exitCode func(error) int, worker bool) (config.Config, hive.ProvisioningResponse, int) {
+	return resolveConfigOpts(ctx, exitCode, worker, false)
+}
+
+// resolveConfigOpts is resolveConfig; with allowNonAgent, a Hive identity that
+// is not a registered agent (HTTP 403/404 on /v1/agents/me*) falls back to the
+// env config instead of failing.
+func resolveConfigOpts(ctx context.Context, exitCode func(error) int, worker, allowNonAgent bool) (config.Config, hive.ProvisioningResponse, int) {
 	var prov hive.ProvisioningResponse
 	base, code := loadConfig(exitCode)
 	if code != 0 {
@@ -780,7 +787,7 @@ func resolveConfig(ctx context.Context, exitCode func(error) int, worker bool) (
 		return base, prov, 2
 	}
 	base.Dispatched = dispatch != nil
-	if prov, code = bootstrapFromHive(ctx, base); code != 0 {
+	if prov, code = bootstrapFromHiveOpts(ctx, base, allowNonAgent); code != 0 {
 		return base, prov, code
 	}
 	if dispatch != nil {
@@ -815,11 +822,19 @@ func loadConfig(exitCode func(error) int) (config.Config, int) {
 // bootstrapFromHive gets the provisioning, which is empty without Hive. A
 // failure is logged and returns a non-zero exit code.
 func bootstrapFromHive(ctx context.Context, cfg config.Config) (hive.ProvisioningResponse, int) {
+	return bootstrapFromHiveOpts(ctx, cfg, false)
+}
+
+func bootstrapFromHiveOpts(ctx context.Context, cfg config.Config, allowNonAgent bool) (hive.ProvisioningResponse, int) {
 	if cfg.HiveURL == "" {
 		return hive.ProvisioningResponse{}, 0
 	}
 	prov, err := fetchProvisioning(ctx, cfg, cfg.HiveRetryAttempts)
 	if err != nil {
+		if allowNonAgent && hive.IsNotAgentError(err) && !errors.Is(err, hive.ErrRuntimeMismatch) {
+			log.Printf("adjutant-openai: this Hive identity is not a registered agent (%v); using the env config without a Hive profile", err)
+			return hive.ProvisioningResponse{}, 0
+		}
 		log.Printf("adjutant-openai: hive bootstrap failed: %v", err)
 		if errors.Is(err, hive.ErrRuntimeMismatch) {
 			return prov, 2

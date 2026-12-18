@@ -56,7 +56,9 @@ func runModels(args []string, stdout io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 
-	cfg, _, code := resolveConfig(ctx, configExitCode, strings.TrimSpace(os.Getenv("FLOW_WORK_ITEM_ID")) != "")
+	// A non-agent Hive identity (such as a catalog-push or admin identity used
+	// with --account) has no /v1/agents/me*: use the env config instead.
+	cfg, _, code := resolveConfigOpts(ctx, configExitCode, strings.TrimSpace(os.Getenv("FLOW_WORK_ITEM_ID")) != "", true)
 	if code != 0 {
 		return code
 	}
@@ -96,8 +98,12 @@ func runModels(args []string, stdout io.Writer) int {
 	}
 }
 
+// discoverModelsFn is discoverModels; tests replace it (openai-chatgpt only
+// talks to the official endpoint).
+var discoverModelsFn = discoverModels
+
 func modelsRound(ctx context.Context, cfg config.Config, account string, push, asJSON bool, max int, stdout io.Writer) error {
-	models, err := discoverModels(ctx, cfg)
+	models, err := discoverModelsFn(ctx, cfg)
 	if err != nil {
 		return err
 	}
