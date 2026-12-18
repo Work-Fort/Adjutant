@@ -86,6 +86,10 @@ type Config struct {
 	Provider string
 	// FromProfile reports that ApplyProfile applied a profile.
 	FromProfile bool
+	// Dispatched reports that the profile of this worker comes from
+	// ADJUTANT_DISPATCH_PROFILE_JSON: the runtime of its Hive agent record then
+	// does not matter, and Hive's profile is never applied.
+	Dispatched bool
 	// AuthShareDir holds one credential folder per Hive credential_ref.
 	AuthShareDir string
 	// SecretsDir (ADJUTANT_SECRETS_DIR) holds one secret file per Hive

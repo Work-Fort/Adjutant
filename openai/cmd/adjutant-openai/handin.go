@@ -284,6 +284,12 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt string
 			// The last line has no provider output.
 			logf("the provider answered: %s", record.Filter(healthDetail(cfg, err)))
 			return exit(worker.ExitSignIn, "the provider rejected the sign-in or API key; work item %s was NOT handed in; exiting with code %d", itemID, worker.ExitSignIn)
+		case failureReason(err) == drain.ReasonProviderLimit:
+			// Flow can give the work item to a worker on another account.
+			record.Finish()
+			// The last line has no provider output.
+			logf("the provider answered: %s", record.Filter(healthDetail(cfg, err)))
+			return exit(worker.ExitLimitReached, "the provider's rate limit or quota is used up; work item %s was NOT handed in; exiting with code %d", itemID, worker.ExitLimitReached)
 		case err != nil:
 			return exit(1, "turn failed; work item %s was NOT handed in: %s", itemID, record.Filter(err.Error()))
 		case stepErr != nil:

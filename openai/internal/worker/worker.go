@@ -23,6 +23,11 @@ import (
 // of sysexits.h). A new worker fails the same way until someone fixes that.
 const ExitSignIn = 77
 
+// ExitLimitReached is the exit code of a worker that stopped because the
+// provider's rate limit, quota or capacity is used up (check.LimitReached of
+// --check). Flow can give the work item to a worker on another account.
+const ExitLimitReached = 80
+
 // callTimeout bounds each individual flow CLI invocation.
 const callTimeout = 30 * time.Second
 

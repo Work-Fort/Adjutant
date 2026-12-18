@@ -70,6 +70,7 @@ Because `agy` (`antigravity-cli`) and `claude-agent-acp` (via `@anthropic-ai/cla
 | `ADJUTANT_WEBHOOK_TIMEOUT` | no | `5s` | Time limit of one delivery request |
 | `FLOW_WORK_ITEM_ID` | no | — | Enables one-shot [ephemeral worker mode](#ephemeral-flow-worker-mode---work-item) for this Flow work item (overridden by `--work-item`) |
 | `FLOW_INSTANCE_ID` | no | item's `instance_id` | Flow instance for worker mode (overridden by `--flow-instance`) |
+| `ADJUTANT_DISPATCH_PROFILE_JSON` | no | — | Workers only: the [dispatch profile](#dispatch-profile-workers) Flow chose for this work item, which replaces the Hive profile. Persistent agents ignore it |
 | `ADJUTANT_WORKER_TIMEOUT` | no | `45m` | Hard cap on all turns of a worker together (replaces `ADJUTANT_PROMPT_TIMEOUT`; `ADJUTANT_IDLE_TURN_TIMEOUT` still applies to each turn) |
 | `ADJUTANT_WORKER_TASK_WAIT` | no | `10m` | How long a worker whose turn ended waits for the agent's background tasks before it reminds the agent to continue |
 | `ADJUTANT_WORKER_WRAPUP` | no | `5m` | Last turn after `ADJUTANT_WORKER_TIMEOUT`, after which the runner pushes what is left to `wip/<item>`; `0` turns both off (the warning at 80 % stays). See [Time limit](#time-limit-warning-last-turn-and-saved-work) |
@@ -286,6 +287,7 @@ After every turn, prompted or [self-started](#self-started-turns) (success, redi
   - `ADJUTANT_HOOK_EVENT=prompt_done`, `ADJUTANT_RUNTIME=acp`, `ADJUTANT_AGENT_NAME`, `ADJUTANT_STATE_DIR`, `ADJUTANT_WORKSPACE`
   - `ADJUTANT_TURN_STATUS=ok|cancelled|timeout|error`, `ADJUTANT_TURN_DURATION_MS`
   - `ADJUTANT_ACP_MODE`, plus `CLAUDE_CONFIG_DIR` (Claude modes), `ADJUTANT_GEMINI_DIR` (`agy` mode) or `COPILOT_HOME` (`copilot` mode; an inherited `COPILOT_HOME` is never passed through)
+  - `ADJUTANT_ACCOUNT`, `ADJUTANT_PROVIDER`, `ADJUTANT_MODEL`: account, provider and model of the effective profile (a worker's [dispatch profile](#dispatch-profile-workers), else the Hive profile or the env config); `ADJUTANT_MODEL` falls back to the model the agent chose. Unset values are left out, and inherited values of these names are never passed through. `ALLOT_ACCOUNT` (set by Flow from Hive's `allot.account`) passes through unchanged
 
 ## Outbound webhooks (`workfort.adjutant.v1`)
 
@@ -317,14 +319,24 @@ When `FLOW_WORK_ITEM_ID` (or `--work-item <id>`) is set, as Flow `v0.13.0`'s `sp
 |---|---|---|
 | `0` | The item was handed in | `handed in (step ... -> ...); exiting` |
 | `0` | `SIGTERM`/`SIGINT` teardown | `stopped by a shutdown signal (normal after a hand-in)`, or `shutdown signal received` before the item started |
-| `1` | Not handed in after 5 reminders, idle timeout, `ADJUTANT_WORKER_TIMEOUT`, or a prompt that failed for any reason but the sign-in, such as a provider limit | `NOT handed in` |
+| `1` | Not handed in after 5 reminders, idle timeout, `ADJUTANT_WORKER_TIMEOUT`, or a prompt that failed for any reason but the sign-in or a provider limit | `NOT handed in` |
 | `1` | The step could not be read after a turn | `cannot tell whether work item` |
-| `1` | The item could not be fetched, or no session could be started | `fetch work item ... failed`, `session start failed` |
+| `1` | The item could not be fetched, or no session could be started | `fetch work item ... failed`, `session start failed`, `did not start with the dispatch profile` |
 | `2` | The Hive agent record is for another runtime (or an invalid command line, with a usage message) | `hive bootstrap failed` |
+| `2` | The [dispatch profile](#dispatch-profile-workers) cannot be used: invalid JSON, empty, another runtime, an invalid `credential_ref`, an unknown harness or a credential folder that is not mounted | `dispatch profile cannot be used` |
 | `77` | The provider rejected the sign-in or API key (reason `sign_in`), in a turn or when starting a session | `the provider rejected the sign-in or API key` |
 | `77` | The sign-in file is missing or empty, also after waiting 30 seconds for it | `the sign-in is missing` |
+| `80` | The provider's rate limit, quota or capacity is used up (reason `provider_limit`: ACP error `-32003`, `rate_limit`, `overloaded` or `billing_error`), in a turn or when starting a session. Flow can give the item to a worker on another account | `the provider's rate limit or quota is used up` |
 
-With shared credentials, a failed turn or a session refused for its sign-in is re-synced and retried once, and only then ends the worker. A worker whose item was handed in exits `0`, also if that turn is then rejected. The last log line of exit code `77` contains no provider output; the line before it has the provider's answer with secrets removed.
+With shared credentials, a failed turn or a session refused for its sign-in is re-synced and retried once, and only then ends the worker; a provider limit is not retried. A worker whose item was handed in exits `0`, also if that turn is then rejected or over a limit. The last log line of exit codes `77` and `80` contains no provider output; the line before it has the provider's answer with secrets removed. The `prompt_done` hook and the `turn.finished` webhook of the failed turn run before the exit.
+
+### Dispatch profile (workers)
+
+With multi-account routing, Flow picks the account of each worker and passes its profile in `ADJUTANT_DISPATCH_PROFILE_JSON`, in the JSON shape of a [Hive profile](#hive-profile) (`account`, `account_kind`, `runtime`, `harness`, `provider`, `model`, `base_url`, `credential_ref`, `settings`, `profile_revision`). Only workers (`FLOW_WORK_ITEM_ID` or `--work-item`) use it; persistent agents ignore it and stay driven by Hive.
+
+- It replaces the Hive profile. Hive provisioning is still fetched (with `HIVE_URL`) for base prompts, role instructions and memory, and the runtime of the Hive agent record and its profile do not matter, so a worker can run on this image for an agent whose static profile is for another runtime. It also works without `HIVE_URL`.
+- `runtime` may be empty, `adjutant-acp` or one of the Hive runtimes this runner accepts (`ADJUTANT_EXPECTED_RUNTIME`, by default `acp` and the names of the agent of `ADJUTANT_ACP_MODE`).
+- It fails closed: the worker never falls back to the Hive profile or the env config (another account), never waits for a new profile revision, and Hive refreshes never replace it. A profile that cannot be used ends the worker with `2`; a missing sign-in file of the account with `77`, after the usual 30-second wait.
 
 A worker waits at most 30 seconds in total for a sign-in file that is missing or empty (`ADJUTANT_AUTH_SENTINEL` or its default, a shared credential file, or the sign-in of a [Hive profile](#hive-profile)), and then exits `77`. That covers a file that is being replaced, but not a sign-out: workers that share a sign-in folder all end. `SIGTERM` during the wait gives `0`. Persistent agents wait without a limit.
 

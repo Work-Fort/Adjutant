@@ -25,11 +25,15 @@ import (
 // same with a task that never ends; hand in on the second prompt). meta reports
 // a version and model, logs the sender metadata file at initialize and each
 // prompt, changes the model in the first turn and hands in on the second. The
-// first $FAKE_ACP_REFUSED_STARTS sessions are refused for their sign-in.
+// first $FAKE_ACP_REFUSED_STARTS sessions are refused for their sign-in, and
+// sessions from number $FAKE_ACP_LIMITED_FROM on for a used-up quota. With
+// $FAKE_ACP_MODELS, sessions offer a model setting.
 const fakeWorkerACP = `#!/usr/bin/env bash
 set -uo pipefail
 pending=""
 refused='{"code":-32000,"message":"auth expired, key sk-ant-api-LEAK"}'
+limited='{"code":-32003,"message":"quota exceeded, key sk-ant-api-LEAK"}'
+late='{"code":-32000,"message":"late"}'
 update() { printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess_w","update":%s}}\n' "$1"; }
 end_turn() { printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"; }
 hand_in() { echo stp_df_local_review > "$FAKE_STEP_FILE"; }
@@ -77,13 +81,18 @@ while IFS= read -r line; do
       if [ "$(wc -l < "$FAKE_PROMPT_LOG.sessions")" -le "${FAKE_ACP_REFUSED_STARTS:-0}" ]; then
         printf '{"jsonrpc":"2.0","id":%s,"error":%s}\n' "$id" "$refused"; continue
       fi
-      if [ "$FAKE_ACP_MODE" = meta ]; then
+      if [ -n "${FAKE_ACP_LIMITED_FROM:-}" ] && [ "$(wc -l < "$FAKE_PROMPT_LOG.sessions")" -ge "$FAKE_ACP_LIMITED_FROM" ]; then
+        printf '{"jsonrpc":"2.0","id":%s,"error":%s}\n' "$id" "$limited"; continue
+      fi
+      if [ "$FAKE_ACP_MODE" = meta ] || [ -n "${FAKE_ACP_MODELS:-}" ]; then
         printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"sess_w","configOptions":[{"id":"model","category":"model","currentValue":"opus-y","options":[]}]}}\n' "$id"
       else
         printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"sess_w"}}\n' "$id"
       fi ;;
     *'"method":"session/cancel"'*)
       reply_cancelled ;;
+    *'"method":"session/set_config_option"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id" ;;
     *'"method":"session/prompt"'*)
       printf '%s\n' "$line" >> "$FAKE_PROMPT_LOG"
       mode="$FAKE_ACP_MODE"
@@ -102,7 +111,7 @@ while IFS= read -r line; do
           end_turn ;;
         slow) sleep 0.4; end_turn ;;
         second) if [ "$count" -ge 2 ]; then hand_in; fi; end_turn ;;
-        errlate) hand_in; printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"late"}}\n' "$id" ;;
+        errlate) hand_in; printf '{"jsonrpc":"2.0","id":%s,"error":%s}\n' "$id" "${FAKE_ACP_ERROR:-$late}" ;;
         signout)
           rm -f "$FAKE_SIGN_IN"
           printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32603,"message":"Internal error","data":{"details":"Not logged in · Please run /login"}}}\n' "$id" ;;
@@ -195,6 +204,8 @@ func newWorkerHarness(t *testing.T, mode string, extraEnv map[string]string) wor
 		"FAKE_ACP_MODE":                    mode,
 		"FAKE_ACP_ERROR":                   "",
 		"FAKE_ACP_REFUSED_STARTS":          "",
+		"FAKE_ACP_LIMITED_FROM":            "",
+		"FAKE_ACP_MODELS":                  "",
 		"FAKE_PROMPT_LOG":                  h.promptLog,
 		"FAKE_FLOW_LOG":                    h.flowLog,
 		"FAKE_FLOW_FAIL":                   "",

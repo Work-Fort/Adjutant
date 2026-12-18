@@ -64,6 +64,8 @@ var managedEnvKeys = map[string]struct{}{
 	"ADJUTANT_WORKSPACE":              {},
 	"CLAUDE_CONFIG_DIR":               {},
 	"ADJUTANT_GEMINI_DIR":             {},
+	"ADJUTANT_ACCOUNT":                {},
+	"ADJUTANT_MODEL":                  {},
 	"ADJUTANT_TURN_STATUS":            {},
 	"ADJUTANT_TURN_DURATION_MS":       {},
 	"ADJUTANT_OPENAI_MODEL":           {},
@@ -94,9 +96,13 @@ type Usage struct {
 
 // Meta describes the finished turn. Empty string fields are omitted.
 type Meta struct {
-	AgentName       string
-	Runtime         string
+	AgentName string
+	Runtime   string
+	// Account, Provider and Model are the effective profile's (a worker's
+	// dispatch profile, else Hive's or the env config's).
+	Account         string
 	Provider        string
+	Model           string
 	ACPMode         string
 	StateDir        string
 	Workspace       string
@@ -124,7 +130,9 @@ func Env(meta Meta) []string {
 	}
 	add("ADJUTANT_AGENT_NAME", meta.AgentName)
 	add("ADJUTANT_RUNTIME", meta.Runtime)
+	add("ADJUTANT_ACCOUNT", meta.Account)
 	add("ADJUTANT_PROVIDER", meta.Provider)
+	add("ADJUTANT_MODEL", meta.Model)
 	add("ADJUTANT_ACP_MODE", meta.ACPMode)
 	add("ADJUTANT_STATE_DIR", meta.StateDir)
 	add("ADJUTANT_WORKSPACE", meta.Workspace)
