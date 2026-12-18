@@ -461,6 +461,39 @@ s_sha=$(sha256sum "${rel_s}/download/v0.58.0/sharkfin-linux-amd64.xz" | awk '{pr
 SHARKFIN_DOWNLOAD_URL="${s_url}" SHARKFIN_DOWNLOAD_SHA256="${s_sha}" "${SHARKFIN_SH}" "${tools_s}"
 [ "$(readlink "${tools_s}/sharkfin/current")" = "versions/0.58.0" ]
 
+# A pinned version that would leave versions/ is refused before any download,
+# also with a URL override (which used to skip the version check).
+for bad_ver in ../x v../x 1/../../x .hidden; do
+  expect_fail "sharkfin pinned ${bad_ver}" env SHARKFIN_VERSION="${bad_ver}" \
+    SHARKFIN_DOWNLOAD_URL="${s_url}" SHARKFIN_DOWNLOAD_SHA256="${s_sha}" "${SHARKFIN_SH}" "${tools_s}"
+  expect_fail "sharkfin pinned ${bad_ver} (release)" env SHARKFIN_VERSION="${bad_ver}" \
+    SHARKFIN_ARCH=amd64 "${SHARKFIN_SH}" "${tools_s}"
+done
+[ "$(readlink "${tools_s}/sharkfin/current")" = "versions/0.58.0" ]
+[ ! -e "${tools_s}/sharkfin/x" ] && [ ! -e "${tools_s}/x" ] && [ ! -e "${WORK}/x" ]
+no_stage_leak "${tools_s}/sharkfin"
+
+# A staged binary whose --version hangs does not block the update: the probe
+# is bounded and the version falls back to the binary's hash.
+hang_dir="${WORK}/hang_sharkfin"
+mkdir -p "${hang_dir}"
+printf '#!/usr/bin/env bash\nexec sleep 300\n' > "${hang_dir}/sharkfin"
+xz -c "${hang_dir}/sharkfin" > "${hang_dir}/sharkfin.xz"
+hang_sha=$(sha256sum "${hang_dir}/sharkfin.xz" | awk '{print $1}')
+hang_start=$(date +%s)
+TU_VERSION_PROBE_TIMEOUT=1s SHARKFIN_DOWNLOAD_URL="file://${hang_dir}/sharkfin.xz" \
+  SHARKFIN_DOWNLOAD_SHA256="${hang_sha}" "${SHARKFIN_SH}" "${tools_s}"
+if [ $(( $(date +%s) - hang_start )) -gt 30 ]; then
+  echo "FAIL: hung --version probe was not bounded" >&2
+  exit 1
+fi
+case "$(readlink "${tools_s}/sharkfin/current")" in
+  versions/sha256-*) ;;
+  *) echo "FAIL: hung probe should fall back to a sha256 version" >&2; exit 1 ;;
+esac
+SHARKFIN_DOWNLOAD_URL="${s_url}" SHARKFIN_DOWNLOAD_SHA256="${s_sha}" "${SHARKFIN_SH}" "${tools_s}"
+[ "$(readlink "${tools_s}/sharkfin/current")" = "versions/0.58.0" ]
+
 # 7c. entrypoint with voidable,sharkfin enabled
 tools_vs="${WORK}/tools_vs"
 make_voidable_release 0.24.0

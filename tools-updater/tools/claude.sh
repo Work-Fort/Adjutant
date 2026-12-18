@@ -82,5 +82,5 @@ tmp_link=$(mktemp "${BIN_DIR}/.claude.XXXXXX")
 ln -sfn "${rel_target}" "${tmp_link}"
 mv -Tf "${tmp_link}" "${BIN_DIR}/claude"
 
-ver=$("${BIN_DIR}/claude" --version 2>/dev/null | head -n1 || true)
+ver=$(timeout "${TU_VERSION_PROBE_TIMEOUT:-10s}" "${BIN_DIR}/claude" --version 2>/dev/null </dev/null | head -n1 || true)
 echo "tools-updater[claude]: ready at ${BIN_DIR}/claude -> ${rel_target} (${ver:-version unknown})" >&2

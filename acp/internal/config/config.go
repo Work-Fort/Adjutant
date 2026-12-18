@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -399,7 +400,7 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		FlowWorkItemID:    strings.TrimSpace(getenv("FLOW_WORK_ITEM_ID")),
 		FlowInstanceID:    strings.TrimSpace(getenv("FLOW_INSTANCE_ID")),
 		FlowBin:           envString(getenv, "ADJUTANT_FLOW_BIN", "flow"),
-		WorkerTimeout:     envDuration(getenv, "ADJUTANT_WORKER_TIMEOUT", 45*time.Minute),
+		WorkerTimeout:     workerTimeout(getenv),
 		WorkerTaskWait:    envDuration(getenv, "ADJUTANT_WORKER_TASK_WAIT", 10*time.Minute),
 		WorkerWrapup:      max(0, envDuration(getenv, "ADJUTANT_WORKER_WRAPUP", 5*time.Minute)),
 		WorkerRecord:      workrecord.Enabled(getenv(workrecord.EnvName)),
@@ -668,6 +669,21 @@ func envPositiveDuration(getenv func(string) string, key string, def time.Durati
 		return d
 	}
 	return def
+}
+
+// DefaultWorkerTimeout bounds a one-shot worker when ADJUTANT_WORKER_TIMEOUT
+// is unset, unparsable or not positive.
+const DefaultWorkerTimeout = 45 * time.Minute
+
+// workerTimeout reads ADJUTANT_WORKER_TIMEOUT. A value <= 0 would end the
+// worker at once, so it falls back to DefaultWorkerTimeout with a warning.
+func workerTimeout(getenv func(string) string) time.Duration {
+	d := envDuration(getenv, "ADJUTANT_WORKER_TIMEOUT", DefaultWorkerTimeout)
+	if d <= 0 {
+		log.Printf("adjutant-acp: warning: ADJUTANT_WORKER_TIMEOUT=%s is not positive; using the default %s", d, DefaultWorkerTimeout)
+		return DefaultWorkerTimeout
+	}
+	return d
 }
 
 func envDuration(getenv func(string) string, key string, def time.Duration) time.Duration {
