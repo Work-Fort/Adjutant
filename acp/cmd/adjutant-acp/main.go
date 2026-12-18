@@ -295,6 +295,7 @@ func run() (exitCode int) {
 		record = newWorkRecord(cfg)
 	}
 	var procEnv []string
+	var procBase []string       // procEnv without the agent's own variables
 	var author gitauthor.Author // of a worker
 	// A worker's metadata for the messages it sends (see publishMetadata).
 	var senderMetadata *watch.MetadataFile // nil (does nothing) unless a worker
@@ -355,7 +356,8 @@ func run() (exitCode int) {
 			log.Printf("adjutant-acp: %v", err)
 			return 1, false
 		}
-		procEnv = append(procEnv, agentEnv...)
+		procBase = slices.Clip(procEnv)
+		procEnv = append(procBase, agentEnv...)
 		return 0, true
 	}
 
@@ -394,6 +396,12 @@ func run() (exitCode int) {
 	var sessionID string
 	sentBootstrap := false
 	sessionStarts := 0
+	// Hive learns which profile_revision runs here (fail-open, in the
+	// background). Workers run on what Flow dispatched and do not report.
+	var applied *hive.AppliedReporter
+	if !cfg.WorkerMode() {
+		applied = hive.NewAppliedReporter(cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, logf)
+	}
 
 	closeSession := func() {
 		if client != nil {
@@ -485,6 +493,7 @@ func run() (exitCode int) {
 		sentBootstrap = false
 		sessionStarts++
 		ctl.SetBoot(drain.Boot{ProfileRevision: cfg.ProfileRevision, Ready: true})
+		applied.Report(ctx, appliedProfile(cfg))
 		return nil
 	}
 
@@ -649,6 +658,65 @@ func run() (exitCode int) {
 	sharkfinHandle := watch.ResolveHandle(agentName, cfg.SharkfinHandle, cfg.SharkfinHandleSet)
 	if ctx.Err() == nil {
 		watch.ClaimHandle(ctx, cfg.SharkfinBin, sharkfinHandle, log.Printf)
+	}
+
+	// reloadProfile applies a profile saved in Hive with apply_immediately:
+	// false between turns, on the same runtime: a new model in the live session
+	// if the agent takes it, else, and for another account or harness, in a new
+	// session. It keeps the current profile if that session does not start.
+	reloadProfile := func(p *config.Profile) error {
+		next, err := profileConfig(base, p)
+		if err != nil {
+			_, _ = syncWorkerCredentials(cfg) // the ones in use
+			return err
+		}
+		agentEnv, err := prepareAgent(next)
+		if err != nil {
+			_, _ = syncWorkerCredentials(cfg)
+			return err
+		}
+		old, oldEnv := cfg, procEnv
+		cfg, procEnv = next, append(slices.Clip(procBase), agentEnv...)
+		switch {
+		case client == nil || sessionID == "":
+		case !sameAgent(old, next) || !sameAccount(old, next):
+			log.Printf("adjutant-acp: Hive profile_revision %d changes the agent or its account; restarting the ACP session", next.ProfileRevision)
+			closeSession()
+		case next.Model != "" && next.Model != old.Model:
+			modelCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			selected, err := client.SetModel(modelCtx, sessionID, next.Model)
+			cancel()
+			if err != nil {
+				log.Printf("adjutant-acp: the live session did not take model %q (%s); restarting the ACP session", next.Model, profileboot.Sanitize(err))
+				closeSession()
+			} else {
+				log.Printf("adjutant-acp: the agent selected model %q for %q in the live session", selected, next.Model)
+			}
+		}
+		if err := startSession(); err != nil {
+			closeSession()
+			cfg, procEnv = old, oldEnv
+			_, _ = syncWorkerCredentials(cfg)
+			return fmt.Errorf("the agent did not start: %w", err)
+		}
+		ctl.SetBoot(drain.Boot{ProfileRevision: cfg.ProfileRevision, Ready: true})
+		publishMetadata()
+		applied.Report(ctx, appliedProfile(cfg))
+		log.Printf("adjutant-acp: now running on Hive profile_revision %d (account=%s, harness=%s, model=%s)",
+			cfg.ProfileRevision, cfg.Account, cfg.ACPMode, cfg.Model)
+		return nil
+	}
+	var reloader *profileReloader // nil without a Hive profile
+	if cfg.HiveURL != "" && cfg.FromProfile && cfg.ProfileRevision > 0 {
+		reloader = &profileReloader{
+			Logf:    logf,
+			Applied: func() int64 { return cfg.ProfileRevision },
+			Fetch: func(ctx context.Context) (*config.Profile, error) {
+				p, err := fetchProvisioning(ctx, base, 1)
+				return p.Profile, err
+			},
+			Apply: func(_ context.Context, p *config.Profile) error { return reloadProfile(p) },
+		}
 	}
 
 	inbox := watch.OpenBurstInbox(filepath.Join(cfg.StateDir, watch.PendingFile), logf)
@@ -930,6 +998,9 @@ func run() (exitCode int) {
 			}
 			continue
 		}
+
+		// A profile saved in Hive with apply_immediately: false applies here.
+		reloader.Check(ctx)
 
 		changed, syncErr := syncWorkerCredentials(cfg)
 		if syncErr != nil {

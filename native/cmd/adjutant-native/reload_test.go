@@ -1,0 +1,273 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/Work-Fort/Adjutant/native/internal/config"
+)
+
+// profileHive serves a mutable profile and records applied-profile reports.
+type profileHive struct {
+	*httptest.Server
+	mu       sync.Mutex
+	profile  string
+	reports  []map[string]any
+	noReport bool // answer 404, like a Hive before the endpoint
+}
+
+func newProfileHive(t *testing.T, profile string) *profileHive {
+	t.Helper()
+	f := &profileHive{profile: profile}
+	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		switch r.URL.Path {
+		case "/v1/agents/me/provisioning":
+			fmt.Fprintf(w, `{"agent":{"id":"widget-lead","name":"tester","runtime":"adjutant-native"},"profile":%s}`, f.profile)
+		case "/v1/agents/me/applied-profile":
+			if r.Method != http.MethodPut || f.noReport {
+				http.NotFound(w, r)
+				return
+			}
+			var in map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			f.reports = append(f.reports, in)
+			fmt.Fprintf(w, `{"agent_id":"widget-lead","applied_profile_revision":%v,"profile_revision":%v,"in_sync":true}`, in["applied_profile_revision"], in["applied_profile_revision"])
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(f.Close)
+	return f
+}
+
+func (f *profileHive) setProfile(p string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.profile = p
+}
+
+// reported returns the applied revisions reported so far, in order.
+func (f *profileHive) reported() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var revs []string
+	for _, r := range f.reports {
+		revs = append(revs, fmt.Sprint(r["applied_profile_revision"]))
+	}
+	return strings.Join(revs, " ")
+}
+
+func (f *profileHive) lastReport() map[string]any {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.reports) == 0 {
+		return nil
+	}
+	return f.reports[len(f.reports)-1]
+}
+
+func nativeProfile(revision int, model, ref string) string {
+	return fmt.Sprintf(`{"account":"a","runtime":"adjutant-native","harness":"openai-loop","provider":"openai-compatible","model":%q,"credential_ref":%q,"profile_revision":%d}`, model, ref, revision)
+}
+
+func (h *daemonHarness) requestModels() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]string{}, h.models...)
+}
+
+func profileDaemon(t *testing.T, profile string) (*daemonHarness, *profileHive, *syncBuffer) {
+	t.Helper()
+	logs := &syncBuffer{}
+	log.SetOutput(logs)
+	t.Cleanup(func() {
+		log.SetOutput(os.Stderr)
+		if t.Failed() {
+			t.Logf("runner log:\n%s", logs.String())
+		}
+	})
+	hive := newProfileHive(t, profile)
+	secrets := t.TempDir()
+	for _, name := range []string{"key", "key2"} {
+		if err := os.WriteFile(filepath.Join(secrets, name), []byte("k-"+name), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := newDaemon(t, map[string]string{
+		"HIVE_URL": hive.URL, "HIVE_TOKEN": "", "ADJUTANT_EXPECTED_RUNTIME": "",
+		"ADJUTANT_SECRETS_DIR": secrets, "ADJUTANT_NOTICE_CHANNEL": "none",
+	})
+	return h, hive, logs
+}
+
+// A profile saved without a replacement applies at the next turn, keeps the
+// conversation and is reported to Hive; one that needs a replacement is
+// skipped and logged once.
+func TestTurnBoundaryProfileReload(t *testing.T) {
+	h, hive, logs := profileDaemon(t, nativeProfile(5, "m1", "key"))
+	h.start()
+	h.waitFor("the boot report", func() bool { return hive.reported() == "5" })
+	if r := hive.lastReport(); r["runtime"] != "adjutant-native" || r["harness"] != "openai-loop" || r["model"] != "m1" {
+		t.Fatalf("boot report %v", r)
+	}
+
+	h.deliver("1.msg", "first message")
+	h.waitPrompts(1)
+
+	hive.setProfile(nativeProfile(6, "m2", "key2"))
+	h.deliver("2.msg", "second message")
+	h.waitPrompts(2)
+	if models := h.requestModels(); models[0] != "m1" || models[1] != "m2" {
+		t.Fatalf("models %v", models)
+	}
+	if conv := h.conversation(1); !strings.Contains(conv, "first message") {
+		t.Fatalf("history lost after the reload: %q", conv)
+	}
+	h.waitFor("the reload report", func() bool { return hive.reported() == "5 6" })
+	if s := h.status(); s.Revision != 6 || !s.Ready {
+		t.Fatalf("status %+v", s)
+	}
+	h.waitFor("published metadata", func() bool { return strings.Contains(h.metadata(), `"model":"m2"`) })
+
+	for i, profile := range []string{
+		`{"runtime":"adjutant-acp","harness":"agy","provider":"google","model":"m3","profile_revision":7}`,
+		nativeProfile(8, "m3", "missing"),
+		`{"runtime":"adjutant-native","provider":"openai-compatible","model":"m3","base_url":"ftp://x","profile_revision":9}`,
+	} {
+		rev := 7 + i
+		hive.setProfile(profile)
+		for j := range 2 {
+			n := len(h.prompts())
+			h.deliver(fmt.Sprintf("skip-%d-%d.msg", rev, j), "skipped message")
+			h.waitPrompts(n + 1)
+		}
+		if models := h.requestModels(); models[len(models)-1] != "m2" {
+			t.Fatalf("revision %d: model %v", rev, models)
+		}
+		if s := h.status(); s.Revision != 6 || !s.Ready {
+			t.Fatalf("revision %d: status %+v", rev, s)
+		}
+		want := fmt.Sprintf("Hive profile_revision %d cannot be applied in place", rev)
+		if got := strings.Count(logs.String(), want); got != 1 {
+			t.Fatalf("revision %d: logged %d times", rev, got)
+		}
+	}
+	if got := hive.reported(); got != "5 6" {
+		t.Fatalf("reports %q", got)
+	}
+	if strings.Contains(logs.String(), "k-key") {
+		t.Fatal("a key was logged")
+	}
+}
+
+// Hive outages and Hives without the applied-profile endpoint never stop turns.
+func TestTurnBoundaryProfileReloadFailOpen(t *testing.T) {
+	h, hive, logs := profileDaemon(t, nativeProfile(5, "m1", "key"))
+	hive.mu.Lock()
+	hive.noReport = true
+	hive.mu.Unlock()
+	h.start()
+	h.deliver("1.msg", "first")
+	h.waitPrompts(1)
+	hive.Close() // Hive is down
+	h.deliver("2.msg", "second")
+	h.waitPrompts(2)
+	h.deliver("3.msg", "third")
+	h.waitPrompts(3)
+	if got := strings.Count(logs.String(), "checking Hive for a new profile failed"); got != 1 {
+		t.Fatalf("fetch failure logged %d times", got)
+	}
+	if got := strings.Count(logs.String(), "does not take applied-profile reports"); got != 1 {
+		t.Fatalf("missing endpoint logged %d times", got)
+	}
+}
+
+// Ephemeral workers neither check for new profiles nor report them.
+func TestWorkerDoesNotReportAppliedProfile(t *testing.T) {
+	h, hive, _ := profileDaemon(t, nativeProfile(5, "m1", "key"))
+	h.runWorkerTurn()
+	if got := hive.reported(); got != "" {
+		t.Fatalf("worker reported %q", got)
+	}
+}
+
+func TestProfileReloaderCheck(t *testing.T) {
+	applied := int64(3)
+	var fetched *config.Profile
+	var fetchErr error
+	var applyErr error
+	applies := 0
+	var logs []string
+	r := &profileReloader{
+		Fetch:   func(context.Context) (*config.Profile, error) { return fetched, fetchErr },
+		Applied: func() int64 { return applied },
+		Apply: func(_ context.Context, p *config.Profile) error {
+			applies++
+			if applyErr == nil {
+				applied = p.ProfileRevision
+			}
+			return applyErr
+		},
+		Logf: func(f string, a ...any) { logs = append(logs, fmt.Sprintf(f, a...)) },
+	}
+	ctx := context.Background()
+
+	fetchErr = errors.New("HTTP 503")
+	if r.Check(ctx) || r.Check(ctx) || len(logs) != 1 {
+		t.Fatalf("fetch failure: logs %v", logs)
+	}
+	fetchErr = nil
+	if r.Check(ctx) || applies != 0 { // no profile
+		t.Fatal("applied without a profile")
+	}
+	fetched = &config.Profile{ProfileRevision: 3}
+	if r.Check(ctx) || applies != 0 {
+		t.Fatal("applied the same revision")
+	}
+	fetched = &config.Profile{ProfileRevision: 4}
+	applyErr = config.ErrProfile
+	if r.Check(ctx) || r.Check(ctx) || applies != 1 || applied != 3 || len(logs) != 2 || !strings.Contains(logs[1], "replacement") {
+		t.Fatalf("skip: applies=%d applied=%d logs=%v", applies, applied, logs)
+	}
+	fetched = &config.Profile{ProfileRevision: 5}
+	applyErr = nil
+	if !r.Check(ctx) || applied != 5 || applies != 2 {
+		t.Fatalf("reload: applies=%d applied=%d", applies, applied)
+	}
+	var nilReloader *profileReloader
+	if nilReloader.Check(ctx) {
+		t.Fatal("nil reloader reloaded")
+	}
+}
+
+func TestNewProfileReloaderNeedsHiveProfile(t *testing.T) {
+	for _, cfg := range []config.Config{{}, {HiveURL: "http://hive"}, {ProfileRevision: 2}} {
+		if newProfileReloader(context.Background(), cfg, &cfg, new(string), new([]string), nil, nil, nil, nil, nil, t.Logf) != nil {
+			t.Errorf("reloader for %+v", cfg)
+		}
+	}
+}
+
+func TestWithProvider(t *testing.T) {
+	got := withProvider([]string{"A=1", "ADJUTANT_PROVIDER=openai-compatible", "B=2"}, "anthropic")
+	if strings.Join(got, " ") != "A=1 B=2 ADJUTANT_PROVIDER=anthropic" {
+		t.Fatalf("env %v", got)
+	}
+}

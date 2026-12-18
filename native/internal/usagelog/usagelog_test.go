@@ -51,3 +51,13 @@ func TestWriteErrorIsLogged(t *testing.T) {
 		t.Errorf("logged %q", logged)
 	}
 }
+
+func TestRetarget(t *testing.T) {
+	state := t.TempDir()
+	l := New(state, "openai-compatible", "acct", "m", t.Errorf)
+	session := l.SessionID()
+	l.Retarget("anthropic", "other", "m2")
+	if l.SessionID() != session || l.base.Provider != "anthropic" || l.base.Account != "other" || l.base.Model != "m2" {
+		t.Fatalf("base = %+v", l.base)
+	}
+}

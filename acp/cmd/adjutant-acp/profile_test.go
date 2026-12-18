@@ -32,7 +32,7 @@ while IFS= read -r line; do
     *'"method":"session/set_config_option"'*)
       value=$(printf '%s' "$line" | sed -n 's/.*"value":"\([^"]*\)".*/\1/p')
       echo "$value" >> "$log.models"
-      if [ "$value" = bad-model ]; then
+      if [ "$value" = bad-model ] || rm "$FAKE_DIR/refuse-once" 2>/dev/null; then
         printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32603,"message":"Internal error","data":{"details":"Model not found, key sk-ant-api-LEAK"}}}\n' "$id"
       else
         printf '{"jsonrpc":"2.0","id":%s,"result":{"configOptions":[{"id":"model","currentValue":"%s"}]}}\n' "$id" "$value"
@@ -50,6 +50,7 @@ type profileHive struct {
 	mu      sync.Mutex
 	profile string // JSON
 	fetches int
+	reports []string // applied-profile reports: "<revision> <harness> <model>"
 }
 
 func (p *profileHive) set(profile string) {
@@ -100,12 +101,27 @@ func newProfileDaemon(t *testing.T, profile string, env map[string]string) *prof
 	})
 	p := &profileHive{profile: profile}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if r.URL.Path == "/v1/agents/me/applied-profile" && r.Method == http.MethodPut {
+			var in struct {
+				Revision int64  `json:"applied_profile_revision"`
+				Runtime  string `json:"runtime"`
+				Harness  string `json:"harness"`
+				Model    string `json:"model"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.Runtime != "adjutant-acp" {
+				http.Error(w, "bad report", http.StatusBadRequest)
+				return
+			}
+			p.reports = append(p.reports, fmt.Sprintf("%d %s %s", in.Revision, in.Harness, in.Model))
+			fmt.Fprintf(w, `{"agent_id":"widget-dev","applied_profile_revision":%d,"in_sync":true}`, in.Revision)
+			return
+		}
 		if r.URL.Path != "/v1/agents/me/provisioning" {
 			http.NotFound(w, r)
 			return
 		}
-		p.mu.Lock()
-		defer p.mu.Unlock()
 		p.fetches++
 		fmt.Fprintf(w, `{"agent":{"id":"widget-dev","name":"Widget Dev","runtime":"acp"},"profile":%s}`, p.profile)
 	}))
@@ -411,6 +427,9 @@ func TestWorkerFollowsProfile(t *testing.T) {
 	}
 	if got := d.file("fake-acp.models"); got != "opus-y\n" || len(d.prompts()) != 1 {
 		t.Errorf("models %q, %d prompts", got, len(d.prompts()))
+	}
+	if got := d.hive.reported(); got != "" {
+		t.Errorf("the worker reported its profile to Hive: %q", got)
 	}
 }
 

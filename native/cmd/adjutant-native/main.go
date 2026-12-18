@@ -170,6 +170,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 
 	var (
 		cfg  config.Config
+		base config.Config // env config before the Hive profile (persistent runners)
 		prov hive.ProvisioningResponse
 
 		ctl           *drain.Controller
@@ -261,6 +262,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 				code = 0
 			}
 		}()
+		base = cfg
 		prov, code = bootstrapFromHive(ctx, cfg)
 		if code == 0 {
 			reportState() // idle, also while a profile cannot be used
@@ -563,6 +565,10 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 	ctl.SetBoot(drain.Boot{ProfileRevision: cfg.ProfileRevision, Ready: true})
 	openDrain()
 	publishMetadata()
+	// Hive learns which profile_revision runs here (fail-open, in the background).
+	applied := hive.NewAppliedReporter(cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, logf)
+	applied.Report(ctx, appliedProfile(cfg, model))
+	reloader := newProfileReloader(ctx, base, &cfg, &model, &bashEnv, runner, usage, ctl, publishMetadata, applied, logf)
 
 	var turnMu sync.Mutex
 	var turnActive bool
@@ -672,6 +678,9 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 			}
 			continue
 		}
+
+		// A profile saved in Hive with apply_immediately: false applies here.
+		reloader.Check(ctx)
 
 		turnMu.Lock()
 		turnActive = true
