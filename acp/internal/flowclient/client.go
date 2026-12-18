@@ -5,8 +5,8 @@
 // its schedules in Flow, and a persistent runner follows its wakes over one
 // outbound Server-Sent Events stream.
 //
-// The package is the same in adjutant-acp and adjutant-openai (checked by
-// copy_test.go in adjutant-openai).
+// The package is the same in adjutant-acp and adjutant-native (checked by
+// copy_test.go in adjutant-native).
 package flowclient
 
 import (

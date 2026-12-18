@@ -99,7 +99,7 @@ When Hive provisioning returns a `profile`, the runner applies it over the envir
 
 ## Reminders (`adjutant cron`)
 
-Lets the agent set up its own wake-ups, repeating or one-time. It is a CLI called from Bash, the same as in [`adjutant-openai`](../openai/README.md#reminders-adjutant-cron), with the same output and behaviour.
+Lets the agent set up its own wake-ups, repeating or one-time. It is a CLI called from Bash, the same as in [`adjutant-native`](../native/README.md#reminders-adjutant-cron), with the same output and behaviour.
 
 ```sh
 adjutant cron add --name triage --every 1h -- 'Check the Flow board for stuck items.'   # prints the schedule ID at once
@@ -184,7 +184,7 @@ The reason and detail are those of the latest failure. A prompt that is retried 
 - **Waits:** 30 seconds, doubling up to 5 minutes, until a turn completes. There is no limit on tries. ACP agents do not report how long the provider asked to wait.
 - **Newer messages** wait for the next try and come after the kept ones in the same prompt. They neither start it early nor reset the wait, also when they are urgent.
 - **The agent is told** that this is a retry and what interrupted the earlier turn, and to check what was done before it repeats anything, above all approvals, merges and posts.
-- **Restart:** the messages are in `retry-messages.json` in `ADJUTANT_STATE_DIR` from the first failure until a retry ends, so a restart during a wait or a retry loses nothing. The next boot tries at once. The restart may change the account, model or harness, and also switch between the `acp` and `openai` runners if they share the state directory.
+- **Restart:** the messages are in `retry-messages.json` in `ADJUTANT_STATE_DIR` from the first failure until a retry ends, so a restart during a wait or a retry loses nothing. The next boot tries at once. The restart may change the account, model or harness, and also switch between the `acp` and `native` runners if they share the state directory.
 - **Drain:** waiting is not a turn. A drain completes at once, without a [handoff](#handoff-note) turn, which would fail too. `--cancel` goes back to waiting.
 - **Status:** each try counts as a prompt for `healthy`, and one that completes makes it `true`. Sharkfin shows `idle` during the wait.
 - **[Handoff note](#handoff-note):** a resume turn interrupted this way is retried too, and does not count as one of the note's 3 attempts.
@@ -283,7 +283,7 @@ After every turn, prompted or [self-started](#self-started-turns) (success, redi
 
 - **Strictly fail-open:** a missing binary, non-zero exit, or timeout only logs a one-line warning; the turn and runner are never failed.
 - **Bounded:** runs in its own process group with `cwd=ADJUTANT_WORKSPACE`, detached from shutdown cancellation but capped by `ADJUTANT_PROMPT_DONE_TIMEOUT`.
-- **Environment:** inherits the runner environment (so `ALLOT_*`, `ADJUTANT_TLS_*`, `FLOW_*` pass through) minus direct secret variables (`ANTHROPIC_API_KEY`, `ADJUTANT_OPENAI_API_KEY`, `OPENAI_API_KEY`, `HIVE_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN`, `COPILOT_GITHUB_TOKEN`); use file-based credentials such as `ALLOT_TOKEN_FILE` or mTLS cert/key paths. Account attribution must come from an explicit non-secret `ALLOT_ACCOUNT`. The runner sets:
+- **Environment:** inherits the runner environment (so `ALLOT_*`, `ADJUTANT_TLS_*`, `FLOW_*` pass through) minus direct secret variables (`ANTHROPIC_API_KEY`, `ADJUTANT_NATIVE_API_KEY`, `ADJUTANT_OPENAI_API_KEY`, `ADJUTANT_ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `HIVE_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN`, `COPILOT_GITHUB_TOKEN`); use file-based credentials such as `ALLOT_TOKEN_FILE` or mTLS cert/key paths. Account attribution must come from an explicit non-secret `ALLOT_ACCOUNT`. The runner sets:
   - `ADJUTANT_HOOK_EVENT=prompt_done`, `ADJUTANT_RUNTIME=acp`, `ADJUTANT_AGENT_NAME`, `ADJUTANT_STATE_DIR`, `ADJUTANT_WORKSPACE`
   - `ADJUTANT_TURN_STATUS=ok|cancelled|timeout|error`, `ADJUTANT_TURN_DURATION_MS`
   - `ADJUTANT_ACP_MODE`, plus `CLAUDE_CONFIG_DIR` (Claude modes), `ADJUTANT_GEMINI_DIR` (`agy` mode) or `COPILOT_HOME` (`copilot` mode; an inherited `COPILOT_HOME` is never passed through)

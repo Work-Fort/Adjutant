@@ -154,7 +154,7 @@ func TestRetrySurvivesRestart(t *testing.T) {
 	h.sigterm(5 * time.Second)
 }
 
-// The file has the same format in the acp and openai runners. This is one that
+// The file has the same format in the acp and native runners. This is one that
 // either of them wrote.
 func TestRetryFromTheOtherRunner(t *testing.T) {
 	h := newDaemon(t, nil)

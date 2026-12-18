@@ -41,18 +41,20 @@ const maxOutputBytes = 4096
 // receive direct credentials; file-path based credentials (ALLOT_TOKEN_FILE,
 // ADJUTANT_TLS_*, FLOW_*) are passed through unchanged.
 var secretEnvKeys = map[string]struct{}{
-	"ANTHROPIC_API_KEY":       {},
-	"ADJUTANT_OPENAI_API_KEY": {},
-	"OPENAI_API_KEY":          {},
-	"HIVE_TOKEN":              {},
-	"CLAUDE_CODE_OAUTH_TOKEN": {},
-	"GH_TOKEN":                {},
-	"GITHUB_TOKEN":            {},
-	"COPILOT_GITHUB_TOKEN":    {},
+	"ANTHROPIC_API_KEY":          {},
+	"ADJUTANT_NATIVE_API_KEY":    {},
+	"ADJUTANT_OPENAI_API_KEY":    {},
+	"ADJUTANT_ANTHROPIC_API_KEY": {},
+	"OPENAI_API_KEY":             {},
+	"HIVE_TOKEN":                 {},
+	"CLAUDE_CODE_OAUTH_TOKEN":    {},
+	"GH_TOKEN":                   {},
+	"GITHUB_TOKEN":               {},
+	"COPILOT_GITHUB_TOKEN":       {},
 }
 
 // managedEnvKeys are owned by Env: inherited copies are dropped so stale
-// parent values (e.g. ADJUTANT_ACP_MODE in an openai runner) never leak.
+// parent values (e.g. ADJUTANT_ACP_MODE in a native runner) never leak.
 var managedEnvKeys = map[string]struct{}{
 	"ADJUTANT_HOOK_EVENT":             {},
 	"ADJUTANT_AGENT_NAME":             {},
@@ -86,7 +88,7 @@ type Config struct {
 	Workspace string
 }
 
-// Usage carries per-turn accumulated LLM token usage (adjutant-openai only).
+// Usage carries per-turn accumulated LLM token usage (adjutant-native only).
 type Usage struct {
 	Model            string
 	PromptTokens     int

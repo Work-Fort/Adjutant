@@ -62,7 +62,7 @@ func TestMetadataLimits(t *testing.T) {
 	}
 	for _, char := range []string{`"`, "\x01", " ", "\xff", "é"} {
 		long := "a" + strings.Repeat(char, 300) + "a"
-		got := decodeMetadata(t, Metadata{Runtime: "adjutant-openai", Provider: "openai-compatible", Harness: long, HarnessVersion: long, Model: long, AdjutantVersion: long}.json())
+		got := decodeMetadata(t, Metadata{Runtime: "adjutant-native", Provider: "openai-compatible", Harness: long, HarnessVersion: long, Model: long, AdjutantVersion: long}.json())
 		if got["model"] == nil || got["harness"] == nil || len(got) != 7 {
 			t.Errorf("%q: %v", char, got)
 		}

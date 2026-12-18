@@ -173,7 +173,7 @@ func (c *Config) sharedCredential(ref, name string) (string, error) {
 }
 
 // secretCredential returns <SecretsDir>/<ref> if it is a readable, non-empty
-// regular file (Hive secret_refs, as in adjutant-openai).
+// regular file (Hive secret_refs, as in adjutant-native).
 func (c *Config) secretCredential(ref string) (string, error) {
 	if !credentialRefPattern.MatchString(ref) {
 		return "", fmt.Errorf("%w: credential_ref %q must match %s", ErrProfile, ref, credentialRefPattern)

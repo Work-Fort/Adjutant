@@ -1,0 +1,750 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package loop
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"os/exec"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/Work-Fort/Adjutant/native/internal/config"
+	"github.com/Work-Fort/Adjutant/native/internal/guard"
+	"github.com/Work-Fort/Adjutant/native/internal/llm"
+	"github.com/Work-Fort/Adjutant/native/internal/shell"
+)
+
+const (
+	compactedToolPlaceholder = "result shown after the summary"
+	compactPrompt            = "Context is nearing capacity. Summarize the conversation so far by calling `record_summary` with a concise handoff covering: active task, key decisions, modified files, command results, and exact next steps."
+	handoffSummaryPrompt     = "You are about to be restarted and will lose this conversation. Summarize it for your next session by calling `record_summary` with a concise handoff covering: active task, key decisions, modified files, uncommitted work, command results, and exact next steps. Never include secrets."
+	compactRetryShorter      = "COMPACT_RETRY_SHORTER: Your previous summary exceeded the maximum byte limit. Return a strictly shorter `record_summary` under %d bytes preserving only essential facts and next steps."
+	compactSummaryOmitted    = "\n\n[... summary truncated: middle omitted to fit the byte limit ...]\n\n"
+	compactToolOmitted       = "\n\n[... tool output truncated for compaction: middle omitted ...]\n\n"
+	// compactRecentToolMaxBytes bounds each uninterpreted tool result kept in the
+	// compaction input; compactRecentToolsTotalBytes bounds all of them together.
+	compactRecentToolMaxBytes    = 8192
+	compactRecentToolsTotalBytes = 16384
+	compactSummaryTooLong        = "error: summary exceeded the %d-byte limit and was not recorded; a shorter summary is required."
+)
+
+// Completer executes a Chat Completions request.
+type Completer interface {
+	Complete(ctx context.Context, req llm.ChatRequest) (llm.ChatResponse, error)
+}
+
+// BashExecutor runs a shell command inside the workspace and returns formatted output.
+type BashExecutor func(ctx context.Context, command string) string
+
+// Runner maintains conversation history and executes the Bash-first agent loop.
+type Runner struct {
+	client                Completer
+	model                 string
+	cfg                   config.Config
+	execBash              BashExecutor
+	tools                 []llm.Tool
+	history               []llm.Message
+	lastPromptTokens      int
+	unseen                int // trailing user messages of this turn that no completion answered
+	measured              measuredPrompt
+	turnUsage             llm.Usage
+	SystemPromptRefresher func(ctx context.Context) (string, error)
+	steerFn               func() string
+	noticeFn              func() string
+	holdFn                func(command string) string
+	acceptedFn            func()
+	progressFn            func()
+	responseFn            func(llm.ChatResponse)
+	observer              Observer
+}
+
+// Observer is told what the agent does. Its functions run on the goroutine of
+// the turn.
+type Observer interface {
+	// Text is the text of one response.
+	Text(text string)
+	// ToolCalled comes before each tool call.
+	ToolCalled()
+	// CommandStarted and CommandEnded are for the bash tool. result is what the
+	// model gets, starting with "exit_code: N" if the command ran.
+	CommandStarted(command string)
+	CommandEnded(result string)
+}
+
+// SetObserver registers o; nil removes it.
+func (r *Runner) SetObserver(o Observer) {
+	r.observer = o
+}
+
+// SetSystemPromptRefresher registers a callback run after compaction to update
+// the system prompt for subsequent turns without disturbing the compaction prefix.
+func (r *Runner) SetSystemPromptRefresher(fn func(ctx context.Context) (string, error)) {
+	r.SystemPromptRefresher = fn
+}
+
+// SetSteerFunc registers a callback polled between tool steps (and before returning
+// from a turn) to inject urgent mid-turn user messages directly into conversation history.
+func (r *Runner) SetSteerFunc(fn func() string) {
+	r.steerFn = fn
+}
+
+// SetNoticeFunc registers a callback polled before every model request of a
+// turn but its first. A text it returns is added as it is, as a message of the
+// user, such as a worker's warning that its time is running out.
+func (r *Runner) SetNoticeFunc(fn func() string) {
+	r.noticeFn = fn
+}
+
+// SetHoldFunc registers a callback asked before every bash command that the
+// guardrail allows. A text it returns refuses the command and is its result,
+// such as a worker's hand-in held for Sharkfin messages.
+func (r *Runner) SetHoldFunc(fn func(command string) string) {
+	r.holdFn = fn
+}
+
+func (r *Runner) appendNotice() {
+	if r.noticeFn == nil {
+		return
+	}
+	if text := strings.TrimSpace(r.noticeFn()); text != "" {
+		r.history = append(r.history, llm.Message{Role: "user", Content: text})
+		r.unseen++
+	}
+}
+
+// SetAcceptedFunc registers a callback run after every successful turn
+// completion: the model has now seen the burst and all steers injected so far.
+func (r *Runner) SetAcceptedFunc(fn func()) {
+	r.acceptedFn = fn
+}
+
+// SetProgressFunc registers a callback run before every model request and tool
+// call, each of which has its own time limit.
+func (r *Runner) SetProgressFunc(fn func()) {
+	r.progressFn = fn
+}
+
+func (r *Runner) progress() {
+	if r.progressFn != nil {
+		r.progressFn()
+	}
+}
+
+// SetResponseFunc registers a callback run for every model response, also for
+// compaction and handoff summaries, and for a failed one that reports usage.
+func (r *Runner) SetResponseFunc(fn func(llm.ChatResponse)) {
+	r.responseFn = fn
+}
+
+func (r *Runner) completeOnce(ctx context.Context, req llm.ChatRequest) (llm.ChatResponse, error) {
+	r.progress()
+	resp, err := r.client.Complete(ctx, req)
+	r.turnUsage.Add(resp.Usage)
+	if r.responseFn != nil && (err == nil || resp.Usage.Reported) {
+		r.responseFn(resp)
+	}
+	return resp, err
+}
+
+func (r *Runner) appendPendingSteer() bool {
+	if r.steerFn == nil {
+		return false
+	}
+	steer := strings.TrimSpace(r.steerFn())
+	if steer == "" {
+		return false
+	}
+	r.history = append(r.history, llm.Message{
+		Role:    "user",
+		Content: "[Mid-turn redirect from user; adjust your next step immediately while preserving context]\n\n" + steer,
+	})
+	r.unseen++
+	return true
+}
+
+// NewRunner constructs a Runner with the given system prompt and optional extra env for bash.
+func NewRunner(client Completer, model, systemPrompt string, cfg config.Config, bashEnv []string, customBash BashExecutor) *Runner {
+	if customBash == nil {
+		customBash = defaultBashExecutor(cfg.Workspace, cfg.BashTimeout, cfg.BashMaxOutputBytes, bashEnv)
+	}
+	return &Runner{
+		client:   client,
+		model:    model,
+		cfg:      cfg,
+		execBash: customBash,
+		tools:    defaultTools(),
+		history: []llm.Message{
+			{Role: "system", Content: systemPrompt},
+		},
+	}
+}
+
+// LastTurnUsage returns LLM token usage accumulated across every completion
+// (tool steps and compaction) of the most recent HandleBurst call, including
+// partial usage when the burst ended in an error.
+func (r *Runner) LastTurnUsage() llm.Usage {
+	return r.turnUsage
+}
+
+// History returns a shallow copy of the current conversation history.
+func (r *Runner) History() []llm.Message {
+	out := make([]llm.Message, len(r.history))
+	copy(out, r.history)
+	return out
+}
+
+// HandleBurst appends an incoming message burst and runs tool turns until completion.
+func (r *Runner) HandleBurst(ctx context.Context, burstText string) (string, error) {
+	r.turnUsage = llm.Usage{}
+	if strings.TrimSpace(burstText) == "" {
+		return "", nil
+	}
+	r.history = append(r.history, llm.Message{
+		Role:    "user",
+		Content: burstText,
+	})
+	r.unseen = 1
+
+	for turn := 0; turn < r.cfg.MaxTurns; turn++ {
+		if turn > 0 {
+			r.appendPendingSteer()
+			r.appendNotice()
+		}
+		if r.shouldCompact() {
+			if err := r.Compact(ctx); err != nil {
+				return "", fmt.Errorf("proactive compaction: %w", err)
+			}
+		}
+
+		resp, err := r.completeTurn(ctx)
+		if errors.Is(err, llm.ErrContextOverflow) && len(r.history) > 2 {
+			if compErr := r.compact(ctx, true); compErr != nil {
+				return "", fmt.Errorf("overflow compaction: %w (original: %v)", compErr, err)
+			}
+			resp, err = r.completeTurn(ctx)
+		}
+		if err != nil {
+			return "", err
+		}
+		r.unseen = 0
+		if r.acceptedFn != nil {
+			r.acceptedFn()
+		}
+
+		if resp.Usage.PromptTokens > 0 {
+			r.lastPromptTokens = resp.Usage.PromptTokens
+		}
+
+		assistantMsg := resp.Message
+		if assistantMsg.Role == "" {
+			assistantMsg.Role = "assistant"
+		}
+		r.history = append(r.history, assistantMsg)
+		if resp.Usage.PromptTokens > 0 {
+			r.measured = measuredPrompt{tokens: resp.Usage.PromptTokens + resp.Usage.CompletionTokens, messages: len(r.history)}
+		}
+
+		if r.observer != nil {
+			r.observer.Text(assistantMsg.Content)
+		}
+		if len(assistantMsg.ToolCalls) == 0 {
+			if r.appendPendingSteer() {
+				continue
+			}
+			return assistantMsg.Content, nil
+		}
+
+		for _, tc := range assistantMsg.ToolCalls {
+			r.progress()
+			if r.observer != nil {
+				r.observer.ToolCalled()
+			}
+			result := r.runToolCall(ctx, tc)
+			result.Role, result.ToolCallID = "tool", tc.ID
+			r.history = append(r.history, result)
+		}
+	}
+
+	return "", fmt.Errorf("exceeded max turns (%d) handling burst", r.cfg.MaxTurns)
+}
+
+func (r *Runner) completeTurn(ctx context.Context) (llm.ChatResponse, error) {
+	return r.complete(ctx, llm.ChatRequest{
+		Model:                 r.model,
+		Messages:              r.history,
+		Tools:                 r.tools,
+		ToolChoice:            "auto",
+		ReasoningBudgetTokens: r.cfg.ReasoningBudgetTokens,
+		ReasoningEffort:       r.cfg.ReasoningEffort,
+		MaxOutputTokens:       r.turnOutputLimit(),
+	})
+}
+
+// runToolCall returns a message with the content of the result.
+func (r *Runner) runToolCall(ctx context.Context, tc llm.ToolCall) llm.Message {
+	if tc.Function.Name == "view_image" {
+		var args struct {
+			Path string `json:"path"`
+		}
+		if err := json.Unmarshal([]byte(tc.Function.Arguments), &args); err != nil {
+			return llm.Message{Content: fmt.Sprintf("error: invalid view_image arguments: %v", err)}
+		}
+		return viewImage(r.cfg.Workspace, args.Path)
+	}
+	return llm.Message{Content: r.runTextToolCall(ctx, tc)}
+}
+
+// runBash returns the result of the bash tool.
+func (r *Runner) runBash(ctx context.Context, arguments string) (result string) {
+	var args struct {
+		Command string `json:"command"`
+	}
+	err := json.Unmarshal([]byte(arguments), &args)
+	if r.observer != nil {
+		r.observer.CommandStarted(args.Command)
+		defer func() { r.observer.CommandEnded(result) }()
+	}
+	if err != nil {
+		return fmt.Sprintf("error: invalid bash arguments: %v", err)
+	}
+	if strings.TrimSpace(args.Command) == "" {
+		return "error: command must not be empty"
+	}
+	if err := guard.CheckBashCommand(args.Command); err != nil {
+		return "error: blocked by Adjutant bash guardrail: " + err.Error()
+	}
+	if r.holdFn != nil {
+		if text := r.holdFn(args.Command); text != "" {
+			return text
+		}
+	}
+	return r.execBash(ctx, args.Command)
+}
+
+func (r *Runner) runTextToolCall(ctx context.Context, tc llm.ToolCall) string {
+	switch tc.Function.Name {
+	case "bash":
+		return r.runBash(ctx, tc.Function.Arguments)
+	case "record_summary":
+		return "summary recorded"
+	default:
+		return fmt.Sprintf("error: unknown tool %q", tc.Function.Name)
+	}
+}
+
+// Withdraw removes the messages of the last, failed HandleBurst that no
+// completion answered, so that the caller can send them again.
+func (r *Runner) Withdraw() {
+	r.history = r.history[:len(r.history)-r.unseen]
+	r.unseen = 0
+}
+
+// Compact performs KV-cache-preserving client-side self-compaction using the same
+// model, system prompt, and tools prefix with CompactReasoningBudgetTokens or
+// CompactReasoningEffort.
+func (r *Runner) Compact(ctx context.Context) error {
+	return r.compact(ctx, false)
+}
+
+// compact is Compact. overflowed says that the history did not fit the window.
+func (r *Runner) compact(ctx context.Context, overflowed bool) error {
+	if len(r.history) <= 1 {
+		return nil
+	}
+
+	// The active trailing user message is excluded from the summarizer input and
+	// re-appended verbatim after the summary so it appears exactly once.
+	var trailingUser *llm.Message
+	toSummarize := r.history
+	last := r.history[len(r.history)-1]
+	if last.Role == "user" && len(r.history) > 2 {
+		copyLast := last
+		trailingUser = &copyLast
+		toSummarize = r.history[:len(r.history)-1]
+	}
+
+	summary, err := r.summarize(ctx, toSummarize, compactPrompt, r.cfg.CompactMaxBytes, overflowed)
+	if err != nil {
+		return err
+	}
+
+	newHistory := []llm.Message{
+		r.history[0],
+		{
+			Role:    "user",
+			Content: "Conversation summary from earlier turns:\n\n" + summary,
+		},
+	}
+	if trailingUser != nil {
+		newHistory = append(newHistory, *trailingUser)
+	}
+	if r.SystemPromptRefresher != nil {
+		refreshed, refreshErr := r.SystemPromptRefresher(ctx)
+		if refreshErr != nil {
+			log.Printf("adjutant-native: system prompt refresh failed during compaction: %v", refreshErr)
+		} else if strings.TrimSpace(refreshed) != "" {
+			newHistory[0] = llm.Message{Role: "system", Content: refreshed}
+		}
+	}
+	r.history = newHistory
+	if trailingUser == nil {
+		r.unseen = 0
+	}
+	r.unseen = min(r.unseen, 1) // older ones went into the summary
+	r.lastPromptTokens = 0
+	r.measured = measuredPrompt{}
+	return nil
+}
+
+// SummarizeForHandoff returns a summary of the conversation for a restart,
+// using the compaction request without changing the history. LastTurnUsage then
+// covers this call only.
+func (r *Runner) SummarizeForHandoff(ctx context.Context, maxBytes int) (string, error) {
+	r.turnUsage = llm.Usage{}
+	if r.cfg.CompactMaxBytes > 0 && r.cfg.CompactMaxBytes < maxBytes {
+		maxBytes = r.cfg.CompactMaxBytes
+	}
+	return r.summarize(ctx, r.history, handoffSummaryPrompt, maxBytes, false)
+}
+
+// SetSystemPrompt replaces the system prompt for subsequent requests.
+func (r *Runner) SetSystemPrompt(prompt string) {
+	r.history[0] = llm.Message{Role: "system", Content: prompt}
+}
+
+// summarize asks the model for a summary of msgs of at most maxBytes (if > 0).
+//
+// With responses-loop, what the model has already seen stays unchanged: OpenAI
+// drops the reasoning items that follow an edited one, and its prompt cache ends
+// there. Only a history that does not fit the window is shortened like for the
+// other harnesses.
+func (r *Runner) summarize(ctx context.Context, msgs []llm.Message, prompt string, maxBytes int, overflowed bool) (string, error) {
+	keepSeen := r.cfg.Harness == config.HarnessResponsesLoop && !overflowed
+	input := buildCompactInput(msgs, keepSeen)
+	if overflowed {
+		input = llm.DropImages(input, imageOmittedNote)
+	}
+	summary, err := r.summarizeInput(ctx, input, prompt, maxBytes)
+	if (keepSeen || llm.HasImages(input)) && errors.Is(err, llm.ErrContextOverflow) {
+		input = llm.DropImages(buildCompactInput(msgs, false), imageOmittedNote)
+		return r.summarizeInput(ctx, input, prompt, maxBytes)
+	}
+	return summary, err
+}
+
+func (r *Runner) summarizeInput(ctx context.Context, compactMsgs []llm.Message, prompt string, maxBytes int) (string, error) {
+	compactMsgs = append(compactMsgs, llm.Message{
+		Role:    "user",
+		Content: prompt,
+	})
+
+	resp, err := r.complete(ctx, llm.ChatRequest{
+		Model:                 r.model,
+		Messages:              compactMsgs,
+		Tools:                 r.tools,
+		ToolChoice:            "auto",
+		ReasoningBudgetTokens: r.cfg.CompactReasoningBudgetTokens,
+		ReasoningEffort:       r.cfg.CompactReasoningEffort,
+		MaxOutputTokens:       r.compactOutputLimit(compactMsgs),
+	})
+	if err != nil {
+		return "", fmt.Errorf("compaction request: %w", err)
+	}
+
+	summary, err := extractSummary(resp.Message)
+	if err != nil {
+		return "", fmt.Errorf("compaction summary: %w", err)
+	}
+	if maxBytes > 0 && len(summary) > maxBytes {
+		retryMsgs := buildCompactRetryMessages(compactMsgs, resp.Message, maxBytes)
+		retryResp, retryErr := r.complete(ctx, llm.ChatRequest{
+			Model:                 r.model,
+			Messages:              retryMsgs,
+			Tools:                 r.tools,
+			ToolChoice:            "auto",
+			ReasoningBudgetTokens: r.cfg.CompactReasoningBudgetTokens,
+			ReasoningEffort:       r.cfg.CompactReasoningEffort,
+			MaxOutputTokens:       r.compactOutputLimit(retryMsgs),
+		})
+		if retryErr != nil {
+			return "", fmt.Errorf("compaction shorter-summary retry: %w", retryErr)
+		}
+		shorter, shortErr := extractSummary(retryResp.Message)
+		if shortErr != nil {
+			return "", fmt.Errorf("compaction shorter-summary retry: %w", shortErr)
+		}
+		summary = truncateHeadTail(shorter, maxBytes, compactSummaryOmitted)
+	}
+	return summary, nil
+}
+
+// buildCompactInput copies msgs for the summarizer. Tool results already followed
+// by a later assistant message were interpreted by the model and are replaced with
+// compactedToolPlaceholder; uninterpreted recent tool results (e.g. Bash output
+// produced right before compaction) are kept as bounded, UTF-8-safe excerpts so the
+// summary can record them. An image stays with an uninterpreted result only.
+// keepSeen leaves the interpreted ones unchanged.
+func buildCompactInput(msgs []llm.Message, keepSeen bool) []llm.Message {
+	lastAssistant := -1
+	recentTools := 0
+	for i, msg := range msgs {
+		switch msg.Role {
+		case "assistant":
+			lastAssistant = i
+			recentTools = 0
+		case "tool":
+			recentTools++
+		}
+	}
+	perTool := compactRecentToolMaxBytes
+	if recentTools > 0 && compactRecentToolsTotalBytes/recentTools < perTool {
+		perTool = compactRecentToolsTotalBytes / recentTools
+	}
+
+	out := make([]llm.Message, 0, len(msgs)+1)
+	for i, msg := range msgs {
+		copied := msg
+		if copied.Role == "tool" {
+			if i < lastAssistant {
+				if !keepSeen {
+					copied.Content = compactedToolPlaceholder
+					copied.Images = nil
+				}
+			} else if perTool > 0 {
+				copied.Content = truncateHeadTail(copied.Content, perTool, compactToolOmitted)
+			} else {
+				// More results than budget bytes. truncateHeadTail treats 0 as
+				// "no limit", so drop the content here; the message itself stays
+				// to keep its tool call answered.
+				copied.Content = ""
+			}
+		}
+		out = append(out, copied)
+	}
+	return out
+}
+
+// buildCompactRetryMessages returns a fresh, protocol-valid transcript asking the
+// model for a shorter summary: every assistant tool call is answered by a matching
+// tool message before the user retry prompt. compactMsgs is never mutated.
+func buildCompactRetryMessages(compactMsgs []llm.Message, assistant llm.Message, maxBytes int) []llm.Message {
+	retryMsgs := make([]llm.Message, 0, len(compactMsgs)+len(assistant.ToolCalls)+2)
+	retryMsgs = append(retryMsgs, compactMsgs...)
+	if assistant.Role == "" {
+		assistant.Role = "assistant"
+	}
+	retryMsgs = append(retryMsgs, assistant)
+	for _, tc := range assistant.ToolCalls {
+		retryMsgs = append(retryMsgs, llm.Message{
+			Role:       "tool",
+			ToolCallID: tc.ID,
+			Content:    fmt.Sprintf(compactSummaryTooLong, maxBytes),
+		})
+	}
+	return append(retryMsgs, llm.Message{
+		Role:    "user",
+		Content: fmt.Sprintf(compactRetryShorter, maxBytes),
+	})
+}
+
+// truncateHeadTail bounds s to at most maxBytes bytes without splitting UTF-8
+// runes, keeping both the beginning and the end of s around the omission marker.
+// When maxBytes cannot fit the marker plus some content, a rune-safe prefix of s
+// is returned instead.
+func truncateHeadTail(s string, maxBytes int, marker string) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	avail := maxBytes - len(marker)
+	if avail < 2 {
+		return s[:runeStartAtOrBefore(s, maxBytes)]
+	}
+	headBytes := avail - avail/2
+	tailBytes := avail / 2
+	head := s[:runeStartAtOrBefore(s, headBytes)]
+	tailStart := len(s) - tailBytes
+	for tailStart < len(s) && !utf8.RuneStart(s[tailStart]) {
+		tailStart++
+	}
+	return head + marker + s[tailStart:]
+}
+
+// runeStartAtOrBefore returns the largest index <= n (and <= len(s)) that does
+// not fall inside a multi-byte UTF-8 sequence.
+func runeStartAtOrBefore(s string, n int) int {
+	if n >= len(s) {
+		return len(s)
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return n
+}
+
+// extractSummary validates a compaction response and returns its summary text.
+// A valid record_summary tool call is preferred; non-empty prose is accepted only
+// when the response carries no tool calls (OpenAI-compatible endpoints that reply
+// in prose). Unrelated tool calls, malformed record_summary arguments, and empty
+// responses are rejected so a failed compaction never wipes history.
+func extractSummary(msg llm.Message) (string, error) {
+	if len(msg.ToolCalls) == 0 {
+		summary := strings.TrimSpace(msg.Content)
+		if summary == "" {
+			return "", errors.New("empty compaction response: no record_summary call and no content")
+		}
+		return summary, nil
+	}
+	summary := ""
+	for _, tc := range msg.ToolCalls {
+		if tc.Function.Name != "record_summary" {
+			return "", fmt.Errorf("unexpected tool call %q during compaction", tc.Function.Name)
+		}
+		var args struct {
+			Summary string `json:"summary"`
+		}
+		if err := json.Unmarshal([]byte(tc.Function.Arguments), &args); err != nil {
+			return "", fmt.Errorf("malformed record_summary arguments: %w", err)
+		}
+		trimmed := strings.TrimSpace(args.Summary)
+		if trimmed == "" {
+			return "", errors.New("record_summary called with empty summary")
+		}
+		if summary == "" {
+			summary = trimmed
+		}
+	}
+	return summary, nil
+}
+
+func (r *Runner) shouldCompact() bool {
+	if len(r.history) <= 2 {
+		return false
+	}
+	limit := int(float64(r.cfg.ContextWindow) * r.cfg.CompactThreshold)
+	if r.lastPromptTokens >= limit {
+		return true
+	}
+	return r.estimateTokens() >= limit
+}
+
+func (r *Runner) estimateTokens() int {
+	totalChars, images := 0, 0
+	for _, m := range r.history {
+		totalChars += len(m.Content) + len(m.ReasoningContent)
+		for _, tc := range m.ToolCalls {
+			totalChars += len(tc.Function.Name) + len(tc.Function.Arguments)
+		}
+		images += len(m.Images)
+	}
+	return totalChars/4 + images*imageTokens
+}
+
+func defaultTools() []llm.Tool {
+	return []llm.Tool{
+		{
+			Type: "function",
+			Function: llm.ToolFunction{
+				Name:        "bash",
+				Description: "Execute a bash command inside the workspace. Use installed CLI tools such as sharkfin, git, mise, jq, and curl.",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"command": map[string]any{
+							"type":        "string",
+							"description": "Shell command to execute via bash -lc",
+						},
+					},
+					"required": []string{"command"},
+				},
+			},
+		},
+		{
+			Type: "function",
+			Function: llm.ToolFunction{
+				Name:        "view_image",
+				Description: "Open a local PNG, JPEG, WebP or GIF file, such as a screenshot, and see it as an image.",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"path": map[string]any{
+							"type":        "string",
+							"description": "Path of the image file, absolute or relative to the workspace",
+						},
+					},
+					"required": []string{"path"},
+				},
+			},
+		},
+		{
+			Type: "function",
+			Function: llm.ToolFunction{
+				Name:        "record_summary",
+				Description: "Record a concise handoff summary when asked to compact conversation history.",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"summary": map[string]any{
+							"type":        "string",
+							"description": "Concise handoff summary preserving active task, decisions, edited files, and next steps",
+						},
+					},
+					"required": []string{"summary"},
+				},
+			},
+		},
+	}
+}
+
+func defaultBashExecutor(workspace string, timeout time.Duration, maxBytes int, extraEnv []string) BashExecutor {
+	if timeout <= 0 {
+		timeout = 120 * time.Second
+	}
+	if maxBytes <= 0 {
+		maxBytes = 32768
+	}
+	return func(ctx context.Context, command string) string {
+		runCtx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+
+		cmd := shell.Command(runCtx, workspace, extraEnv, command)
+
+		var out bytes.Buffer
+		cmd.Stdout = &out
+		cmd.Stderr = &out
+
+		err := cmd.Run()
+		output := truncateOutput(out.String(), maxBytes)
+
+		if err == nil {
+			if output == "" {
+				return "exit_code: 0\n(no output)"
+			}
+			return "exit_code: 0\n" + output
+		}
+
+		if runCtx.Err() == context.DeadlineExceeded {
+			return fmt.Sprintf("exit_code: 124 (timed out after %s)\n%s", timeout, output)
+		}
+
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			return fmt.Sprintf("exit_code: %d\n%s", exitErr.ExitCode(), output)
+		}
+		return fmt.Sprintf("error: %v\n%s", err, output)
+	}
+}
+
+func truncateOutput(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	half := maxBytes / 2
+	omitted := len(s) - (half * 2)
+	return s[:half] + fmt.Sprintf("\n... [truncated %d bytes] ...\n", omitted) + s[len(s)-half:]
+}

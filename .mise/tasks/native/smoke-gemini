@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Live Gemini API smoke test (2-turn tool call); skipped unless ADJUTANT_GOOGLE_API_KEY_FILE is set"
+set -euo pipefail
+
+# Low-RAM hosts: linking anthropic-sdk-go can OOM a ~2 GB VM with the default
+# parallelism. Below 3 GiB of RAM, build one package at a time and collect
+# garbage more eagerly unless GOFLAGS/GOGC are already set (ADJUTANT_LOW_RAM=1
+# forces this, ADJUTANT_LOW_RAM=0 disables it).
+mem_kib=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo 2>/dev/null || echo 0)
+if [ "${ADJUTANT_LOW_RAM:-}" = 1 ] || { [ "${ADJUTANT_LOW_RAM:-}" != 0 ] && [ "${mem_kib:-0}" -gt 0 ] && [ "${mem_kib}" -lt 3145728 ]; }; then
+  export GOFLAGS="${GOFLAGS:--p=1}" GOGC="${GOGC:-25}"
+fi
+
+if [ -z "${ADJUTANT_GOOGLE_API_KEY_FILE:-}" ]; then
+  echo "native:smoke-gemini: ADJUTANT_GOOGLE_API_KEY_FILE is unset; skipping live Gemini smoke test"
+  exit 0
+fi
+if [ ! -r "${ADJUTANT_GOOGLE_API_KEY_FILE}" ]; then
+  echo "native:smoke-gemini: ADJUTANT_GOOGLE_API_KEY_FILE is not readable" >&2
+  exit 1
+fi
+
+cd "$(dirname "$0")/../../../native"
+ADJUTANT_GEMINI_SMOKE=1 go test -count=1 -v -run '^TestGeminiLiveSmoke$' ./internal/llm/

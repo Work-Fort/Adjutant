@@ -6,12 +6,15 @@ Tracks active priorities, known bugs, and follow-ups across adjutant runtime var
 
 ## Active Priorities
 
-1. **Cluster live validation for Console/API key paths (`acp/`, `openai/`)** — Exercise `ADJUTANT_ACP_MODE=claude-agent-acp` with `ANTHROPIC_API_KEY_FILE` (skipping interactive `.credentials.json` auth gate) and evaluate Gemini Developer API key compatibility per [docs/tos-compliance.md](tos-compliance.md).
-2. **Ongoing provider TOS compliance checks** — Re-verify [docs/tos-compliance.md](tos-compliance.md) (last checked `2026-12-13`) monthly and before any new auth mode, OAuth storage pattern, or runtime preset ships.
+1. **Cluster live validation for Console/API key paths (`acp/`, `native/`)** — Exercise `ADJUTANT_ACP_MODE=claude-agent-acp` with `ANTHROPIC_API_KEY_FILE` (skipping interactive `.credentials.json` auth gate) and evaluate Gemini Developer API key compatibility per [docs/tos-compliance.md](tos-compliance.md).
+2. **Finish the `adjutant-openai` -> `adjutant-native` rename (`wi_877a2f39`)** — Phase 1 (this repository) ships `adjutant-native` with compat aliases. Phase 2: Hive aliases both runtime names and switches its defaults, infrastructure builds `adjutant-native` tool-set images, and Flow and Scope move to `ADJUTANT_NATIVE_*` and the new image. Phase 3: once no VM or config references `adjutant-openai`, retire the `ghcr.io/work-fort/adjutant-openai` image, the `/usr/local/bin/adjutant-openai` link, the `adjutant-openai`/`openai` runtime tokens and the `ADJUTANT_OPENAI_{BASE_URL,MODEL,API_KEY,API_KEY_FILE,TLS_*}` fallbacks.
+3. **Ongoing provider TOS compliance checks** — Re-verify [docs/tos-compliance.md](tos-compliance.md) (last checked `2026-12-13`) monthly and before any new auth mode, OAuth storage pattern, or runtime preset ships.
 
 ---
 
 ## Shipped Recently
+
+- **`adjutant-openai` renamed to `adjutant-native` (`native/`, `wi_877a2f39`)** — The direct runner now speaks OpenAI-compatible, Google Gemini, Anthropic Messages and ChatGPT/Responses backends, so its folder, binary, image, Hive runtime and Sharkfin/webhook `runtime` are `adjutant-native`. Unified `ADJUTANT_NATIVE_{BASE_URL,MODEL,API_KEY,API_KEY_FILE,TLS_*}` variables come first for every provider. The old names stay as compat aliases (see [native/README.md](../native/README.md)).
 
 - **`acp-media` variant removed (`wi_3f86c764`)** — This repository now ships only generic images: `adjutant-openai`, `adjutant-acp` and `adjutant-tools-updater`. Agents that need extra tools use a local image built from a release; see [docs/deployment.md](deployment.md#agents-that-need-extra-tools). `v0.37.1` is the last release with `adjutant-acp-media`, and published images stay available.
 

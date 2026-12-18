@@ -1,8 +1,8 @@
-# Gemini API Mode (`adjutant-openai` + `ADJUTANT_PROVIDER=google`)
+# Gemini API Mode (`adjutant-native` + `ADJUTANT_PROVIDER=google`)
 
 Use this mode to run an Adjutant agent (typically a Team Lead) on the **Gemini API with a paid Google AI Studio key**
 instead of `adjutant-acp` + `agy` (Antigravity). This is the fallback for when Antigravity Gemini quota runs out
-before it resets. It needs no new runtime. `adjutant-openai` talks to Gemini's OpenAI-compatible endpoint:
+before it resets. It needs no new runtime. `adjutant-native` talks to Gemini's OpenAI-compatible endpoint:
 
 ```
 https://generativelanguage.googleapis.com/v1beta/openai
@@ -49,7 +49,7 @@ agent is an Antigravity model name.
 | `gemini-4-neon` | Recommended default for Leads |
 | `gemini-3.1-pro-preview` | Lead fallback if `gemini-4-neon` is unavailable to your key; thought signatures are mandatory here, and they are handled |
 | `gemini-3.8-flash` | Cheaper or faster; fine for workers |
-| `gemini-3.5-flash-lite` | Cheapest; default for `mise run openai:smoke-gemini` |
+| `gemini-3.5-flash-lite` | Cheapest; default for `mise run native:smoke-gemini` |
 
 Google retires older models for new API keys: as of 2026-12-14, `gemini-2.5-*` and `gemini-4-argon` return
 `404 ... no longer available to new users` on a freshly issued key, even though older keys may still reach them.
@@ -81,12 +81,13 @@ Gemini models have a context window of about 1M tokens, but cost grows with prom
 install -m 0600 /dev/stdin /srv/secrets/gemini-api-key <<<"$KEY_FROM_YOUR_SECRET_STORE"
 ```
 
-## Switching a Lead from `adjutant-acp` (agy) to `adjutant-openai` (google)
+## Switching a Lead from `adjutant-acp` (agy) to `adjutant-native` (google)
 
 1. **Provision the key file** as described above. It is mounted read-only below at `/run/secrets/gemini-api-key`.
-2. **Hive runtime.** `adjutant-openai` checks that the agent's Hive runtime matches `ADJUTANT_EXPECTED_RUNTIME`
-   (default `openai`). If the agent is registered with runtime `agy` or `acp`, do one of these:
-   - change the agent's Hive runtime to `openai`; or
+2. **Hive runtime.** `adjutant-native` checks that the agent's Hive runtime matches `ADJUTANT_EXPECTED_RUNTIME`
+   (when unset: any of `adjutant-native`, `native`, `adjutant-openai` or `openai`). If the agent is registered
+   with runtime `agy` or `acp`, do one of these:
+   - change the agent's Hive runtime to `openai` (or `native` once Hive knows that name); or
    - set `ADJUTANT_EXPECTED_RUNTIME` to the current value, which is temporary and keeps a later rollback trivial.
 
    Otherwise the runner exits `2` with a runtime-mismatch error.
@@ -99,7 +100,7 @@ install -m 0600 /dev/stdin /srv/secrets/gemini-api-key <<<"$KEY_FROM_YOUR_SECRET
 
 ```sh
 # image
-ghcr.io/work-fort/adjutant-openai:<release-tag>
+ghcr.io/work-fort/adjutant-native:<release-tag>
 
 # env
 ADJUTANT_PROVIDER=google
@@ -131,20 +132,20 @@ docker run -d --name <lead> \
   -e ADJUTANT_OPENAI_API_KEY_FILE=/run/secrets/gemini-api-key \
   -e ADJUTANT_CONTEXT_WINDOW=200000 \
   <existing HIVE_*, SHARKFIN_*, FLOW_*, ADJUTANT_TLS_* env> \
-  ghcr.io/work-fort/adjutant-openai:<release-tag>
+  ghcr.io/work-fort/adjutant-native:<release-tag>
 ```
 
 4. **Verify.** The log shows `bootstrapped as <name> (provider=google, model=gemini-4-neon, …)`. Send the Lead a
    Sharkfin message that needs a tool call, and check that it replies.
 
-Conversation state does not carry over. ACP sessions live inside `agy`, while `adjutant-openai` keeps its history in
+Conversation state does not carry over. ACP sessions live inside `agy`, while `adjutant-native` keeps its history in
 memory, so the Lead starts fresh with its Hive provisioning and memory. The Sharkfin watch cursor under `/state` is
 shared, so messages are not replayed.
 
 Before the switch, you can optionally run the live check from a machine that has the key:
 
 ```sh
-ADJUTANT_GOOGLE_API_KEY_FILE=/srv/secrets/gemini-api-key mise run openai:smoke-gemini
+ADJUTANT_GOOGLE_API_KEY_FILE=/srv/secrets/gemini-api-key mise run native:smoke-gemini
 ```
 
 The smoke test uses `gemini-3.5-flash-lite` unless `ADJUTANT_OPENAI_MODEL` is set; set it to the model you plan to
@@ -152,10 +153,10 @@ deploy (for example `ADJUTANT_OPENAI_MODEL=gemini-4-neon`) to check that exact m
 
 ## Rollback
 
-1. Stop the `adjutant-openai` container.
+1. Stop the `adjutant-native` container.
 2. Start the previous `adjutant-acp` container definition with its original image tag, `ADJUTANT_ACP_MODE=agy`,
    `/state/gemini` and the tools mount unchanged. The `agy` OAuth tokens in `/state/gemini` are never touched by
-   `adjutant-openai`.
+   `adjutant-native`.
 3. If you changed the agent's Hive runtime in step 2, change it back. If you only set `ADJUTANT_EXPECTED_RUNTIME`,
    there is nothing to undo.
 4. Optionally remove the Gemini key file once it is no longer needed.
@@ -164,7 +165,7 @@ deploy (for example `ADJUTANT_OPENAI_MODEL=gemini-4-neon`) to check that exact m
 
 | Value | Meaning |
 |---|---|
-| *(unset)*, `openai-compatible`, `openai` (alias) | Generic OpenAI-compatible endpoint (default; `ADJUTANT_OPENAI_BASE_URL` required) |
+| *(unset)*, `openai-compatible`, `openai` (alias) | Generic OpenAI-compatible endpoint (default; `ADJUTANT_NATIVE_BASE_URL` or `ADJUTANT_OPENAI_BASE_URL` required) |
 | `google` | Gemini API preset (this document) |
 | `anthropic`, `github-copilot` | Reserved for native providers. Rejected with a clear message (exit `2`) until those slices land |
 | anything else | Config error, exit `2` |

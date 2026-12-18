@@ -49,7 +49,7 @@ jobs:
             tools-updater/tools/*.sh \
             tools-updater/lib/*.sh \
             tools-updater/test_tools_updater.sh \
-            .mise/tasks/openai/* \
+            .mise/tasks/native/* \
             .mise/tasks/acp/* \
             .mise/tasks/tools-updater/* \
             .mise/tasks/check/*
@@ -66,7 +66,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [openai, acp]
+        variant: [native, acp]
     defaults:
       run:
         working-directory: ${{ matrix.variant }}
@@ -88,16 +88,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - variant: openai
+          - variant: native
             platform: linux/amd64
             runner: ubuntu-latest
-            context: ./openai
-            file: ./openai/Dockerfile
-          - variant: openai
+            context: ./native
+            file: ./native/Dockerfile
+          - variant: native
             platform: linux/arm64
             runner: ubuntu-24.04-arm
-            context: ./openai
-            file: ./openai/Dockerfile
+            context: ./native
+            file: ./native/Dockerfile
           - variant: acp
             platform: linux/amd64
             runner: ubuntu-latest

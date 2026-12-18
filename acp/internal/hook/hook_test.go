@@ -88,6 +88,9 @@ func TestRunPromptDonePassesStructuredEnv(t *testing.T) {
 	t.Setenv("ADJUTANT_TLS_CERT", "/certs/tls.crt")
 	t.Setenv("FLOW_URL", "https://flow.example.invalid")
 	t.Setenv("ANTHROPIC_API_KEY", "sk-should-not-leak")
+	t.Setenv("ADJUTANT_NATIVE_API_KEY", "sk-native-should-not-leak")
+	t.Setenv("ADJUTANT_OPENAI_API_KEY", "sk-openai-should-not-leak")
+	t.Setenv("ADJUTANT_ANTHROPIC_API_KEY", "sk-anthropic-should-not-leak")
 	t.Setenv("HIVE_TOKEN", "hive-should-not-leak")
 	t.Setenv("ADJUTANT_TURN_STATUS", "stale")
 	t.Setenv("ADJUTANT_GEMINI_DIR", "/stale/gemini")
@@ -144,7 +147,7 @@ func TestRunPromptDonePassesStructuredEnv(t *testing.T) {
 			t.Errorf("env %s = %q, want %q", k, env[k], v)
 		}
 	}
-	for _, k := range []string{"ANTHROPIC_API_KEY", "HIVE_TOKEN", "ADJUTANT_GEMINI_DIR", "COPILOT_GITHUB_TOKEN", "COPILOT_HOME"} {
+	for _, k := range []string{"ANTHROPIC_API_KEY", "ADJUTANT_NATIVE_API_KEY", "ADJUTANT_OPENAI_API_KEY", "ADJUTANT_ANTHROPIC_API_KEY", "HIVE_TOKEN", "ADJUTANT_GEMINI_DIR", "COPILOT_GITHUB_TOKEN", "COPILOT_HOME"} {
 		if _, ok := env[k]; ok {
 			t.Errorf("env %s must not be passed to hook", k)
 		}
