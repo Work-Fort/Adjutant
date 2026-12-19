@@ -1263,9 +1263,15 @@ func agentSecretEnv(cfg config.Config) ([]string, error) {
 }
 
 // clientCapabilities are what the runner tells the agent about itself.
+//
+// Outside worker mode, a prompt ends at the agent's final reply also while a
+// subagent it started in the background still runs, so messages that arrive
+// meanwhile are delivered at once instead of after the subagent. A worker
+// keeps the hold: its turn, and the check whether it handed in its work item,
+// wait for those subagents.
 func clientCapabilities(cfg config.Config) map[string]any {
 	if cfg.Harness() == config.HarnessClaude {
-		return acpclient.AsyncTaskCapabilities()
+		return acpclient.AsyncTaskCapabilities(!cfg.WorkerMode())
 	}
 	return nil
 }

@@ -360,3 +360,47 @@ func TestBackgroundTasks(t *testing.T) {
 		t.Fatal("a background task is not a turn")
 	}
 }
+
+// Output of a background subagent that runs on after the prompt ended is not a
+// turn, nor part of one; the turn that its end starts is.
+func TestSubagentOutputIsNotATurn(t *testing.T) {
+	const sub = `"_meta":{"claudeCode":{"toolName":"Bash","parentToolUseId":"agent1"}}`
+	p := newPuppet(t)
+	p.update("tool_call", sub+`,"toolCallId":"s1","status":"pending"`)
+	p.update("agent_message_chunk", sub+`,"content":{"type":"text","text":"working"}`)
+	p.update("tool_call_update", `"toolCallId":"s1","status":"in_progress"`)
+	p.say(`{"jsonrpc":"2.0","id":7,"method":"session/request_permission","params":{"toolCall":{"toolCallId":"s2","_meta":{"claudeCode":{"parentToolUseId":"agent1"}}},"options":[{"optionId":"yes","kind":"allow_once"}]}}`)
+	p.waitReceived(`"optionId":"yes"`)
+	p.update("async_task_spawned", sub+`,"asyncTaskId":"b1","taskType":"shell","name":"build"`)
+	p.sync()
+	if p.SelfTurnPending() {
+		t.Fatal("subagent output started a turn")
+	}
+	if got := fmt.Sprint(p.BackgroundTasks()); got != "[{b1 shell build }]" {
+		t.Fatalf("background task of a subagent: %s", got)
+	}
+
+	// The subagent's tool call stays open during the turn that the agent starts.
+	p.turnStarts("t1")
+	p.update("agent_message_chunk", `"content":{"type":"text","text":"The agent finished."}`)
+	<-p.SelfTurnStarted()
+	ch := p.follow(context.Background(), 0)
+	p.turnEnds("t1", "completed")
+	if r := p.result(ch); r.err != nil || r.turn.Failed {
+		t.Fatalf("got %+v", r)
+	}
+	p.update("tool_call_update", `"toolCallId":"s1","status":"completed"`)
+	p.sync()
+	if p.SelfTurnPending() {
+		t.Fatal("the end of a subagent's tool call started a turn")
+	}
+
+	// Without a start marker, a subagent's open tool call does not keep the
+	// agent's own turn going.
+	p.update("tool_call", sub+`,"toolCallId":"s3","status":"pending"`)
+	p.update("agent_message_chunk", `"content":{"type":"text","text":"mine"}`)
+	p.waitFor("turn", p.SelfTurnPending)
+	if r := p.result(p.follow(context.Background(), 0)); r.err != nil {
+		t.Fatalf("got %+v", r)
+	}
+}
