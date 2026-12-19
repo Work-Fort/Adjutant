@@ -31,6 +31,8 @@ func newWorkRecord(cfg config.Config) *workrecord.Recorder {
 		Off:       !cfg.WorkerRecord,
 		Prefix:    "adjutant-acp: worker: record: ",
 		Workspace: cfg.Workspace,
+		HandIn:    cfg.FlowTemplate.HandIn,
+		NoGit:     cfg.FlowTemplate.NoGit,
 		Redact:    redactRecord,
 	})
 }

@@ -71,7 +71,7 @@ func TestComposePromptsReflectRefreshedProvisioning(t *testing.T) {
 			return composeBootstrapPrompt(missing, "agent-x", p, hive.MemoryBudget{Agent: 16384, Team: 8192})
 		},
 		"worker": func(p hive.ProvisioningResponse) string {
-			return composeWorkerBootstrapPrompt("agent-x", p, hive.MemoryBudget{Agent: 16384, Team: 8192})
+			return composeWorkerBootstrapPrompt(false, "agent-x", p, hive.MemoryBudget{Agent: 16384, Team: 8192})
 		},
 	} {
 		old, refreshed := compose(before), compose(after)

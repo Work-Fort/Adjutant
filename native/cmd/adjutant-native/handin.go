@@ -111,6 +111,7 @@ const maxWorkerReprompts = 5
 // messages). author is the git author the runner saves the workspace as.
 func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt string, author gitauthor.Author, background *workerJobs, record *workrecord.Recorder, turn func(context.Context, string) (string, error), setNotice func(func() string), setHold func(func(string) string)) int {
 	logf := func(format string, args ...any) { log.Printf("adjutant-native: worker: "+format, args...) }
+	tpl := cfg.FlowTemplate
 	flowOpts := worker.Options{
 		FlowBin:    cfg.FlowBin,
 		WorkItemID: itemID,
@@ -131,7 +132,7 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt string
 	// answers them before Flow stops the worker.
 	if gate := watch.NewHandInGate(follower, logf); gate != nil {
 		setHold(func(command string) string {
-			if !guard.IsHandIn(command) {
+			if !guard.RunsTransition(command, tpl.HandIn) {
 				return ""
 			}
 			return gate.Hold()
@@ -168,7 +169,11 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt string
 			logf("worker timeout (%s) reached; giving the agent a last turn of at most %s to save its work", cfg.WorkerTimeout, cfg.WorkerWrapup)
 			wrapCtx, cancelWrap := context.WithTimeout(ctx, cfg.WorkerWrapup)
 			record.TurnStarted()
-			_, err := turn(wrapCtx, wrapup.Prompt)
+			text := wrapup.Prompt
+			if tpl.NoGit {
+				text = wrapup.PromptNoGit
+			}
+			_, err := turn(wrapCtx, text)
 			record.TurnEnded(err == nil)
 			cancelWrap()
 			if ctx.Err() != nil {
@@ -177,6 +182,8 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt string
 			if err != nil {
 				logf("the last turn did not end by itself: %s", record.Filter(err.Error()))
 			}
+		}
+		if cfg.WorkerWrapup > 0 && !tpl.NoGit {
 			background.Close() // no job may change the workspace while it is saved
 			res := wrapup.Save(ctx, wrapup.Options{Dir: cfg.Workspace, ItemID: itemID, Branch: itemBranch, Secret: record.Secret, Name: author.Name, Email: author.Email})
 			if ctx.Err() != nil {
@@ -195,6 +202,7 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt string
 	if prompt == "" {
 		var wc worker.Context
 		wc, err = worker.FetchContext(ctx, flowOpts)
+		wc.Template = tpl
 		startStep, prompt = wc.Item.CurrentStepID, worker.FormatPrompt(wc)
 		itemBranch, _ = wc.Item.Fields["combine_branch"].(string)
 	} else {
@@ -217,6 +225,7 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt string
 	// The agent is warned before the limit: before its next model call, or
 	// with its next prompt.
 	warner := wrapup.NewWarner(time.Now(), cfg.WorkerTimeout)
+	warner.NoGit = tpl.NoGit
 	warnCtx, cancelWarn := context.WithDeadline(workCtx, warner.At())
 	defer cancelWarn()
 	setNotice(func() string {
@@ -269,7 +278,7 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt string
 		switch {
 		case ctx.Err() != nil:
 			return shutdown()
-		case stepErr == nil && worker.HandedIn(startStep, step):
+		case stepErr == nil && tpl.HandedIn(startStep, step):
 			if err == nil {
 				answerMessages()
 				if ctx.Err() != nil {
@@ -326,7 +335,7 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt string
 		}
 		reprompts++
 		logf("turn ended but work item %s is still at step %s; prompting the agent to continue (%d/%d)", itemID, step, reprompts, maxWorkerReprompts)
-		prompt = worker.ContinuePrompt(itemID, step, reprompts, maxWorkerReprompts, running)
+		prompt = tpl.ContinuePrompt(itemID, step, reprompts, maxWorkerReprompts, running)
 	}
 }
 

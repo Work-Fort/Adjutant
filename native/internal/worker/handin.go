@@ -11,15 +11,6 @@ import (
 	"time"
 )
 
-// inProgressStep is the step in which a worker does its work.
-const inProgressStep = "stp_df_in_progress"
-
-// HandedIn reports whether an item that was at step start when the worker
-// began, and is at step now, has left the worker's hands.
-func HandedIn(start, now string) bool {
-	return now != "" && now != start && now != inProgressStep
-}
-
 // CurrentStep reads the item's current step. It retries every kind of failure,
 // within opts.Attempts, because giving up ends the worker.
 func CurrentStep(ctx context.Context, opts Options) (string, error) {
@@ -71,17 +62,30 @@ func readStep(ctx context.Context, bin, itemID string) (string, error) {
 
 // ContinuePrompt tells the agent that it ended its turn without handing the
 // item in. running names background commands that have not ended.
-func ContinuePrompt(itemID, step string, reminder, reminders int, running []string) string {
+func (t Template) ContinuePrompt(itemID, step string, reminder, reminders int, running []string) string {
+	t = t.withDefaults()
 	var b strings.Builder
 	fmt.Fprintf(&b, "[Notice from the runner, reminder %d of %d] Your turn ended, but work item `%s` is still in progress (step `%s`): it has not been handed in. ", reminder, reminders, itemID, step)
-	b.WriteString("Ending your turn shuts this worker down, and everything that is not pushed is lost.\n\n")
+	if t.NoGit {
+		b.WriteString("Ending your turn shuts this worker down, and everything that is not delivered is lost.\n\n")
+	} else {
+		b.WriteString("Ending your turn shuts this worker down, and everything that is not pushed is lost.\n\n")
+	}
 	b.WriteString("Continue now in this session:\n")
-	b.WriteString("- Finish the work, commit it and push the branch to Combine `origin`.\n")
-	fmt.Fprintf(&b, "- Make sure the item's `combine_branch` names that branch: `flow items update %s --fields-patch '{\"combine_branch\":\"<branch>\"}'`.\n", itemID)
-	fmt.Fprintf(&b, "- Then hand the item in: `flow items transition %s --transition trn_df_review`.\n", itemID)
+	if t.NoGit {
+		b.WriteString("- Finish the work and deliver the result the way the item's description and your role instructions say. There is no git repository for this item.\n")
+	} else {
+		b.WriteString("- Finish the work, commit it and push the branch to Combine `origin`.\n")
+		fmt.Fprintf(&b, "- Make sure the item's `combine_branch` names that branch: `flow items update %s --fields-patch '{\"combine_branch\":\"<branch>\"}'`.\n", itemID)
+	}
+	fmt.Fprintf(&b, "- Then hand the item in: `flow items transition %s --transition %s`.\n", itemID, t.HandIn)
 	b.WriteString("- Run commands in the foreground and wait for them; do not end your turn while one is still running.\n")
 	b.WriteString("- Do not wait for an answer: a reply reaches you only after your turn ends, if at all. Use your best judgement, and note open questions with `--reason` when you hand the item in.\n")
-	b.WriteString("- Only if you cannot finish without an answer: push what you have and report the blocker in the project's Sharkfin channel (once). Do not hand the item in.\n")
+	save := "push"
+	if t.NoGit {
+		save = "deliver"
+	}
+	fmt.Fprintf(&b, "- Only if you cannot finish without an answer: %s what you have and report the blocker in the project's Sharkfin channel (once). Do not hand the item in.\n", save)
 	if len(running) > 0 {
 		b.WriteString("\nThese background commands are still running. Wait for their result, or stop them if you do not need them:\n")
 		for _, r := range running {

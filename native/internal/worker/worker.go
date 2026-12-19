@@ -93,6 +93,8 @@ type Context struct {
 	Item     WorkItem
 	History  []Transition
 	Instance *Instance
+	// Template is the Flow template of the item. FetchContext leaves it empty.
+	Template Template
 }
 
 // ErrInvalidResponse marks flow output that could not be decoded.
@@ -234,7 +236,7 @@ func lastLine(s string) string {
 
 // FormatPrompt renders the assignment and ephemeral-worker instructions.
 func FormatPrompt(c Context) string {
-	it := c.Item
+	it, tpl := c.Item, c.Template.withDefaults()
 	var b strings.Builder
 	b.WriteString("# Assigned Flow Work Item\n\n")
 	row := func(k, v string) {
@@ -252,7 +254,7 @@ func FormatPrompt(c Context) string {
 		row("Instance name", c.Instance.Name)
 		row("Template", c.Instance.TemplateID)
 		for _, ic := range c.Instance.IntegrationConfigs {
-			if ic.AdapterType == "combine" {
+			if ic.AdapterType == "combine" && !tpl.NoGit {
 				if repo, ok := ic.Config["repo"].(string); ok {
 					row("Combine repo", repo)
 				}
@@ -266,12 +268,15 @@ func FormatPrompt(c Context) string {
 	row("Current step", it.CurrentStepID)
 	row("Assignee", it.Assignee)
 
-	if len(it.Fields) > 0 {
-		b.WriteString("\n## Fields\n\n")
-		keys := make([]string, 0, len(it.Fields))
-		for k := range it.Fields {
-			keys = append(keys, k)
+	keys := make([]string, 0, len(it.Fields))
+	for k := range it.Fields {
+		if tpl.NoGit && (k == "base_branch" || k == "combine_branch") {
+			continue
 		}
+		keys = append(keys, k)
+	}
+	if len(keys) > 0 {
+		b.WriteString("\n## Fields\n\n")
 		sort.Strings(keys)
 		for _, k := range keys {
 			fmt.Fprintf(&b, "- `%s`: %s\n", k, fieldString(it.Fields[k]))
@@ -290,27 +295,29 @@ func FormatPrompt(c Context) string {
 			hist = hist[len(hist)-maxHistoryEntries:]
 		}
 		b.WriteString("\n## Recent Transitions\n\n")
-		rework := false
 		for _, h := range hist {
 			fmt.Fprintf(&b, "- %s `%s` (%s -> %s) by %s", h.Timestamp, h.TransitionID, h.FromStepID, h.ToStepID, orDash(h.TriggeredBy))
 			if note := firstNonEmpty(h.Reason, h.Comment); note != "" {
 				fmt.Fprintf(&b, ": %s", note)
 			}
 			b.WriteString("\n")
-			if h.TransitionID == "trn_df_rework" {
-				rework = true
-			}
 		}
-		if rework {
+		if tpl.sentBack(c.History, hist) {
 			b.WriteString("\nThis item was sent back for rework: address every rejection reason above.\n")
 		}
 	}
 
-	base := fieldOr(it.Fields, "base_branch", "master")
-	branch := fieldOr(it.Fields, "combine_branch", "")
 	b.WriteString("\n## Ephemeral Worker Instructions\n\n")
 	b.WriteString("You are a one-shot ephemeral Flow worker. Execute this single work item directly; there is no chat loop.\n\n")
 	b.WriteString("- Do NOT run `sharkfin watch` or wait for chat input.\n")
+	if tpl.NoGit {
+		b.WriteString("- There is no git repository for this item. Deliver the result the way the description and your role instructions say.\n")
+		b.WriteString("- Deliver it BEFORE the hand-in: the VM is torn down right after it, and everything left in the VM is lost.\n")
+		fmt.Fprintf(&b, "- Hand the item in as your final action: `flow items transition %s --transition %s`.\n", it.ID, tpl.HandIn)
+		return b.String()
+	}
+	base := fieldOr(it.Fields, "base_branch", "master")
+	branch := fieldOr(it.Fields, "combine_branch", "")
 	if branch != "" {
 		fmt.Fprintf(&b, "- In `/workspace`, check out `%s` if it exists on `origin` (rework), otherwise create it from `origin/%s`.\n", branch, base)
 	} else {
@@ -319,7 +326,7 @@ func FormatPrompt(c Context) string {
 	b.WriteString("- Implement the specification and run the repository's verification/CI suite (`mise run ...`) until it passes.\n")
 	b.WriteString("- Commit cleanly (no secrets, no internal hostnames) and push the branch to Combine `origin`.\n")
 	fmt.Fprintf(&b, "- Flow refuses the hand-in unless the item's `combine_branch` names your pushed branch. If it is not set or differs, set it: `flow items update %s --fields-patch '{\"combine_branch\":\"<branch>\"}'` (keeps the other fields; also set `base_branch` if yours differs).\n", it.ID)
-	fmt.Fprintf(&b, "- Submit for review as your final action: `flow items transition %s --transition trn_df_review`. The VM is torn down right after.\n", it.ID)
+	fmt.Fprintf(&b, "- Submit for review as your final action: `flow items transition %s --transition %s`. The VM is torn down right after.\n", it.ID, tpl.HandIn)
 	b.WriteString("- Never approve your own `publish_gate`.\n")
 	return b.String()
 }

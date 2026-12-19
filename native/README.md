@@ -56,6 +56,9 @@ Minimal, container-native Go runtime (`CGO_ENABLED=0`) built on `registry.fedora
 | `ADJUTANT_COMPACT_MAX_BYTES` | no | `8192` | Max summary size before issuing a shorter-summary retry |
 | `FLOW_WORK_ITEM_ID` | no | — | Runs the runner as a one-shot [Flow worker](#flow-work-items) for this work item, with the item as its prompt or with `--prompt-file` |
 | `FLOW_INSTANCE_ID` | no | item's `instance_id` | Flow instance shown in the prompt of such a worker |
+| `FLOW_WORKING_STEP` | no | `stp_df_in_progress` | Workers only: the step in which the worker works. See [Other Flow templates](#other-flow-templates) |
+| `FLOW_HAND_IN_TRANSITION` | no | `trn_df_review` | Workers only: the transition that hands the item in. Required with `FLOW_WORKER_OUTPUT=none` |
+| `FLOW_WORKER_OUTPUT` | no | `git` | Workers only: `git` (the result is a pushed branch) or `none` (there is no git repository for the item) |
 | `ADJUTANT_DISPATCH_PROFILE_JSON` | no | — | Workers only: the [dispatch profile](#dispatch-profile-workers) Flow chose for this work item, which replaces the Hive profile. Persistent runners ignore it |
 | `ADJUTANT_WORKER_TIMEOUT` | no | `45m` | Hard cap on all turns of a Flow worker together |
 | `ADJUTANT_WORKER_TASK_WAIT` | no | `10m` | How long a Flow worker whose turn ended waits for background jobs before it reminds the agent to continue |
@@ -523,17 +526,35 @@ With `FLOW_WORK_ITEM_ID` set, the runner is a one-shot worker for that work item
 
 Sharkfin is optional: the worker reports its [turn state](#turn-state-in-sharkfin), and follows the mentions of its Sharkfin identity and its direct messages. It claims no handle, uses no saved watch state and publishes no metadata.
 
-**Mentions and direct messages** reach a worker as in `adjutant-acp` (see [acp/README.md](../acp/README.md#sharkfin-mentions-and-direct-messages)): the runner follows the identity the `sharkfin` CLI uses (`SHARKFIN_IDENTITY`, `.sharkfin/config.yaml` in the workspace or above it, the first label of the CN of `SHARKFIN_CLIENT_CERT`, then the user's `sharkfin/config.yaml`), never `ADJUTANT_SHARKFIN_HANDLE`, with a cursor of its own from the start of the worker. Direct messages and messages that mention `@<identity>` go with the next prompt after the current turn, without the worker's own; those that name only other work items (`wi_…`) come with a note saying so, and the agent judges whether they are for it. They also reach the agent when it hands the item in: a bash command that runs `flow … transition … trn_df_review` while messages wait is not run; its result is the messages, with "Answer each in its channel with sharkfin send, then run the hand-in command again." At most 3 times per worker; then the hand-in goes ahead (log: `holding the hand-in: N Sharkfin message(s) to answer first (k/3)`). Once the item is handed in, or a worker runs out of reminders, the agent gets turns of their own for waiting messages (at most 5, within `ADJUTANT_WORKER_TIMEOUT`) before the worker exits. A failing follower is retried a few times with backoff (not after a `403`) and never fails the work item; without any Sharkfin identity there is none.
+**Mentions and direct messages** reach a worker as in `adjutant-acp` (see [acp/README.md](../acp/README.md#sharkfin-mentions-and-direct-messages)): the runner follows the identity the `sharkfin` CLI uses (`SHARKFIN_IDENTITY`, `.sharkfin/config.yaml` in the workspace or above it, the first label of the CN of `SHARKFIN_CLIENT_CERT`, then the user's `sharkfin/config.yaml`), never `ADJUTANT_SHARKFIN_HANDLE`, with a cursor of its own from the start of the worker. Direct messages and messages that mention `@<identity>` go with the next prompt after the current turn, without the worker's own; those that name only other work items (`wi_…`) come with a note saying so, and the agent judges whether they are for it. They also reach the agent when it hands the item in: a bash command that runs `flow … transition … trn_df_review` (or the [configured transition](#other-flow-templates)) while messages wait is not run; its result is the messages, with "Answer each in its channel with sharkfin send, then run the hand-in command again." At most 3 times per worker; then the hand-in goes ahead (log: `holding the hand-in: N Sharkfin message(s) to answer first (k/3)`). Once the item is handed in, or a worker runs out of reminders, the agent gets turns of their own for waiting messages (at most 5, within `ADJUTANT_WORKER_TIMEOUT`) before the worker exits. A failing follower is retried a few times with backoff (not after a `403`) and never fails the work item; without any Sharkfin identity there is none.
 
 The runner reads the item's current step after every turn. If the item is still In Progress, the runner prompts the agent to continue in the same conversation, at most 5 times and within `ADJUTANT_WORKER_TIMEOUT`. If [background jobs](#background-jobs-adjutant-bg) are running, it first waits for them (at most `ADJUTANT_WORKER_TASK_WAIT`) and gives the agent their result, which does not count as a reminder.
 
 - Exit code `0`: the item was handed in (log: `handed in (step ... -> ...); exiting`), or `SIGTERM`/`SIGINT` (log: `stopped by a shutdown signal (normal after a hand-in); work item ...`, or `shutdown signal received` before the item started). Flow stops the worker this way after a normal hand-in, so this line is not an error.
 - Exit code `1`: the item could not be fetched, not handed in, a turn that failed for any reason but the API key or a provider limit, the time limit, or the step could not be read. Hive or the workspace repository being unavailable also gives `1`.
-- Exit code `2`: a configuration error, also a [dispatch profile](#dispatch-profile-workers) that cannot be used (log: `dispatch profile cannot be used`). With `--prompt-file`, some configuration errors (such as a missing base URL, model or secret file) give `1`.
+- Exit code `2`: a configuration error, also an invalid [template variable](#other-flow-templates) or a [dispatch profile](#dispatch-profile-workers) that cannot be used (log: `dispatch profile cannot be used`). With `--prompt-file`, some configuration errors (such as a missing base URL, model or secret file) give `1`.
 - Exit code `77`: the provider rejected the API key (reason `sign_in`; log: `the provider rejected the sign-in or API key`), or the secret file of the dispatch profile is missing or empty.
 - Exit code `80`: the provider's rate limit, quota or capacity is used up (reason `provider_limit`: HTTP `429`/`529`, `resource_exhausted`, no credit; log: `the provider's rate limit or quota is used up`), after the client's bounded retries. Flow can give the item to a worker on another account.
 
 If the item was handed in before a `77` or `80`, the exit code is `0`. The last log line of `77` and `80` contains no provider output; the line before it has the provider's answer with secrets removed. The `prompt_done` hook and the `turn.finished` webhook of the failed turn run before the exit.
+
+### Other Flow templates
+
+By default a worker assumes Flow's dual-forge SDLC template. For another template, set these variables in the runtime config of the Flow instance. Only workers read them. Spaces around a value are ignored, and an empty value counts as unset.
+
+- `FLOW_WORKING_STEP` (`stp_df_in_progress`): the step in which the worker works. An item that moves there after the worker has started is not handed in.
+- `FLOW_HAND_IN_TRANSITION` (`trn_df_review`): the transition that the prompts name, that is held while Sharkfin messages wait, and that the record shows as the hand-in. With another transition than the default, the prompt calls the item "sent back for rework" if its history has that transition and a later move back to the working step (by default: if it has `trn_df_rework`).
+- `FLOW_WORKER_OUTPUT` (`git`): with `none`, no prompt mentions branches, CI, commits, pushes or Combine. The agent is told to deliver the result the way the description and its role instructions say, before the hand-in, because everything left in the VM is lost. At the time limit the runner saves nothing itself (no `wip/<item>`), and the record does not point out that no push was run.
+
+For example, for a template without git:
+
+```sh
+FLOW_WORKING_STEP=stp_tw_in_progress
+FLOW_HAND_IN_TRANSITION=trn_tw_hand_in
+FLOW_WORKER_OUTPUT=none
+```
+
+`ADJUTANT_GIT_REPO` is not needed then. Exit code `2`, before any turn (log: `worker: config error: ...`): another value of `FLOW_WORKER_OUTPUT`, `none` without `FLOW_HAND_IN_TRANSITION`, or a step or transition with characters outside `[A-Za-z0-9_-]`.
 
 ### Dispatch profile (workers)
 
@@ -559,6 +580,8 @@ A worker needs a git author to commit. If one is configured, the runner changes 
 
 The exit code (`1`) and the last log line (`NOT handed in`) are as before. The record has one more line: `wip pushed: branch wip/<item>, commit <sha>`, `wip not pushed: <reason>`, or nothing if the workspace was clean. `ADJUTANT_WORKER_WRAPUP=0` turns the last turn and the runner's save off; the warning stays.
 
+With [`FLOW_WORKER_OUTPUT=none`](#other-flow-templates), the two texts say to deliver the work the way the work item says, and step 3 is left out.
+
 ### Record of the work
 
 A worker prints to its log what the agent did, so that a lead can see why a hand-in looks wrong. Every line starts with `adjutant-native: worker: record: `, so `grep 'record: '` finds all of them:
@@ -575,8 +598,8 @@ record: | Everything is pushed. Handing in.
 record: ===== worker record: end =====
 ```
 
-- **While it works:** one entry for each `git push`, each hand-in and each failed command, when the command ends. An entry has the first line of the command (at most 200 characters) and its exit code, never its output. Only git's own result lines of a push are printed. These entries take at most 7 KiB and 60 lines, of which 2 KiB and 15 lines are kept for pushes, so many failed commands cannot hide the push before a hand-in. A hand-in is a `flow ... transition ... trn_df_review` command (also `--transition=trn_df_review`, after `&&`, on a later line, or in `sh -c`, `eval` and `$(...)`, but not in quotes, here-documents or comments). Its entry has the line of the command with `trn_df_review` and uses the room of pushes: `hand-in command: ...`, `hand-in command failed, exit code 1: ...` (for example when it was held), or `hand-in command, result unknown ...`. Further entries are left out, and the last 5 of them follow at the end.
-- **At the end:** the agent's final message (at most 4 KiB, without its middle if it is longer), and `No git push was run` if that is so. If the worker was stopped in the middle of a turn, which is normal after a hand-in, it is the last text the agent wrote, under `last text the agent wrote:`. `no final message` is only printed when the agent wrote no text at all. Every line of it starts with `| `.
+- **While it works:** one entry for each `git push`, each hand-in and each failed command, when the command ends. An entry has the first line of the command (at most 200 characters) and its exit code, never its output. Only git's own result lines of a push are printed. These entries take at most 7 KiB and 60 lines, of which 2 KiB and 15 lines are kept for pushes, so many failed commands cannot hide the push before a hand-in. A hand-in is a `flow ... transition ... trn_df_review` command (or with the [configured transition](#other-flow-templates); also `--transition=trn_df_review`, after `&&`, on a later line, or in `sh -c`, `eval` and `$(...)`, but not in quotes, here-documents or comments). Its entry has the line of the command with `trn_df_review` and uses the room of pushes: `hand-in command: ...`, `hand-in command failed, exit code 1: ...` (for example when it was held), or `hand-in command, result unknown ...`. Further entries are left out, and the last 5 of them follow at the end.
+- **At the end:** the agent's final message (at most 4 KiB, without its middle if it is longer), and `No git push was run` if that is so (not with `FLOW_WORKER_OUTPUT=none`). If the worker was stopped in the middle of a turn, which is normal after a hand-in, it is the last text the agent wrote, under `last text the agent wrote:`. `no final message` is only printed when the agent wrote no text at all. Every line of it starts with `| `.
 - **When:** on every exit once the worker has started to fetch its item, and if the sign-in is refused or missing. It comes before the last log line. On `SIGTERM` it is printed at once, before the runner stops the agent. A push or hand-in that is still running then has an unknown result (`it had not ended`). This is normal for the hand-in, because Flow stops the worker as soon as it succeeds.
 - **Limits:** at most 12 KiB and 120 lines in total.
 - **Exit codes:** a command that the guardrail refused or that was killed has the exit code `unknown`. A command or background job that timed out has the reason, too: `command failed, exit code 124 (timed out): ...` or `command failed, timed out: ...`. [Background jobs](#background-jobs-adjutant-bg) count too.

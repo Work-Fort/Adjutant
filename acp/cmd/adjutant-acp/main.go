@@ -52,6 +52,13 @@ Use bash and installed CLI utilities (such as flow, combine, hive, git, mise, jq
 There is no Sharkfin chat loop: do not run sharkfin watch or wait for messages; execute the assigned work item below and finish by submitting it for review.
 Never print or commit secret keys, credentials, or internal deployment hostnames.`
 
+// workerBootstrapPromptNoGit is defaultWorkerBootstrapPrompt for a work item
+// without a git repository (FLOW_WORKER_OUTPUT=none).
+const workerBootstrapPromptNoGit = `You are a one-shot ephemeral WorkFort worker spawned by Flow for a single work item.
+Use bash and installed CLI utilities (such as flow, hive, jq, and curl) directly.
+There is no Sharkfin chat loop: do not run sharkfin watch or wait for messages; execute the assigned work item below, deliver the result the way it says, and finish by handing it in.
+Never print or deliver secret keys, credentials, or internal deployment hostnames.`
+
 // sessionRetryInterval spaces retries of a burst that could not be handed to an
 // ACP session. A new message retries immediately.
 const sessionRetryInterval = 30 * time.Second
@@ -196,6 +203,10 @@ func run() (exitCode int) {
 
 	if cfg.AuthKeeper {
 		return runAuthKeeper(ctx, cfg)
+	}
+	if cfg.WorkerMode() && cfg.FlowTemplateErr != nil {
+		log.Printf("adjutant-acp: worker: config error: %v", cfg.FlowTemplateErr)
+		return 2
 	}
 
 	logf := func(format string, args ...any) { log.Printf("adjutant-acp: "+format, args...) }
@@ -355,6 +366,7 @@ func run() (exitCode int) {
 			procEnv = append(procEnv, author.Env...)
 			// The Bash guard hook asks the runner on this socket.
 			procEnv = append(procEnv, watch.HandInSocketEnv+"="+handInSocket(cfg))
+			procEnv = append(procEnv, cfg.FlowTemplate.HandInEnviron()...)
 			if senderMetadata != nil {
 				// Not what an earlier run in this state directory left there.
 				senderMetadata.Remove()
@@ -379,7 +391,7 @@ func run() (exitCode int) {
 	}
 	compose := func(name string, p hive.ProvisioningResponse) string {
 		if cfg.WorkerMode() {
-			return composeWorkerBootstrapPrompt(name, p, memoryBudget)
+			return composeWorkerBootstrapPrompt(cfg.FlowTemplate.NoGit, name, p, memoryBudget)
 		}
 		return composeBootstrapPrompt(cfg.BootstrapFile, name, p, memoryBudget)
 	}
@@ -469,7 +481,7 @@ func run() (exitCode int) {
 		c.SetSelfTurnQuiet(cfg.SelfTurnQuiet)
 		if cfg.WorkerMode() {
 			c.SetHoldCommand(func(command string) bool {
-				return guard.IsHandIn(command) && handIn.Load().HoldQueued()
+				return guard.RunsTransition(command, cfg.FlowTemplate.HandIn) && handIn.Load().HoldQueued()
 			})
 		}
 		if record != nil {
@@ -1412,7 +1424,7 @@ func handInSocket(cfg config.Config) string {
 
 // runWorker executes the single assigned Flow work item and returns the
 // process exit code: 0 once the item was handed in, or on SIGTERM/SIGINT
-// teardown (Flow's teardown_worker stops the VM right after trn_df_review),
+// teardown (Flow's teardown_worker stops the VM right after the hand-in),
 // worker.ExitSignIn if the sign-in is refused or missing, and 1 on any other
 // failure. An agent that ends its turn before that is told to go on, in the
 // same session, up to maxWorkerReprompts times.
@@ -1480,6 +1492,8 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 	}
 	itemID, startStep := wc.Item.ID, wc.Item.CurrentStepID
 	flowOpts.WorkItemID = itemID
+	tpl := cfg.FlowTemplate
+	wc.Template = tpl
 	itemPrompt := worker.FormatPrompt(wc)
 	log.Printf("adjutant-acp: worker: executing work item %s (instance=%s, step=%s, timeout=%s)", itemID, wc.Item.InstanceID, startStep, cfg.WorkerTimeout)
 	if follower != nil {
@@ -1508,7 +1522,11 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 			wrapCtx, cancelWrap := context.WithTimeout(ctx, cfg.WorkerWrapup)
 			started := time.Now()
 			record.TurnStarted()
-			err := s.prompt(wrapCtx, wrapup.Prompt, cfg.IdleTurnTimeout)
+			text := wrapup.Prompt
+			if tpl.NoGit {
+				text = wrapup.PromptNoGit
+			}
+			err := s.prompt(wrapCtx, text, cfg.IdleTurnTimeout)
 			record.TurnEnded(err == nil)
 			runPromptDone(ctx, cfg, agentName, hookAgent, time.Since(started), workerTurnStatus(ctx, wrapCtx, err), err)
 			cancelWrap()
@@ -1524,6 +1542,9 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 		s.close() // the agent must not change the workspace while it is saved
 		if ctx.Err() != nil {
 			return shutdown()
+		}
+		if tpl.NoGit {
+			return timedOut() // the runner cannot deliver for the agent
 		}
 		res := wrapup.Save(ctx, wrapup.Options{Dir: cfg.Workspace, ItemID: itemID, Branch: itemBranch, Secret: record.Secret, Name: s.author.Name, Email: s.author.Email})
 		if ctx.Err() != nil {
@@ -1559,6 +1580,7 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 	// The agent is warned before the limit. A turn that is still running then
 	// is cancelled, and the session is prompted again with the warning.
 	warner := wrapup.NewWarner(time.Now(), cfg.WorkerTimeout)
+	warner.NoGit = tpl.NoGit
 	warnCtx, cancelWarn := context.WithDeadline(workCtx, warner.At())
 	defer cancelWarn()
 	turnCtx := func() context.Context {
@@ -1664,7 +1686,7 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 			if ctx.Err() != nil {
 				return shutdown()
 			}
-			if stepErr == nil && worker.HandedIn(startStep, step) {
+			if stepErr == nil && tpl.HandedIn(startStep, step) {
 				if sessionKept(err) {
 					answerMessages()
 					if ctx.Err() != nil {
@@ -1733,7 +1755,7 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 			}
 			reprompts++
 			credRetried = false
-			reminder = worker.ContinuePrompt(itemID, step, reprompts, maxWorkerReprompts, runningTasks(s.client()))
+			reminder = tpl.ContinuePrompt(itemID, step, reprompts, maxWorkerReprompts, runningTasks(s.client()))
 			log.Printf("adjutant-acp: worker: turn ended but work item %s is still at step %s; prompting the agent to continue (%d/%d)", itemID, step, reprompts, maxWorkerReprompts)
 			continue
 		}
@@ -2017,8 +2039,12 @@ func composeBootstrapPrompt(path, agentName string, prov hive.ProvisioningRespon
 	return base + "\n\n---\n\n" + formatted
 }
 
-func composeWorkerBootstrapPrompt(agentName string, prov hive.ProvisioningResponse, budget hive.MemoryBudget) string {
-	base := fmt.Sprintf("Agent identity: %s\n\n%s", agentName, defaultWorkerBootstrapPrompt)
+func composeWorkerBootstrapPrompt(noGit bool, agentName string, prov hive.ProvisioningResponse, budget hive.MemoryBudget) string {
+	text := defaultWorkerBootstrapPrompt
+	if noGit {
+		text = workerBootstrapPromptNoGit
+	}
+	base := fmt.Sprintf("Agent identity: %s\n\n%s", agentName, text)
 	if formatted := hive.FormatProvisioning(prov, budget); formatted != "" {
 		return base + "\n\n---\n\n" + formatted
 	}

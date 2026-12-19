@@ -91,6 +91,9 @@ func runWorkerArgs(t *testing.T, args []string, env map[string]string, onTurn on
 		}
 	}
 	setStep("stp_df_in_progress")
+	if s := env["FAKE_FIRST_STEP"]; s != "" {
+		setStep(s)
+	}
 	var mu sync.Mutex
 	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		var req struct {
@@ -149,6 +152,9 @@ func runWorkerArgs(t *testing.T, args []string, env map[string]string, onTurn on
 		"FAKE_DIR":                     w.dir,
 		"FLOW_WORK_ITEM_ID":            "wi_1",
 		"FLOW_INSTANCE_ID":             "",
+		"FLOW_WORKING_STEP":            "",
+		"FLOW_HAND_IN_TRANSITION":      "",
+		"FLOW_WORKER_OUTPUT":           "",
 		"ADJUTANT_FLOW_BIN":            filepath.Join(w.dir, "flow"),
 		"ADJUTANT_FLOW_RETRY_ATTEMPTS": "3",
 		"ADJUTANT_FLOW_RETRY_INTERVAL": "10ms",

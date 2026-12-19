@@ -20,6 +20,7 @@ import (
 	"github.com/Work-Fort/Adjutant/native/internal/hook"
 	"github.com/Work-Fort/Adjutant/native/internal/network"
 	"github.com/Work-Fort/Adjutant/native/internal/webhook"
+	"github.com/Work-Fort/Adjutant/native/internal/worker"
 	"github.com/Work-Fort/Adjutant/native/internal/workrecord"
 )
 
@@ -389,6 +390,12 @@ type Config struct {
 
 	// FlowInstanceID overrides the instance of the work item (FLOW_INSTANCE_ID).
 	FlowInstanceID string
+	// FlowTemplate is the Flow template of a worker's item (FLOW_WORKING_STEP,
+	// FLOW_HAND_IN_TRANSITION, FLOW_WORKER_OUTPUT).
+	FlowTemplate worker.Template
+	// FlowTemplateErr says why FlowTemplate is invalid. It stops workers;
+	// persistent runners ignore both.
+	FlowTemplateErr error
 	// Flow CLI used to read the work item of a one-shot worker, and the time
 	// limit for all turns of that worker together.
 	FlowBin           string
@@ -685,6 +692,7 @@ func parse(lookup func(string) (string, bool)) (Config, error) {
 		cfg.LLMMaxRetries = 0
 	}
 	cfg.TLS = fallbackTLS
+	cfg.FlowTemplate, cfg.FlowTemplateErr = worker.LoadTemplate(getenv)
 	// Webhooks are fail-open: an invalid setting disables them (the runner
 	// logs WebhookErr) instead of stopping the runner.
 	cfg.Webhook, cfg.WebhookErr = webhook.LoadConfig(getenv, ReadSecretFile)
