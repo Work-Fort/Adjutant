@@ -753,11 +753,13 @@ func run() (exitCode int) {
 		started := time.Now()
 		prompt += backgroundTaskNotice(client.BackgroundTasks())
 		publishMetadata()
+		inbox.SetTurnActive(true)
 		state.Begin()
 		live.Progress()
 		text, err := client.PromptForText(turnCtx, sessionID, prompt, cfg.IdleTurnTimeout)
 		live.Progress()
 		state.End()
+		inbox.SetTurnActive(false)
 		runPromptDone(ctx, cfg, agentName, hookAgent, time.Since(started), acpTurnStatus(ctx, err, false), err)
 		if err == nil {
 			ctl.TurnCompleted() // a failed handoff turn does not count, the drain can have cut it off
@@ -876,11 +878,13 @@ func run() (exitCode int) {
 		publishMetadata()
 		turnCtx, cancel := context.WithTimeout(ctx, cfg.PromptTimeout)
 		guard.begin(cancel)
+		inbox.SetTurnActive(true)
 		state.Begin()
 		live.Progress()
 		turn, err := client.FollowSelfTurn(turnCtx, sessionID, cfg.IdleTurnTimeout)
 		live.Progress()
 		state.End()
+		inbox.SetTurnActive(false)
 		guard.end()
 		cancel()
 		preempted := guard.takePreempted()
@@ -986,9 +990,11 @@ func run() (exitCode int) {
 			}
 			continue
 		}
-		burst := ""
+		burst, midTurn := "", false
 		if !resumeOnly {
-			burst = inbox.Next()
+			// midTurn: some of these messages arrived while the previous turn
+			// ran, which may already have read and answered them.
+			burst, midTurn = inbox.NextWithMeta()
 		}
 		retrying := !resumeOnly && kept.Held()
 		// Reminders that fired, also those missed while the runner was down. They
@@ -1065,7 +1071,7 @@ func run() (exitCode int) {
 
 			promptText := turnBurst
 			if !sentBootstrap {
-				promptText = firstPrompt(note.Extend(bootstrap), note.Pending(), turnBurst)
+				promptText = firstPrompt(note.Extend(bootstrap), note.Pending(), turnBurst, midTurnNotice(midTurn, burst))
 			}
 
 			turnCtx, cancel := context.WithTimeout(ctx, cfg.PromptTimeout)
@@ -1073,11 +1079,13 @@ func run() (exitCode int) {
 			activeSessionID := sessionID
 			guard.begin(cancel)
 			turnStarted := time.Now()
+			inbox.SetTurnActive(true)
 			state.Begin()
 			live.Progress()
 			err = activeClient.PromptWithSent(turnCtx, activeSessionID, promptText, cfg.IdleTurnTimeout, onSent)
 			live.Progress()
 			state.End()
+			inbox.SetTurnActive(false)
 			guard.end()
 			cancel()
 			// Fail-open, bounded, and detached from ctx so usage still flushes
@@ -1259,16 +1267,88 @@ func clientCapabilities(cfg config.Config) map[string]any {
 }
 
 // firstPrompt builds the prompt opening a session: the bootstrap, then the
-// resume instruction (while a handoff note is pending) and any messages.
-func firstPrompt(bootstrap string, resume bool, burst string) string {
+// resume instruction (while a handoff note is pending) and any messages,
+// preceded by notice (see midTurnNotice) when it is not "".
+func firstPrompt(bootstrap string, resume bool, burst, notice string) string {
 	out := bootstrap + "\n\n---"
 	if resume {
 		out += "\n\n" + handoff.ResumePrompt
 	}
 	if burst != "" {
+		if notice != "" {
+			out += "\n\n" + notice
+		}
 		out += "\n\nIncoming Sharkfin message burst:\n" + burst
 	}
 	return out
+}
+
+// midTurnNotice tells a fresh session that the messages in burst arrived
+// while the previous turn still ran: that turn may have read them in the
+// channel history and answered them already. "" unless midTurn.
+func midTurnNotice(midTurn bool, burst string) string {
+	if !midTurn || burst == "" {
+		return ""
+	}
+	where := "the recent channel history"
+	if channels := burstChannels(burst); len(channels) > 0 {
+		where = "the recent history of " + strings.Join(channels, ", ")
+	}
+	return "Note: the message(s) below arrived while the previous turn was still running, " +
+		"which may already have read and handled them. Before acting or replying, check " +
+		where + " for replies you already posted during that turn, and do not repeat them."
+}
+
+// burstChannels returns the channels named by the "[#<channel>#<seq>]" and
+// "[dm:<channel>#<seq>]" line prefixes of burst, deduplicated, in order of
+// appearance. Direct message channels keep their "dm:" prefix.
+func burstChannels(burst string) []string {
+	var out []string
+	for line := range strings.Lines(burst) {
+		head, ok := strings.CutPrefix(line, "[")
+		if !ok {
+			continue
+		}
+		head, _, ok = strings.Cut(head, "]")
+		if !ok {
+			continue
+		}
+		var channel string
+		switch {
+		case strings.HasPrefix(head, "#"):
+			channel = head[1:]
+		case strings.HasPrefix(head, "dm:"):
+			channel = head[len("dm:"):]
+		default:
+			continue
+		}
+		i := strings.LastIndex(channel, "#")
+		if i <= 0 || !isDigits(channel[i+1:]) {
+			continue
+		}
+		name := channel[:i]
+		if strings.HasPrefix(head, "#") {
+			name = "#" + name
+		} else {
+			name = "dm:" + name
+		}
+		if !slices.Contains(out, name) {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+func isDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // workerAuthor is the git author of a worker. If the VM has none (no

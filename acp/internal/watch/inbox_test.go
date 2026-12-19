@@ -121,3 +121,101 @@ func TestWatchLoopKeepsBurstInterruptedByShutdown(t *testing.T) {
 		t.Fatalf("interrupted burst lost, inbox has %q", got)
 	}
 }
+
+func TestBurstInboxMidTurn(t *testing.T) {
+	b := NewBurstInbox()
+	b.Push("idle")
+	if got, mid := b.NextWithMeta(); got != "idle" || mid {
+		t.Fatalf("idle push: %q mid=%v", got, mid)
+	}
+	b.Commit()
+
+	b.SetTurnActive(true)
+	b.Push("during")
+	b.SetTurnActive(false)
+	b.Push("after")
+	got, mid := b.NextWithMeta()
+	if got != "during\nafter" || !mid {
+		t.Fatalf("mixed batch: %q mid=%v", got, mid)
+	}
+	b.Rollback()
+	if got, mid := b.NextWithMeta(); got != "during\nafter" || !mid {
+		t.Fatalf("Rollback lost mid-turn flag: %q mid=%v", got, mid)
+	}
+	b.Commit()
+	b.Push("later")
+	if got, mid := b.NextWithMeta(); got != "later" || mid {
+		t.Fatalf("Commit must clear mid-turn flags: %q mid=%v", got, mid)
+	}
+	b.Commit()
+
+	b.Push("a idle")
+	b.SetTurnActive(true)
+	b.Push("drop me")
+	b.Push("b mid")
+	b.SetTurnActive(false)
+	b.Push("c idle")
+	b.Drop("drop")
+	if got, mid := b.NextWithMeta(); got != "a idle\nb mid\nc idle" || !mid {
+		t.Fatalf("Drop: %q mid=%v", got, mid)
+	}
+	b.Commit()
+
+	b.SetTurnActive(true)
+	b.Push("drop me")
+	b.SetTurnActive(false)
+	b.Push("keep idle")
+	b.Drop("drop")
+	if got, mid := b.NextWithMeta(); got != "keep idle" || mid {
+		t.Fatalf("Drop must keep flags aligned: %q mid=%v", got, mid)
+	}
+}
+
+func TestBurstInboxMidTurnPersists(t *testing.T) {
+	path := filepath.Join(t.TempDir(), PendingFile)
+	b := OpenBurstInbox(path, t.Logf)
+	b.Push("idle")
+	if got, mid := OpenBurstInbox(path, t.Logf).NextWithMeta(); got != "idle" || mid {
+		t.Fatalf("idle reload: %q mid=%v", got, mid)
+	}
+	if data, _ := os.ReadFile(path); strings.Contains(string(data), "mid_turn") {
+		t.Fatalf("mid_turn written without mid-turn bursts: %s", data)
+	}
+	b.SetTurnActive(true)
+	b.Push("mid")
+	b.SetTurnActive(false)
+
+	r := OpenBurstInbox(path, t.Logf)
+	r.Drop("idle")
+	if got, mid := r.NextWithMeta(); got != "mid" || !mid {
+		t.Fatalf("mid-turn flag not reloaded: %q mid=%v", got, mid)
+	}
+}
+
+func TestBurstInboxLoadsLegacyPendingFile(t *testing.T) {
+	for name, content := range map[string]string{
+		"no mid_turn":      `{"saved_at":"2026-12-01T00:00:00Z","bursts":["one","two"]}`,
+		"shorter mid_turn": `{"saved_at":"2026-12-01T00:00:00Z","bursts":["one","two"],"mid_turn":[false]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), PendingFile)
+			if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			b := OpenBurstInbox(path, t.Logf)
+			b.Drop("one")
+			if got, mid := b.NextWithMeta(); got != "two" || mid {
+				t.Fatalf("legacy load: %q mid=%v", got, mid)
+			}
+		})
+	}
+	path := filepath.Join(t.TempDir(), PendingFile)
+	if err := os.WriteFile(path, []byte(`{"saved_at":"2026-12-01T00:00:00Z","bursts":["one","two"],"mid_turn":[true]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b := OpenBurstInbox(path, t.Logf)
+	b.Drop("two")
+	if got, mid := b.NextWithMeta(); got != "one" || !mid {
+		t.Fatalf("shorter mid_turn with true: %q mid=%v", got, mid)
+	}
+}
