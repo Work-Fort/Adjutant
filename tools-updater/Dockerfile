@@ -33,8 +33,8 @@ ENV HOME=/home/agent
 ENV ADJUTANT_TOOLS_DIR=/opt/workfort/tools
 # hive, flow, combine, nexus and allot are opt-in (e.g. pinned at image build
 # time).
-# allot-push stays opt-in (append ,allot-push to TOOLS_ENABLED) until
-# KazW/allot Slice 5 ships a release artifact.
+# allot-push is opt-in too (append ,allot-push to TOOLS_ENABLED); it installs
+# allot-push-linux-<arch>.xz from KazW/allot GitHub releases (SHA256SUMS).
 ENV TOOLS_ENABLED=claude,agy,claude-agent-acp,voidable,sharkfin
 ENV UPDATE_INTERVAL=0
 ENV TOOLS_HANDLERS_DIR=/usr/local/lib/adjutant-tools-updater/tools

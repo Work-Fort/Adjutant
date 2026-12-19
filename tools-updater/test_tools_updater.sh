@@ -228,49 +228,108 @@ ALLOT_PUSH_SOURCE_BIN="${pkg_ap}/host-allot-push" "${ALLOT_PUSH_SH}" "${tools_ap
 [ "$(stat -c '%a' "${tools_ap}/allot-push/versions/0.5.0")" = "755" ]
 [ "$(stat -c '%a' "${tools_ap}/allot-push")" = "755" ]
 
+# allot-push downloads must never reach the network from the tests: point the
+# release lookup at missing local files (section 7d serves real fixtures).
+# Likewise never pick up a real /host-tools seed unless a test asks for one.
+export ALLOT_PUSH_RELEASES_URL="file://${WORK}/missing_rel" \
+  ALLOT_PUSH_API_URL="file://${WORK}/missing_rel.json" \
+  ALLOT_PUSH_SOURCE_BIN="${WORK}/no-host-seed"
+
 # Archive download (.tar.gz) with nested layout
 write_allot_push "${pkg_ap}/bundle/allot-push-0.6.0/bin/allot-push" "0.6.0"
 tar -czf "${pkg_ap}/allot-push-0.6.0.tar.gz" -C "${pkg_ap}/bundle" .
 ap_sha=$(sha256sum "${pkg_ap}/allot-push-0.6.0.tar.gz" | awk '{print $1}')
 
-# Bad checksum rejected; current stays at 0.5.0 and no stage dirs leak
-set +e
-ALLOT_PUSH_DOWNLOAD_URL="file://${pkg_ap}/allot-push-0.6.0.tar.gz" \
-  ALLOT_PUSH_DOWNLOAD_SHA256="0000000000000000000000000000000000000000000000000000000000000000" \
-  "${ALLOT_PUSH_SH}" "${tools_ap}" 2>/dev/null
-rc=$?
-set -e
-if [ "${rc}" -eq 0 ]; then
-  echo "FAIL: expected bad sha256 to reject allot-push tarball" >&2
-  exit 1
-fi
-[ "$(readlink "${tools_ap}/allot-push/current")" = "versions/0.5.0" ]
-[ ! -e "${tools_ap}/allot-push/versions/0.6.0" ]
-if compgen -G "${tools_ap}/allot-push/.stage.*" >/dev/null; then
-  echo "FAIL: allot-push stage dir leaked" >&2
-  exit 1
-fi
+# Missing or bad checksum rejected; current stays at 0.5.0 and no stage dirs leak
+for ap_bad_sha in "" "0000000000000000000000000000000000000000000000000000000000000000"; do
+  set +e
+  ALLOT_PUSH_DOWNLOAD_URL="file://${pkg_ap}/allot-push-0.6.0.tar.gz" \
+    ALLOT_PUSH_DOWNLOAD_SHA256="${ap_bad_sha}" \
+    "${ALLOT_PUSH_SH}" "${tools_ap}" 2>/dev/null
+  rc=$?
+  set -e
+  if [ "${rc}" -eq 0 ]; then
+    echo "FAIL: expected missing/bad sha256 to reject allot-push tarball" >&2
+    exit 1
+  fi
+  [ "$(readlink "${tools_ap}/allot-push/current")" = "versions/0.5.0" ]
+  [ ! -e "${tools_ap}/allot-push/versions/0.6.0" ]
+  if compgen -G "${tools_ap}/allot-push/.stage.*" >/dev/null; then
+    echo "FAIL: allot-push stage dir leaked" >&2
+    exit 1
+  fi
+done
 
+# A download URL takes precedence over an existing host seed
 ALLOT_PUSH_DOWNLOAD_URL="file://${pkg_ap}/allot-push-0.6.0.tar.gz" \
   ALLOT_PUSH_DOWNLOAD_SHA256="${ap_sha}" \
+  ALLOT_PUSH_SOURCE_BIN="${pkg_ap}/host-allot-push" \
   "${ALLOT_PUSH_SH}" "${tools_ap}"
 [ "$("${tools_ap}/bin/allot-push" --version)" = "allot-push v0.6.0" ]
 [ "$(readlink "${tools_ap}/allot-push/current")" = "versions/0.6.0" ]
 [ -x "${tools_ap}/allot-push/versions/0.5.0/allot-push" ]
 [ "$(stat -c '%a' "${tools_ap}/allot-push/versions/0.6.0/allot-push")" = "755" ]
 
+# Bare .xz download (the release asset format)
+write_allot_push "${pkg_ap}/allot-push-0.6.1" "0.6.1"
+xz -c "${pkg_ap}/allot-push-0.6.1" > "${pkg_ap}/allot-push-linux-amd64.xz"
+ap_xz_sha=$(sha256sum "${pkg_ap}/allot-push-linux-amd64.xz" | awk '{print $1}')
+set +e
+ALLOT_PUSH_DOWNLOAD_URL="file://${pkg_ap}/allot-push-linux-amd64.xz" \
+  "${ALLOT_PUSH_SH}" "${tools_ap}" 2>/dev/null
+rc=$?
+set -e
+if [ "${rc}" -eq 0 ]; then
+  echo "FAIL: expected allot-push .xz URL without sha256 to be rejected" >&2
+  exit 1
+fi
+ALLOT_PUSH_DOWNLOAD_URL="file://${pkg_ap}/allot-push-linux-amd64.xz" \
+  ALLOT_PUSH_DOWNLOAD_SHA256="${ap_xz_sha}" \
+  "${ALLOT_PUSH_SH}" "${tools_ap}"
+[ "$("${tools_ap}/bin/allot-push" --version)" = "allot-push v0.6.1" ]
+[ "$(readlink "${tools_ap}/allot-push/current")" = "versions/0.6.1" ]
+[ "$(stat -c '%a' "${tools_ap}/allot-push/versions/0.6.1/allot-push")" = "755" ]
+
 # Raw binary download without a parseable version -> sha256-<12hex> fallback
 printf '#!/usr/bin/env bash\necho unknown\n' > "${pkg_ap}/allot-push-raw"
-ALLOT_PUSH_DOWNLOAD_URL="file://${pkg_ap}/allot-push-raw" "${ALLOT_PUSH_SH}" "${tools_ap}"
-raw_ver="sha256-$(sha256sum "${pkg_ap}/allot-push-raw" | awk '{print substr($1,1,12)}')"
+raw_sha=$(sha256sum "${pkg_ap}/allot-push-raw" | awk '{print $1}')
+ALLOT_PUSH_DOWNLOAD_URL="file://${pkg_ap}/allot-push-raw" ALLOT_PUSH_DOWNLOAD_SHA256="${raw_sha}" \
+  "${ALLOT_PUSH_SH}" "${tools_ap}"
+raw_ver="sha256-${raw_sha:0:12}"
 [ "$(readlink "${tools_ap}/allot-push/current")" = "versions/${raw_ver}" ]
 [ "$(stat -c '%a' "${tools_ap}/allot-push/versions/${raw_ver}/allot-push")" = "755" ]
 
-# No source but an existing install: keep it, exit 0
-ALLOT_PUSH_SOURCE_BIN="${pkg_ap}/missing" "${ALLOT_PUSH_SH}" "${tools_ap}"
-[ "$(readlink "${tools_ap}/allot-push/current")" = "versions/${raw_ver}" ]
+# Host seed with no parseable version -> sha256-<12hex> fallback
+printf '#!/usr/bin/env bash\necho seeded\n' > "${pkg_ap}/host-allot-push-nover"
+seed_ver="sha256-$(sha256sum "${pkg_ap}/host-allot-push-nover" | awk '{print substr($1,1,12)}')"
+ALLOT_PUSH_SOURCE_BIN="${pkg_ap}/host-allot-push-nover" "${ALLOT_PUSH_SH}" "${tools_ap}"
+[ "$(readlink "${tools_ap}/allot-push/current")" = "versions/${seed_ver}" ]
 
-# No source and nothing installed: fail
+# No seed: falls through to GitHub releases; an unreachable release lookup
+# fails and leaves the existing install untouched
+set +e
+ALLOT_PUSH_SOURCE_BIN="${pkg_ap}/missing" "${ALLOT_PUSH_SH}" "${tools_ap}" 2>/dev/null
+rc=$?
+set -e
+if [ "${rc}" -eq 0 ]; then
+  echo "FAIL: expected allot-push.sh to fail with no seed and no release" >&2
+  exit 1
+fi
+[ "$(readlink "${tools_ap}/allot-push/current")" = "versions/${seed_ver}" ]
+
+# ALLOT_PUSH_VERSION bypasses the host seed (goes to GitHub releases)
+set +e
+ALLOT_PUSH_VERSION=0.28.1 ALLOT_PUSH_ARCH=amd64 ALLOT_PUSH_SOURCE_BIN="${pkg_ap}/host-allot-push" \
+  "${ALLOT_PUSH_SH}" "${tools_ap}" 2>/dev/null
+rc=$?
+set -e
+if [ "${rc}" -eq 0 ]; then
+  echo "FAIL: expected ALLOT_PUSH_VERSION to bypass the host seed" >&2
+  exit 1
+fi
+[ "$(readlink "${tools_ap}/allot-push/current")" = "versions/${seed_ver}" ]
+
+# No seed and nothing installed: fail
 set +e
 ALLOT_PUSH_SOURCE_BIN="${pkg_ap}/missing" "${ALLOT_PUSH_SH}" "${WORK}/tools_ap_empty" 2>/dev/null
 rc=$?
@@ -517,7 +576,7 @@ SHARKFIN_ARCH=amd64 "${SHARKFIN_SH}" "${tools_plain}"
 [ "$("${tools_plain}/bin/sharkfin" --version)" = "sharkfin version v0.59.0 (amd64)" ]
 
 # 7d. hive / flow / combine (.xz) and nexus (.tar.xz) from work-fort releases,
-# allot (.xz) from KazW/allot releases
+# allot and allot-push (.xz) from KazW/allot releases
 make_workfort_release() {
   # $1 tool, $2 version
   local tool="$1" ver="$2" rel="${WORK}/rel_$1" arch dir stage
@@ -543,9 +602,9 @@ make_workfort_release() {
   printf '{"tag_name":"v%s"}\n' "${ver}" > "${rel}/latest.json"
 }
 
-for wf_tool in hive flow combine nexus allot; do
+for wf_tool in hive flow combine nexus allot allot-push; do
   wf_sh="${SCRIPT_DIR}/tools/${wf_tool}.sh"
-  wf_up=$(printf '%s' "${wf_tool}" | tr '[:lower:]' '[:upper:]')
+  wf_up=$(printf '%s' "${wf_tool}" | tr '[:lower:]-' '[:upper:]_')
   wf_rel="${WORK}/rel_${wf_tool}"
   wf_dir="${WORK}/tools_${wf_tool}"
   if [ "${wf_tool}" = nexus ]; then wf_ext=tar.xz; else wf_ext=xz; fi

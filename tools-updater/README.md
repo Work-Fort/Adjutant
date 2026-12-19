@@ -130,9 +130,13 @@
 | `ALLOT_RELEASES_URL` | `https://github.com/KazW/allot/releases` | Release download base |
 | `ALLOT_API_URL` | `https://api.github.com/repos/KazW/allot/releases/latest` | Latest-release lookup (`.tag_name`) |
 | `ALLOT_ARCH` | `uname -m` | Architecture override |
-| `ALLOT_PUSH_DOWNLOAD_URL` | `""` | Optional `allot-push` tarball (`.tar.gz`/`.tgz`/`.tar.xz`) or raw binary URL |
-| `ALLOT_PUSH_DOWNLOAD_SHA256` | `""` | Optional expected SHA-256 hex digest for `ALLOT_PUSH_DOWNLOAD_URL` (mismatch aborts without touching `current`) |
-| `ALLOT_PUSH_SOURCE_BIN` | `/host-tools/allot-push` | Fallback read-only seed path when no download URL is set |
+| `ALLOT_PUSH_VERSION` | `""` (latest) | Pin an `allot-push` release (`0.28.1` or `v0.28.1`); unset resolves `releases/latest` |
+| `ALLOT_PUSH_DOWNLOAD_URL` | `""` | Override artifact URL (`.xz`, `.tar.gz`/`.tgz`/`.tar.xz` or raw binary); requires `ALLOT_PUSH_DOWNLOAD_SHA256` |
+| `ALLOT_PUSH_DOWNLOAD_SHA256` | `""` | Expected SHA-256 for `ALLOT_PUSH_DOWNLOAD_URL` (mismatch aborts without touching `current`) |
+| `ALLOT_PUSH_RELEASES_URL` | `https://github.com/KazW/allot/releases` | Release download base |
+| `ALLOT_PUSH_API_URL` | `https://api.github.com/repos/KazW/allot/releases/latest` | Latest-release lookup (`.tag_name`) |
+| `ALLOT_PUSH_ARCH` | `uname -m` | Architecture override |
+| `ALLOT_PUSH_SOURCE_BIN` | `/host-tools/allot-push` | Optional host seed: used instead of GitHub when the file exists and neither `ALLOT_PUSH_VERSION` nor `ALLOT_PUSH_DOWNLOAD_URL` is set |
 
 ### `agy`
 
@@ -208,7 +212,11 @@ The `nexus` tarball also contains the `nexus-*` host helpers and `nexus.service`
 
 ### `allot-push` (opt-in)
 
-`tools/allot-push.sh` stages the Qt-free `allot-push` binary from `KazW/allot` Slice 5 (`docs/fleet-rollup.md`), which pushes per-turn usage readings to `allot hub`. It is **not** in the default `TOOLS_ENABLED` until Slice 5 publishes a release artifact; opt in with `TOOLS_ENABLED=claude,agy,claude-agent-acp,voidable,sharkfin,allot-push`. The version directory comes from `allot-push --version` (sanitized), falling back to `sha256-<12hex>`. If no URL or seed is available but a previous install exists, the handler keeps it and exits 0.
+`tools/allot-push.sh` installs the Qt-free `allot-push` binary from `KazW/allot` Slice 5 (`docs/fleet-rollup.md`), which pushes per-turn usage readings to `allot hub`. `KazW/allot` publishes `allot-push-linux-<arch>.xz` with `SHA256SUMS` on its GitHub releases (since `v0.28.1`); the handler installs the latest (or `ALLOT_PUSH_VERSION`-pinned) release for `linux/amd64` or `linux/arm64` through the same shared installer as `allot`, verifies the download against `SHA256SUMS`, and skips the download when that version is already installed. `ALLOT_PUSH_DOWNLOAD_URL` (`.xz`, tarball or raw binary) overrides the release lookup and requires `ALLOT_PUSH_DOWNLOAD_SHA256`.
+
+For backwards compatibility, when neither `ALLOT_PUSH_VERSION` nor `ALLOT_PUSH_DOWNLOAD_URL` is set and `ALLOT_PUSH_SOURCE_BIN` (default `/host-tools/allot-push`) exists, the binary is staged from that host seed instead; its version directory comes from `allot-push --version` (sanitized), falling back to `sha256-<12hex>`.
+
+`allot-push` is **not** in the default `TOOLS_ENABLED`; opt in with `TOOLS_ENABLED=claude,agy,claude-agent-acp,voidable,sharkfin,allot-push`.
 
 The runners invoke it through the `prompt_done` hook (`ADJUTANT_PROMPT_DONE_HOOK`); see `acp/README.md` / `native/README.md`.
 
