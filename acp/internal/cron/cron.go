@@ -76,7 +76,15 @@ type Options struct {
 	Now            func() time.Time // default time.Now
 	MaxWait        time.Duration    // default DefaultMaxWait
 	Logf           func(string, ...any)
+	// Health, if set, is called with an error when schedules stop reaching
+	// the agent (the saved schedules cannot be loaded or saved, or the timer
+	// is stuck) and with nil once that is over. It is called only on a
+	// change, one call at a time, and must not block or call the Manager.
+	Health func(err error)
 }
+
+// stuckAfter is how many MaxWait the timer may miss before it counts as stuck.
+const stuckAfter = 3
 
 // Manager owns the schedules. It is safe for concurrent use.
 type Manager struct {
@@ -88,6 +96,14 @@ type Manager struct {
 
 	mu        sync.Mutex
 	schedules []*Schedule // oldest first
+
+	// healthMu guards what follows. It is taken after mu, never before, so a
+	// timer stuck holding mu cannot stop the stuck check.
+	healthMu sync.Mutex
+	saveErr  error     // the last load or save failed
+	stuck    bool      // the timer has not run for stuckAfter*MaxWait
+	lastRun  time.Time // of the timer, with the monotonic clock
+	reported string    // the last error passed to Health; "" = healthy
 }
 
 var validName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
@@ -111,7 +127,9 @@ func Open(opts Options) *Manager {
 		changed: make(chan struct{}, 1),
 		stop:    stop,
 	}
-	m.load()
+	if err := m.load(); err != nil {
+		m.setSaveErr(err)
+	}
 	if opts.MaxSchedules <= 0 {
 		if len(m.schedules) > 0 {
 			opts.Logf("cron: schedules are disabled; %d saved schedule(s) will not fire", len(m.schedules))
@@ -119,6 +137,7 @@ func Open(opts Options) *Manager {
 		return m
 	}
 	wait := m.fireDue()
+	m.ran()
 	m.wg.Go(func() {
 		for {
 			select {
@@ -128,9 +147,74 @@ func Open(opts Options) *Manager {
 			case <-time.After(wait):
 			}
 			wait = m.fireDue()
+			m.ran()
 		}
 	})
+	if opts.Health != nil {
+		m.wg.Go(func() {
+			t := time.NewTicker(opts.MaxWait)
+			defer t.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+					m.checkStuck()
+				}
+			}
+		})
+	}
 	return m
+}
+
+// ran records that the timer loop ran.
+func (m *Manager) ran() {
+	m.healthMu.Lock()
+	defer m.healthMu.Unlock()
+	m.lastRun = time.Now()
+	m.stuck = false
+	m.reportLocked()
+}
+
+// checkStuck reports the timer stuck if it has not run for a while. It uses
+// the monotonic clock, so a paused VM does not count.
+func (m *Manager) checkStuck() {
+	m.healthMu.Lock()
+	defer m.healthMu.Unlock()
+	if !m.lastRun.IsZero() && time.Since(m.lastRun) > stuckAfter*m.opts.MaxWait {
+		m.stuck = true
+	}
+	m.reportLocked()
+}
+
+// setSaveErr records the result of the last load or save.
+func (m *Manager) setSaveErr(err error) {
+	m.healthMu.Lock()
+	defer m.healthMu.Unlock()
+	m.saveErr = err
+	m.reportLocked()
+}
+
+func (m *Manager) reportLocked() {
+	if m.opts.Health == nil {
+		return
+	}
+	var err error
+	switch {
+	case m.stuck:
+		err = fmt.Errorf("cron: the schedule timer has not run since %s", m.lastRun.UTC().Format(time.RFC3339))
+	case m.saveErr != nil:
+		err = m.saveErr
+	}
+	msg := ""
+	if err != nil {
+		msg = err.Error()
+	}
+	if msg == m.reported {
+		return
+	}
+	m.reported = msg
+	m.opts.Health(err)
 }
 
 // Close stops the timer. Schedules stay saved for the next boot. A nil Manager
@@ -318,11 +402,12 @@ func (m *Manager) Remove(id string) (Schedule, error) {
 	return *s, nil
 }
 
-// load reads StateFile. An undecodable file is moved aside, not overwritten.
-func (m *Manager) load() {
+// load reads StateFile. An undecodable file is moved aside, not overwritten,
+// and the error is returned.
+func (m *Manager) load() error {
 	data, err := os.ReadFile(m.path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return
+		return nil
 	}
 	var saved []*Schedule
 	if err == nil {
@@ -353,9 +438,10 @@ func (m *Manager) load() {
 		if err := os.Rename(m.path, aside); err != nil {
 			m.opts.Logf("cron: %v", err)
 		}
-		return
+		return fmt.Errorf("cron: the saved schedules could not be loaded (kept as %s): %w", filepath.Base(aside), err)
 	}
 	m.schedules = saved
+	return nil
 }
 
 // saveLocked replaces StateFile atomically. A failure is logged and returned.
@@ -366,6 +452,9 @@ func (m *Manager) saveLocked() error {
 	}
 	if err != nil {
 		m.opts.Logf("cron: saving the schedules failed: %v", err)
+		m.setSaveErr(fmt.Errorf("cron: saving the schedules failed: %w", err))
+	} else {
+		m.setSaveErr(nil)
 	}
 	return err
 }

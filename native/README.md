@@ -173,8 +173,12 @@ When `healthy` is `false`:
   | `sign_in` | The provider refused the credentials |
   | `provider_limit` | Rate limit, used-up quota or credit, or overload |
   | `prompt_failed` | Prompts fail for any other reason, including timeouts |
+  | `watch_stalled` | The runner's `sharkfin watch` loop has failed for 1 minute in a row (cannot connect, refused, exits at once), so no Sharkfin messages reach the agent. Cleared once a watch runs for 1 minute without failing or returns messages |
+  | `cron_failed` | [Schedules](#reminders-adjutant-cron) do not reach the agent: the saved schedules could not be loaded or saved (a firing may repeat after a restart), or the schedule timer has not run for 3 minutes. With `FLOW_URL`: the Flow wake stream has been down for 2 minutes, or a wake could not be saved. Cleared once that is over |
 
 - `unhealthy_since`: when it became unhealthy. Further failures do not move it.
+
+  `watch_stalled` and `cron_failed` are runner conditions outside the agent session: they are reported only while the agent is otherwise healthy (the agent's own reasons come first, then `watch_stalled`, then `cron_failed`), a completed turn does not clear them, and they change nothing in the runner. Ephemeral Flow workers have neither the watch loop nor schedules, so they never report them.
 - `unhealthy_detail`: the latest failure in short, without secrets. Missing for `starting`.
 - `auth_refs` and `secret_refs`: always present, sorted, `[]` when none. The names (never the contents) of the credential refs mounted right now, rescanned on every request: `auth_refs` are folders under `ADJUTANT_AUTH_SHARE_DIR` with at least one readable non-empty file (dotfiles such as `.credentials.json` count), `secret_refs` are readable non-empty files under `ADJUTANT_SECRETS_DIR`. Symlinks are followed; names outside `^[a-z0-9][a-z0-9._-]*$` are left out. Hive uses them to check a `credential_ref` before it assigns a profile; older runners omit both keys.
 

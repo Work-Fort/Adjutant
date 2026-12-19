@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -614,4 +615,114 @@ func TestOneShotCLI(t *testing.T) {
 	if req, err := parseArgs([]string{"add", "--at", "2030-01-01T00:01:00Z", "--", "p"}, cliNow()); err != nil || !req.At.Equal(cliNow().Add(MinLead)) {
 		t.Fatalf("exactly 1m ahead: %+v %v", req, err)
 	}
+}
+
+// healthLog collects what Options.Health reports; "" = healthy.
+type healthLog struct {
+	mu  sync.Mutex
+	got []string
+}
+
+func (h *healthLog) report(err error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if err == nil {
+		h.got = append(h.got, "")
+		return
+	}
+	h.got = append(h.got, err.Error())
+}
+
+func (h *healthLog) count() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.got)
+}
+
+func (h *healthLog) last(t *testing.T, want string) {
+	t.Helper()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	got := ""
+	if len(h.got) > 0 {
+		got = h.got[len(h.got)-1]
+	}
+	if (want == "") != (got == "") || !strings.Contains(got, want) {
+		t.Fatalf("health %q, want %q", h.got, want)
+	}
+}
+
+func TestHealthOfLoadAndSave(t *testing.T) {
+	var h healthLog
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, StateFile), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f := &fixture{t: t, dir: dir}
+	f.opts = Options{StateDir: dir, MaxSchedules: 3, MinInterval: 5 * time.Minute, MaxPromptBytes: 100, Logf: t.Logf, Health: h.report}
+	f.boot()
+	t.Cleanup(func() { f.Close() })
+	h.last(t, "could not be loaded")
+	s := f.add(time.Hour, "", "a") // a good save clears it
+	h.last(t, "")
+
+	path := f.path
+	f.path = filepath.Join(path, "below-a-file")
+	if _, err := f.Remove(s.ID); err == nil {
+		t.Fatal("rm succeeded")
+	}
+	h.last(t, "saving the schedules failed")
+	f.path = path
+	f.add(time.Hour, "", "b")
+	h.last(t, "")
+	if h.count() != 4 {
+		t.Fatalf("health reported %q, want one call per change", h.got)
+	}
+}
+
+// blockingNotices holds Push while block is set, until release is closed.
+type blockingNotices struct {
+	Notices
+	block   *atomic.Bool
+	release chan struct{}
+}
+
+func (b blockingNotices) Push(n string) {
+	if b.block.Load() {
+		<-b.release
+	}
+	b.Notices.Push(n)
+}
+
+func TestHealthOfStuckTimer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var h healthLog
+		var block atomic.Bool
+		release := make(chan struct{})
+		dir := t.TempDir()
+		inbox := watch.OpenBurstInbox(filepath.Join(dir, watch.PendingJobsFile), t.Logf)
+		m := Open(Options{
+			StateDir: dir, MaxSchedules: 3, MinInterval: 5 * time.Minute, MaxPromptBytes: 100, Logf: t.Logf,
+			Notices: blockingNotices{Notices: inbox, block: &block, release: release},
+			Health:  h.report,
+		})
+		defer m.Close()
+		if _, err := m.Add("", 5*time.Minute, "", "a"); err != nil {
+			t.Fatal(err)
+		}
+		block.Store(true)
+		sleep(5*time.Minute + time.Second) // the firing blocks
+		if h.count() != 0 {
+			t.Fatalf("health %q right after the firing blocked", h.got)
+		}
+		sleep(stuckAfter * DefaultMaxWait)
+		h.last(t, "schedule timer has not run since")
+		block.Store(false)
+		close(release)
+		synctest.Wait()
+		h.last(t, "")
+		if n := strings.Count(inbox.Drain(), noticeHeader); n != 1 {
+			t.Fatalf("%d notices", n)
+		}
+	})
 }

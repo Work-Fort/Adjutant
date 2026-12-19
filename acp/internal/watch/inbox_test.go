@@ -100,7 +100,7 @@ func TestWatchLoopKeepsBurstInterruptedByShutdown(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		StartWatchLoop(ctx, stub, time.Minute, filepath.Join(dir, "state"), inbox, nil, nil, t.Logf)
+		StartWatchLoop(ctx, stub, time.Minute, filepath.Join(dir, "state"), inbox, nil, nil, WatchHealth{}, t.Logf)
 	}()
 	for i := 0; ; i++ {
 		if _, err := os.Stat(printed); err == nil {
@@ -217,5 +217,58 @@ func TestBurstInboxLoadsLegacyPendingFile(t *testing.T) {
 	b.Drop("two")
 	if got, mid := b.NextWithMeta(); got != "one" || !mid {
 		t.Fatalf("shorter mid_turn with true: %q mid=%v", got, mid)
+	}
+}
+
+// A watch that keeps failing is reported stalled after StallAfter, and one that
+// runs StallAfter without failing clears it.
+func TestWatchLoopReportsStall(t *testing.T) {
+	defer func(d time.Duration) { watchRetryDelay = d }(watchRetryDelay)
+	watchRetryDelay = 10 * time.Millisecond
+	dir := t.TempDir()
+	stub := filepath.Join(dir, "sharkfin")
+	okFile := filepath.Join(dir, "ok")
+	script := "#!/usr/bin/env bash\ntrap 'exit 0' TERM\nif [ ! -e " + okFile + " ]; then echo 'connection refused' >&2; exit 1; fi\nwhile :; do sleep 0.02; done\n"
+	if err := os.WriteFile(stub, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stalled := make(chan string, 100)
+	recovered := make(chan struct{}, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		StartWatchLoop(ctx, stub, time.Minute, filepath.Join(dir, "state"), NewBurstInbox(), nil, nil, WatchHealth{
+			StallAfter: 200 * time.Millisecond,
+			Stalled:    func(d string) { stalled <- d },
+			Recovered:  func() { recovered <- struct{}{} },
+		}, t.Logf)
+	}()
+	defer func() { cancel(); <-done }()
+
+	start := time.Now()
+	select {
+	case d := <-stalled:
+		if time.Since(start) < 200*time.Millisecond {
+			t.Errorf("stalled after %s, before StallAfter", time.Since(start))
+		}
+		if !strings.Contains(d, "sharkfin watch failing since") || !strings.Contains(d, "connection refused") {
+			t.Errorf("detail %q", d)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("never reported stalled")
+	}
+	select {
+	case <-recovered:
+		t.Fatal("recovered while still failing")
+	default:
+	}
+	if err := os.WriteFile(okFile, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-recovered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("never recovered")
 	}
 }

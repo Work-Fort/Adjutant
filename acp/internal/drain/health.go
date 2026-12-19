@@ -22,7 +22,24 @@ const (
 	ReasonProviderLimit Reason = "provider_limit"
 	// ReasonPromptFailed means prompts fail for any other reason.
 	ReasonPromptFailed Reason = "prompt_failed"
+	// ReasonWatchStalled means the runner's Sharkfin watch loop has failed
+	// for longer than its threshold, so no messages reach the agent.
+	ReasonWatchStalled Reason = "watch_stalled"
+	// ReasonCronFailed means schedules do not reach the agent: a firing was
+	// not saved, the schedules could not be loaded, the local timer is stuck,
+	// or (with FLOW_URL) the Flow wake stream is down or a wake was not saved.
+	ReasonCronFailed Reason = "cron_failed"
 )
+
+// conditionOrder lists the runner conditions in the order they are reported
+// when more than one is set. The agent's own health always comes first.
+var conditionOrder = []Reason{ReasonWatchStalled, ReasonCronFailed}
+
+// condition is a runner problem outside the agent session (see SetCondition).
+type condition struct {
+	since  time.Time
+	detail string
+}
 
 // ErrNoSignIn marks an agent that cannot start because its sign-in files are
 // not there yet.
@@ -51,7 +68,55 @@ type Health struct {
 func (c *Controller) Report() (Boot, Health) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.boot, c.health
+	return c.boot, c.healthLocked()
+}
+
+// healthLocked returns the reported health: the agent's own health if it is
+// unhealthy, else the first runner condition that is set, else healthy.
+func (c *Controller) healthLocked() Health {
+	if !c.health.Healthy {
+		return c.health
+	}
+	for _, reason := range conditionOrder {
+		if cond, ok := c.conditions[reason]; ok {
+			return Health{Reason: reason, Since: cond.since, Detail: cond.detail}
+		}
+	}
+	return c.health
+}
+
+// SetCondition records a runner problem outside the agent session, such as
+// ReasonWatchStalled or ReasonCronFailed. It is reported while the agent is
+// otherwise healthy, and it stays until ClearCondition: a completed turn does
+// not clear it. Setting it again keeps its time and updates the detail.
+// detail must hold no secrets.
+func (c *Controller) SetCondition(reason Reason, detail string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	prev := c.snapLocked()
+	cond, ok := c.conditions[reason]
+	if !ok {
+		cond.since = time.Now()
+	}
+	cond.detail = detail
+	if c.conditions == nil {
+		c.conditions = map[Reason]condition{}
+	}
+	c.conditions[reason] = cond
+	c.notifyLocked(prev, ChangeHealth)
+}
+
+// ClearCondition removes a condition set by SetCondition. It does nothing if
+// the condition is not set.
+func (c *Controller) ClearCondition(reason Reason) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, ok := c.conditions[reason]; !ok {
+		return
+	}
+	prev := c.snapLocked()
+	delete(c.conditions, reason)
+	c.notifyLocked(prev, ChangeHealth)
 }
 
 // StartFailed records that a session did not start. detail must hold no secrets.
