@@ -62,7 +62,7 @@ func dispatchWorker(t *testing.T, mode, dispatch string, env map[string]string) 
 	metaLog = filepath.Join(h.root, "meta.log")
 	hook := filepath.Join(h.root, "hook")
 	script := "#!/usr/bin/env bash\necho \"$ADJUTANT_HOOK_EVENT $ADJUTANT_TURN_STATUS $ADJUTANT_AGENT_NAME\" >> " + shellQuote(h.hookLog) + "\n" +
-		"echo \"$ADJUTANT_ACCOUNT|$ADJUTANT_PROVIDER|$ADJUTANT_MODEL|$ALLOT_ACCOUNT\" >> " + shellQuote(metaLog) + "\n"
+		"echo \"$ADJUTANT_ACCOUNT|$ADJUTANT_PROVIDER|$ADJUTANT_MODEL|$ALLOT_ACCOUNT|$ALLOT_PROVIDER\" >> " + shellQuote(metaLog) + "\n"
 	if err := os.WriteFile(hook, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +79,7 @@ func TestWorkerDispatchProfileReplacesHiveProfile(t *testing.T) {
 	if !strings.Contains(prompts[0], "Hive base prompt marker.") {
 		t.Errorf("the prompt lacks the Hive base prompt: %s", prompts[0])
 	}
-	if got := strings.TrimSpace(readLog(t, metaLog)); got != "acct-b|anthropic|opus-b|allot-b" {
+	if got := strings.TrimSpace(readLog(t, metaLog)); got != "acct-b|anthropic|opus-b|allot-b|" {
 		t.Errorf("hook metadata %q", got)
 	}
 	if !strings.Contains(logs, "using the dispatch profile (account=acct-b") || strings.Contains(logs, "hive-acct") || strings.Contains(logs, "SHARED-TOKEN") {
@@ -94,7 +94,20 @@ func TestWorkerDispatchProfileReplacesHiveProfile(t *testing.T) {
 func TestWorkerDispatchProfileWithoutHive(t *testing.T) {
 	h, metaLog := dispatchWorker(t, "ok", dispatchB, map[string]string{"HIVE_URL": ""})
 	requireWorker(t, h, 0, 1, "ok", handedInLog)
-	if got := strings.TrimSpace(readLog(t, metaLog)); got != "acct-b|anthropic|opus-b|allot-b" {
+	if got := strings.TrimSpace(readLog(t, metaLog)); got != "acct-b|anthropic|opus-b|allot-b|" {
+		t.Errorf("hook metadata %q", got)
+	}
+}
+
+// The dispatch profile's allot_account / allot_provider replace the inherited
+// ALLOT_* in the hook, while ADJUTANT_ACCOUNT keeps the Hive account.
+func TestWorkerDispatchProfileAllotSlugs(t *testing.T) {
+	profile := strings.Replace(dispatchB, `"account":"acct-b",`, `"account":"acct-b","allot_account":"allot-slug-b","allot_provider":"anthropic-max",`, 1)
+	h, metaLog := dispatchWorker(t, "ok", profile, map[string]string{"ALLOT_PROVIDER": "stale-provider"})
+	if code, prompts, logs := runWorkerE2E(t, h); code != 0 || len(prompts) != 1 {
+		t.Fatalf("exit code %d with %d prompts; log:\n%s", code, len(prompts), logs)
+	}
+	if got := strings.TrimSpace(readLog(t, metaLog)); got != "acct-b|anthropic|opus-b|allot-slug-b|anthropic-max" {
 		t.Errorf("hook metadata %q", got)
 	}
 }

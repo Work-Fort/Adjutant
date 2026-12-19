@@ -103,7 +103,7 @@ A profile saved in Hive with `apply_immediately: false` gets a new `profile_revi
 
 - Same agent and credentials, other `model`: the live session selects it with `session/set_config_option` and keeps its context. If the agent refuses, a new session starts.
 - Another `credential_ref` that is mounted, or another installed harness: the credentials are synced and a new session starts, as after a refresh of shared credentials.
-- Only `base_url` or `settings` changed: nothing to do but take the revision.
+- Only `base_url`, `settings`, `allot_account` or `allot_provider` changed: the live session is kept and the revision is taken; new Allot slugs reach the next `prompt_done` hook.
 
 Afterwards `adjutant drain --status --json` and `agent.state_changed` carry the new `profile_revision`, Sharkfin's agent metadata the new model, and Hive gets the [applied profile](#applied-profile-report). A revision that needs a replacement is skipped: another `runtime`, a harness that is not installed, a `credential_ref` that is not mounted, an invalid profile, or an agent that does not start on it (the runner then goes back to its profile). The runner logs that once per revision and keeps running on its profile, which stays the applied one, so Hive keeps showing the drift until the agent is replaced (`apply_immediately: true` or `POST /v1/agents/:id/replace`). Ephemeral workers never check.
 
@@ -301,7 +301,7 @@ After every turn, prompted or [self-started](#self-started-turns) (success, redi
   - `ADJUTANT_HOOK_EVENT=prompt_done`, `ADJUTANT_RUNTIME=acp`, `ADJUTANT_AGENT_NAME`, `ADJUTANT_STATE_DIR`, `ADJUTANT_WORKSPACE`
   - `ADJUTANT_TURN_STATUS=ok|cancelled|timeout|error`, `ADJUTANT_TURN_DURATION_MS`
   - `ADJUTANT_ACP_MODE`, plus `CLAUDE_CONFIG_DIR` (Claude modes), `ADJUTANT_GEMINI_DIR` (`agy` mode) or `COPILOT_HOME` (`copilot` mode; an inherited `COPILOT_HOME` is never passed through)
-  - `ADJUTANT_ACCOUNT`, `ADJUTANT_PROVIDER`, `ADJUTANT_MODEL`: account, provider and model of the effective profile (a worker's [dispatch profile](#dispatch-profile-workers), else the Hive profile or the env config); `ADJUTANT_MODEL` falls back to the model the agent chose. Unset values are left out, and inherited values of these names are never passed through. `ALLOT_ACCOUNT` (set by Flow from Hive's `allot.account`) passes through unchanged
+  - `ADJUTANT_ACCOUNT`, `ADJUTANT_PROVIDER`, `ADJUTANT_MODEL`: account, provider and model of the effective profile (a worker's [dispatch profile](#dispatch-profile-workers), else the Hive profile or the env config); `ADJUTANT_MODEL` falls back to the model the agent chose. Unset values are left out, and inherited values of these names are never passed through. `ALLOT_ACCOUNT` and `ALLOT_PROVIDER` come from the effective profile's `allot_account` and `allot_provider` (Hive v0.48.0+, trimmed; also in a dispatch profile) and replace inherited values of the same name, so each appears once; a profile reload that changes only these takes effect at the next hook. When the profile does not set one (older Hive, env-only runners), the inherited value (for example `ALLOT_ACCOUNT` set by Flow from Hive's `allot.account`) passes through unchanged. `ADJUTANT_ACCOUNT` stays the Hive account name, which can differ from `ALLOT_ACCOUNT`
 
 ## Outbound webhooks (`workfort.adjutant.v1`)
 

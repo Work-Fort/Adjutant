@@ -64,6 +64,7 @@ var managedEnvKeys = map[string]struct{}{
 	"ADJUTANT_STATE_DIR":              {},
 	"ADJUTANT_WORKSPACE":              {},
 	"CLAUDE_CONFIG_DIR":               {},
+	"COPILOT_HOME":                    {},
 	"ADJUTANT_GEMINI_DIR":             {},
 	"ADJUTANT_ACCOUNT":                {},
 	"ADJUTANT_MODEL":                  {},
@@ -109,9 +110,15 @@ type Meta struct {
 	Workspace       string
 	ClaudeConfigDir string
 	GeminiDir       string
-	Status          string
-	Duration        time.Duration
-	Usage           *Usage
+	// AllotAccount and AllotProvider are the effective profile's Allot
+	// slugs (Hive `allot_account` / `allot_provider`). When set they are
+	// exported as ALLOT_ACCOUNT / ALLOT_PROVIDER, replacing inherited
+	// copies; when empty, inherited values pass through unchanged.
+	AllotAccount  string
+	AllotProvider string
+	Status        string
+	Duration      time.Duration
+	Usage         *Usage
 }
 
 // Result reports what happened; callers may ignore it (the hook is fail-open).
@@ -134,6 +141,8 @@ func Env(meta Meta) []string {
 	add("ADJUTANT_ACCOUNT", meta.Account)
 	add("ADJUTANT_PROVIDER", meta.Provider)
 	add("ADJUTANT_MODEL", meta.Model)
+	add("ALLOT_ACCOUNT", meta.AllotAccount)
+	add("ALLOT_PROVIDER", meta.AllotProvider)
 	add("ADJUTANT_ACP_MODE", meta.ACPMode)
 	add("ADJUTANT_STATE_DIR", meta.StateDir)
 	add("ADJUTANT_WORKSPACE", meta.Workspace)
@@ -181,7 +190,7 @@ func RunPromptDone(ctx context.Context, cfg Config, meta Meta, logf func(string,
 
 	cmd := exec.CommandContext(hookCtx, cfg.Hook, cfg.Args...)
 	cmd.Dir = cfg.Workspace
-	cmd.Env = append(inheritedEnv(), Env(meta)...)
+	cmd.Env = append(inheritedEnv(meta), Env(meta)...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
 		if cmd.Process == nil {
@@ -212,7 +221,11 @@ func RunPromptDone(ctx context.Context, cfg Config, meta Meta, logf func(string,
 	return res
 }
 
-func inheritedEnv() []string {
+// inheritedEnv returns the parent environment without secrets and managed
+// keys. ALLOT_ACCOUNT / ALLOT_PROVIDER are dropped only when meta sets them, so
+// the effective profile overrides a stale inherited value (appearing once)
+// while env-only runners keep passing theirs through.
+func inheritedEnv(meta Meta) []string {
 	src := os.Environ()
 	out := make([]string, 0, len(src))
 	for _, kv := range src {
@@ -221,6 +234,9 @@ func inheritedEnv() []string {
 			continue
 		}
 		if _, managed := managedEnvKeys[k]; managed {
+			continue
+		}
+		if (k == "ALLOT_ACCOUNT" && meta.AllotAccount != "") || (k == "ALLOT_PROVIDER" && meta.AllotProvider != "") {
 			continue
 		}
 		out = append(out, kv)

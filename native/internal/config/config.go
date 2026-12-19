@@ -256,6 +256,11 @@ type Config struct {
 	// Account is the Hive provider account name (profile `account`,
 	// ADJUTANT_ACCOUNT); used only by `adjutant-native models --push`.
 	Account string
+	// AllotAccount and AllotProvider are the profile's Allot slugs
+	// (allot_account, allot_provider), exported to the prompt_done hook as
+	// ALLOT_ACCOUNT / ALLOT_PROVIDER; "" if unset.
+	AllotAccount  string
+	AllotProvider string
 	// CredentialRef names the API key file under SecretsDir, or for provider
 	// openai-chatgpt the folder under AuthShareDir holding access-token
 	// (ADJUTANT_CREDENTIAL_REF or Hive profile `credential_ref`).

@@ -271,3 +271,56 @@ func TestWithProvider(t *testing.T) {
 		t.Fatalf("env %v", got)
 	}
 }
+
+// A revision that changes only the Allot slugs applies at the next turn,
+// keeps the conversation and reaches the prompt_done hook; ADJUTANT_ACCOUNT
+// keeps the Hive account. Without slugs, the inherited ALLOT_* pass through.
+func TestTurnBoundaryAllotReload(t *testing.T) {
+	allot := func(revision int, account, provider string) string {
+		return strings.Replace(nativeProfile(revision, "m1", "key"), `"account":"a",`,
+			fmt.Sprintf(`"account":"a","allot_account":%q,"allot_provider":%q,`, account, provider), 1)
+	}
+	h, hive, _ := profileDaemon(t, allot(5, " allot-a ", "openai-a"))
+	t.Setenv("ALLOT_ACCOUNT", "stale-allot")
+	t.Setenv("ALLOT_PROVIDER", "stale-provider")
+	metaLog := filepath.Join(t.TempDir(), "allot-meta.log")
+	script := "#!/usr/bin/env bash\necho \"$ADJUTANT_ACCOUNT|$ALLOT_ACCOUNT|$ALLOT_PROVIDER|$(env | grep -c '^ALLOT_ACCOUNT=')\" >> '" + metaLog + "'\n"
+	if err := os.WriteFile(os.Getenv("ADJUTANT_PROMPT_DONE_HOOK"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	lines := func(n int) []string {
+		var got []string
+		h.waitFor(fmt.Sprintf("%d hook lines", n), func() bool {
+			data, _ := os.ReadFile(metaLog)
+			got = strings.Split(strings.TrimSpace(string(data)), "\n")
+			return len(got) >= n && got[0] != ""
+		})
+		return got
+	}
+	h.start()
+	h.waitFor("the boot report", func() bool { return hive.reported() == "5" })
+	h.deliver("1.msg", "first message")
+	h.waitPrompts(1)
+	if got := lines(1); got[0] != "a|allot-a|openai-a|1" {
+		t.Fatalf("hook metadata %q", got)
+	}
+
+	hive.setProfile(allot(6, "allot-b", "openai-b"))
+	h.deliver("2.msg", "second message")
+	h.waitPrompts(2)
+	if got := lines(2); got[1] != "a|allot-b|openai-b|1" {
+		t.Fatalf("hook metadata %q", got)
+	}
+	if conv := h.conversation(1); !strings.Contains(conv, "first message") {
+		t.Fatalf("history lost after the reload: %q", conv)
+	}
+	h.waitFor("the reload report", func() bool { return hive.reported() == "5 6" })
+
+	hive.setProfile(nativeProfile(7, "m1", "key"))
+	h.deliver("3.msg", "third message")
+	h.waitPrompts(3)
+	if got := lines(3); got[2] != "a|stale-allot|stale-provider|1" {
+		t.Fatalf("hook metadata %q", got)
+	}
+	h.waitFor("the reload report", func() bool { return hive.reported() == "5 6 7" })
+}

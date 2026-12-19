@@ -319,3 +319,53 @@ func TestRunPromptDoneAccountMetadataIsManaged(t *testing.T) {
 		t.Errorf("ALLOT_ACCOUNT = %q, want it passed through", env["ALLOT_ACCOUNT"])
 	}
 }
+
+// The effective profile's Allot slugs replace stale inherited ALLOT_* (once
+// each); without them the inherited values pass through.
+func TestRunPromptDoneAllotSlugs(t *testing.T) {
+	dir := t.TempDir()
+	dump := filepath.Join(dir, "env.txt")
+	raw := filepath.Join(dir, "raw.txt")
+	hookPath := writeScript(t, dir, "hook", fmt.Sprintf("env > %q\nenv | grep '^ALLOT_' > %q\n", dump, raw))
+	t.Setenv("ALLOT_ACCOUNT", "stale-allot")
+	t.Setenv("ALLOT_PROVIDER", "stale-provider")
+
+	cfg := Config{Hook: hookPath, Timeout: 5 * time.Second, Workspace: dir}
+	meta := Meta{AgentName: "agent-x", Account: "hive-acct", AllotAccount: "allot-slug", AllotProvider: "anthropic-max"}
+	if res := RunPromptDone(context.Background(), cfg, meta, t.Logf); !res.Ran || res.Err != nil {
+		t.Fatalf("unexpected result: %+v", res)
+	}
+	env := readEnvDump(t, dump)
+	if env["ADJUTANT_ACCOUNT"] != "hive-acct" || env["ALLOT_ACCOUNT"] != "allot-slug" || env["ALLOT_PROVIDER"] != "anthropic-max" {
+		t.Errorf("env %v", env)
+	}
+	data, err := os.ReadFile(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(string(data), "ALLOT_ACCOUNT="); got != 1 {
+		t.Errorf("ALLOT_ACCOUNT appears %d times: %q", got, data)
+	}
+	if got := strings.Count(string(data), "ALLOT_PROVIDER="); got != 1 {
+		t.Errorf("ALLOT_PROVIDER appears %d times: %q", got, data)
+	}
+
+	// Only one slug set: the other inherited value passes through.
+	meta = Meta{AgentName: "agent-x", AllotProvider: "anthropic-max"}
+	if res := RunPromptDone(context.Background(), cfg, meta, t.Logf); !res.Ran || res.Err != nil {
+		t.Fatalf("unexpected result: %+v", res)
+	}
+	env = readEnvDump(t, dump)
+	if env["ALLOT_ACCOUNT"] != "stale-allot" || env["ALLOT_PROVIDER"] != "anthropic-max" {
+		t.Errorf("env ALLOT_ACCOUNT=%q ALLOT_PROVIDER=%q", env["ALLOT_ACCOUNT"], env["ALLOT_PROVIDER"])
+	}
+
+	// No slugs: both inherited values pass through.
+	if res := RunPromptDone(context.Background(), cfg, Meta{AgentName: "agent-x"}, t.Logf); !res.Ran || res.Err != nil {
+		t.Fatalf("unexpected result: %+v", res)
+	}
+	env = readEnvDump(t, dump)
+	if env["ALLOT_ACCOUNT"] != "stale-allot" || env["ALLOT_PROVIDER"] != "stale-provider" {
+		t.Errorf("env ALLOT_ACCOUNT=%q ALLOT_PROVIDER=%q", env["ALLOT_ACCOUNT"], env["ALLOT_PROVIDER"])
+	}
+}

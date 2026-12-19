@@ -34,7 +34,12 @@ const (
 
 // Profile is the resolved effective profile from Hive provisioning.
 type Profile struct {
-	Account       string `json:"account,omitempty"`
+	Account string `json:"account,omitempty"`
+	// AllotAccount and AllotProvider are Hive's Allot slug overrides
+	// (Hive v0.48.0+), exported to the prompt_done hook as ALLOT_ACCOUNT and
+	// ALLOT_PROVIDER.
+	AllotAccount  string `json:"allot_account,omitempty"`
+	AllotProvider string `json:"allot_provider,omitempty"`
 	AccountKind   string `json:"account_kind,omitempty"`
 	Runtime       string `json:"runtime,omitempty"`
 	Harness       string `json:"harness,omitempty"`
@@ -127,6 +132,8 @@ func (c *Config) ApplyProfile(p *Profile) error {
 	}
 	c.Provider = agentProvider(p.Provider, harness)
 	c.Account = p.Account
+	c.AllotAccount = strings.TrimSpace(p.AllotAccount)
+	c.AllotProvider = strings.TrimSpace(p.AllotProvider)
 	c.ProfileRevision = p.ProfileRevision
 	c.FromProfile = true
 	return nil

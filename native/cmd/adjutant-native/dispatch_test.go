@@ -91,6 +91,26 @@ func TestDispatchProfileReplacesHiveProfile(t *testing.T) {
 	}
 }
 
+// The dispatch profile's allot_account / allot_provider replace the inherited
+// ALLOT_* in the hook, while ADJUTANT_ACCOUNT keeps the Hive account.
+func TestDispatchProfileAllotSlugs(t *testing.T) {
+	profile := strings.Replace(dispatchB, `"account":"acct-b",`, `"account":"acct-b","allot_account":"allot-slug-b","allot_provider":"openai-team",`, 1)
+	env, hookLog := dispatchEnv(t, profile)
+	env["ALLOT_PROVIDER"] = "stale-provider"
+	hook := env["ADJUTANT_PROMPT_DONE_HOOK"]
+	script := "#!/usr/bin/env bash\necho \"$ADJUTANT_ACCOUNT|$ALLOT_ACCOUNT|$ALLOT_PROVIDER\" >> '" + hookLog + "'\n"
+	if err := os.WriteFile(hook, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, code, _, logs := runItemWorker(t, env, handInOn(1))
+	if code != 0 {
+		t.Fatalf("exit code %d; log:\n%s", code, logs)
+	}
+	if got := strings.TrimSpace(readFile(t, hookLog)); got != "acct-b|allot-slug-b|openai-team" {
+		t.Errorf("hook metadata %q", got)
+	}
+}
+
 func TestDispatchProfileWithoutHive(t *testing.T) {
 	env, hookLog := dispatchEnv(t, dispatchB)
 	env["HIVE_URL"] = ""

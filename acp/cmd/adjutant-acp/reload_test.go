@@ -172,3 +172,50 @@ func TestProfileReloaderCheck(t *testing.T) {
 		t.Fatalf("reload: applied=%d", applied)
 	}
 }
+
+// withAllot adds Hive's allot_account / allot_provider (Hive v0.48.0+) to a
+// profile from claudeProfile.
+func withAllot(profile, account, provider string) string {
+	return strings.Replace(profile, `"account":"claude-personal",`,
+		fmt.Sprintf(`"account":"claude-personal","allot_account":%q,"allot_provider":%q,`, account, provider), 1)
+}
+
+// A revision that changes only the Allot slugs applies in place (the session
+// is kept) and reaches the next prompt_done hook; ADJUTANT_ACCOUNT keeps the
+// Hive account. Without slugs, the inherited ALLOT_* pass through.
+func TestTurnBoundaryAllotReload(t *testing.T) {
+	d := newProfileDaemon(t, withAllot(claudeProfile("opus-y", "claude", 4), " allot-a ", "anthropic-a"),
+		map[string]string{"ADJUTANT_ACP_MODE": "claude", "ALLOT_ACCOUNT": "stale-allot", "ALLOT_PROVIDER": "stale-provider"})
+	metaLog := filepath.Join(d.root, "allot-meta.log")
+	d.script("hook", "#!/usr/bin/env bash\necho \"$ADJUTANT_ACCOUNT|$ALLOT_ACCOUNT|$ALLOT_PROVIDER|$(env | grep -c '^ALLOT_ACCOUNT=')\" >> "+shellQuote(metaLog)+"\n")
+	d.start()
+	d.waitReady(4)
+	lines := func(n int) []string {
+		var got []string
+		d.waitFor(fmt.Sprintf("%d hook lines", n), func() bool {
+			got = strings.Split(strings.TrimSpace(d.file("allot-meta.log")), "\n")
+			return len(got) >= n && got[0] != ""
+		})
+		return got
+	}
+	d.turn("first")
+	if got := lines(1); got[0] != "claude-personal|allot-a|anthropic-a|1" {
+		t.Fatalf("hook metadata %q", got)
+	}
+	d.hive.set(withAllot(claudeProfile("opus-y", "claude", 5), "allot-b", "anthropic-b"))
+	d.turn("second")
+	if got := lines(2); got[1] != "claude-personal|allot-b|anthropic-b|1" {
+		t.Fatalf("hook metadata %q", got)
+	}
+	d.waitReady(5)
+	d.waitFor("the reload report", func() bool { return strings.HasSuffix(d.hive.reported(), "5 claude-agent-acp opus-y") })
+	d.hive.set(claudeProfile("opus-y", "claude", 6))
+	d.turn("third")
+	if got := lines(3); got[2] != "claude-personal|stale-allot|stale-provider|1" {
+		t.Fatalf("hook metadata %q", got)
+	}
+	d.waitReady(6)
+	if d.starts() != 1 {
+		t.Errorf("agent started %d times, want 1 (the session is kept)", d.starts())
+	}
+}

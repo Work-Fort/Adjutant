@@ -1739,16 +1739,18 @@ func acpTurnStatus(ctx context.Context, err error, preempted bool) string {
 // promptDoneMeta builds the non-secret prompt_done metadata for cfg's ACP mode.
 func promptDoneMeta(cfg config.Config, agentName string, dur time.Duration, status string) hook.Meta {
 	meta := hook.Meta{
-		AgentName: agentName,
-		Runtime:   "acp",
-		ACPMode:   cfg.ACPMode,
-		StateDir:  cfg.StateDir,
-		Workspace: cfg.Workspace,
-		Account:   cfg.Account,
-		Provider:  cfg.Provider,
-		Model:     cfg.Model,
-		Status:    status,
-		Duration:  dur,
+		AgentName:     agentName,
+		Runtime:       "acp",
+		ACPMode:       cfg.ACPMode,
+		StateDir:      cfg.StateDir,
+		Workspace:     cfg.Workspace,
+		Account:       cfg.Account,
+		Provider:      cfg.Provider,
+		Model:         cfg.Model,
+		AllotAccount:  cfg.AllotAccount,
+		AllotProvider: cfg.AllotProvider,
+		Status:        status,
+		Duration:      dur,
 	}
 	if s := turnSession.Load(); meta.Model == "" && s != nil {
 		meta.Model = s.model // what the agent chose by itself
