@@ -74,10 +74,10 @@ func TestTurnFinishedAlongsidePromptDone(t *testing.T) {
 	}
 	turnSession.Store(&sessionInfo{id: "sess-1", model: "claude-x", harnessVersion: "1.2.3"})
 
-	if res := runPromptDone(context.Background(), cfg, "agent-x", 2*time.Second, "ok"); !res.Ran || res.Err != nil {
+	if res := runPromptDone(context.Background(), cfg, "agent-x", promptDoneAgent{Slug: "agent-x"}, 2*time.Second, "ok"); !res.Ran || res.Err != nil {
 		t.Fatalf("hook %+v", res)
 	}
-	runPromptDone(context.Background(), cfg, "agent-x", time.Second, "error",
+	runPromptDone(context.Background(), cfg, "agent-x", promptDoneAgent{Slug: "agent-x"}, time.Second, "error",
 		errors.New("provider said: invalid key sk-ant-api03-supersecretvalue"))
 	webhooks.Close(context.Background())
 
@@ -123,7 +123,7 @@ func TestAgentStateChangedFromDrain(t *testing.T) {
 	ctl.SetBoot(drain.Boot{ProfileRevision: 4, Ready: true})
 	ctl.Request()
 	ctl.Cancel()
-	runPromptDone(context.Background(), config.Config{}, "agent-y", time.Second, "ok") // filtered out
+	runPromptDone(context.Background(), config.Config{}, "agent-y", promptDoneAgent{Slug: "agent-y"}, time.Second, "ok") // filtered out
 	stopWebhooks(ctl, time.Second)
 
 	var got []string

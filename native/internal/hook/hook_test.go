@@ -342,3 +342,47 @@ func TestRunPromptDoneAllotSlugs(t *testing.T) {
 		t.Errorf("env ALLOT_ACCOUNT=%q ALLOT_PROVIDER=%q", env["ALLOT_ACCOUNT"], env["ALLOT_PROVIDER"])
 	}
 }
+
+// ADJUTANT_AGENT_NAME carries the slug and ADJUTANT_AGENT_DISPLAY_NAME the
+// display name; stale inherited copies of both never reach the hook.
+func TestRunPromptDoneAgentDisplayName(t *testing.T) {
+	dir := t.TempDir()
+	dump := filepath.Join(dir, "env.txt")
+	hookPath := writeScript(t, dir, "hook", fmt.Sprintf("env > %q\n", dump))
+	t.Setenv("ADJUTANT_AGENT_NAME", "stale-slug")
+	t.Setenv("ADJUTANT_AGENT_DISPLAY_NAME", "Stale Display")
+	cfg := Config{Hook: hookPath, Timeout: 5 * time.Second, Workspace: dir}
+
+	meta := Meta{AgentName: "showrunner-lead", AgentDisplayName: "ShowRunner Lead"}
+	if res := RunPromptDone(context.Background(), cfg, meta, t.Logf); !res.Ran || res.Err != nil {
+		t.Fatalf("unexpected result: %+v", res)
+	}
+	env := readEnvDump(t, dump)
+	if env["ADJUTANT_AGENT_NAME"] != "showrunner-lead" || env["ADJUTANT_AGENT_DISPLAY_NAME"] != "ShowRunner Lead" {
+		t.Errorf("ADJUTANT_AGENT_NAME=%q ADJUTANT_AGENT_DISPLAY_NAME=%q", env["ADJUTANT_AGENT_NAME"], env["ADJUTANT_AGENT_DISPLAY_NAME"])
+	}
+
+	// No display name: omitted, and the stale inherited one is stripped.
+	if res := RunPromptDone(context.Background(), cfg, Meta{AgentName: "agent-x"}, t.Logf); !res.Ran || res.Err != nil {
+		t.Fatalf("unexpected result: %+v", res)
+	}
+	env = readEnvDump(t, dump)
+	if v, ok := env["ADJUTANT_AGENT_DISPLAY_NAME"]; ok {
+		t.Errorf("ADJUTANT_AGENT_DISPLAY_NAME = %q, want it unset", v)
+	}
+	if env["ADJUTANT_AGENT_NAME"] != "agent-x" {
+		t.Errorf("ADJUTANT_AGENT_NAME = %q, want agent-x", env["ADJUTANT_AGENT_NAME"])
+	}
+}
+
+func TestEnvAgentDisplayName(t *testing.T) {
+	got := strings.Join(Env(Meta{AgentName: "slug", AgentDisplayName: "Display Name"}), "\n") + "\n"
+	for _, want := range []string{"ADJUTANT_AGENT_NAME=slug\n", "ADJUTANT_AGENT_DISPLAY_NAME=Display Name\n"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("Env missing %q in %q", want, got)
+		}
+	}
+	if strings.Contains(strings.Join(Env(Meta{AgentName: "slug"}), "\n"), "ADJUTANT_AGENT_DISPLAY_NAME=") {
+		t.Error("Env must omit an empty ADJUTANT_AGENT_DISPLAY_NAME")
+	}
+}

@@ -291,6 +291,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		agentName = prov.Agent.Name
 	}
 	setWebhookAgent(agentName)
+	hookAgent := resolvePromptDoneAgent(cfg, prov)
 	if model == "" {
 		model = prov.Agent.Model
 	}
@@ -376,6 +377,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 			if refreshed.Agent.Name != "" {
 				promptName = refreshed.Agent.Name
 			}
+			hookAgent = resolvePromptDoneAgent(cfg, refreshed)
 			return systemPrompt(), nil
 		})
 	}
@@ -390,7 +392,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 			if err != nil && ctx.Err() == nil && turnCtx.Err() != nil && !errors.Is(err, turnCtx.Err()) {
 				err = fmt.Errorf("%w: %v", turnCtx.Err(), err) // reported as a timeout
 			}
-			runPromptDone(ctx, cfg, agentName, model, runner.LastTurnUsage(), time.Since(started), err)
+			runPromptDone(ctx, cfg, agentName, hookAgent, model, runner.LastTurnUsage(), time.Since(started), err)
 			return reply, err
 		}
 		if flowWorker {
@@ -477,7 +479,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		_, err := runner.HandleBurst(turnCtx, prompt+background.HandoffNotice())
 		live.Progress()
 		state.End()
-		runPromptDone(ctx, cfg, agentName, model, runner.LastTurnUsage(), time.Since(started), err)
+		runPromptDone(ctx, cfg, agentName, hookAgent, model, runner.LastTurnUsage(), time.Since(started), err)
 		if err != nil {
 			log.Printf("adjutant-native: handoff turn failed: %v", err)
 		} else {
@@ -491,7 +493,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 			summary, err := runner.SummarizeForHandoff(sumCtx, hive.MaxHandoffBytes)
 			live.Progress()
 			state.End()
-			runPromptDone(ctx, cfg, agentName, model, runner.LastTurnUsage(), time.Since(started), err)
+			runPromptDone(ctx, cfg, agentName, hookAgent, model, runner.LastTurnUsage(), time.Since(started), err)
 			return summary, err
 		}
 	}
@@ -715,7 +717,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		_, err := runner.HandleBurst(ctx, turnText)
 		live.Progress()
 		state.End()
-		runPromptDone(ctx, cfg, agentName, model, runner.LastTurnUsage(), time.Since(started), err)
+		runPromptDone(ctx, cfg, agentName, hookAgent, model, runner.LastTurnUsage(), time.Since(started), err)
 
 		turnMu.Lock()
 		turnActive = false
@@ -999,11 +1001,34 @@ func turnStatus(ctx context.Context, err error) string {
 	}
 }
 
+// promptDoneAgent is the agent identity exported to the prompt_done hook.
+type promptDoneAgent struct {
+	// Slug is ADJUTANT_AGENT_NAME: the agent's slug/identity, never Hive's
+	// display name.
+	Slug string
+	// DisplayName is ADJUTANT_AGENT_DISPLAY_NAME: Hive's agent display name
+	// ("" standalone or when Hive has none).
+	DisplayName string
+}
+
+// resolvePromptDoneAgent picks the prompt_done hook's agent slug: an explicit
+// ADJUTANT_AGENT_NAME, else Hive's agent ID, else cfg.AgentName (the default);
+// Hive's display name goes in DisplayName.
+func resolvePromptDoneAgent(cfg config.Config, prov hive.ProvisioningResponse) promptDoneAgent {
+	a := promptDoneAgent{Slug: cfg.AgentName, DisplayName: strings.TrimSpace(prov.Agent.Name)}
+	if id := strings.TrimSpace(prov.Agent.ID); !cfg.AgentNameSet && id != "" {
+		a.Slug = id
+	}
+	return a
+}
+
 // runPromptDone invokes the bounded, fail-open prompt_done hook (no-op when
 // ADJUTANT_PROMPT_DONE_HOOK resolves to "").
 //
 // It also emits the turn.finished webhook (fail-open, never blocks).
-func runPromptDone(ctx context.Context, cfg config.Config, agentName, model string, usage llm.Usage, dur time.Duration, turnErr error) hook.Result {
+// agentName is the name reported in the webhook; agent is the hook's slug and
+// display name (see resolvePromptDoneAgent).
+func runPromptDone(ctx context.Context, cfg config.Config, agentName string, agent promptDoneAgent, model string, usage llm.Usage, dur time.Duration, turnErr error) hook.Result {
 	emitTurnFinished(cfg, agentName, model, usage, dur, turnStatus(ctx, turnErr), turnErr)
 	return hook.RunPromptDone(ctx, hook.Config{
 		Hook:      cfg.PromptDoneHook,
@@ -1011,17 +1036,18 @@ func runPromptDone(ctx context.Context, cfg config.Config, agentName, model stri
 		Timeout:   cfg.PromptDoneTimeout,
 		Workspace: cfg.Workspace,
 	}, hook.Meta{
-		AgentName:     agentName,
-		Runtime:       "openai",
-		Account:       cfg.Account,
-		Provider:      cfg.Provider,
-		Model:         model,
-		AllotAccount:  cfg.AllotAccount,
-		AllotProvider: cfg.AllotProvider,
-		StateDir:      cfg.StateDir,
-		Workspace:     cfg.Workspace,
-		Status:        turnStatus(ctx, turnErr),
-		Duration:      dur,
+		AgentName:        agent.Slug,
+		AgentDisplayName: agent.DisplayName,
+		Runtime:          "openai",
+		Account:          cfg.Account,
+		Provider:         cfg.Provider,
+		Model:            model,
+		AllotAccount:     cfg.AllotAccount,
+		AllotProvider:    cfg.AllotProvider,
+		StateDir:         cfg.StateDir,
+		Workspace:        cfg.Workspace,
+		Status:           turnStatus(ctx, turnErr),
+		Duration:         dur,
 		Usage: &hook.Usage{
 			Model:            model,
 			PromptTokens:     usage.PromptTokens,

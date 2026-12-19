@@ -269,6 +269,7 @@ func run() (exitCode int) {
 	base := cfg // env config, before any profile
 	agentName := cfg.AgentName
 	var prov hive.ProvisioningResponse
+	hookAgent := resolvePromptDoneAgent(cfg, prov)
 	if cfg.HiveURL != "" {
 		prov, err = fetchProvisioning(ctx, base, cfg.HiveRetryAttempts)
 		if err != nil {
@@ -282,6 +283,7 @@ func run() (exitCode int) {
 			agentName = prov.Agent.Name
 			setWebhookAgent(agentName)
 		}
+		hookAgent = resolvePromptDoneAgent(cfg, prov)
 	}
 	if dispatch != nil {
 		prov.Profile = dispatch
@@ -609,6 +611,7 @@ func run() (exitCode int) {
 				agentName = prov.Agent.Name
 				setWebhookAgent(agentName)
 			}
+			hookAgent = resolvePromptDoneAgent(cfg, prov)
 			bootstrap = compose(agentName, prov)
 		}
 	}
@@ -634,6 +637,7 @@ func run() (exitCode int) {
 		// be drained.
 		booting = false
 		return runWorker(ctx, cfg, agentName, workerSession{
+			hookAgent: hookAgent,
 			signIn:    signIn,
 			record:    record,
 			author:    author,
@@ -749,7 +753,7 @@ func run() (exitCode int) {
 		text, err := client.PromptForText(turnCtx, sessionID, prompt, cfg.IdleTurnTimeout)
 		live.Progress()
 		state.End()
-		runPromptDone(ctx, cfg, agentName, time.Since(started), acpTurnStatus(ctx, err, false), err)
+		runPromptDone(ctx, cfg, agentName, hookAgent, time.Since(started), acpTurnStatus(ctx, err, false), err)
 		if err == nil {
 			ctl.TurnCompleted() // a failed handoff turn does not count, the drain can have cut it off
 		}
@@ -768,7 +772,7 @@ func run() (exitCode int) {
 		defer func() {
 			selfTurns = stopSelfTurns(ctx, client, sessionID, func(d time.Duration, status string) {
 				log.Printf("adjutant-acp: the agent started a turn by itself during a drain; ended it (%s)", status)
-				runPromptDone(ctx, cfg, agentName, d, status)
+				runPromptDone(ctx, cfg, agentName, hookAgent, d, status)
 				if status == hook.StatusOK {
 					ctl.TurnCompleted()
 				}
@@ -879,7 +883,7 @@ func run() (exitCode int) {
 		if err == nil && turn.Failed {
 			status = hook.StatusError
 		}
-		runPromptDone(ctx, cfg, agentName, turn.Ended.Sub(turn.Started), status, err)
+		runPromptDone(ctx, cfg, agentName, hookAgent, turn.Ended.Sub(turn.Started), status, err)
 		log.Printf("adjutant-acp: self-started turn ended (%s)", status)
 		switch failure := turnFailure(turnCtx, err, cfg.PromptTimeout); {
 		case ctx.Err() != nil || preempted:
@@ -1073,7 +1077,7 @@ func run() (exitCode int) {
 			cancel()
 			// Fail-open, bounded, and detached from ctx so usage still flushes
 			// when a SIGTERM (ephemeral worker shutdown) interrupted the turn.
-			runPromptDone(ctx, cfg, agentName, time.Since(turnStarted), acpTurnStatus(ctx, err, guard.preempted.Load()), err)
+			runPromptDone(ctx, cfg, agentName, hookAgent, time.Since(turnStarted), acpTurnStatus(ctx, err, guard.preempted.Load()), err)
 			if err == nil {
 				_ = guard.takePreempted()
 				sentBootstrap = true
@@ -1277,6 +1281,7 @@ func workerAuthor(ctx context.Context, cfg config.Config, gitEnv []string) gitau
 
 // workerSession abstracts the ACP session closures used by runWorker.
 type workerSession struct {
+	hookAgent promptDoneAgent // the prompt_done hook's agent slug and display name
 	bootstrap func() string
 	signIn    *signInWait
 	record    *workrecord.Recorder
@@ -1307,6 +1312,7 @@ func handInSocket(cfg config.Config) string {
 // same session, up to maxWorkerReprompts times.
 func runWorker(ctx context.Context, cfg config.Config, agentName string, s workerSession) int {
 	record := s.record
+	hookAgent := s.hookAgent
 	// Flow stops the worker right after the hand-in, usually in the middle of a
 	// turn. Everything after the signal can take longer than the time that is
 	// left, so the record does not wait for it.
@@ -1398,7 +1404,7 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 			record.TurnStarted()
 			err := s.prompt(wrapCtx, wrapup.Prompt, cfg.IdleTurnTimeout)
 			record.TurnEnded(err == nil)
-			runPromptDone(ctx, cfg, agentName, time.Since(started), workerTurnStatus(ctx, wrapCtx, err), err)
+			runPromptDone(ctx, cfg, agentName, hookAgent, time.Since(started), workerTurnStatus(ctx, wrapCtx, err), err)
 			cancelWrap()
 			if ctx.Err() != nil {
 				return shutdown()
@@ -1476,7 +1482,7 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 			record.TurnStarted()
 			err := s.prompt(workCtx, text, cfg.IdleTurnTimeout)
 			record.TurnEnded(err == nil)
-			runPromptDone(ctx, cfg, agentName, time.Since(started), workerTurnStatus(ctx, workCtx, err), err)
+			runPromptDone(ctx, cfg, agentName, hookAgent, time.Since(started), workerTurnStatus(ctx, workCtx, err), err)
 			if !sessionKept(err) || ctx.Err() != nil {
 				if ctx.Err() == nil {
 					log.Printf("adjutant-acp: worker: the turn for Sharkfin messages failed: %s", record.Filter(err.Error()))
@@ -1539,7 +1545,7 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 			messages = "" // the agent has them; else they go with the next prompt
 		}
 		// Flush usage after every turn, including on SIGTERM (hook is detached from ctx).
-		runPromptDone(ctx, cfg, agentName, time.Since(started), workerTurnStatus(ctx, workCtx, err), err)
+		runPromptDone(ctx, cfg, agentName, hookAgent, time.Since(started), workerTurnStatus(ctx, workCtx, err), err)
 		newSession = false
 
 		step := ""
@@ -1583,7 +1589,7 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 			if err == nil && turn.Failed {
 				status = hook.StatusError
 			}
-			runPromptDone(ctx, cfg, agentName, turn.Ended.Sub(turn.Started), status, err)
+			runPromptDone(ctx, cfg, agentName, hookAgent, turn.Ended.Sub(turn.Started), status, err)
 		}
 		if ctx.Err() != nil {
 			return shutdown()
@@ -1736,21 +1742,43 @@ func acpTurnStatus(ctx context.Context, err error, preempted bool) string {
 	}
 }
 
+// promptDoneAgent is the agent identity exported to the prompt_done hook.
+type promptDoneAgent struct {
+	// Slug is ADJUTANT_AGENT_NAME: the agent's slug/identity, never Hive's
+	// display name.
+	Slug string
+	// DisplayName is ADJUTANT_AGENT_DISPLAY_NAME: Hive's agent display name
+	// ("" standalone or when Hive has none).
+	DisplayName string
+}
+
+// resolvePromptDoneAgent picks the prompt_done hook's agent slug: an explicit
+// ADJUTANT_AGENT_NAME, else Hive's agent ID, else cfg.AgentName (the default);
+// Hive's display name goes in DisplayName.
+func resolvePromptDoneAgent(cfg config.Config, prov hive.ProvisioningResponse) promptDoneAgent {
+	a := promptDoneAgent{Slug: cfg.AgentName, DisplayName: strings.TrimSpace(prov.Agent.Name)}
+	if id := strings.TrimSpace(prov.Agent.ID); !cfg.AgentNameSet && id != "" {
+		a.Slug = id
+	}
+	return a
+}
+
 // promptDoneMeta builds the non-secret prompt_done metadata for cfg's ACP mode.
-func promptDoneMeta(cfg config.Config, agentName string, dur time.Duration, status string) hook.Meta {
+func promptDoneMeta(cfg config.Config, agent promptDoneAgent, dur time.Duration, status string) hook.Meta {
 	meta := hook.Meta{
-		AgentName:     agentName,
-		Runtime:       "acp",
-		ACPMode:       cfg.ACPMode,
-		StateDir:      cfg.StateDir,
-		Workspace:     cfg.Workspace,
-		Account:       cfg.Account,
-		Provider:      cfg.Provider,
-		Model:         cfg.Model,
-		AllotAccount:  cfg.AllotAccount,
-		AllotProvider: cfg.AllotProvider,
-		Status:        status,
-		Duration:      dur,
+		AgentName:        agent.Slug,
+		AgentDisplayName: agent.DisplayName,
+		Runtime:          "acp",
+		ACPMode:          cfg.ACPMode,
+		StateDir:         cfg.StateDir,
+		Workspace:        cfg.Workspace,
+		Account:          cfg.Account,
+		Provider:         cfg.Provider,
+		Model:            cfg.Model,
+		AllotAccount:     cfg.AllotAccount,
+		AllotProvider:    cfg.AllotProvider,
+		Status:           status,
+		Duration:         dur,
 	}
 	if s := turnSession.Load(); meta.Model == "" && s != nil {
 		meta.Model = s.model // what the agent chose by itself
@@ -1771,14 +1799,17 @@ func promptDoneMeta(cfg config.Config, agentName string, dur time.Duration, stat
 //
 // It also emits the turn.finished webhook (fail-open, never blocks); turnErr,
 // if given, is the turn's error, reported redacted.
-func runPromptDone(ctx context.Context, cfg config.Config, agentName string, dur time.Duration, status string, turnErr ...error) hook.Result {
+//
+// agentName is the name reported in the webhook; agent is the hook's slug and
+// display name (see resolvePromptDoneAgent).
+func runPromptDone(ctx context.Context, cfg config.Config, agentName string, agent promptDoneAgent, dur time.Duration, status string, turnErr ...error) hook.Result {
 	emitTurnFinished(cfg, agentName, dur, status, errors.Join(turnErr...))
 	return hook.RunPromptDone(ctx, hook.Config{
 		Hook:      cfg.PromptDoneHook,
 		Args:      cfg.PromptDoneArgs,
 		Timeout:   cfg.PromptDoneTimeout,
 		Workspace: cfg.Workspace,
-	}, promptDoneMeta(cfg, agentName, dur, status), func(format string, args ...any) {
+	}, promptDoneMeta(cfg, agent, dur, status), func(format string, args ...any) {
 		log.Printf("adjutant-acp: "+format, args...)
 	})
 }

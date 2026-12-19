@@ -188,7 +188,7 @@ func TestPrepareCopilotAgent(t *testing.T) {
 		t.Error("token for another agent")
 	}
 
-	meta := promptDoneMeta(cfg, "a", 0, "ok")
+	meta := promptDoneMeta(cfg, promptDoneAgent{Slug: "a"}, 0, "ok")
 	if meta.CopilotHome != cfg.CopilotConfigDir || meta.ACPMode != "copilot" {
 		t.Errorf("meta %+v", meta)
 	}

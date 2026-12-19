@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Work-Fort/Adjutant/acp/internal/config"
+	"github.com/Work-Fort/Adjutant/acp/internal/hive"
+)
+
+// The prompt_done hook gets the agent slug in ADJUTANT_AGENT_NAME (explicit
+// ADJUTANT_AGENT_NAME, else Hive's agent ID, else the default) and Hive's
+// display name in ADJUTANT_AGENT_DISPLAY_NAME.
+func TestPromptDoneAgentSlugAndDisplayName(t *testing.T) {
+	hiveProv := hive.ProvisioningResponse{Agent: hive.AgentIdentity{ID: " showrunner-lead ", Name: " ShowRunner Lead "}}
+	cases := []struct {
+		name        string
+		agentEnv    string
+		prov        hive.ProvisioningResponse
+		wantSlug    string
+		wantDisplay string
+	}{
+		{"explicit name with Hive", "kazatronics-showrunner", hiveProv, "kazatronics-showrunner", "ShowRunner Lead"},
+		{"unset name with Hive", "", hiveProv, "showrunner-lead", "ShowRunner Lead"},
+		{"blank name with Hive", "  ", hiveProv, "showrunner-lead", "ShowRunner Lead"},
+		{"Hive without ID", "", hive.ProvisioningResponse{Agent: hive.AgentIdentity{Name: "ShowRunner Lead"}}, "adjutant-acp", "ShowRunner Lead"},
+		{"standalone", "", hive.ProvisioningResponse{}, "adjutant-acp", ""},
+		{"standalone explicit name", "eval-runner", hive.ProvisioningResponse{}, "eval-runner", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			dump := filepath.Join(dir, "env.txt")
+			hookPath := filepath.Join(dir, "hook.sh")
+			if err := os.WriteFile(hookPath, []byte(fmt.Sprintf("#!/usr/bin/env bash\nenv > %q\n", dump)), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("ADJUTANT_AGENT_NAME", "stale")
+			t.Setenv("ADJUTANT_AGENT_DISPLAY_NAME", "Stale")
+			envs := map[string]string{"ADJUTANT_AGENT_NAME": tc.agentEnv, "ADJUTANT_STATE_DIR": dir, "ADJUTANT_WORKSPACE": dir}
+			cfg, err := config.LoadFromEnv(func(k string) string { return envs[k] })
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg.PromptDoneHook, cfg.PromptDoneTimeout, cfg.Workspace = hookPath, 5*time.Second, dir
+
+			agent := resolvePromptDoneAgent(cfg, tc.prov)
+			if agent.Slug != tc.wantSlug || agent.DisplayName != tc.wantDisplay {
+				t.Fatalf("resolvePromptDoneAgent = %+v, want slug %q display %q", agent, tc.wantSlug, tc.wantDisplay)
+			}
+			if res := runPromptDone(context.Background(), cfg, "Webhook Name", agent, time.Second, "ok"); !res.Ran || res.Err != nil {
+				t.Fatalf("unexpected result: %+v", res)
+			}
+			env := readHookEnv(t, dump)
+			if env["ADJUTANT_AGENT_NAME"] != tc.wantSlug {
+				t.Errorf("ADJUTANT_AGENT_NAME = %q, want %q", env["ADJUTANT_AGENT_NAME"], tc.wantSlug)
+			}
+			got, ok := env["ADJUTANT_AGENT_DISPLAY_NAME"]
+			if tc.wantDisplay == "" && ok {
+				t.Errorf("ADJUTANT_AGENT_DISPLAY_NAME = %q, want it unset", got)
+			}
+			if tc.wantDisplay != "" && got != tc.wantDisplay {
+				t.Errorf("ADJUTANT_AGENT_DISPLAY_NAME = %q, want %q", got, tc.wantDisplay)
+			}
+		})
+	}
+}
+
+func readHookEnv(t *testing.T, path string) map[string]string {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatalf("hook did not run: %v", err)
+	}
+	defer f.Close()
+	env := map[string]string{}
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		if k, v, ok := strings.Cut(sc.Text(), "="); ok {
+			env[k] = v
+		}
+	}
+	return env
+}
