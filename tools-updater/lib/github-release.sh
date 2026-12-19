@@ -44,6 +44,24 @@ tu_valid_version() {
   [[ "$1" =~ ^[0-9][A-Za-z0-9._-]*$ ]]
 }
 
+# Picks the release tag from a GitHub API response. A release list (the
+# default /releases?per_page=50) yields the first published, non-prerelease
+# release whose tag is a root v<version> tag, so submodule releases such as
+# client/go/v0.17.0 marked "latest" are skipped. A single release object (a
+# releases/latest override) yields its .tag_name. Anything else yields nothing.
+TU_RELEASE_TAG_JQ='
+  if type == "array" then
+    (map(select(
+      ((.draft // false) | not)
+      and ((.prerelease // false) | not)
+      and ((.tag_name // "") | type == "string" and test("^v[0-9][A-Za-z0-9._-]*$"))
+    )) | first | .tag_name) // empty
+  elif type == "object" then
+    .tag_name // empty
+  else
+    empty
+  end'
+
 tu_detect_arch() {
   local arch
   arch="$(tu_env ARCH)"
@@ -71,7 +89,7 @@ tu_github_release_install() {
   releases_url="$(tu_env RELEASES_URL)"
   releases_url="${releases_url:-https://github.com/${TU_REPO}/releases}"
   api_url="$(tu_env API_URL)"
-  api_url="${api_url:-https://api.github.com/repos/${TU_REPO}/releases/latest}"
+  api_url="${api_url:-https://api.github.com/repos/${TU_REPO}/releases?per_page=50}"
   pin_version="$(tu_env VERSION)"
   download_url="$(tu_env DOWNLOAD_URL)"
   download_sha="$(tu_env DOWNLOAD_SHA256)"
@@ -118,7 +136,7 @@ tu_github_release_install() {
     arch=$(tu_detect_arch)
     step "could not find the latest ${TOOL} release"
     if [ -z "${ver}" ]; then
-      tag=$(curl -fsSL -H 'Accept: application/vnd.github+json' "${api_url}" | jq -r '.tag_name // empty')
+      tag=$(curl -fsSL -H 'Accept: application/vnd.github+json' "${api_url}" | jq -r "${TU_RELEASE_TAG_JQ}")
       if [ -z "${tag}" ]; then
         log "could not resolve latest release from ${api_url}"
         return 1

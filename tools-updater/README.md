@@ -88,53 +88,53 @@
 | `AGY_SELF_UPDATE` | `auto` | Run staged `agy update`: `auto`, `1` (strict), or `0` (skip) |
 | `AGY_STAGE_ONLY` | `0` | `1`/`true`/`yes`: install new versions into `agy/versions/<ver>/agy` only, without moving `agy/current` or `bin/agy`. See [Stage, check, promote](#stage-check-promote) |
 | `AGY_PROMOTE_VERSION` | `""` | Point `agy/current` and `bin/agy` at the already staged `versions/<ver>`, without downloading or updating anything. Wins over `AGY_STAGE_ONLY` |
-| `VOIDABLE_VERSION` | `""` (latest) | Pin a release (`0.23.0` or `v0.23.0`); unset resolves `releases/latest` |
+| `VOIDABLE_VERSION` | `""` (latest) | Pin a release (`0.23.0` or `v0.23.0`); unset resolves the newest published `v*` release |
 | `VOIDABLE_DOWNLOAD_URL` | `""` | Override artifact URL (tarball, `.xz` or raw binary); requires `VOIDABLE_DOWNLOAD_SHA256` |
 | `VOIDABLE_DOWNLOAD_SHA256` | `""` | Expected SHA-256 for `VOIDABLE_DOWNLOAD_URL` |
 | `VOIDABLE_RELEASES_URL` | `https://github.com/VoidableUI/Voidable/releases` | Release download base (`<base>/download/v<ver>/<asset>`) |
-| `VOIDABLE_API_URL` | `https://api.github.com/repos/VoidableUI/Voidable/releases/latest` | Latest-release lookup (`.tag_name`) |
+| `VOIDABLE_API_URL` | `https://api.github.com/repos/VoidableUI/Voidable/releases?per_page=50` | Latest-release lookup: first non-draft, non-prerelease entry whose tag matches `v<version>`. A single release object (e.g. a `releases/latest` URL) uses its `.tag_name` |
 | `VOIDABLE_ARCH` | `uname -m` | Architecture override (`amd64`/`x86_64`, `arm64`/`aarch64`) |
-| `SHARKFIN_VERSION` | `""` (latest) | Pin a release (`0.58.0` or `v0.58.0`); unset resolves `releases/latest` |
+| `SHARKFIN_VERSION` | `""` (latest) | Pin a release (`0.58.0` or `v0.58.0`); unset resolves the newest published `v*` release |
 | `SHARKFIN_DOWNLOAD_URL` | `""` | Override artifact URL (`.xz`, tarball or raw binary); requires `SHARKFIN_DOWNLOAD_SHA256` |
 | `SHARKFIN_DOWNLOAD_SHA256` | `""` | Expected SHA-256 for `SHARKFIN_DOWNLOAD_URL` |
 | `SHARKFIN_RELEASES_URL` | `https://github.com/work-fort/sharkfin/releases` | Release download base |
-| `SHARKFIN_API_URL` | `https://api.github.com/repos/work-fort/sharkfin/releases/latest` | Latest-release lookup (`.tag_name`) |
+| `SHARKFIN_API_URL` | `https://api.github.com/repos/work-fort/sharkfin/releases?per_page=50` | Latest-release lookup: first non-draft, non-prerelease entry whose tag matches `v<version>`. A single release object (e.g. a `releases/latest` URL) uses its `.tag_name` |
 | `SHARKFIN_ARCH` | `uname -m` | Architecture override |
-| `HIVE_VERSION` | `""` (latest) | Pin a release (`0.28.0` or `v0.28.0`); unset resolves `releases/latest` |
+| `HIVE_VERSION` | `""` (latest) | Pin a release (`0.28.0` or `v0.28.0`); unset resolves the newest published `v*` release |
 | `HIVE_DOWNLOAD_URL` | `""` | Override artifact URL (`.xz`, tarball or raw binary); requires `HIVE_DOWNLOAD_SHA256` |
 | `HIVE_DOWNLOAD_SHA256` | `""` | Expected SHA-256 for `HIVE_DOWNLOAD_URL` |
 | `HIVE_RELEASES_URL` | `https://github.com/work-fort/hive/releases` | Release download base |
-| `HIVE_API_URL` | `https://api.github.com/repos/work-fort/hive/releases/latest` | Latest-release lookup (`.tag_name`) |
+| `HIVE_API_URL` | `https://api.github.com/repos/work-fort/hive/releases?per_page=50` | Latest-release lookup: first non-draft, non-prerelease entry whose tag matches `v<version>`. A single release object (e.g. a `releases/latest` URL) uses its `.tag_name` |
 | `HIVE_ARCH` | `uname -m` | Architecture override |
-| `FLOW_VERSION` | `""` (latest) | Pin a release (`0.41.3` or `v0.41.3`); unset resolves `releases/latest` |
+| `FLOW_VERSION` | `""` (latest) | Pin a release (`0.41.3` or `v0.41.3`); unset resolves the newest published `v*` release |
 | `FLOW_DOWNLOAD_URL` | `""` | Override artifact URL (`.xz`, tarball or raw binary); requires `FLOW_DOWNLOAD_SHA256` |
 | `FLOW_DOWNLOAD_SHA256` | `""` | Expected SHA-256 for `FLOW_DOWNLOAD_URL` |
 | `FLOW_RELEASES_URL` | `https://github.com/work-fort/flow/releases` | Release download base |
-| `FLOW_API_URL` | `https://api.github.com/repos/work-fort/flow/releases/latest` | Latest-release lookup (`.tag_name`) |
+| `FLOW_API_URL` | `https://api.github.com/repos/work-fort/flow/releases?per_page=50` | Latest-release lookup: first non-draft, non-prerelease entry whose tag matches `v<version>`. A single release object (e.g. a `releases/latest` URL) uses its `.tag_name` |
 | `FLOW_ARCH` | `uname -m` | Architecture override |
-| `COMBINE_VERSION` | `""` (latest) | Pin a release (`0.13.0` or `v0.13.0`); unset resolves `releases/latest` |
+| `COMBINE_VERSION` | `""` (latest) | Pin a release (`0.13.0` or `v0.13.0`); unset resolves the newest published `v*` release |
 | `COMBINE_DOWNLOAD_URL` | `""` | Override artifact URL (`.xz`, tarball or raw binary); requires `COMBINE_DOWNLOAD_SHA256` |
 | `COMBINE_DOWNLOAD_SHA256` | `""` | Expected SHA-256 for `COMBINE_DOWNLOAD_URL` |
 | `COMBINE_RELEASES_URL` | `https://github.com/work-fort/combine/releases` | Release download base |
-| `COMBINE_API_URL` | `https://api.github.com/repos/work-fort/combine/releases/latest` | Latest-release lookup (`.tag_name`) |
+| `COMBINE_API_URL` | `https://api.github.com/repos/work-fort/combine/releases?per_page=50` | Latest-release lookup: first non-draft, non-prerelease entry whose tag matches `v<version>`. A single release object (e.g. a `releases/latest` URL) uses its `.tag_name` |
 | `COMBINE_ARCH` | `uname -m` | Architecture override |
-| `NEXUS_VERSION` | `""` (latest) | Pin a release (`0.42.0` or `v0.42.0`); unset resolves `releases/latest` |
+| `NEXUS_VERSION` | `""` (latest) | Pin a release (`0.42.0` or `v0.42.0`); unset resolves the newest published `v*` release |
 | `NEXUS_DOWNLOAD_URL` | `""` | Override artifact URL (tarball, `.xz` or raw binary); requires `NEXUS_DOWNLOAD_SHA256` |
 | `NEXUS_DOWNLOAD_SHA256` | `""` | Expected SHA-256 for `NEXUS_DOWNLOAD_URL` |
 | `NEXUS_RELEASES_URL` | `https://github.com/work-fort/nexus/releases` | Release download base |
-| `NEXUS_API_URL` | `https://api.github.com/repos/work-fort/nexus/releases/latest` | Latest-release lookup (`.tag_name`) |
+| `NEXUS_API_URL` | `https://api.github.com/repos/work-fort/nexus/releases?per_page=50` | Latest-release lookup: first non-draft, non-prerelease entry whose tag matches `v<version>`. A single release object (e.g. a `releases/latest` URL) uses its `.tag_name` |
 | `NEXUS_ARCH` | `uname -m` | Architecture override |
-| `ALLOT_VERSION` | `""` (latest) | Pin a release (`0.1.0` or `v0.1.0`); unset resolves `releases/latest` |
+| `ALLOT_VERSION` | `""` (latest) | Pin a release (`0.1.0` or `v0.1.0`); unset resolves the newest published `v*` release |
 | `ALLOT_DOWNLOAD_URL` | `""` | Override artifact URL (`.xz`, tarball or raw binary); requires `ALLOT_DOWNLOAD_SHA256` |
 | `ALLOT_DOWNLOAD_SHA256` | `""` | Expected SHA-256 for `ALLOT_DOWNLOAD_URL` |
 | `ALLOT_RELEASES_URL` | `https://github.com/KazW/allot/releases` | Release download base |
-| `ALLOT_API_URL` | `https://api.github.com/repos/KazW/allot/releases/latest` | Latest-release lookup (`.tag_name`) |
+| `ALLOT_API_URL` | `https://api.github.com/repos/KazW/allot/releases?per_page=50` | Latest-release lookup: first non-draft, non-prerelease entry whose tag matches `v<version>`. A single release object (e.g. a `releases/latest` URL) uses its `.tag_name` |
 | `ALLOT_ARCH` | `uname -m` | Architecture override |
-| `ALLOT_PUSH_VERSION` | `""` (latest) | Pin an `allot-push` release (`0.28.1` or `v0.28.1`); unset resolves `releases/latest` |
+| `ALLOT_PUSH_VERSION` | `""` (latest) | Pin an `allot-push` release (`0.28.1` or `v0.28.1`); unset resolves the newest published `v*` release |
 | `ALLOT_PUSH_DOWNLOAD_URL` | `""` | Override artifact URL (`.xz`, `.tar.gz`/`.tgz`/`.tar.xz` or raw binary); requires `ALLOT_PUSH_DOWNLOAD_SHA256` |
 | `ALLOT_PUSH_DOWNLOAD_SHA256` | `""` | Expected SHA-256 for `ALLOT_PUSH_DOWNLOAD_URL` (mismatch aborts without touching `current`) |
 | `ALLOT_PUSH_RELEASES_URL` | `https://github.com/KazW/allot/releases` | Release download base |
-| `ALLOT_PUSH_API_URL` | `https://api.github.com/repos/KazW/allot/releases/latest` | Latest-release lookup (`.tag_name`) |
+| `ALLOT_PUSH_API_URL` | `https://api.github.com/repos/KazW/allot/releases?per_page=50` | Latest-release lookup: first non-draft, non-prerelease entry whose tag matches `v<version>`. A single release object (e.g. a `releases/latest` URL) uses its `.tag_name` |
 | `ALLOT_PUSH_ARCH` | `uname -m` | Architecture override |
 | `ALLOT_PUSH_SOURCE_BIN` | `/host-tools/allot-push` | Optional host seed: used instead of GitHub when the file exists and neither `ALLOT_PUSH_VERSION` nor `ALLOT_PUSH_DOWNLOAD_URL` is set |
 
@@ -193,7 +193,7 @@ With [`TOOLS_KEEP_VERSIONS`](#old-versions), a version staged in the same run is
 | `nexus` (opt-in) | `work-fort/nexus` | `nexus-linux-<arch>.tar.xz` | `SHA256SUMS` |
 | `allot` (opt-in) | `KazW/allot` | `allot-linux-<arch>.xz` | `SHA256SUMS` |
 
-The asset's SHA-256 must match its entry in the release checksum file; a mismatch or missing entry aborts without touching `current`. With `<TOOL>_DOWNLOAD_URL`, `<TOOL>_DOWNLOAD_SHA256` is mandatory. When the resolved version equals the installed `current`, the handler exits 0 without downloading. Version directories use the release tag without the leading `v` (or the binary's `--version` for URL overrides). The latest-release lookup uses the unauthenticated GitHub API (60 requests/hour per IP); pin `<TOOL>_VERSION` or keep `UPDATE_INTERVAL` long on shared egress.
+The asset's SHA-256 must match its entry in the release checksum file; a mismatch or missing entry aborts without touching `current`. With `<TOOL>_DOWNLOAD_URL`, `<TOOL>_DOWNLOAD_SHA256` is mandatory. When the resolved version equals the installed `current`, the handler exits 0 without downloading. Version directories use the release tag without the leading `v` (or the binary's `--version` for URL overrides). The latest-release lookup reads the newest 50 releases (one unauthenticated GitHub API call, 60 requests/hour per IP) and takes the first published, non-prerelease release tagged `v<version>`, so submodule releases such as `client/go/v0.17.0` are skipped even when GitHub marks them latest; a `<TOOL>_API_URL` returning a single release object (`releases/latest`) still works. A resolved tag that is not a valid version fails the run without touching `current`; pin `<TOOL>_VERSION` or keep `UPDATE_INTERVAL` long on shared egress.
 
 `hive`, `flow`, `combine`, `nexus` and `allot` are not in the default `TOOLS_ENABLED`; opt in by listing them, for example at image build time with pinned versions:
 

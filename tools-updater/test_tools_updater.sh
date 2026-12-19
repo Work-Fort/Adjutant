@@ -553,6 +553,48 @@ esac
 SHARKFIN_DOWNLOAD_URL="${s_url}" SHARKFIN_DOWNLOAD_SHA256="${s_sha}" "${SHARKFIN_SH}" "${tools_s}"
 [ "$(readlink "${tools_s}/sharkfin/current")" = "versions/0.58.0" ]
 
+# Release-list API responses (the default /releases?per_page=50): submodule
+# tags (client/go/v...), drafts and prereleases are skipped, and the first
+# published root v<version> release is installed. The skipped v* entries have
+# no assets, so picking one would fail the download.
+tools_sl="${WORK}/tools_sl"
+make_sharkfin_release 0.61.0
+cat > "${rel_s}/releases.json" <<'JSON'
+[
+  {"tag_name":"client/go/v0.17.0","draft":false,"prerelease":false},
+  {"tag_name":"v0.63.0","draft":true,"prerelease":false},
+  {"tag_name":"v0.62.0","draft":false,"prerelease":true},
+  {"tag_name":"v0.61.0","draft":false,"prerelease":false},
+  {"tag_name":"v0.59.0","draft":false,"prerelease":false}
+]
+JSON
+SHARKFIN_API_URL="file://${rel_s}/releases.json" SHARKFIN_ARCH=amd64 "${SHARKFIN_SH}" "${tools_sl}"
+[ "$(readlink "${tools_sl}/sharkfin/current")" = "versions/0.61.0" ]
+[ "$("${tools_sl}/bin/sharkfin" --version)" = "sharkfin version v0.61.0 (amd64)" ]
+no_stage_leak "${tools_sl}/sharkfin"
+
+# A release list without a published root v* release fails cleanly.
+cat > "${rel_s}/releases_none.json" <<'JSON'
+[
+  {"tag_name":"client/go/v0.17.0","draft":false,"prerelease":false},
+  {"tag_name":"v0.63.0","draft":true,"prerelease":false},
+  {"tag_name":"v0.62.0","draft":false,"prerelease":true}
+]
+JSON
+expect_fail "sharkfin release list without root v* release" env \
+  SHARKFIN_API_URL="file://${rel_s}/releases_none.json" SHARKFIN_ARCH=amd64 "${SHARKFIN_SH}" "${tools_sl}"
+[ "$(readlink "${tools_sl}/sharkfin/current")" = "versions/0.61.0" ]
+no_stage_leak "${tools_sl}/sharkfin"
+
+# A single releases/latest object with a submodule tag is still refused by
+# the version check.
+printf '{"tag_name":"client/go/v0.17.0"}\n' > "${rel_s}/latest_submodule.json"
+expect_fail "sharkfin latest object with submodule tag" env \
+  SHARKFIN_API_URL="file://${rel_s}/latest_submodule.json" SHARKFIN_ARCH=amd64 "${SHARKFIN_SH}" "${tools_sl}"
+[ "$(readlink "${tools_sl}/sharkfin/current")" = "versions/0.61.0" ]
+[ ! -e "${tools_sl}/sharkfin/versions/client" ]
+no_stage_leak "${tools_sl}/sharkfin"
+
 # 7c. entrypoint with voidable,sharkfin enabled
 tools_vs="${WORK}/tools_vs"
 make_voidable_release 0.24.0
