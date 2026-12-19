@@ -52,10 +52,12 @@ func runCheck(timeout time.Duration, stdout io.Writer) int {
 		return check.ExitConfig
 	}
 
-	cfg, err := resolveCheck(ctx)
+	// One tracker for the profile's credentials and the sign-in retry.
+	creds := auth.NewSyncTracker()
+	cfg, err := resolveCheck(ctx, creds)
 	model := checkModel(cfg)
 	if err == nil {
-		model, err = checkAgent(ctx, cfg, model, closeTime)
+		model, err = checkAgent(ctx, cfg, creds, model, closeTime)
 	}
 	result, reason := checkResult(ctx, cfg, err)
 	code := result.ExitCode()
@@ -86,7 +88,7 @@ var (
 
 // resolveCheck resolves the configuration as for a worker. Also with an error,
 // the result holds what is known of it.
-func resolveCheck(ctx context.Context) (config.Config, error) {
+func resolveCheck(ctx context.Context, creds *auth.SyncTracker) (config.Config, error) {
 	lookup := check.Lookup(os.LookupEnv)
 	cfg, err := config.LoadFromLookup(lookup)
 	var noKey error
@@ -110,7 +112,7 @@ func resolveCheck(ctx context.Context) (config.Config, error) {
 	if prov.Profile == nil || noKey != nil {
 		return cfg, noKey
 	}
-	next, err := profileConfig(cfg, prov.Profile)
+	next, err := profileConfig(cfg, prov.Profile, creds)
 	if err != nil {
 		if next.Model == "" {
 			next.Model = strings.TrimSpace(prov.Profile.Model)
@@ -138,7 +140,7 @@ func checkModel(cfg config.Config) string {
 
 // checkAgent signs in and prompts the agent. It returns model, or if that is ""
 // the one that the agent reports.
-func checkAgent(ctx context.Context, cfg config.Config, model string, closeTime time.Duration) (string, error) {
+func checkAgent(ctx context.Context, cfg config.Config, creds *auth.SyncTracker, model string, closeTime time.Duration) (string, error) {
 	if info, err := os.Stat(cfg.ACPBin); err != nil || info.IsDir() {
 		return model, errCheckNoTool
 	}
@@ -151,7 +153,7 @@ func checkAgent(ctx context.Context, cfg config.Config, model string, closeTime 
 		if cfg.AuthSentinel != "" && !auth.Ready(cfg.AuthSentinel) {
 			return model, &localError{auth.ErrNoCredentials}
 		}
-		if _, err := syncWorkerCredentials(cfg); err != nil {
+		if _, err := syncWorkerCredentials(cfg, creds); err != nil {
 			return model, &localError{err}
 		}
 	}
@@ -159,7 +161,7 @@ func checkAgent(ctx context.Context, cfg config.Config, model string, closeTime 
 	reported, err := askAgent(ctx, cfg, closeTime)
 	if err != nil && ctx.Err() == nil && failureReason(err, "") == drain.ReasonSignIn {
 		// The shared sign-in may just have been renewed.
-		if changed, syncErr := syncWorkerCredentials(cfg); syncErr == nil && changed {
+		if changed, syncErr := syncWorkerCredentials(cfg, creds); syncErr == nil && changed {
 			reported, err = askAgent(ctx, cfg, closeTime)
 		}
 	}

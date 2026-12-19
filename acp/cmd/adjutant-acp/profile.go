@@ -49,7 +49,9 @@ func dispatchProfile(cfg config.Config, getenv func(string) string) (*config.Pro
 }
 
 // profileConfig applies profile over base and puts its credentials in place.
-func profileConfig(base config.Config, profile *config.Profile) (config.Config, error) {
+//
+// creds remembers the shared credentials copied for the runner (nil: none).
+func profileConfig(base config.Config, profile *config.Profile, creds *auth.SyncTracker) (config.Config, error) {
 	cfg := base
 	if err := cfg.ApplyProfile(profile); err != nil {
 		return cfg, err
@@ -65,6 +67,7 @@ func profileConfig(base config.Config, profile *config.Profile) (config.Config, 
 		}
 	}
 	if cfg.ACPMode == config.HarnessAgy && cfg.GeminiTokenFile == "" {
+		creds.Forget(cfg.AgyTokenPath())
 		if err := dropSharedAgyToken(cfg.AgyTokenPath(), base.GeminiTokenFile); err != nil {
 			return cfg, err
 		}
@@ -72,7 +75,7 @@ func profileConfig(base config.Config, profile *config.Profile) (config.Config, 
 			return cfg, fmt.Errorf("%w: the profile has no credential_ref and agy has no login of its own in %s (run: %s acp --login --gemini-dir %s)", drain.ErrNoSignIn, cfg.GeminiDir, cfg.ACPBin, cfg.GeminiDir)
 		}
 	}
-	_, err := syncWorkerCredentials(cfg)
+	_, err := syncWorkerCredentials(cfg, creds)
 	return cfg, err
 }
 
