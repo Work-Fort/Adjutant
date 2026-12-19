@@ -23,6 +23,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/Work-Fort/Adjutant/acp/internal/clientcert"
 )
 
 // RequestTimeout bounds a single REST request. The wake stream has none.
@@ -112,11 +114,11 @@ func (c Config) TLSConfig() (*tls.Config, error) {
 	}
 	cfg := &tls.Config{MinVersion: tls.VersionTLS13}
 	if c.CertFile != "" {
-		cert, err := tls.LoadX509KeyPair(c.CertFile, c.KeyFile)
+		getCert, err := clientcert.GetClientCertificate(c.CertFile, c.KeyFile)
 		if err != nil {
 			return nil, fmt.Errorf("flow: load client certificate: %w", err)
 		}
-		cfg.Certificates = []tls.Certificate{cert}
+		cfg.GetClientCertificate = getCert
 	}
 	if c.CAFile != "" {
 		pem, err := os.ReadFile(c.CAFile)

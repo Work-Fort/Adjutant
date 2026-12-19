@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Adjutant/acp/internal/acpclient"
+	"github.com/Work-Fort/Adjutant/acp/internal/clientcert"
 	"github.com/Work-Fort/Adjutant/acp/internal/drain"
 	"github.com/Work-Fort/Adjutant/acp/internal/hook"
 	"github.com/Work-Fort/Adjutant/acp/internal/livez"
@@ -46,11 +47,11 @@ func BuildTLSConfig(t TLSConfig) (*tls.Config, error) {
 	}
 
 	if t.CertFile != "" {
-		cert, err := tls.LoadX509KeyPair(t.CertFile, t.KeyFile)
+		getCert, err := clientcert.GetClientCertificate(t.CertFile, t.KeyFile)
 		if err != nil {
 			return nil, fmt.Errorf("load client TLS keypair: %w", err)
 		}
-		tlsCfg.Certificates = []tls.Certificate{cert}
+		tlsCfg.GetClientCertificate = getCert
 	}
 
 	if t.CAFile != "" {
