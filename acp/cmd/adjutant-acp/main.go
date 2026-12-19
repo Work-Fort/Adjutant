@@ -538,9 +538,11 @@ func run() (exitCode int) {
 		// another account.
 		maxDelay, applied := profileboot.MaxCheckDelay, int64(0)
 		next, err := profileConfig(base, profile, creds)
-		if err != nil && dispatch != nil && !signInMissing(err) {
+		// A worker's profile cannot become usable while it waits: its mounts
+		// are fixed when its VM boots. Only a missing sign-in is waited for.
+		if err != nil && cfg.WorkerMode() && !signInMissing(err) {
 			record.Finish()
-			log.Printf("adjutant-acp: worker: the dispatch profile cannot be used; work item %s was NOT handed in: %s", cfg.FlowWorkItemID, profileboot.Sanitize(err))
+			log.Printf("adjutant-acp: worker: the %s cannot be used; work item %s was NOT handed in: %s", workerProfileKind(dispatch), cfg.FlowWorkItemID, profileboot.Sanitize(err))
 			return 2
 		}
 		if err == nil {
@@ -587,14 +589,16 @@ func run() (exitCode int) {
 		} else {
 			startRefused = false
 		}
-		// A dispatch profile is not replaced by Hive's: there is nothing to wait
-		// for, except the one more attempt after a refused sign-in.
-		if dispatch != nil && ctx.Err() == nil {
+		// A worker has nothing to wait for (a dispatch profile is not replaced
+		// by Hive's, and an ephemeral VM's mounts do not change), except the
+		// one more attempt after a refused sign-in. The persistent agent's
+		// notice (adjutant drain --status) does not apply to it.
+		if cfg.WorkerMode() && ctx.Err() == nil {
 			if startRefused {
 				continue
 			}
 			record.Finish()
-			log.Printf("adjutant-acp: worker: the agent did not start with the dispatch profile; work item %s was NOT handed in: %s", cfg.FlowWorkItemID, record.Filter(healthDetail(cfg, err)))
+			log.Printf("adjutant-acp: worker: the agent did not start with the %s; work item %s was NOT handed in: %s", workerProfileKind(dispatch), cfg.FlowWorkItemID, record.Filter(healthDetail(cfg, err)))
 			return 1
 		}
 		if ctx.Err() == nil {
@@ -1777,6 +1781,14 @@ func startWorkerFollower(ctx context.Context, cfg config.Config) *watch.Follower
 			log.Printf("adjutant-acp: worker: "+format, args...)
 		},
 	})
+}
+
+// workerProfileKind names the profile a worker started with in its log lines.
+func workerProfileKind(dispatch *config.Profile) string {
+	if dispatch != nil {
+		return "dispatch profile"
+	}
+	return "Hive profile"
 }
 
 // exitSignInRefused ends a worker whose sign-in or API key the provider

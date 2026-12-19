@@ -14,6 +14,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/Work-Fort/Adjutant/acp/internal/config"
 )
 
 // fakeProfileACP is an agent with a model option. It logs its arguments,
@@ -403,33 +405,96 @@ func TestClaudeSettingsForAnotherAccountAreRefused(t *testing.T) {
 	d.waitReady(5)
 }
 
-func TestWorkerFollowsProfile(t *testing.T) {
-	d := newProfileDaemon(t, claudeProfile("m", "nope", 5), nil)
-	t.Setenv("FAKE_STEP_FILE", filepath.Join(d.root, "step"))
-	t.Setenv("FAKE_FLOW_HANDS_IN", "1")
+// runProfileWorker runs a one-shot worker without a dispatch profile (the Hive
+// profile applies) and returns its exit code.
+func (d *profileDaemon) runProfileWorker() int {
+	d.t.Helper()
+	d.t.Setenv("FAKE_STEP_FILE", filepath.Join(d.root, "step"))
+	d.t.Setenv("FAKE_FLOW_HANDS_IN", "1")
+	d.t.Setenv(config.DispatchProfileEnv, "")
 	exit := make(chan int, 1)
 	saved := os.Args
 	os.Args = []string{"adjutant-acp", "--work-item", "wi_e2e"}
 	defer func() { os.Args = saved }()
 	go func() { exit <- run() }()
-	d.waitFor("notice", func() bool { return d.file("notices") != "" })
-	if code, _, errOut := drainCLI("--status", "--json"); code != 1 || !strings.Contains(errOut, "cannot be drained") {
-		t.Errorf("worker drain: code=%d err=%q", code, errOut)
-	}
-	d.hive.set(claudeProfile("opus-y", "claude", 6))
 	select {
 	case code := <-exit:
-		if code != 0 {
-			t.Fatalf("exit code %d", code)
-		}
+		return code
 	case <-time.After(15 * time.Second):
-		t.Fatal("the worker did not recover")
+		d.t.Fatal("the worker did not exit")
+		return -1
 	}
-	if got := d.file("fake-acp.models"); got != "opus-y\n" || len(d.prompts()) != 1 {
-		t.Errorf("models %q, %d prompts", got, len(d.prompts()))
+}
+
+// requireWorkerFailedFast checks that a worker exited without waiting for a
+// new profile: no persistent agent's notice, no prompt, and a last log line
+// that names the work item and the Hive profile.
+func (d *profileDaemon) requireWorkerFailedFast(code, wantCode int, wantLog string) {
+	d.t.Helper()
+	if code != wantCode {
+		d.t.Fatalf("exit code %d, want %d", code, wantCode)
+	}
+	if got := d.file("notices"); got != "" {
+		d.t.Errorf("a worker posted the persistent agent's notice: %q", got)
+	}
+	if n := len(d.prompts()); n != 0 {
+		d.t.Errorf("%d prompts", n)
 	}
 	if got := d.hive.reported(); got != "" {
-		t.Errorf("the worker reported its profile to Hive: %q", got)
+		d.t.Errorf("the worker reported its profile to Hive: %q", got)
+	}
+	lines := strings.Split(strings.TrimSpace(d.logs.String()), "\n")
+	if last := lines[len(lines)-1]; !strings.Contains(last, wantLog) {
+		d.t.Errorf("last log line %q, want %q", last, wantLog)
+	}
+	if strings.Contains(d.logs.String(), "drain --status") {
+		d.t.Errorf("the log points a worker to drain --status:\n%s", d.logs.String())
+	}
+}
+
+// A worker's mounts are fixed when its VM boots: an unusable Hive profile ends
+// it at once, with no notice (#flow#1092).
+func TestWorkerUnusableHiveProfileFailsFast(t *testing.T) {
+	setSignInWait(t, 5*time.Second)
+	d := newProfileDaemon(t, claudeProfile("m", "nope", 5), nil)
+	start := time.Now()
+	code := d.runProfileWorker()
+	d.requireWorkerFailedFast(code, 2, "the Hive profile cannot be used; work item wi_e2e was NOT handed in: ")
+	if !strings.Contains(d.logs.String(), "is not mounted") {
+		t.Errorf("the log lacks the reason:\n%s", d.logs.String())
+	}
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Errorf("the worker waited %s", elapsed)
+	}
+	if n := d.hive.count(); n != 1 {
+		t.Errorf("%d provisioning fetches, want 1", n)
+	}
+}
+
+func TestWorkerHiveProfileStartFailureFailsFast(t *testing.T) {
+	d := newProfileDaemon(t, claudeProfile("bad-model", "claude", 5), nil)
+	code := d.runProfileWorker()
+	d.requireWorkerFailedFast(code, 1, "the agent did not start with the Hive profile; work item wi_e2e was NOT handed in: ")
+	if n := d.hive.count(); n != 1 {
+		t.Errorf("%d provisioning fetches, want 1", n)
+	}
+}
+
+// A missing sign-in is still waited for, briefly.
+func TestWorkerHiveProfileMissingSignInWaits(t *testing.T) {
+	setSignInWait(t, 300*time.Millisecond)
+	d := newProfileDaemon(t, claudeProfile("m", "empty", 5), nil)
+	if err := os.MkdirAll(filepath.Join(d.share, "empty"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	code := d.runProfileWorker()
+	d.requireWorkerFailedFast(code, 77, noSignInLog)
+	if !strings.Contains(d.logs.String(), "pending-auth") {
+		t.Errorf("the worker did not wait for the sign-in:\n%s", d.logs.String())
+	}
+	if elapsed := time.Since(start); elapsed < 300*time.Millisecond {
+		t.Errorf("the worker waited only %s", elapsed)
 	}
 }
 
