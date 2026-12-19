@@ -35,6 +35,8 @@ JSON decoding matches Hive's wire schema verbatim (`agent` (including optional `
 5. **`## Project Memory`** (`project_memory`), headed `## Project Memory (<project>)` when `agent.project` is set: the documents shared by the agent's project, in Hive's order, up to `ADJUTANT_HIVE_PROJECT_MEMORY_MAX_BYTES` (default `8192`; `<= 0` means unlimited), rendered like team memory. Absent, `null` or empty renders nothing.
 6. **`## Agent Memory`**: includes full `### <title> (<id>)` sections up to `ADJUTANT_HIVE_MEMORY_MAX_BYTES` (default `16384`; `<= 0` means unlimited). Any remaining documents appear in a compact `### Additional Memory` index listing `- <title> (id: <id>) — run \`hive memory get <id>\``.
 
+Hive `v0.53.0`+ leaves documents with `load: reference` out and sends their number per level in `reference_counts` (`org`, `team`, `project`, `memory`). A count above 0 adds a last line to that level's section, outside its byte budget, with the `hive memory search <words> --level <level>` command. The section is then rendered even without other documents.
+
 Both runtimes compose:
 
 ```text

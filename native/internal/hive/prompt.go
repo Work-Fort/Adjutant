@@ -22,8 +22,9 @@ type MemoryBudget struct {
 // role instructions, and bounded organization, team, project and agent memory
 // documents (broadest first) from a Hive
 // provisioning payload. Base prompts render first so global and runtime
-// guardrails take precedence. It returns an empty string when the payload has
-// no base prompts, assignment, role documents, or memory.
+// guardrails take precedence. Each memory level also says how many reference
+// documents Hive left out. It returns an empty string when the payload has no
+// base prompts, assignment, role documents, memory, or reference documents.
 func FormatProvisioning(resp ProvisioningResponse, budget MemoryBudget) string {
 	var sections []string
 
@@ -37,20 +38,20 @@ func FormatProvisioning(resp ProvisioningResponse, budget MemoryBudget) string {
 	if section := formatRoles(resp.Roles); section != "" {
 		sections = append(sections, section)
 	}
-	if section := formatMemory("Organization Memory", resp.OrgMemory, budget.Org); section != "" {
+	if section := formatMemory("Organization Memory", resp.OrgMemory, budget.Org, "org", resp.ReferenceCounts.Org); section != "" {
 		sections = append(sections, section)
 	}
-	if section := formatMemory("Team Memory", resp.TeamMemory, budget.Team); section != "" {
+	if section := formatMemory("Team Memory", resp.TeamMemory, budget.Team, "team", resp.ReferenceCounts.Team); section != "" {
 		sections = append(sections, section)
 	}
 	projectHeading := "Project Memory"
 	if project := strings.TrimSpace(resp.Agent.Project); project != "" {
 		projectHeading += " (" + project + ")"
 	}
-	if section := formatMemory(projectHeading, resp.ProjectMemory, budget.Project); section != "" {
+	if section := formatMemory(projectHeading, resp.ProjectMemory, budget.Project, "project", resp.ReferenceCounts.Project); section != "" {
 		sections = append(sections, section)
 	}
-	if section := formatMemory("Agent Memory", resp.Memory, budget.Agent); section != "" {
+	if section := formatMemory("Agent Memory", resp.Memory, budget.Agent, "agent", resp.ReferenceCounts.Agent); section != "" {
 		sections = append(sections, section)
 	}
 
@@ -159,11 +160,9 @@ func formatRoles(groups []ProvisioningRoleGroup) string {
 
 // formatMemory renders docs in their given order under a "## <heading>" section.
 // Documents that do not fit in maxBytes are listed with their fetch command.
-func formatMemory(heading string, docs []Document, maxBytes int) string {
-	if len(docs) == 0 {
-		return ""
-	}
-
+// When references is above 0, a last line outside of maxBytes tells how to find
+// them; level is the `hive memory search --level` value.
+func formatMemory(heading string, docs []Document, maxBytes int, level string, references int) string {
 	var included []string
 	var overflow []Document
 	usedBytes := 0
@@ -182,7 +181,7 @@ func formatMemory(heading string, docs []Document, maxBytes int) string {
 		usedBytes += len(entry)
 	}
 
-	if len(included) == 0 && len(overflow) == 0 {
+	if len(included) == 0 && len(overflow) == 0 && references <= 0 {
 		return ""
 	}
 
@@ -198,8 +197,19 @@ func formatMemory(heading string, docs []Document, maxBytes int) string {
 		}
 		parts = append(parts, ob.String())
 	}
+	if references > 0 {
+		parts = append(parts, formatReferences(level, references))
+	}
 
 	return strings.Join(parts, "\n\n")
+}
+
+func formatReferences(level string, count int) string {
+	subject, object := "reference documents are", "them"
+	if count == 1 {
+		subject, object = "reference document is", "it"
+	}
+	return fmt.Sprintf("%d %s not shown here. Find %s with `hive memory search <words> --level %s`, then `hive memory get <id>`.", count, subject, object, level)
 }
 
 func formatMemoryEntry(doc Document, trimmedContent string) string {

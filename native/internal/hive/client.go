@@ -90,6 +90,16 @@ type ProvisioningRoleGroup struct {
 	Chain    []ProvisioningChainEntry `json:"chain"`
 }
 
+// ReferenceCounts is the number of reference documents per memory level. Hive
+// leaves them out of provisioning; agents find them with `hive memory search`.
+type ReferenceCounts struct {
+	Org     int `json:"org"`
+	Team    int `json:"team"`
+	Project int `json:"project"`
+	// Agent counts the agent's own documents.
+	Agent int `json:"memory"`
+}
+
 // ProvisioningResponse is returned by GET /v1/agents/me/provisioning.
 type ProvisioningResponse struct {
 	Agent             AgentIdentity           `json:"agent"`
@@ -105,6 +115,8 @@ type ProvisioningResponse struct {
 	OrgMemory     []Document               `json:"org_memory,omitempty"`
 	ProjectMemory []Document               `json:"project_memory,omitempty"`
 	BasePrompts   []ProvisioningBasePrompt `json:"base_prompts"`
+	// ReferenceCounts is all zero with Hive servers older than v0.53.0.
+	ReferenceCounts ReferenceCounts `json:"reference_counts"`
 	// Handoff is the agent's note from before its last restart. It is not part
 	// of FormatProvisioning: it may only be shown until it was resumed once.
 	Handoff *HandoffNote `json:"handoff,omitempty"`

@@ -66,7 +66,7 @@ Runtime variants pull the Sharkfin, Hive, Combine, and Flow binaries directly fr
 
 ```sh
 SHARKFIN_IMAGE=ghcr.io/work-fort/sharkfin:v0.69.2 \
-HIVE_IMAGE=ghcr.io/work-fort/hive:v0.25.1 \
+HIVE_IMAGE=ghcr.io/work-fort/hive:v0.53.0 \
 COMBINE_IMAGE=ghcr.io/work-fort/combine:v0.13.0 \
 FLOW_IMAGE=ghcr.io/work-fort/flow:v0.38.0 \
 mise run acp:build
