@@ -79,7 +79,11 @@ type Config struct {
 	// Account, Model and ProfileRevision come from the Hive profile applied by
 	// ApplyProfile. Without a profile they are empty and the agent takes its
 	// model from its own environment and settings.
-	Account         string
+	Account string
+	// AllotAccount and AllotProvider are the profile's Allot slugs
+	// (allot_account, allot_provider) for the prompt_done hook; "" if unset.
+	AllotAccount    string
+	AllotProvider   string
 	Model           string
 	ProfileRevision int64
 	// Provider is the model provider shown in Sharkfin; "" if unknown.

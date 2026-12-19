@@ -93,6 +93,9 @@ func sameAgent(a, b config.Config) bool {
 }
 
 // sameAccount reports whether a and b give the agent the same credentials.
+// It is credential-scoped on purpose: the Allot slugs (AllotAccount,
+// AllotProvider) only feed the prompt_done hook, so a revision that changes
+// only them is applied in place without restarting the live session.
 func sameAccount(a, b config.Config) bool {
 	return a.Account == b.Account && a.Provider == b.Provider &&
 		a.ClaudeCredentialsFile == b.ClaudeCredentialsFile && a.AnthropicAPIKey == b.AnthropicAPIKey &&
