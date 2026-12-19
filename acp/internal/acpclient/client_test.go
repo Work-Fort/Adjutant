@@ -337,3 +337,37 @@ func TestSelectPermissionOutcomeHoldsCommand(t *testing.T) {
 		t.Fatalf("allowed command got %v, want the allow option", got)
 	}
 }
+
+// The agent inherits the phone variables the runner sets at startup
+// (internal/device), also when other variables are dropped.
+func TestStartPassesDeviceEnv(t *testing.T) {
+	t.Setenv("NEXUS_DEVICE_ADB", "10.0.0.1:5555")
+	t.Setenv("ANDROID_SERIAL", "10.0.0.1:5555")
+	t.Setenv("ADB_VENDOR_KEYS", "/run/workfort-adb/adbkey")
+	dir := t.TempDir()
+	out := filepath.Join(dir, "env")
+	fakeACP := filepath.Join(dir, "env-acp.sh")
+	script := "#!/bin/sh\necho \"$NEXUS_DEVICE_ADB|$ANDROID_SERIAL|$ADB_VENDOR_KEYS\" > " + out + ".tmp && mv " + out + ".tmp " + out + "\nexit 0\n"
+	if err := os.WriteFile(fakeACP, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Start(fakeACP, nil, dir, nil, "ANTHROPIC_MODEL")
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer c.Close()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		data, err := os.ReadFile(out)
+		if err == nil {
+			if got, want := strings.TrimSpace(string(data)), "10.0.0.1:5555|10.0.0.1:5555|/run/workfort-adb/adbkey"; got != want {
+				t.Fatalf("agent env %q, want %q", got, want)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("fake agent did not write its environment")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}

@@ -9,6 +9,7 @@ image="${1:-${usage_image:?usage: check/image <image>}}"
 # shellcheck disable=SC2016 # expanded in the container
 script='
   set -euo pipefail
+  adb version
   for tool in sharkfin hive combine flow; do
     "$tool" --version
   done

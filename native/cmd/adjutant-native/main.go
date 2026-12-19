@@ -23,6 +23,7 @@ import (
 	"github.com/Work-Fort/Adjutant/native/internal/check"
 	"github.com/Work-Fort/Adjutant/native/internal/config"
 	"github.com/Work-Fort/Adjutant/native/internal/cron"
+	"github.com/Work-Fort/Adjutant/native/internal/device"
 	"github.com/Work-Fort/Adjutant/native/internal/drain"
 	"github.com/Work-Fort/Adjutant/native/internal/flowclient"
 	"github.com/Work-Fort/Adjutant/native/internal/gitauthor"
@@ -167,6 +168,9 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 	if !oneShot {
 		defer livez.Serve(strings.TrimSpace(os.Getenv(livez.AddrEnv)), &live, logf).Close()
 	}
+	// A phone Nexus forwards into the VM: connect adb before the agent starts;
+	// the bash tool then inherits ADB_VENDOR_KEYS and ANDROID_SERIAL.
+	device.Connect(ctx, device.Options{Logf: logf})
 
 	var (
 		cfg  config.Config

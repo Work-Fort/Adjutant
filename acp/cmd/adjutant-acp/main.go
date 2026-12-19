@@ -24,6 +24,7 @@ import (
 	"github.com/Work-Fort/Adjutant/acp/internal/check"
 	"github.com/Work-Fort/Adjutant/acp/internal/config"
 	"github.com/Work-Fort/Adjutant/acp/internal/cron"
+	"github.com/Work-Fort/Adjutant/acp/internal/device"
 	"github.com/Work-Fort/Adjutant/acp/internal/drain"
 	"github.com/Work-Fort/Adjutant/acp/internal/flowclient"
 	"github.com/Work-Fort/Adjutant/acp/internal/gitauthor"
@@ -202,6 +203,9 @@ func run() (exitCode int) {
 	if !cfg.WorkerMode() {
 		defer livez.Serve(cfg.HealthAddr, &live, logf).Close()
 	}
+	// A phone Nexus forwards into the VM: connect adb before the agent starts,
+	// which then inherits ADB_VENDOR_KEYS and ANDROID_SERIAL.
+	device.Connect(ctx, device.Options{Logf: logf})
 
 	webhooks = startWebhooks(cfg, logf)
 	setWebhookAgent(cfg.AgentName)
