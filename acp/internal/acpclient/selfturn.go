@@ -21,14 +21,27 @@ const defaultCancelQuiet = time.Second
 // async_task_* session updates. Without them such a turn has no start or end
 // marker. The adapter defines this extension under the name of the first client
 // that used it.
-func AsyncTaskCapabilities() map[string]any {
+//
+// With backgroundSubagents, a prompt ends at the agent's result also while
+// subagents that it started in the background still run; their output then
+// arrives between turns, marked with the tool call that started them (see
+// subagentOutput). Without it the adapter holds the prompt open until they
+// end, so that nothing else can be prompted meanwhile.
+func AsyncTaskCapabilities(backgroundSubagents bool) map[string]any {
+	capabilities := []string{"asyncTasks"}
+	if backgroundSubagents {
+		capabilities = append(capabilities, "backgroundSubagents")
+	}
 	return map[string]any{
 		"_meta": map[string]any{"jetbrains": map[string]any{"air": map[string]any{
 			"version":      1,
-			"capabilities": []string{"asyncTasks"},
+			"capabilities": capabilities,
 		}}},
 	}
 }
+
+// maxSubagentTools bounds the tool calls of subagents that are remembered.
+const maxSubagentTools = 1024
 
 // SelfTurn describes a finished turn that the agent started without a prompt,
 // for example because a background task ended.
@@ -70,6 +83,9 @@ type turnTracker struct {
 	started     chan struct{}
 	openID      string // turn that the agent reported as running, also during a prompt
 	tasks       []BackgroundTask
+	// subagentTools are the open tool calls of subagents: their updates do not
+	// name the subagent again.
+	subagentTools map[string]struct{}
 }
 
 // SetSelfTurnQuiet changes the quiet period (default DefaultSelfTurnQuiet).
@@ -158,22 +174,27 @@ func (tr *turnTracker) observe(c *Client, method string, params json.RawMessage)
 		return
 	}
 	var p struct {
+		ToolCall struct {
+			Meta subagentMeta `json:"_meta"`
+		} `json:"toolCall"`
 		Update struct {
-			SessionUpdate  string `json:"sessionUpdate"`
-			ToolCallID     string `json:"toolCallId"`
-			Status         string `json:"status"`
-			AsyncTaskID    string `json:"asyncTaskId"`
-			TaskType       string `json:"taskType"`
-			Name           string `json:"name"`
-			State          string `json:"state"`
-			OutputFilePath string `json:"outputFilePath"`
+			Meta           subagentMeta `json:"_meta"`
+			SessionUpdate  string       `json:"sessionUpdate"`
+			ToolCallID     string       `json:"toolCallId"`
+			Status         string       `json:"status"`
+			AsyncTaskID    string       `json:"asyncTaskId"`
+			TaskType       string       `json:"taskType"`
+			Name           string       `json:"name"`
+			State          string       `json:"state"`
+			OutputFilePath string       `json:"outputFilePath"`
 		} `json:"update"`
 	}
-	if method == "session/update" && json.Unmarshal(params, &p) != nil {
+	if json.Unmarshal(params, &p) != nil && method == "session/update" {
 		return
 	}
 	u := p.Update
 	now := time.Now()
+	subagent := tr.subagentOutput(method, p.ToolCall.Meta, u.Meta, u.SessionUpdate, u.ToolCallID, u.Status)
 
 	switch u.SessionUpdate {
 	case "async_task_spawned":
@@ -209,8 +230,8 @@ func (tr *turnTracker) observe(c *Client, method string, params json.RawMessage)
 		}
 	}
 
-	if tr.prompts > 0 {
-		return // the output belongs to the prompt
+	if tr.prompts > 0 || subagent {
+		return // the output belongs to the prompt, or to a subagent
 	}
 	if tr.current == nil {
 		// Only output of the model starts a turn. Usage, titles, command lists
@@ -234,6 +255,39 @@ func (tr *turnTracker) observe(c *Client, method string, params json.RawMessage)
 	}
 	signal(t.activity)
 	tr.armQuiet(c, t)
+}
+
+// subagentMeta is the part of an update's _meta that names the tool call
+// (Agent) of the subagent that produced it.
+type subagentMeta struct {
+	ClaudeCode struct {
+		ParentToolUseID string `json:"parentToolUseId"`
+	} `json:"claudeCode"`
+}
+
+// subagentOutput reports whether an agent message is output of a subagent,
+// and keeps track of the subagents' open tool calls. Such output neither
+// starts nor extends a turn: a background subagent runs on between turns (see
+// AsyncTaskCapabilities), and its end starts a turn of its own.
+func (tr *turnTracker) subagentOutput(method string, requestMeta, updateMeta subagentMeta, kind, toolCallID, status string) bool {
+	if method == "session/request_permission" {
+		return requestMeta.ClaudeCode.ParentToolUseID != ""
+	}
+	_, known := tr.subagentTools[toolCallID]
+	if updateMeta.ClaudeCode.ParentToolUseID == "" && (!known || toolCallID == "") {
+		return false
+	}
+	switch {
+	case kind != "tool_call" && kind != "tool_call_update":
+	case status == "completed" || status == "failed":
+		delete(tr.subagentTools, toolCallID)
+	case !known && toolCallID != "":
+		if tr.subagentTools == nil || len(tr.subagentTools) >= maxSubagentTools {
+			tr.subagentTools = map[string]struct{}{}
+		}
+		tr.subagentTools[toolCallID] = struct{}{}
+	}
+	return true
 }
 
 func terminalState(s string) bool { return s == "completed" || s == "failed" || s == "stopped" }
@@ -322,6 +376,7 @@ func (tr *turnTracker) promptEnded() {
 func (tr *turnTracker) outputEnded() {
 	tr.openID = ""
 	tr.tasks = nil
+	tr.subagentTools = nil
 	if t := tr.current; t != nil {
 		t.exited = true
 		tr.end(t, time.Now(), true)

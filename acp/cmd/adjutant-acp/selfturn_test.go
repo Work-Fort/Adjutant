@@ -3,6 +3,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Adjutant/acp/internal/acpclient"
+	"github.com/Work-Fort/Adjutant/acp/internal/config"
 )
 
 const turnEndFmt = `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"async_task_state_update","asyncTaskId":"turn-1","state":%q}}}` + "\n"
@@ -191,6 +193,25 @@ func TestOnlyClaudeGetsAsyncTaskCapability(t *testing.T) {
 			}
 			h.sigterm(5 * time.Second)
 		})
+	}
+}
+
+func TestBackgroundSubagentsOnlyOutsideWorkerMode(t *testing.T) {
+	for _, worker := range []bool{false, true} {
+		cfg := config.Config{ACPMode: "claude"}
+		if worker {
+			cfg.FlowWorkItemID = "wi_1"
+		}
+		raw, err := json.Marshal(clientCapabilities(cfg))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(string(raw), `"backgroundSubagents"`); got == worker {
+			t.Errorf("worker %v: backgroundSubagents sent: %v (%s)", worker, got, raw)
+		}
+		if !strings.Contains(string(raw), `"asyncTasks"`) {
+			t.Errorf("worker %v: no asyncTasks: %s", worker, raw)
+		}
 	}
 }
 
