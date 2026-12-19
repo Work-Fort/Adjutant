@@ -57,6 +57,8 @@ type Server struct {
 	connected chan struct{}
 	publish   chan struct{}
 	closeAll  chan struct{}
+
+	streamCode int // guarded by mu; see FailStreams
 	// Keepalive, if set, is sent as a comment before the wakes.
 	Keepalive bool
 }
@@ -203,6 +205,13 @@ func (s *Server) CloseStreams() {
 	default:
 		close(s.closeAll)
 	}
+}
+
+// FailStreams makes new streams answer with code (0 = open normally).
+func (s *Server) FailStreams(code int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.streamCode = code
 }
 
 // ReopenStreams lets new streams stay open again after CloseStreams.
@@ -352,8 +361,12 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	s.streams++
 	s.lastIDs = append(s.lastIDs, r.Header.Get("Last-Event-ID"))
-	closeAll := s.closeAll
+	closeAll, code := s.closeAll, s.streamCode
 	s.mu.Unlock()
+	if code != 0 {
+		s.problem(w, code, "stream refused")
+		return
+	}
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.WriteHeader(http.StatusOK)
 	fl := w.(http.Flusher)

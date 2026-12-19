@@ -155,6 +155,7 @@ For each VM:
 - **First update to a version with `drain`:** the old image does not have the command, so do that update while the agent is idle.
 - **Emergency stop:** a plain stop (`SIGTERM`) still ends the runner immediately and cuts off the active turn. Messages waiting for a turn are saved.
 - **Ephemeral Flow workers:** never drained; the command returns an error. They finish on the old image and new ones start on the new image.
+- **Health alerting:** a monitor that polls `adjutant drain --status --json` (or consumes `agent.state_changed` with `reason=health_changed`) should know every `unhealthy_reason`: `starting`, `start_failed`, `sign_in`, `provider_limit`, `prompt_failed`, `watch_stalled` (the runner's Sharkfin watch loop has failed for 1 minute) and `cron_failed` (schedules or Flow wakes do not reach the agent). The last two are runner conditions, reported only while the agent is otherwise healthy; see [acp/README.md](../acp/README.md#graceful-drain-adjutant-drain) and [native/README.md](../native/README.md#graceful-drain-adjutant-drain). There is no `/metrics` endpoint.
 
 ## Non-Root Runtime User (`USER 1000:1000`)
 

@@ -820,6 +820,7 @@ func run() (exitCode int) {
 				Notices: noticeInbox,
 				Gate:    ctl,
 				Logf:    logf,
+				Health:  cronHealth(ctl),
 			})
 			wakesWG.Go(func() { waker.Run(ctx) })
 		}
@@ -833,6 +834,7 @@ func run() (exitCode int) {
 			Now:            cronNow,
 			MaxWait:        cronMaxWait,
 			Logf:           logf,
+			Health:         cronHealth(ctl),
 		})
 		cronManager.Store(schedules)
 	}
@@ -850,7 +852,10 @@ func run() (exitCode int) {
 			if guard.tryPreempt(cfg.PreemptGrace, watch.IsUrgentHumanMention(b, agentName, sharkfinHandle)) {
 				log.Printf("adjutant-acp: urgent user mention received mid-turn; cancelling stalled/active turn")
 			}
-		}, state.WatchRestarted, log.Printf)
+		}, state.WatchRestarted, watch.WatchHealth{
+			Stalled:   func(detail string) { ctl.SetCondition(drain.ReasonWatchStalled, detail) },
+			Recovered: func() { ctl.ClearCondition(drain.ReasonWatchStalled) },
+		}, log.Printf)
 	}()
 	defer func() {
 		// Each step is bounded by a few seconds; run them together so the
@@ -2026,4 +2031,16 @@ func loadBootstrapPrompt(path, agentName string) string {
 		return fmt.Sprintf("Agent identity: %s\n\n%s", agentName, defaultBootstrapPrompt)
 	}
 	return fmt.Sprintf("Agent identity: %s\n\n%s", agentName, strings.TrimSpace(string(data)))
+}
+
+// cronHealth reports schedule failures in the agent's health as
+// drain.ReasonCronFailed.
+func cronHealth(ctl *drain.Controller) func(error) {
+	return func(err error) {
+		if err != nil {
+			ctl.SetCondition(drain.ReasonCronFailed, err.Error())
+		} else {
+			ctl.ClearCondition(drain.ReasonCronFailed)
+		}
+	}
 }

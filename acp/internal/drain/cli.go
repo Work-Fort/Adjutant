@@ -29,10 +29,10 @@ replaced. Every form returns immediately and prints the resulting state
              agent started with that configuration), error (if it could
              not start) and healthy (the agent gets work done). If healthy
              is false, also unhealthy_reason (starting, start_failed,
-             sign_in, provider_limit or prompt_failed), unhealthy_since
-             and unhealthy_detail. Always also auth_refs and secret_refs:
-             the names (never the contents) of the credential refs mounted
-             right now under ADJUTANT_AUTH_SHARE_DIR (folders with at least
+             sign_in, provider_limit, prompt_failed, watch_stalled or
+             cron_failed), unhealthy_since and unhealthy_detail. Always
+             also auth_refs and secret_refs: the names (never the
+             contents) of the credential refs mounted right now under ADJUTANT_AUTH_SHARE_DIR (folders with at least
              one non-empty file) and ADJUTANT_SECRETS_DIR (non-empty files)
 `
 

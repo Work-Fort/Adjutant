@@ -36,6 +36,10 @@ const (
 	DefaultMaxBackoff = time.Minute
 )
 
+// DefaultFailAfter is how long the wake stream may stay down before the
+// Waker reports it to WakerOptions.Health.
+const DefaultFailAfter = 2 * time.Minute
+
 // maxEventBytes bounds one SSE line.
 const maxEventBytes = 1 << 20
 
@@ -166,6 +170,14 @@ type WakerOptions struct {
 	MinBackoff time.Duration
 	MaxBackoff time.Duration
 	Logf       func(string, ...any)
+	// Health, if set, is called with an error when schedule wakes stop
+	// reaching the agent (the stream has been down for FailAfter, or a wake
+	// could not be saved) and with nil once that is over. It is called only
+	// on a change, from Run's goroutine, and must not block.
+	Health func(err error)
+	// FailAfter is how long the stream may be down before Health learns it
+	// (default DefaultFailAfter).
+	FailAfter time.Duration
 }
 
 // Waker follows the wake stream of a persistent runner. A wake with a prompt
@@ -180,6 +192,12 @@ type Waker struct {
 	mu     sync.Mutex
 	queued map[string]bool // wake IDs pushed by this process
 	last   string          // Last-Event-ID for a reconnect
+
+	// Used by Run's goroutine only.
+	downSince time.Time // zero = connected, never tried, or paused
+	streamErr error     // the stream has been down for FailAfter
+	saveErr   error     // the last wake could not be saved
+	reported  string    // the last error passed to Health; "" = healthy
 }
 
 // NewWaker returns a Waker; Run starts it.
@@ -192,6 +210,9 @@ func NewWaker(opts WakerOptions) *Waker {
 	}
 	if opts.MaxBackoff < opts.MinBackoff {
 		opts.MaxBackoff = max(DefaultMaxBackoff, opts.MinBackoff)
+	}
+	if opts.FailAfter <= 0 {
+		opts.FailAfter = DefaultFailAfter
 	}
 	return &Waker{opts: opts, queued: map[string]bool{}}
 }
@@ -219,6 +240,9 @@ func (w *Waker) Run(ctx context.Context) {
 				w.opts.Logf("flow wakes: paused while the runner drains; pending wakes stay in Flow")
 				pausedLogged = true
 			}
+			// Not following the stream on purpose is no failure.
+			w.downSince, w.streamErr = time.Time{}, nil
+			w.report()
 			select {
 			case <-ctx.Done():
 			case <-changed:
@@ -239,7 +263,11 @@ func (w *Waker) Run(ctx context.Context) {
 			}
 		}()
 		connected := false
-		last, err := w.opts.Client.StreamWakes(streamCtx, w.lastID(), func() { connected = true }, func(ev Event) error {
+		last, err := w.opts.Client.StreamWakes(streamCtx, w.lastID(), func() {
+			connected = true
+			w.downSince, w.streamErr = time.Time{}, nil
+			w.report()
+		}, func(ev Event) error {
 			return w.handle(streamCtx, ev)
 		})
 		close(stopWatch)
@@ -257,6 +285,7 @@ func (w *Waker) Run(ctx context.Context) {
 		}
 		if err != nil && !errors.Is(err, errStopped) {
 			w.opts.Logf("flow wakes: %v (reconnecting in %s)", err, backoff)
+			w.streamFailed(err)
 		}
 		select {
 		case <-ctx.Done():
@@ -265,6 +294,39 @@ func (w *Waker) Run(ctx context.Context) {
 		}
 		backoff = min(backoff*2, w.opts.MaxBackoff)
 	}
+}
+
+// streamFailed records a stream that ended with err, and reports the stream
+// down once it has been for FailAfter.
+func (w *Waker) streamFailed(err error) {
+	now := time.Now()
+	if w.downSince.IsZero() {
+		w.downSince = now
+	}
+	if now.Sub(w.downSince) >= w.opts.FailAfter {
+		w.streamErr = fmt.Errorf("flow wakes: the wake stream has been down since %s: %w", w.downSince.UTC().Format(time.RFC3339), err)
+	}
+	w.report()
+}
+
+// report calls Health if the combined result changed.
+func (w *Waker) report() {
+	if w.opts.Health == nil {
+		return
+	}
+	err := w.saveErr
+	if err == nil {
+		err = w.streamErr
+	}
+	msg := ""
+	if err != nil {
+		msg = err.Error()
+	}
+	if msg == w.reported {
+		return
+	}
+	w.reported = msg
+	w.opts.Health(err)
 }
 
 func (w *Waker) lastID() string {
@@ -305,8 +367,13 @@ func (w *Waker) handle(ctx context.Context, ev Event) error {
 		}
 		// Persist before ack: an unsaved notice is left to Flow to send again.
 		if err := w.opts.Notices.Flush(); err != nil {
-			return fmt.Errorf("flow: save wake %s: %w", id, err)
+			err = fmt.Errorf("flow: save wake %s: %w", id, err)
+			w.saveErr = err
+			w.report()
+			return err
 		}
+		w.saveErr = nil
+		w.report()
 		w.mu.Lock()
 		w.queued[id] = true
 		w.mu.Unlock()

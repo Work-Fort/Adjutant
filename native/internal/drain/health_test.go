@@ -74,3 +74,43 @@ func TestHealthOfPrompts(t *testing.T) {
 		t.Errorf("state %s", s)
 	}
 }
+
+func TestHealthConditions(t *testing.T) {
+	var changes []Change
+	c := NewController(Options{OnChange: func(ch Change) { changes = append(changes, ch) }})
+	c.SetCondition(ReasonWatchStalled, "watch down")
+	requireHealth(t, c, ReasonStarting, "") // the agent's own health comes first
+	c.SetBoot(Boot{Ready: true})
+	since := requireHealth(t, c, ReasonWatchStalled, "watch down").Since
+	c.TurnCompleted() // does not clear a runner condition
+	c.SetCondition(ReasonWatchStalled, "still down")
+	if h := requireHealth(t, c, ReasonWatchStalled, "still down"); !h.Since.Equal(since) {
+		t.Errorf("since moved from %s to %s", since, h.Since)
+	}
+	c.SetCondition(ReasonCronFailed, "save failed")
+	requireHealth(t, c, ReasonWatchStalled, "still down")
+	c.PromptFailed(ReasonSignIn, "log in")
+	requireHealth(t, c, ReasonSignIn, "log in")
+	c.TurnCompleted()
+	requireHealth(t, c, ReasonWatchStalled, "still down")
+	c.ClearCondition(ReasonWatchStalled)
+	requireHealth(t, c, ReasonCronFailed, "save failed")
+	c.ClearCondition(ReasonCronFailed)
+	c.ClearCondition(ReasonCronFailed) // no-op
+	requireHealth(t, c, "", "")
+
+	var got []Reason
+	for _, ch := range changes {
+		got = append(got, ch.Health.Reason)
+	}
+	// The ready boot reports the condition at once.
+	want := []Reason{ReasonWatchStalled, ReasonSignIn, ReasonWatchStalled, ReasonCronFailed, ""}
+	if len(got) != len(want) {
+		t.Fatalf("health changes %q, want %q", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("health changes %q, want %q", got, want)
+		}
+	}
+}

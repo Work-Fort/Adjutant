@@ -87,7 +87,7 @@ type snapshot struct {
 }
 
 func (c *Controller) snapLocked() snapshot {
-	return snapshot{state: c.state, boot: c.boot, health: c.health}
+	return snapshot{state: c.state, boot: c.boot, health: c.healthLocked()}
 }
 
 // notifyLocked calls OnChange if the state differs from prev. Health details
@@ -97,9 +97,10 @@ func (c *Controller) notifyLocked(prev snapshot, reason string) {
 		return
 	}
 	b, pb := c.boot, prev.boot
+	health := c.healthLocked()
 	if c.state == prev.state && b.Ready == pb.Ready && b.Error == pb.Error && b.Reason == pb.Reason &&
 		b.AwaitingSignIn == pb.AwaitingSignIn && b.ProfileRevision == pb.ProfileRevision &&
-		c.health.Healthy == prev.health.Healthy && c.health.Reason == prev.health.Reason {
+		health.Healthy == prev.health.Healthy && health.Reason == prev.health.Reason {
 		return
 	}
 	c.opts.OnChange(Change{
@@ -108,7 +109,7 @@ func (c *Controller) notifyLocked(prev snapshot, reason string) {
 		Since:         c.since,
 		PreviousReady: pb.Ready,
 		Boot:          c.boot,
-		Health:        c.health,
+		Health:        health,
 		Reason:        reason,
 		At:            time.Now(),
 	})
@@ -128,8 +129,9 @@ type Controller struct {
 	timer   *time.Timer
 	boot    Boot
 
-	health         Health
-	promptFailures int // in a row
+	health         Health // the agent's own health; see healthLocked
+	promptFailures int    // in a row
+	conditions     map[Reason]condition
 
 	startFailing bool // the last attempt to start the agent failed
 	// startFailingSince is nil unless startFailing while Running. It is read

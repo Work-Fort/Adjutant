@@ -549,6 +549,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 				Notices: noticeInbox,
 				Gate:    ctl,
 				Logf:    logf,
+				Health:  cronHealth(ctl),
 			})
 			wakesWG.Go(func() { waker.Run(ctx) })
 		}
@@ -562,6 +563,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 			Now:            cronNow,
 			MaxWait:        cronMaxWait,
 			Logf:           logf,
+			Health:         cronHealth(ctl),
 		})
 		cronManager.Store(schedules)
 	}
@@ -607,7 +609,10 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 				return
 			}
 			inbox.Push(b)
-		}, state.WatchRestarted, log.Printf)
+		}, state.WatchRestarted, watch.WatchHealth{
+			Stalled:   func(detail string) { ctl.SetCondition(drain.ReasonWatchStalled, detail) },
+			Recovered: func() { ctl.ClearCondition(drain.ReasonWatchStalled) },
+		}, log.Printf)
 	}()
 	defer func() {
 		// Each step is bounded by a few seconds; run them together so the
@@ -1117,4 +1122,16 @@ func loadBootstrapPrompt(path string, headlessDefault bool, agentName string) st
 		return fmt.Sprintf("Agent identity: %s\n\n%s", agentName, defaultBootstrapPrompt)
 	}
 	return fmt.Sprintf("Agent identity: %s\n\n%s", agentName, strings.TrimSpace(string(data)))
+}
+
+// cronHealth reports schedule failures in the agent's health as
+// drain.ReasonCronFailed.
+func cronHealth(ctl *drain.Controller) func(error) {
+	return func(err error) {
+		if err != nil {
+			ctl.SetCondition(drain.ReasonCronFailed, err.Error())
+		} else {
+			ctl.ClearCondition(drain.ReasonCronFailed)
+		}
+	}
 }

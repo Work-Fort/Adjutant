@@ -459,3 +459,71 @@ func TestWakeNoticeWorkItem(t *testing.T) {
 		}
 	}
 }
+
+// healthLog collects what WakerOptions.Health reports; "" = healthy.
+type healthLog struct {
+	mu  sync.Mutex
+	got []string
+}
+
+func (h *healthLog) report(err error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	msg := ""
+	if err != nil {
+		msg = err.Error()
+	}
+	h.got = append(h.got, msg)
+}
+
+func (h *healthLog) last() (string, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.got) == 0 {
+		return "", false
+	}
+	return h.got[len(h.got)-1], true
+}
+
+func startHealthWaker(t *testing.T, s *flowtest.Server, n flowclient.Notices, h *healthLog) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	w := flowclient.NewWaker(flowclient.WakerOptions{
+		Client: client(t, s), Notices: n,
+		MinBackoff: 20 * time.Millisecond, MaxBackoff: 50 * time.Millisecond, Logf: t.Logf,
+		Health: h.report, FailAfter: 200 * time.Millisecond,
+	})
+	done := make(chan struct{})
+	go func() { defer close(done); w.Run(ctx) }()
+	t.Cleanup(func() { cancel(); <-done })
+}
+
+func TestWakerHealthOfStream(t *testing.T) {
+	s := flowtest.New(t)
+	s.FailStreams(http.StatusServiceUnavailable)
+	h := &healthLog{}
+	start := time.Now()
+	startHealthWaker(t, s, &inbox{}, h)
+	eventually(t, "stream down", func() bool { m, _ := h.last(); return strings.Contains(m, "wake stream has been down since") })
+	if d := time.Since(start); d < 200*time.Millisecond {
+		t.Errorf("reported after %s, before FailAfter", d)
+	}
+	s.FailStreams(0)
+	eventually(t, "healthy", func() bool { m, ok := h.last(); return ok && m == "" })
+}
+
+func TestWakerHealthOfSave(t *testing.T) {
+	s := flowtest.New(t)
+	n := &inbox{flushErr: errors.New("disk full")}
+	h := &healthLog{}
+	startHealthWaker(t, s, n, h)
+	s.AddWake(t, flowtest.Wake("wk_1", "schedule", "p"))
+	eventually(t, "save failure", func() bool { m, _ := h.last(); return strings.Contains(m, "save wake wk_1") })
+	n.mu.Lock()
+	n.flushErr = nil
+	n.mu.Unlock()
+	eventually(t, "ack", func() bool { return len(s.Acks()) == 1 })
+	if m, _ := h.last(); m != "" {
+		t.Fatalf("health %q after the wake was saved", m)
+	}
+}
