@@ -40,7 +40,12 @@ type BurstInbox struct {
 	mu      sync.Mutex
 	offered []string // returned by Next, not yet committed
 	bursts  []string
-	notify  chan struct{}
+	// offeredMid and burstsMid run parallel to offered and bursts: true for a
+	// burst pushed while a turn was active (see SetTurnActive).
+	offeredMid []bool
+	burstsMid  []bool
+	turnActive bool
+	notify     chan struct{}
 
 	path  string // "" keeps the inbox in memory only
 	dirty bool   // the file does not match offered+bursts
@@ -50,6 +55,9 @@ type BurstInbox struct {
 type pendingFile struct {
 	SavedAt time.Time `json:"saved_at"`
 	Bursts  []string  `json:"bursts"`
+	// MidTurn runs parallel to Bursts. Files written before it existed, or
+	// with a shorter list, load the missing entries as false.
+	MidTurn []bool `json:"mid_turn,omitempty"`
 }
 
 // NewBurstInbox constructs an initialized in-memory BurstInbox.
@@ -87,6 +95,8 @@ func OpenBurstInbox(path string, logf func(string, ...any)) *BurstInbox {
 	if len(saved.Bursts) > 0 {
 		b.logf("pending messages: loaded %d unhandled burst(s) saved at %s", len(saved.Bursts), saved.SavedAt.Format(time.RFC3339))
 		b.bursts = saved.Bursts
+		b.burstsMid = make([]bool, len(saved.Bursts))
+		copy(b.burstsMid, saved.MidTurn)
 		b.signal()
 	}
 	return b
@@ -99,6 +109,14 @@ func (b *BurstInbox) signal() {
 	}
 }
 
+// SetTurnActive records whether a turn is running. Bursts pushed while it is
+// are marked as having arrived mid-turn (see NextWithMeta).
+func (b *BurstInbox) SetTurnActive(active bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.turnActive = active
+}
+
 // Push appends burst, saves it, and signals Notify. A failed save is logged
 // and retried by the next change or Flush.
 func (b *BurstInbox) Push(burst string) {
@@ -107,6 +125,7 @@ func (b *BurstInbox) Push(burst string) {
 	}
 	b.mu.Lock()
 	b.bursts = append(b.bursts, burst)
+	b.burstsMid = append(b.burstsMid, b.turnActive)
 	b.saveLocked()
 	b.mu.Unlock()
 	b.signal()
@@ -115,12 +134,21 @@ func (b *BurstInbox) Push(burst string) {
 // Next returns all queued bursts joined by newlines, or "". They stay saved
 // until Commit; Rollback queues them again.
 func (b *BurstInbox) Next() string {
+	out, _ := b.NextWithMeta()
+	return out
+}
+
+// NextWithMeta is Next that also reports whether any of the returned bursts
+// arrived while a turn was active.
+func (b *BurstInbox) NextWithMeta() (burst string, midTurn bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	out := strings.Join(b.bursts, "\n")
+	midTurn = slices.Contains(b.burstsMid, true)
 	b.offered = append(b.offered, b.bursts...)
-	b.bursts = nil
-	return out
+	b.offeredMid = append(b.offeredMid, b.burstsMid...)
+	b.bursts, b.burstsMid = nil, nil
+	return out, midTurn
 }
 
 // Pending returns all bursts not yet committed, joined by newlines, and leaves
@@ -138,7 +166,7 @@ func (b *BurstInbox) Commit() {
 	if len(b.offered) == 0 {
 		return
 	}
-	b.offered = nil
+	b.offered, b.offeredMid = nil, nil
 	b.saveLocked()
 }
 
@@ -148,7 +176,8 @@ func (b *BurstInbox) Rollback() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.bursts = append(b.offered, b.bursts...)
-	b.offered = nil
+	b.burstsMid = append(b.offeredMid, b.burstsMid...)
+	b.offered, b.offeredMid = nil, nil
 }
 
 // Has reports whether a burst starting with prefix still waits for delivery,
@@ -166,7 +195,16 @@ func (b *BurstInbox) Drop(prefix string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	n := len(b.bursts)
-	b.bursts = slices.DeleteFunc(b.bursts, func(burst string) bool { return strings.HasPrefix(burst, prefix) })
+	keptBursts, keptMid := b.bursts[:0], b.burstsMid[:0]
+	for i, burst := range b.bursts {
+		if strings.HasPrefix(burst, prefix) {
+			continue
+		}
+		keptBursts = append(keptBursts, burst)
+		keptMid = append(keptMid, b.burstsMid[i])
+	}
+	clear(b.bursts[len(keptBursts):])
+	b.bursts, b.burstsMid = keptBursts, keptMid
 	if len(b.bursts) != n {
 		b.saveLocked()
 	}
@@ -214,7 +252,11 @@ func (b *BurstInbox) writeLocked() error {
 		}
 		return nil
 	}
-	data, err := json.Marshal(pendingFile{SavedAt: time.Now().UTC(), Bursts: all})
+	saved := pendingFile{SavedAt: time.Now().UTC(), Bursts: all}
+	if mid := slices.Concat(b.offeredMid, b.burstsMid); slices.Contains(mid, true) {
+		saved.MidTurn = mid
+	}
+	data, err := json.Marshal(saved)
 	if err != nil {
 		return err
 	}
