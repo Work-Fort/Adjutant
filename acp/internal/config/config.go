@@ -76,6 +76,9 @@ type Config struct {
 	ACPMode   string
 	ToolsDir  string
 	AgentName string
+	// AgentNameSet reports an explicit ADJUTANT_AGENT_NAME; Hive's agent
+	// display name then never replaces it in the prompt_done hook.
+	AgentNameSet bool
 
 	// Account, Model and ProfileRevision come from the Hive profile applied by
 	// ApplyProfile. Without a profile they are empty and the agent takes its
@@ -327,10 +330,11 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 			sentinel:   strings.TrimSpace(getenv("ADJUTANT_AUTH_SENTINEL")),
 			claudeExec: strings.TrimSpace(getenv("CLAUDE_CODE_EXECUTABLE")),
 		},
-		ACPMode:   acpMode,
-		Provider:  agentProvider(getenv("ADJUTANT_PROVIDER"), acpMode),
-		ToolsDir:  toolsDir,
-		AgentName: agentName,
+		ACPMode:      acpMode,
+		Provider:     agentProvider(getenv("ADJUTANT_PROVIDER"), acpMode),
+		ToolsDir:     toolsDir,
+		AgentName:    agentName,
+		AgentNameSet: strings.TrimSpace(getenv("ADJUTANT_AGENT_NAME")) != "",
 
 		AuthShareDir:         envString(getenv, "ADJUTANT_AUTH_SHARE_DIR", "/run/workfort-auth"),
 		SecretsDir:           envString(getenv, "ADJUTANT_SECRETS_DIR", "/run/secrets"),

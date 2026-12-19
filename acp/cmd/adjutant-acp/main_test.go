@@ -345,7 +345,7 @@ func TestRunPromptDoneACPModesAndFailOpen(t *testing.T) {
 
 	claude := base
 	claude.ACPMode = "claude-agent-acp"
-	res := runPromptDone(context.Background(), claude, "agent-x", 2*time.Second, "ok")
+	res := runPromptDone(context.Background(), claude, "agent-x", promptDoneAgent{Slug: "agent-x"}, 2*time.Second, "ok")
 	if !res.Ran || res.Err == nil || res.TimedOut {
 		t.Fatalf("expected non-zero hook exit to be reported (fail-open), got %+v", res)
 	}
@@ -378,7 +378,7 @@ func TestRunPromptDoneACPModesAndFailOpen(t *testing.T) {
 
 	agy := base
 	agy.ACPMode = "agy"
-	runPromptDone(context.Background(), agy, "agent-y", time.Second, "timeout")
+	runPromptDone(context.Background(), agy, "agent-y", promptDoneAgent{Slug: "agent-y"}, time.Second, "timeout")
 	env, err = os.ReadFile(dump)
 	if err != nil {
 		t.Fatal(err)
@@ -396,7 +396,7 @@ func TestRunPromptDoneACPModesAndFailOpen(t *testing.T) {
 	}
 	disabled := claude
 	disabled.PromptDoneHook = ""
-	if res := runPromptDone(context.Background(), disabled, "agent-x", time.Second, "ok"); res.Ran {
+	if res := runPromptDone(context.Background(), disabled, "agent-x", promptDoneAgent{Slug: "agent-x"}, time.Second, "ok"); res.Ran {
 		t.Fatal("disabled hook must not run")
 	}
 	if _, err := os.Stat(dump); err == nil {

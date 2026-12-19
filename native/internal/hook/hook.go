@@ -58,6 +58,7 @@ var secretEnvKeys = map[string]struct{}{
 var managedEnvKeys = map[string]struct{}{
 	"ADJUTANT_HOOK_EVENT":             {},
 	"ADJUTANT_AGENT_NAME":             {},
+	"ADJUTANT_AGENT_DISPLAY_NAME":     {},
 	"ADJUTANT_RUNTIME":                {},
 	"ADJUTANT_PROVIDER":               {},
 	"ADJUTANT_ACP_MODE":               {},
@@ -98,8 +99,12 @@ type Usage struct {
 
 // Meta describes the finished turn. Empty string fields are omitted.
 type Meta struct {
-	AgentName string
-	Runtime   string
+	// AgentName is the agent slug/identity (ADJUTANT_AGENT_NAME); it is never
+	// Hive's display name, which goes in AgentDisplayName
+	// (ADJUTANT_AGENT_DISPLAY_NAME).
+	AgentName        string
+	AgentDisplayName string
+	Runtime          string
 	// Account, Provider and Model are the effective profile's (a worker's
 	// dispatch profile, else Hive's or the env config's).
 	Account         string
@@ -137,6 +142,7 @@ func Env(meta Meta) []string {
 		}
 	}
 	add("ADJUTANT_AGENT_NAME", meta.AgentName)
+	add("ADJUTANT_AGENT_DISPLAY_NAME", meta.AgentDisplayName)
 	add("ADJUTANT_RUNTIME", meta.Runtime)
 	add("ADJUTANT_ACCOUNT", meta.Account)
 	add("ADJUTANT_PROVIDER", meta.Provider)

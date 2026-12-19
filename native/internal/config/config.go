@@ -348,6 +348,9 @@ type Config struct {
 	RecentMessagesMax      int
 	RecentMessagesMaxBytes int
 	AgentName              string
+	// AgentNameSet reports an explicit ADJUTANT_AGENT_NAME; Hive's agent
+	// display name then never replaces it in the prompt_done hook.
+	AgentNameSet bool
 
 	StateDir         string
 	Workspace        string
@@ -624,6 +627,7 @@ func parse(lookup func(string) (string, bool)) (Config, error) {
 		RecentMessagesMax:      envInt(getenv, "ADJUTANT_RECENT_MESSAGES_MAX", 20),
 		RecentMessagesMaxBytes: envInt(getenv, "ADJUTANT_RECENT_MESSAGES_MAX_BYTES", 4096),
 		AgentName:              envString(getenv, "ADJUTANT_AGENT_NAME", RuntimeName),
+		AgentNameSet:           strings.TrimSpace(getenv("ADJUTANT_AGENT_NAME")) != "",
 
 		StateDir:         envString(getenv, "ADJUTANT_STATE_DIR", "/state"),
 		Workspace:        envString(getenv, "ADJUTANT_WORKSPACE", "/workspace"),
