@@ -118,6 +118,16 @@ curl -i http://<vm-address>:17990/livez
 
 See [acp/README.md](../acp/README.md#liveness-endpoint-livez) and [native/README.md](../native/README.md#liveness-endpoint-livez) for the exact rules.
 
+## Leased Phone (`NEXUS_DEVICE_ADB`)
+
+Both images ship `adb` (Fedora `android-tools`). When Nexus forwards a leased phone into the VM or container, it sets `NEXUS_DEVICE_ADB=<gateway>:<port>` (raw ADB TCP transport) and may share a read-only key at `/run/workfort-adb/adbkey`. At startup the runner:
+
+- sets `ADB_VENDOR_KEYS=/run/workfort-adb/adbkey` if that file exists and the variable is not already set, so the phone is approved only once;
+- runs `adb connect $NEXUS_DEVICE_ADB` (10 seconds per attempt, at most 3 attempts) and logs the result;
+- after a successful connect, sets `ANDROID_SERIAL=$NEXUS_DEVICE_ADB` unless it is already set.
+
+The agent inherits all three variables, so plain `adb` commands reach the phone. A failed connect is not fatal: the agent starts without the phone. Leasing, the tunnel and authorization belong to Nexus, Scope and Hive.
+
 ## Rolling Updates (`adjutant drain`)
 
 Replace persistent agents one at a time, starting with a canary, without cutting off a turn or losing messages. `adjutant drain` works the same in `adjutant-acp` and `adjutant-native`; see [acp/README.md](../acp/README.md#graceful-drain-adjutant-drain) for its behaviour.

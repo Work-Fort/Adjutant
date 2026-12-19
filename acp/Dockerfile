@@ -30,6 +30,7 @@ FROM ${FLOW_IMAGE} AS flow
 FROM registry.fedoraproject.org/fedora-minimal:45
 
 RUN microdnf install -y --nodocs --setopt=install_weak_deps=0 \
+      android-tools \
       bash \
       ca-certificates \
       catatonit \
