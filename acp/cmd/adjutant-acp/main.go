@@ -289,6 +289,10 @@ func run() (exitCode int) {
 	}
 
 	var signIn *signInWait
+	// creds remembers the shared credentials copied for this runner, so that an
+	// agent's own rewrite of its copy (agy refreshes its token on every run) is
+	// not taken for a new shared sign-in.
+	creds := auth.NewSyncTracker()
 	var record *workrecord.Recorder // nil (does nothing) unless this is a worker
 	if cfg.WorkerMode() {
 		signIn = &signInWait{left: workerSignInWait}
@@ -311,7 +315,7 @@ func run() (exitCode int) {
 			if code, ok := waitForEnvAgent(ctx, cfg, ctl, signIn, record); !ok {
 				return code, false
 			}
-			if err := signIn.sync(ctx, cfg); err != nil {
+			if err := signIn.sync(ctx, cfg, creds); err != nil {
 				if cfg.WorkerMode() && ctx.Err() != nil {
 					log.Printf("adjutant-acp: worker: shutdown signal received while waiting for a sign-in; exiting")
 					return 0, false
@@ -438,7 +442,7 @@ func run() (exitCode int) {
 				bootstrap = compose(refName, refreshed)
 			}
 		}
-		if _, err := syncWorkerCredentials(cfg); err != nil {
+		if _, err := syncWorkerCredentials(cfg, creds); err != nil {
 			return fmt.Errorf("sync shared credentials: %w", err)
 		}
 		secretEnv, err := agentSecretEnv(cfg)
@@ -527,7 +531,7 @@ func run() (exitCode int) {
 		// An unusable profile never falls back to the env config, which can be
 		// another account.
 		maxDelay, applied := profileboot.MaxCheckDelay, int64(0)
-		next, err := profileConfig(base, profile)
+		next, err := profileConfig(base, profile, creds)
 		if err != nil && dispatch != nil && !signInMissing(err) {
 			record.Finish()
 			log.Printf("adjutant-acp: worker: the dispatch profile cannot be used; work item %s was NOT handed in: %s", cfg.FlowWorkItemID, profileboot.Sanitize(err))
@@ -635,6 +639,7 @@ func run() (exitCode int) {
 		booting = false
 		return runWorker(ctx, cfg, agentName, workerSession{
 			signIn:    signIn,
+			creds:     creds,
 			record:    record,
 			author:    author,
 			handIn:    &handIn,
@@ -665,14 +670,14 @@ func run() (exitCode int) {
 	// if the agent takes it, else, and for another account or harness, in a new
 	// session. It keeps the current profile if that session does not start.
 	reloadProfile := func(p *config.Profile) error {
-		next, err := profileConfig(base, p)
+		next, err := profileConfig(base, p, creds)
 		if err != nil {
-			_, _ = syncWorkerCredentials(cfg) // the ones in use
+			_, _ = syncWorkerCredentials(cfg, creds) // the ones in use
 			return err
 		}
 		agentEnv, err := prepareAgent(next)
 		if err != nil {
-			_, _ = syncWorkerCredentials(cfg)
+			_, _ = syncWorkerCredentials(cfg, creds)
 			return err
 		}
 		old, oldEnv := cfg, procEnv
@@ -696,7 +701,7 @@ func run() (exitCode int) {
 		if err := startSession(); err != nil {
 			closeSession()
 			cfg, procEnv = old, oldEnv
-			_, _ = syncWorkerCredentials(cfg)
+			_, _ = syncWorkerCredentials(cfg, creds)
 			return fmt.Errorf("the agent did not start: %w", err)
 		}
 		ctl.SetBoot(drain.Boot{ProfileRevision: cfg.ProfileRevision, Ready: true})
@@ -734,7 +739,7 @@ func run() (exitCode int) {
 	// handoffTurn asks the live session for its note. The fallback is the
 	// agent's final message.
 	handoffTurn := func(ctx context.Context, prompt string) func(context.Context) (string, error) {
-		changed, err := syncWorkerCredentials(cfg)
+		changed, err := syncWorkerCredentials(cfg, creds)
 		if err != nil {
 			log.Printf("adjutant-acp: shared credential refresh check failed: %v", err)
 		}
@@ -1002,7 +1007,7 @@ func run() (exitCode int) {
 		// A profile saved in Hive with apply_immediately: false applies here.
 		reloader.Check(ctx)
 
-		changed, syncErr := syncWorkerCredentials(cfg)
+		changed, syncErr := syncWorkerCredentials(cfg, creds)
 		if syncErr != nil {
 			log.Printf("adjutant-acp: shared credential refresh check failed: %v", syncErr)
 		} else if (changed || credentialsSynced) && client != nil {
@@ -1126,7 +1131,7 @@ func run() (exitCode int) {
 
 			if attempt == 0 && hasSharedCredentials(cfg) {
 				log.Printf("adjutant-acp: prompt error with shared credentials (re-syncing and retrying once): %v", err)
-				reSynced, retrySyncErr := syncWorkerCredentials(cfg)
+				reSynced, retrySyncErr := syncWorkerCredentials(cfg, creds)
 				if retrySyncErr != nil {
 					log.Printf("adjutant-acp: retry credential sync failed: %v", retrySyncErr)
 				} else if !reSynced {
@@ -1135,7 +1140,7 @@ func run() (exitCode int) {
 						return 0
 					case <-time.After(2 * time.Second):
 					}
-					_, _ = syncWorkerCredentials(cfg)
+					_, _ = syncWorkerCredentials(cfg, creds)
 				}
 				continue
 			}
@@ -1288,6 +1293,8 @@ type workerSession struct {
 	client func() *acpclient.Client
 	// follow waits for the end of a turn the agent started by itself.
 	follow func(ctx context.Context, idle time.Duration) (acpclient.SelfTurn, error)
+	// creds remembers the shared credentials copied for the worker.
+	creds *auth.SyncTracker
 	// handIn receives the gate that holds the hand-in for Sharkfin messages
 	// (nil: none is kept).
 	handIn *atomic.Pointer[watch.HandInGate]
@@ -1427,7 +1434,7 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 	// resync gets the shared credentials again before the one retry. It returns
 	// false on shutdown.
 	resync := func() bool {
-		reSynced, err := syncWorkerCredentials(cfg)
+		reSynced, err := syncWorkerCredentials(cfg, s.creds)
 		if err != nil {
 			log.Printf("adjutant-acp: worker: retry credential sync failed: %v", err)
 		} else if !reSynced {
@@ -1436,7 +1443,7 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 				return false
 			case <-time.After(2 * time.Second):
 			}
-			_, _ = syncWorkerCredentials(cfg)
+			_, _ = syncWorkerCredentials(cfg, s.creds)
 		}
 		return true
 	}
@@ -1498,7 +1505,7 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 			}
 			if errors.Is(err, auth.ErrNoCredentials) {
 				log.Printf("adjutant-acp: worker: session start failed (waiting at most %s for the sign-in): %v", s.signIn.left, err)
-				err = s.signIn.sync(ctx, cfg)
+				err = s.signIn.sync(ctx, cfg, s.creds)
 				if ctx.Err() != nil {
 					return shutdown()
 				}
@@ -1827,26 +1834,38 @@ func runAuthKeeper(ctx context.Context, cfg config.Config) int {
 	return 0
 }
 
-func syncWorkerCredentials(cfg config.Config) (bool, error) {
-	changed := false
-	if (cfg.ACPMode == "claude" || cfg.ACPMode == "claude-agent-acp") && cfg.ClaudeCredentialsFile != "" && cfg.AnthropicAPIKey == "" {
-		dst := filepath.Join(cfg.ClaudeConfigDir, ".credentials.json")
-		updated, err := auth.SyncFileAtomic(cfg.ClaudeCredentialsFile, dst, 0o600)
-		if err != nil {
-			return false, err
-		}
-		changed = changed || updated
+// syncWorkerCredentials copies the shared credential files of cfg's agent into
+// its own config. tracker remembers what was copied, so that an agent that
+// rewrites its copy keeps it until the shared file changes; with a nil tracker
+// the copy is compared with the shared file instead.
+func syncWorkerCredentials(cfg config.Config, tracker *auth.SyncTracker) (bool, error) {
+	syncFile := auth.SyncFileAtomic
+	if tracker != nil {
+		syncFile = tracker.Sync
 	}
-	if cfg.ACPMode == "agy" && cfg.GeminiTokenFile != "" {
-		dst := cfg.AgyTokenPath()
-		if err := markSharedAgyToken(dst); err != nil {
-			return false, err
-		}
-		updated, err := auth.SyncFileAtomic(cfg.GeminiTokenFile, dst, 0o600)
+	changed := false
+	claudeDst := filepath.Join(cfg.ClaudeConfigDir, ".credentials.json")
+	if (cfg.ACPMode == "claude" || cfg.ACPMode == "claude-agent-acp") && cfg.ClaudeCredentialsFile != "" && cfg.AnthropicAPIKey == "" {
+		updated, err := syncFile(cfg.ClaudeCredentialsFile, claudeDst, 0o600)
 		if err != nil {
 			return false, err
 		}
 		changed = changed || updated
+	} else {
+		tracker.Forget(claudeDst)
+	}
+	agyDst := cfg.AgyTokenPath()
+	if cfg.ACPMode == "agy" && cfg.GeminiTokenFile != "" {
+		if err := markSharedAgyToken(agyDst); err != nil {
+			return false, err
+		}
+		updated, err := syncFile(cfg.GeminiTokenFile, agyDst, 0o600)
+		if err != nil {
+			return false, err
+		}
+		changed = changed || updated
+	} else {
+		tracker.Forget(agyDst)
 	}
 	return changed, nil
 }

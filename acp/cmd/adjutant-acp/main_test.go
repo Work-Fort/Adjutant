@@ -15,11 +15,113 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Adjutant/acp/internal/acpclient"
+	"github.com/Work-Fort/Adjutant/acp/internal/auth"
 	"github.com/Work-Fort/Adjutant/acp/internal/config"
 )
 
+// TestSyncWorkerCredentialsKeepsLocalRewrite: an agent that rewrites its own
+// copy of the shared token (agy refreshes it on every run) keeps it, and no
+// change is reported, until the shared token itself changes (#infrastructure#3005).
+func TestSyncWorkerCredentialsKeepsLocalRewrite(t *testing.T) {
+	cases := []struct {
+		name string
+		cfg  func(root, shared string) config.Config
+		dst  func(root string) string
+	}{
+		{
+			name: "agy",
+			cfg: func(root, shared string) config.Config {
+				return config.Config{ACPMode: "agy", GeminiDir: filepath.Join(root, "gemini"), GeminiTokenFile: shared}
+			},
+			dst: func(root string) string {
+				return filepath.Join(root, "gemini", "antigravity-cli", "antigravity-oauth-token")
+			},
+		},
+		{
+			name: "claude-agent-acp",
+			cfg: func(root, shared string) config.Config {
+				return config.Config{ACPMode: "claude-agent-acp", ClaudeConfigDir: filepath.Join(root, "claude"), ClaudeCredentialsFile: shared}
+			},
+			dst: func(root string) string { return filepath.Join(root, "claude", ".credentials.json") },
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			shared := filepath.Join(root, "shared", "token")
+			if err := os.MkdirAll(filepath.Dir(shared), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(shared, []byte("shared-1"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, dst := tc.cfg(root, shared), tc.dst(root)
+			creds := auth.NewSyncTracker()
+
+			if changed, err := syncWorkerCredentials(cfg, creds); err != nil || !changed {
+				t.Fatalf("first sync: got (%v, %v), want (true, nil)", changed, err)
+			}
+			// The agent refreshes its own copy.
+			if err := os.WriteFile(dst, []byte("locally-refreshed"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if changed, err := syncWorkerCredentials(cfg, creds); err != nil || changed {
+				t.Fatalf("sync after local rewrite: got (%v, %v), want (false, nil)", changed, err)
+			}
+			if got, _ := os.ReadFile(dst); string(got) != "locally-refreshed" {
+				t.Fatalf("local rewrite was replaced: %q", got)
+			}
+			// The shared token rotates.
+			if err := os.WriteFile(shared, []byte("shared-2"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if changed, err := syncWorkerCredentials(cfg, creds); err != nil || !changed {
+				t.Fatalf("sync after shared rotation: got (%v, %v), want (true, nil)", changed, err)
+			}
+			if got, _ := os.ReadFile(dst); string(got) != "shared-2" {
+				t.Fatalf("shared rotation not applied: %q", got)
+			}
+		})
+	}
+}
+
+// TestSyncWorkerCredentialsForgetsUnsharedProfile: shared -> own sign-in ->
+// shared copies the shared token again.
+func TestSyncWorkerCredentialsForgetsUnsharedProfile(t *testing.T) {
+	root := t.TempDir()
+	shared := filepath.Join(root, "shared", "token")
+	if err := os.MkdirAll(filepath.Dir(shared), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(shared, []byte("shared-1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sharedCfg := config.Config{ACPMode: "agy", GeminiDir: filepath.Join(root, "gemini"), GeminiTokenFile: shared}
+	localCfg := sharedCfg
+	localCfg.GeminiTokenFile = ""
+	dst := sharedCfg.AgyTokenPath()
+	creds := auth.NewSyncTracker()
+
+	if changed, err := syncWorkerCredentials(sharedCfg, creds); err != nil || !changed {
+		t.Fatalf("first sync: got (%v, %v), want (true, nil)", changed, err)
+	}
+	if changed, err := syncWorkerCredentials(localCfg, creds); err != nil || changed {
+		t.Fatalf("own sign-in: got (%v, %v), want (false, nil)", changed, err)
+	}
+	if err := os.WriteFile(dst, []byte("own-login"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := syncWorkerCredentials(sharedCfg, creds); err != nil || !changed {
+		t.Fatalf("back to shared: got (%v, %v), want (true, nil)", changed, err)
+	}
+	if got, _ := os.ReadFile(dst); string(got) != "shared-1" {
+		t.Fatalf("shared token not copied again: %q", got)
+	}
+}
+
 func TestSyncWorkerCredentialsAtomicClaudeAndGemini(t *testing.T) {
 	root := t.TempDir()
+	creds := auth.NewSyncTracker()
 	sharedClaude := filepath.Join(root, "workfort-auth", "claude", ".credentials.json")
 	if err := os.MkdirAll(filepath.Dir(sharedClaude), 0o700); err != nil {
 		t.Fatal(err)
@@ -35,7 +137,7 @@ func TestSyncWorkerCredentialsAtomicClaudeAndGemini(t *testing.T) {
 		ClaudeConfigDir:       claudeDir,
 		ClaudeCredentialsFile: sharedClaude,
 	}
-	changed, err := syncWorkerCredentials(claudeCfg)
+	changed, err := syncWorkerCredentials(claudeCfg, creds)
 	if err != nil || !changed {
 		t.Fatalf("syncWorkerCredentials(claude): got (%v, %v), want (true, nil)", changed, err)
 	}
@@ -50,7 +152,7 @@ func TestSyncWorkerCredentialsAtomicClaudeAndGemini(t *testing.T) {
 	}
 
 	// Identical repeat sync is a no-op.
-	changed, err = syncWorkerCredentials(claudeCfg)
+	changed, err = syncWorkerCredentials(claudeCfg, creds)
 	if err != nil || changed {
 		t.Fatalf("expected no-op repeat sync, got (%v, %v)", changed, err)
 	}
@@ -60,7 +162,7 @@ func TestSyncWorkerCredentialsAtomicClaudeAndGemini(t *testing.T) {
 	if err := os.WriteFile(sharedClaude, []byte(claudePayload2), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	changed, err = syncWorkerCredentials(claudeCfg)
+	changed, err = syncWorkerCredentials(claudeCfg, creds)
 	if err != nil || !changed {
 		t.Fatalf("expected changed=true on rotation, got (%v, %v)", changed, err)
 	}
@@ -76,7 +178,7 @@ func TestSyncWorkerCredentialsAtomicClaudeAndGemini(t *testing.T) {
 	if err := os.Symlink(sharedClaude, claudeDst); err != nil {
 		t.Fatal(err)
 	}
-	changed, err = syncWorkerCredentials(claudeCfg)
+	changed, err = syncWorkerCredentials(claudeCfg, creds)
 	if err != nil || !changed {
 		t.Fatalf("expected symlink replacement (true, nil), got (%v, %v)", changed, err)
 	}
@@ -91,7 +193,7 @@ func TestSyncWorkerCredentialsAtomicClaudeAndGemini(t *testing.T) {
 		ClaudeConfigDir:       filepath.Dir(sharedClaude),
 		ClaudeCredentialsFile: sharedClaude,
 	}
-	changed, err = syncWorkerCredentials(sameCfg)
+	changed, err = syncWorkerCredentials(sameCfg, creds)
 	if err != nil || changed {
 		t.Fatalf("syncWorkerCredentials(same path): got (%v, %v), want (false, nil)", changed, err)
 	}
@@ -111,7 +213,7 @@ func TestSyncWorkerCredentialsAtomicClaudeAndGemini(t *testing.T) {
 		GeminiDir:       geminiDir,
 		GeminiTokenFile: sharedGemini,
 	}
-	changed, err = syncWorkerCredentials(agyCfg)
+	changed, err = syncWorkerCredentials(agyCfg, creds)
 	if err != nil || !changed {
 		t.Fatalf("syncWorkerCredentials(agy): got (%v, %v), want (true, nil)", changed, err)
 	}

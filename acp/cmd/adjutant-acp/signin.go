@@ -40,10 +40,10 @@ func (w *signInWait) next(ctx context.Context) bool {
 }
 
 // sync copies the shared credentials. A worker waits for them if they are missing.
-func (w *signInWait) sync(ctx context.Context, cfg config.Config) error {
-	_, err := syncWorkerCredentials(cfg)
+func (w *signInWait) sync(ctx context.Context, cfg config.Config, creds *auth.SyncTracker) error {
+	_, err := syncWorkerCredentials(cfg, creds)
 	for errors.Is(err, auth.ErrNoCredentials) && w.next(ctx) {
-		_, err = syncWorkerCredentials(cfg)
+		_, err = syncWorkerCredentials(cfg, creds)
 	}
 	return err
 }

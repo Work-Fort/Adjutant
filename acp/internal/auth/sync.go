@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 )
 
 // ErrNoCredentials means that a credential file to copy is missing or empty.
@@ -79,6 +80,84 @@ func SyncFileAtomic(src, dst string, perm os.FileMode) (bool, error) {
 	}
 
 	return writeIfChanged(cleanDst, srcData, perm)
+}
+
+// SyncTracker copies shared credential files like SyncFileAtomic, but compares
+// the shared source with the bytes it last copied instead of with the
+// destination. A harness that rewrites its local copy (agy refreshes its token
+// on every run) then keeps it until the shared source itself changes, instead of
+// having it replaced, and reported as changed, on every sync. It is safe for
+// concurrent use.
+type SyncTracker struct {
+	mu     sync.Mutex
+	synced map[string]syncedSource // by clean destination path
+}
+
+type syncedSource struct {
+	src  string
+	hash [sha256.Size]byte
+}
+
+// NewSyncTracker returns a SyncTracker that has not synced anything yet.
+func NewSyncTracker() *SyncTracker {
+	return &SyncTracker{synced: map[string]syncedSource{}}
+}
+
+// Sync copies src to dst (as a regular file with perm mode) unless dst was
+// synced from the same src path with the same bytes before and is still a
+// non-empty regular file. It returns true if dst was written, and an error
+// wrapping ErrNoCredentials if src is missing or empty.
+func (t *SyncTracker) Sync(src, dst string, perm os.FileMode) (bool, error) {
+	cleanSrc := filepath.Clean(src)
+	cleanDst := filepath.Clean(dst)
+	if cleanSrc == cleanDst {
+		return false, nil
+	}
+
+	srcData, err := os.ReadFile(cleanSrc)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, fmt.Errorf("%w: %w", ErrNoCredentials, err)
+	}
+	if err != nil {
+		return false, fmt.Errorf("read %s: %w", cleanSrc, err)
+	}
+	if len(srcData) == 0 {
+		return false, fmt.Errorf("%w: credential file is empty: %s", ErrNoCredentials, cleanSrc)
+	}
+	srcHash := sha256.Sum256(srcData)
+
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	info, statErr := os.Lstat(cleanDst)
+	dstUsable := statErr == nil && info.Mode().IsRegular() && info.Size() > 0
+	if prev, ok := t.synced[cleanDst]; ok && prev.src == cleanSrc && prev.hash == srcHash && dstUsable {
+		if info.Mode().Perm() != perm {
+			if err := os.Chmod(cleanDst, perm); err != nil {
+				return false, fmt.Errorf("chmod %s: %w", cleanDst, err)
+			}
+		}
+		return false, nil
+	}
+
+	wrote, err := writeIfChanged(cleanDst, srcData, perm)
+	if err != nil {
+		return false, err
+	}
+	t.synced[cleanDst] = syncedSource{src: cleanSrc, hash: srcHash}
+	return wrote, nil
+}
+
+// Forget drops what was synced to dst, so that the next Sync to it copies the
+// source again if dst differs from it. Use it when dst stops being a copy of a
+// shared file.
+func (t *SyncTracker) Forget(dst string) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	delete(t.synced, filepath.Clean(dst))
 }
 
 func writeIfChanged(dst string, data []byte, perm os.FileMode) (bool, error) {
