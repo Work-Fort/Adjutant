@@ -337,9 +337,10 @@ When `FLOW_WORK_ITEM_ID` (or `--work-item <id>`) is set, as Flow `v0.13.0`'s `sp
 | `0` | `SIGTERM`/`SIGINT` teardown | `stopped by a shutdown signal (normal after a hand-in)`, or `shutdown signal received` before the item started |
 | `1` | Not handed in after 5 reminders, idle timeout, `ADJUTANT_WORKER_TIMEOUT`, or a prompt that failed for any reason but the sign-in or a provider limit | `NOT handed in` |
 | `1` | The step could not be read after a turn | `cannot tell whether work item` |
-| `1` | The item could not be fetched, or no session could be started | `fetch work item ... failed`, `session start failed`, `did not start with the dispatch profile` |
+| `1` | The item could not be fetched, or no session could be started (with the dispatch profile or the Hive profile; a worker does not wait for a new profile and posts no Sharkfin notice) | `fetch work item ... failed`, `session start failed`, `did not start with the dispatch profile`, `did not start with the Hive profile` |
 | `2` | The Hive agent record is for another runtime (or an invalid command line, with a usage message) | `hive bootstrap failed` |
 | `2` | The [dispatch profile](#dispatch-profile-workers) cannot be used: invalid JSON, empty, another runtime, an invalid `credential_ref`, an unknown harness or a credential folder that is not mounted | `dispatch profile cannot be used` |
+| `2` | Without a dispatch profile, the [Hive profile](#hive-profile) cannot be used (for example its credential folder is not mounted: an ephemeral VM's mounts do not change, so the worker does not wait) | `Hive profile cannot be used` |
 | `77` | The provider rejected the sign-in or API key (reason `sign_in`), in a turn or when starting a session | `the provider rejected the sign-in or API key` |
 | `77` | The sign-in file is missing or empty, also after waiting 30 seconds for it | `the sign-in is missing` |
 | `80` | The provider's rate limit, quota or capacity is used up (reason `provider_limit`: ACP error `-32003`, `rate_limit`, `overloaded` or `billing_error`), in a turn or when starting a session. Flow can give the item to a worker on another account | `the provider's rate limit or quota is used up` |
