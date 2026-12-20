@@ -71,7 +71,7 @@ func runGuardBash(stdin io.Reader, stdout, stderr io.Writer, getenv func(string)
 		call := payload.AgyToolCall
 		for _, name := range []string{call.Name, call.ToolName} {
 			if name != "" && !strings.EqualFold(strings.TrimSpace(name), "run_command") {
-				return writeAgyDecision(stdout, "", "")
+				return writeAgyDecision(stdout, "")
 			}
 		}
 		if call.Args.CommandLine == nil {
@@ -101,7 +101,7 @@ func runGuardBash(stdin io.Reader, stdout, stderr io.Writer, getenv func(string)
 		}
 	}
 	if agy {
-		return writeAgyDecision(stdout, reason, "")
+		return writeAgyDecision(stdout, reason)
 	}
 	if reason == "" {
 		return 0
@@ -132,7 +132,7 @@ func runGuardBash(stdin io.Reader, stdout, stderr io.Writer, getenv func(string)
 
 // writeAgyDecision prints agy's answer: an explicit allow, or a deny with
 // the reason.
-func writeAgyDecision(stdout io.Writer, reason string, _ string) int {
+func writeAgyDecision(stdout io.Writer, reason string) int {
 	resp := map[string]string{"decision": "allow"}
 	if reason != "" {
 		resp = map[string]string{"decision": "deny", "reason": reason}
