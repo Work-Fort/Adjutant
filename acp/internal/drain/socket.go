@@ -51,6 +51,12 @@ type response struct {
 	AuthRefs   []string `json:"auth_refs"`
 	SecretRefs []string `json:"secret_refs"`
 
+	// BackgroundTasks lists the running background tasks (at most MaxListedTasks)
+	// with their full number; only if TasksKnown.
+	TasksKnown          bool   `json:"tasks_known,omitempty"`
+	BackgroundTasks     []Task `json:"background_tasks,omitempty"`
+	BackgroundTaskCount int    `json:"background_task_count,omitempty"`
+
 	Result json.RawMessage `json:"result,omitempty"` // of an additional action
 }
 
@@ -156,6 +162,7 @@ func handle(conn net.Conn, ctl *Controller, refusal string, extra map[string]Han
 		resp.ProfileRevision, resp.Ready, resp.BootError = boot.ProfileRevision, boot.Ready, boot.Error
 		resp.Health = health
 		resp.AuthRefs, resp.SecretRefs = ctl.ScanRefs() // live: mounts can change at any time
+		resp.BackgroundTasks, resp.BackgroundTaskCount, resp.TasksKnown = ctl.BackgroundTasks()
 	}
 	_ = json.NewEncoder(conn).Encode(resp)
 }

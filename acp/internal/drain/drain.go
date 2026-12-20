@@ -55,6 +55,38 @@ type Options struct {
 	// readiness, the boot result or the health reason. It is called with the
 	// Controller locked: it must not block or call the Controller.
 	OnChange func(Change)
+	// BackgroundTasks, if set, returns the background tasks running now, and
+	// whether that is known at all (an agent that does not report tasks, or no
+	// agent session yet: false). It is called from the control socket's
+	// goroutines and, for OnChange, with the Controller locked: it must be safe
+	// for concurrent use, must not block and must not call the Controller. Names
+	// should already be one line and short; the Controller only bounds the list.
+	BackgroundTasks func() (tasks []Task, known bool)
+}
+
+// MaxListedTasks bounds the background tasks listed in the drain status.
+const MaxListedTasks = 20
+
+// Task is a running background task, as listed in the drain status.
+type Task struct {
+	Type string `json:"type"`
+	Name string `json:"name"`
+}
+
+// BackgroundTasks returns at most MaxListedTasks running background tasks, the
+// full number of them, and whether the runner can tell at all. A drain does
+// not wait for them: a restart ends them.
+func (c *Controller) BackgroundTasks() (tasks []Task, count int, known bool) {
+	if c == nil || c.opts.BackgroundTasks == nil {
+		return nil, 0, false
+	}
+	all, known := c.opts.BackgroundTasks()
+	if !known {
+		return nil, 0, false
+	}
+	tasks = make([]Task, min(len(all), MaxListedTasks))
+	copy(tasks, all)
+	return tasks, len(all), true
 }
 
 // Change reasons reported in Change.Reason.
@@ -77,6 +109,10 @@ type Change struct {
 	Health        Health
 	Reason        string
 	At            time.Time
+	// BackgroundTaskCount is the number of running background tasks at the
+	// change; BackgroundTasksKnown is false when the runner cannot tell.
+	BackgroundTaskCount  int
+	BackgroundTasksKnown bool
 }
 
 // snapshot is what a Change compares.
@@ -103,15 +139,18 @@ func (c *Controller) notifyLocked(prev snapshot, reason string) {
 		health.Healthy == prev.health.Healthy && health.Reason == prev.health.Reason {
 		return
 	}
+	_, tasks, known := c.BackgroundTasks()
 	c.opts.OnChange(Change{
-		Previous:      prev.state,
-		State:         c.state,
-		Since:         c.since,
-		PreviousReady: pb.Ready,
-		Boot:          c.boot,
-		Health:        health,
-		Reason:        reason,
-		At:            time.Now(),
+		BackgroundTaskCount:  tasks,
+		BackgroundTasksKnown: known,
+		Previous:             prev.state,
+		State:                c.state,
+		Since:                c.since,
+		PreviousReady:        pb.Ready,
+		Boot:                 c.boot,
+		Health:               health,
+		Reason:               reason,
+		At:                   time.Now(),
 	})
 }
 

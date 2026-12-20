@@ -62,6 +62,22 @@ func (m *Manager) Running() []string {
 	return out
 }
 
+// RunningNames returns one short line per running job for the drain status:
+// its name, or its ID if it has none. Never the command.
+func (m *Manager) RunningNames() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := []string{}
+	for _, j := range m.runningLocked() {
+		name := j.Name
+		if strings.TrimSpace(name) == "" {
+			name = j.ID
+		}
+		out = append(out, oneLine(name))
+	}
+	return out
+}
+
 func (j Job) label() string {
 	if j.Name == "" {
 		return j.ID

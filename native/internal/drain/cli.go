@@ -34,6 +34,14 @@ replaced. Every form returns immediately and prints the resulting state
              also auth_refs and secret_refs: the names (never the
              contents) of the credential refs mounted right now under ADJUTANT_AUTH_SHARE_DIR (folders with at least
              one non-empty file) and ADJUTANT_SECRETS_DIR (non-empty files)
+             Also background_tasks, a list of {"type","name"} of the
+             background tasks running now (names on one line, cut to 200
+             characters; at most 20) and background_task_count, the full
+             number, always together with the list, when the runner can tell: [] means none, a missing key
+             means unknown (the agent does not report tasks, no session yet,
+             or an older runner). A drain does not wait for background tasks
+             and a restart ends them: check with --status --json BEFORE
+             draining, and come back later if any run.
 `
 
 // seeAlso follows usage in every help text.
@@ -55,6 +63,9 @@ type statusJSON struct {
 	Health
 	AuthRefs   []string `json:"auth_refs"`
 	SecretRefs []string `json:"secret_refs"`
+	// Present only if the runner can tell; see usage.
+	BackgroundTasks     *[]Task `json:"background_tasks,omitempty"`
+	BackgroundTaskCount *int    `json:"background_task_count,omitempty"`
 }
 
 // Dispatch handles `drain` for argv. handled is false when argv should start
@@ -119,11 +130,21 @@ func RunCLI(args []string, getenv func(string) string, stdout, stderr io.Writer)
 		if secretRefs == nil {
 			secretRefs = []string{}
 		}
-		_ = json.NewEncoder(stdout).Encode(statusJSON{
+		out := statusJSON{
 			State: resp.State, Since: resp.Since, ProfileRevision: resp.ProfileRevision,
 			Ready: resp.Ready, Error: resp.BootError, Health: resp.Health,
 			AuthRefs: authRefs, SecretRefs: secretRefs,
-		})
+		}
+		if resp.TasksKnown {
+			tasks := resp.BackgroundTasks
+			if tasks == nil {
+				tasks = []Task{}
+			}
+			out.BackgroundTasks = &tasks
+			n := max(resp.BackgroundTaskCount, len(tasks))
+			out.BackgroundTaskCount = &n
+		}
+		_ = json.NewEncoder(stdout).Encode(out)
 	} else {
 		fmt.Fprintln(stdout, resp.State)
 	}

@@ -267,8 +267,9 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 					beforeDrained(ctx)
 				}
 			},
-			Logf:     logf,
-			OnChange: onStateChange,
+			BackgroundTasks: func() ([]drain.Task, bool) { return runningJobs(jobManager.Load()) },
+			Logf:            logf,
+			OnChange:        onStateChange,
 		})
 		announceStart(ctl)
 		live.SetController(ctl)

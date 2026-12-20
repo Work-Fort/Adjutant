@@ -241,8 +241,9 @@ func run() (exitCode int) {
 				beforeDrained(ctx)
 			}
 		},
-		Logf:     logf,
-		OnChange: onStateChange,
+		BackgroundTasks: runningBackgroundTasks,
+		Logf:            logf,
+		OnChange:        onStateChange,
 	})
 	defer stopWebhooks(ctl, cfg.Webhook.Timeout)
 	announceStart(ctl)
@@ -438,6 +439,7 @@ func run() (exitCode int) {
 
 	closeSession := func() {
 		if client != nil {
+			liveClient.Store(nil)
 			_ = client.Close()
 			client = nil
 			sessionID = ""
@@ -525,6 +527,7 @@ func run() (exitCode int) {
 			log.Print(claudeContextWindowLog(cfg))
 		}
 		client = c
+		liveClient.Store(&taskReporter{client: c, reports: clientCapabilities(cfg) != nil})
 		sessionID = sid
 		sentBootstrap = false
 		sessionStarts++

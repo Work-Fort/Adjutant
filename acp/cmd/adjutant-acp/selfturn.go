@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Work-Fort/Adjutant/acp/internal/acpclient"
+	"github.com/Work-Fort/Adjutant/acp/internal/drain"
 	"github.com/Work-Fort/Adjutant/acp/internal/hook"
 )
 
@@ -109,6 +111,38 @@ func backgroundTaskNotice(tasks []acpclient.BackgroundTask) string {
 	}
 	b.WriteString("]")
 	return b.String()
+}
+
+// taskReporter is the live session's client, and whether its agent reports
+// background tasks at all.
+type taskReporter struct {
+	client  *acpclient.Client
+	reports bool
+}
+
+// liveClient is the client of the current session (nil without one). The turn
+// loop replaces it; the control socket and event hooks read it concurrently.
+var liveClient atomic.Pointer[taskReporter]
+
+// runningBackgroundTasks lists the running background tasks for the drain
+// status. It is not known without a session or from an agent that does not
+// report them. It never blocks and does not call the drain Controller.
+func runningBackgroundTasks() ([]drain.Task, bool) {
+	r := liveClient.Load()
+	if r == nil || !r.reports {
+		return nil, false
+	}
+	tasks := r.client.BackgroundTasks()
+	out := make([]drain.Task, 0, min(len(tasks), drain.MaxListedTasks))
+	for i, t := range tasks {
+		if i == drain.MaxListedTasks {
+			// Only the number matters beyond the list.
+			out = append(out, make([]drain.Task, len(tasks)-i)...)
+			break
+		}
+		out = append(out, drain.Task{Type: taskField(t.Type), Name: taskField(t.Name)})
+	}
+	return out, true
 }
 
 // taskField makes s a single line of bounded length.

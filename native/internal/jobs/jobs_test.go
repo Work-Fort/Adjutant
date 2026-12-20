@@ -519,3 +519,32 @@ func TestLogWriteErrorDoesNotBreakTheJob(t *testing.T) {
 		t.Errorf("Close = %v", err)
 	}
 }
+
+func TestRunningNamesListsOnlyRunningJobsByNameOrID(t *testing.T) {
+	f := newFixture(t, nil)
+	if got := f.RunningNames(); got == nil || len(got) != 0 {
+		t.Fatalf("no jobs: %#v", got)
+	}
+	named, err := f.Start("long-build", "sleep 60 # SECRET-COMMAND", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unnamed := f.start("sleep 60 # SECRET-COMMAND")
+	done := f.start("true")
+	waitFor(t, "short job done", func() bool { return f.state(done.ID) != Running })
+	got := f.RunningNames()
+	if len(got) != 2 || got[0] != "long-build" || got[1] != unnamed.ID {
+		t.Fatalf("got %q (named %s, unnamed %s)", got, named.ID, unnamed.ID)
+	}
+	for _, n := range got {
+		if strings.Contains(n, "SECRET") {
+			t.Fatalf("command in %q", n)
+		}
+	}
+	if _, err := f.Cancel(unnamed.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.RunningNames(); len(got) != 1 {
+		t.Fatalf("after cancel: %q", got)
+	}
+}

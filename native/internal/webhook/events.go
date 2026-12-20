@@ -178,6 +178,9 @@ type State struct {
 	AwaitingSignIn  bool
 	BootError       string // redacted
 	AdjutantVersion string
+	// BackgroundTaskCount is the number of running background tasks at the
+	// change; nil when the runner cannot tell. Names are never sent.
+	BackgroundTaskCount *int
 }
 
 // AgentStateChanged queues an agent.state_changed event for s. It never blocks.
@@ -224,6 +227,12 @@ func AgentStateChangedEvent(id string, s State, labels map[string]string) *adjut
 	}
 	if !s.OccurredAt.IsZero() {
 		ev.OccurredAt = timestamppb.New(s.OccurredAt)
+	}
+	if s.BackgroundTaskCount != nil {
+		// The proto has no field for it (yet): it goes in the free-form metadata.
+		if md, err := structpb.NewStruct(map[string]any{"background_task_count": float64(max(*s.BackgroundTaskCount, 0))}); err == nil {
+			ev.Metadata = md
+		}
 	}
 	return ev
 }
