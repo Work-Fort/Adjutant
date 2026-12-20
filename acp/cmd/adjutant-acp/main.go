@@ -13,6 +13,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -517,6 +518,9 @@ func run() (exitCode int) {
 				log.Printf("adjutant-acp: the agent selected model %q for %q", selected, cfg.Model)
 			}
 		}
+		if cfg.Harness() == config.HarnessClaude {
+			log.Print(claudeContextWindowLog(cfg))
+		}
 		client = c
 		sessionID = sid
 		sentBootstrap = false
@@ -548,7 +552,7 @@ func run() (exitCode int) {
 			}
 			break
 		}
-		if ignored := strings.Join(profile.IgnoredKeys(), ", "); ignored != "" && ignored != ignoredLogged {
+		if ignored := strings.Join(profile.IgnoredKeys(profile.HarnessFor(base.ACPMode)), ", "); ignored != "" && ignored != ignoredLogged {
 			ignoredLogged = ignored
 			log.Printf("adjutant-acp: the Hive profile has API-only settings, ignored by ACP agents: %s", ignored)
 		}
@@ -717,6 +721,9 @@ func run() (exitCode int) {
 		case client == nil || sessionID == "":
 		case !sameAgent(old, next) || !sameAccount(old, next):
 			log.Printf("adjutant-acp: Hive profile_revision %d changes the agent or its account; restarting the ACP session", next.ProfileRevision)
+			closeSession()
+		case old.ClaudeContextWindow != next.ClaudeContextWindow:
+			log.Printf("adjutant-acp: Hive profile_revision %d changes the context window (%d to %d; 0: Claude Code's default); restarting the ACP session", next.ProfileRevision, old.ClaudeContextWindow, next.ClaudeContextWindow)
 			closeSession()
 		case next.Model != "" && next.Model != old.Model:
 			modelCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -1252,12 +1259,16 @@ func prepareAgent(cfg config.Config) ([]string, error) {
 	if cfg.ClaudeSettingsOverlayErr != nil {
 		log.Printf("adjutant-acp: claude settings overlay ignored: %s", profileboot.Sanitize(cfg.ClaudeSettingsOverlayErr))
 	}
-	if err := ensureClaudeSettings(cfg.ClaudeConfigDir, "", cfg.BashDefaultTimeoutMS, cfg.BashMaxTimeoutMS, cfg.ClaudeSettingsOverlay); err != nil {
+	if err := ensureClaudeSettings(cfg.ClaudeConfigDir, "", cfg.BashDefaultTimeoutMS, cfg.BashMaxTimeoutMS, cfg.ClaudeSettingsOverlay, cfg.ClaudeContextWindow); err != nil {
 		log.Printf("adjutant-acp: claude settings update warning: %v", err)
 	}
 	env := []string{"CLAUDE_CONFIG_DIR=" + cfg.ClaudeConfigDir}
 	if cfg.ClaudeCodeExecutable != "" {
 		env = append(env, "CLAUDE_CODE_EXECUTABLE="+cfg.ClaudeCodeExecutable)
+	}
+	if cfg.ClaudeContextWindow > 0 {
+		// Subagents inherit it.
+		env = append(env, config.ClaudeContextWindowEnv+"="+strconv.Itoa(cfg.ClaudeContextWindow))
 	}
 	if cfg.AnthropicAPIKey != "" {
 		env = append(env, "ANTHROPIC_API_KEY="+cfg.AnthropicAPIKey)

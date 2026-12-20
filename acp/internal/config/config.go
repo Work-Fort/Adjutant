@@ -93,6 +93,11 @@ type Config struct {
 	ProfileRevision int64
 	// Provider is the model provider shown in Sharkfin; "" if unknown.
 	Provider string
+	// ClaudeContextWindow is Hive's settings.context_window for Claude Code,
+	// as its auto-compact window; 0 without one. Raised: it was below
+	// Claude Code's minimum.
+	ClaudeContextWindow       int
+	ClaudeContextWindowRaised bool
 	// FromProfile reports that ApplyProfile applied a profile.
 	FromProfile bool
 	// Dispatched reports that the profile of this worker comes from
