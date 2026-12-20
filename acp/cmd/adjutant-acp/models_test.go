@@ -322,14 +322,20 @@ func fakeModelsEnv(t *testing.T) (log string) {
 		t.Fatal(err)
 	}
 	log = filepath.Join(root, "acp.log")
+	claude := filepath.Join(root, "claude-bin")
+	if err := os.WriteFile(claude, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil { // sizes cannot be read
+		t.Fatal(err)
+	}
 	for k, v := range map[string]string{
 		"ADJUTANT_ACP_BIN":           bin,
+		"ADJUTANT_ACP_MODE":          "claude",
 		"ANTHROPIC_API_KEY":          "",
 		"ANTHROPIC_API_KEY_FILE":     "",
 		"HIVE_URL":                   "",
 		"HIVE_TOKEN_FILE":            "",
 		"HIVE_TOKEN":                 "",
 		"FAKE_LOG":                   log,
+		"CLAUDE_CODE_EXECUTABLE":     claude,
 		"FAKE_NO_METHOD":             "",
 		"CLAUDE_CONFIG_DIR":          filepath.Join(root, "claude"),
 		"ADJUTANT_CLAUDE_CONFIG_DIR": filepath.Join(root, "claude"),
@@ -543,5 +549,67 @@ func TestAskConnectorModelsIsolatedFromSignIn(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(real); len(entries) != 0 {
 		t.Errorf("the real config folder was written: %v", entries)
+	}
+}
+
+// The connector is claude-agent-acp whatever ADJUTANT_ACP_MODE says; an
+// explicit ADJUTANT_ACP_BIN is kept only in Claude mode.
+func TestAskConnectorModelsAlwaysClaude(t *testing.T) {
+	tools := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(tools, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"", "agy", "claude"} {
+		logFile := fakeModelsEnv(t)
+		t.Setenv("ADJUTANT_ACP_MODE", mode)
+		explicit := os.Getenv("ADJUTANT_ACP_BIN")
+		// The tools folder holds the real connector for the non-Claude modes.
+		t.Setenv("ADJUTANT_TOOLS_DIR", tools)
+		data, _ := os.ReadFile(explicit)
+		if err := os.WriteFile(filepath.Join(tools, "bin", "claude-agent-acp"), data, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(tools, "bin", "agy"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := config.LoadFromLookup(os.LookupEnv)
+		if err != nil {
+			t.Fatalf("%q: %v", mode, err)
+		}
+		bin, args := cfg.ClaudeConnector()
+		if mode == "claude" {
+			if bin != explicit {
+				t.Errorf("%q: explicit bin dropped: %s", mode, bin)
+			}
+		} else if bin != filepath.Join(tools, "bin", "claude-agent-acp") || len(args) != 0 {
+			t.Errorf("%q: %s %v", mode, bin, args)
+		}
+		if got, err := askConnectorModels(context.Background(), cfg, nil); err != nil || len(got.KnownModels) != 1 {
+			t.Errorf("%q: %+v, %v", mode, got, err)
+		}
+		if b, _ := os.ReadFile(logFile); !strings.Contains(string(b), "_providers/models") {
+			t.Errorf("%q: connector not asked", mode)
+		}
+	}
+}
+
+// The keeper reports through claude-agent-acp too.
+func TestKeeperModelReportsUseClaudeConnector(t *testing.T) {
+	t.Setenv("ADJUTANT_ACP_MODE", "agy")
+	t.Setenv("ADJUTANT_TOOLS_DIR", t.TempDir())
+	cfg, err := config.LoadFromLookup(os.LookupEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.AuthKeeper = true
+	cfg.HiveURL = "http://hive.invalid"
+	cfg.ModelAccounts = []string{"claude"}
+	r, err := newModelReporter(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, askErr := r.ask(context.Background(), nil)
+	if askErr == nil || strings.Contains(askErr.Error(), "agy") || !strings.Contains(askErr.Error(), "claude-agent-acp") {
+		t.Errorf("keeper did not use claude-agent-acp: %v", askErr)
 	}
 }

@@ -193,6 +193,9 @@ func (c *CatalogClient) Accounts(ctx context.Context) ([]Account, error) {
 type PutModel struct {
 	ID          string `json:"id"`
 	DisplayName string `json:"display_name,omitempty"`
+	// ContextWindow is the model's real size, informational: nil leaves the
+	// field out, and Hive keeps the value that it has stored.
+	ContextWindow *int `json:"context_window,omitempty"`
 }
 
 // PutModels sends models for account. With complete the list is the whole
