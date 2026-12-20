@@ -3,7 +3,9 @@
 package auth
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -128,10 +130,14 @@ func (s *share) makeFolder(ref string) error {
 	return err
 }
 
+// errFolderTaken: a folder belongs to something other than this keeper.
+var errFolderTaken = errors.New("it belongs to something else")
+
 // claim reports why the keeper must not use the folder ref. The share also
 // holds folders of other sign-ins, such as those of Claude. A folder that the
 // keeper does not use yet must be missing, empty, or hold nothing but an
-// access token file, as the single-account mode leaves it.
+// access token file, as the single-account mode leaves it. Otherwise the error
+// is an errFolderTaken, unless the folder could not be checked.
 func (s *share) claim(ref string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -147,15 +153,18 @@ func (s *share) claim(ref string) error {
 		return err
 	}
 	if !info.IsDir() {
-		return fmt.Errorf("%s is not a directory", dir)
+		return fmt.Errorf("%s is not a directory: %w", dir, errFolderTaken)
 	}
 	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrPermission) { // a private folder of another user
+		return fmt.Errorf("%w: %w", err, errFolderTaken)
+	}
 	if err != nil {
 		return err
 	}
 	for _, e := range entries {
 		if !e.Type().IsRegular() || (e.Name() != tokenFile && !strings.HasPrefix(e.Name(), tempPrefix)) {
-			return fmt.Errorf("the folder %s holds files of something else", dir)
+			return fmt.Errorf("the folder %s holds other files: %w", dir, errFolderTaken)
 		}
 	}
 	return nil

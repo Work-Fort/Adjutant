@@ -90,6 +90,7 @@ type Multi struct {
 	records map[string]*accountRecord
 	saved   []byte // the last saved accountsState
 	served  map[string]*servedAccount
+	listed  bool // Hive has answered since the start
 	skipped map[string]string
 	lastLog map[string]string
 }
@@ -319,6 +320,7 @@ func (m *Multi) poll(ctx context.Context) {
 
 // take brings the records in line with a successful answer.
 func (m *Multi) take(listed []hive.SignInAccount) {
+	m.listed = true
 	current := map[string]string{}
 	for account, r := range m.records {
 		current[account] = r.CredentialRef
@@ -406,6 +408,7 @@ func assignFolders(current map[string]string, listed []hive.SignInAccount) (next
 // records. It repeats what failed before.
 func (m *Multi) reconcile(ctx context.Context) {
 	refs := map[string]string{}
+	refused := map[string]string{} // reasons for the user
 	for account, r := range m.records {
 		if r.CredentialRef == "" {
 			continue
@@ -414,6 +417,14 @@ func (m *Multi) reconcile(ctx context.Context) {
 		if err := m.share.claim(ref); err != nil {
 			if ref = m.formerFolder(account); ref == "" {
 				m.logOnce("claim "+account, "account %s: not served, nothing was changed (checking again): %v", account, err)
+				// Before Hive's first answer the account may be gone.
+				if m.listed && m.start(ctx, account) {
+					if errors.Is(err, errFolderTaken) {
+						refused[account] = folderTakenReason(r.CredentialRef)
+					} else { // not known now
+						refused[account] = m.served[account].refused
+					}
+				}
 				continue
 			}
 			m.logOnce("claim "+account, "account %s: cannot use its new folder, keeping folder %s (checking again): %v", account, ref, err)
@@ -428,7 +439,7 @@ func (m *Multi) reconcile(ctx context.Context) {
 	// Renewals stop before tokens are removed, and start after folders are there.
 	for account, a := range m.served {
 		if refs[account] == "" {
-			a.setActive(false)
+			a.setActive(false, refused[account])
 		}
 	}
 	// The folders about to be used are saved first, so that after a crash no
@@ -458,7 +469,7 @@ func (m *Multi) reconcile(ctx context.Context) {
 	}
 	m.save(m.share.used())
 	for account := range refs {
-		m.served[account].setActive(true)
+		m.served[account].setActive(true, "")
 	}
 }
 
@@ -587,6 +598,9 @@ type servedAccount struct {
 	active bool // in Hive's list, with a folder
 	resume bool // became active again
 	lost   bool // Hive says that the account is not connected any more
+	// refused is the reason to report for a refused folder; "" = none. Only
+	// Multi's goroutine changes it.
+	refused string
 
 	// Only Multi's goroutine uses these.
 	stopping      bool
@@ -617,16 +631,16 @@ func (a *servedAccount) signal(change func()) {
 	}
 }
 
-func (a *servedAccount) setActive(active bool) {
+func (a *servedAccount) setActive(active bool, refused string) {
 	a.mu.Lock()
-	same := a.active == active
+	same := a.active == active && a.refused == refused
 	a.mu.Unlock()
 	if same {
 		return
 	}
 	again := active && a.started
 	a.started = a.started || active
-	a.signal(func() { a.active, a.resume = active, again })
+	a.signal(func() { a.active, a.resume, a.refused = active, again, refused })
 }
 
 func (a *servedAccount) run(ctx context.Context) {
@@ -636,7 +650,7 @@ func (a *servedAccount) run(ctx context.Context) {
 	defer ticker.Stop()
 	for {
 		a.mu.Lock()
-		active, resume, lost := a.active, a.resume, a.lost
+		active, resume, lost, refused := a.active, a.resume, a.lost, a.refused
 		a.resume, a.lost = false, false
 		a.mu.Unlock()
 		if resume {
@@ -645,6 +659,7 @@ func (a *servedAccount) run(ctx context.Context) {
 		if lost {
 			a.k.lostByHive()
 		}
+		a.k.reportRefusal(ctx, refused)
 		if active {
 			a.k.Step(ctx)
 			a.pushModels(ctx)
