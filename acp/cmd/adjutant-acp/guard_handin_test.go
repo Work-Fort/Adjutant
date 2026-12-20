@@ -114,3 +114,25 @@ func TestRunGuardBashHandInWithoutRunner(t *testing.T) {
 		t.Fatalf("code %d, out %q", code, out.String())
 	}
 }
+
+func TestRunGuardBashHoldsAgyHandIn(t *testing.T) {
+	path, asked := fakeHandInRunner(t, "The runner held this hand-in: Message #adjutant#4 from lead")
+	env := func(k string) string {
+		if k == watch.HandInSocketEnv {
+			return path
+		}
+		return ""
+	}
+	in := `{"toolCall":{"name":"run_command","args":{"CommandLine":"git push && flow items transition wi_1 --transition trn_df_review"}}}`
+	var out, errBuf bytes.Buffer
+	if code := runGuardBash(strings.NewReader(in), &out, &errBuf, env); code != 0 {
+		t.Fatalf("exit %d (stderr %q)", code, errBuf.String())
+	}
+	var resp struct{ Decision, Reason string }
+	if err := json.Unmarshal(out.Bytes(), &resp); err != nil {
+		t.Fatalf("output %q: %v", out.String(), err)
+	}
+	if resp.Decision != "deny" || !strings.Contains(resp.Reason, "#adjutant#4") || asked.Load() != 1 {
+		t.Fatalf("response %+v, runner asked %d times", resp, asked.Load())
+	}
+}

@@ -32,6 +32,17 @@ type preToolUsePayload struct {
 
 	CopilotToolName string          `json:"toolName"`
 	CopilotToolArgs json.RawMessage `json:"toolArgs"`
+
+	// AgyToolCall is the input of agy's hook: the shell command is in
+	// toolCall.args.CommandLine. The name of the tool is not known for sure,
+	// so the usual fields are tried.
+	AgyToolCall *struct {
+		Name     string `json:"name"`
+		ToolName string `json:"toolName"`
+		Args     struct {
+			CommandLine *string `json:"CommandLine"`
+		} `json:"args"`
+	} `json:"toolCall"`
 }
 
 // copilotShellTools are the Copilot CLI tools that run a shell command.
@@ -53,8 +64,21 @@ func runGuardBash(stdin io.Reader, stdout, stderr io.Writer, getenv func(string)
 		return 2
 	}
 	copilot := payload.ToolName == "" && payload.CopilotToolName != ""
+	agy := payload.ToolName == "" && !copilot && payload.AgyToolCall != nil
 	var command, reason string
 	switch {
+	case agy:
+		call := payload.AgyToolCall
+		for _, name := range []string{call.Name, call.ToolName} {
+			if name != "" && !strings.EqualFold(strings.TrimSpace(name), "run_command") {
+				return writeAgyDecision(stdout, "")
+			}
+		}
+		if call.Args.CommandLine == nil {
+			reason = "Blocked by Adjutant bash guardrail: cannot read the command of the shell tool"
+		} else {
+			command = *call.Args.CommandLine
+		}
 	case copilot:
 		if !slices.Contains(copilotShellTools, strings.ToLower(strings.TrimSpace(payload.CopilotToolName))) {
 			return 0
@@ -75,6 +99,9 @@ func runGuardBash(stdin io.Reader, stdout, stderr io.Writer, getenv func(string)
 		} else if guard.RunsTransition(command, worker.HandInTransition(getenv)) {
 			reason = askHandInGate(getenv(watch.HandInSocketEnv), stderr)
 		}
+	}
+	if agy {
+		return writeAgyDecision(stdout, reason)
 	}
 	if reason == "" {
 		return 0
@@ -101,6 +128,65 @@ func runGuardBash(stdin io.Reader, stdout, stderr io.Writer, getenv func(string)
 	}
 	_, _ = stdout.Write(append(enc, '\n'))
 	return 0
+}
+
+// writeAgyDecision prints agy's answer: an explicit allow, or a deny with
+// the reason.
+func writeAgyDecision(stdout io.Writer, reason string) int {
+	resp := map[string]string{"decision": "allow"}
+	if reason != "" {
+		resp = map[string]string{"decision": "deny", "reason": reason}
+	}
+	enc, _ := json.Marshal(resp)
+	_, _ = stdout.Write(append(enc, '\n'))
+	return 0
+}
+
+// agyHookName is our entry in agy's hooks.json.
+const agyHookName = "adjutant-guard"
+
+// ensureAgyHooks writes agy's PreToolUse hook that runs `<selfBin>
+// --guard-bash` into <geminiDir>/config/hooks.json. Only our own entry is
+// written; the others stay. A file that is not a JSON object is left alone.
+func ensureAgyHooks(geminiDir, selfBin string) error {
+	if strings.TrimSpace(geminiDir) == "" {
+		return nil
+	}
+	dir := filepath.Join(geminiDir, "config")
+	path := filepath.Join(dir, "hooks.json")
+	existingRaw, readErr := os.ReadFile(path)
+	root := make(map[string]any)
+	if readErr == nil {
+		if trimmed := bytes.TrimSpace(existingRaw); len(trimmed) > 0 {
+			if err := json.Unmarshal(trimmed, &root); err != nil || root == nil {
+				return fmt.Errorf("%s is not a JSON object, left as it is", path)
+			}
+		}
+	} else if !errors.Is(readErr, os.ErrNotExist) {
+		return fmt.Errorf("read %s: %w", path, readErr)
+	}
+	root[agyHookName] = map[string]any{
+		"PreToolUse": []any{map[string]any{
+			"matcher": "run_command",
+			"hooks": []any{map[string]any{
+				"type":    "command",
+				"command": guardSelfBin(selfBin) + " --guard-bash",
+				"timeout": 10,
+			}},
+		}},
+	}
+	encoded, err := json.MarshalIndent(root, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode %s: %w", path, err)
+	}
+	encoded = append(encoded, '\n')
+	if readErr == nil && bytes.Equal(existingRaw, encoded) {
+		return nil
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	return auth.WriteFileAtomic(path, encoded, 0o600)
 }
 
 // copilotCommand returns the command in the toolArgs of a Copilot CLI shell

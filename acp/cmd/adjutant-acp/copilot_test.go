@@ -288,3 +288,54 @@ func TestFailureReasonCopilotSignIn(t *testing.T) {
 		}
 	}
 }
+
+func TestGuardBashAgy(t *testing.T) {
+	run := func(in string) string {
+		var out, errb bytes.Buffer
+		if code := runGuardBash(strings.NewReader(in), &out, &errb, func(string) string { return "" }); code != 0 {
+			t.Fatalf("code %d", code)
+		}
+		return out.String()
+	}
+	if got := run(`{"toolCall":{"name":"run_command","args":{"CommandLine":"ls"}}}`); !strings.Contains(got, `"allow"`) {
+		t.Fatalf("allow: %q", got)
+	}
+	if got := run(`{"toolCall":{"args":{"CommandLine":"while true; do sleep 1; done"}}}`); !strings.Contains(got, `"deny"`) {
+		t.Fatalf("deny: %q", got)
+	}
+	if got := run(`{"toolCall":{"args":{}}}`); !strings.Contains(got, `"deny"`) {
+		t.Fatalf("unreadable: %q", got)
+	}
+	if got := run(`{"toolCall":{"name":"view_file","args":{}}}`); !strings.Contains(got, `"allow"`) {
+		t.Fatalf("other tool: %q", got)
+	}
+}
+
+func TestEnsureAgyHooks(t *testing.T) {
+	dir := t.TempDir()
+	cfgDir := filepath.Join(dir, "config")
+	_ = os.MkdirAll(cfgDir, 0o700)
+	path := filepath.Join(cfgDir, "hooks.json")
+	_ = os.WriteFile(path, []byte(`{"workfort-no-local-subagents":{"PreToolUse":[]}}`), 0o600)
+	if err := ensureAgyHooks(dir, "/bin/adjutant-acp"); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(path)
+	if !strings.Contains(string(b), "workfort-no-local-subagents") || !strings.Contains(string(b), "/bin/adjutant-acp --guard-bash") {
+		t.Fatalf("got %s", b)
+	}
+	if err := ensureAgyHooks(dir, "/bin/adjutant-acp"); err != nil {
+		t.Fatal(err)
+	}
+	b2, _ := os.ReadFile(path)
+	if !bytes.Equal(b, b2) {
+		t.Fatal("not idempotent")
+	}
+	_ = os.WriteFile(path, []byte(`not json`), 0o600)
+	if err := ensureAgyHooks(dir, ""); err == nil {
+		t.Fatal("want error")
+	}
+	if b, _ := os.ReadFile(path); string(b) != "not json" {
+		t.Fatal("overwrote invalid file")
+	}
+}

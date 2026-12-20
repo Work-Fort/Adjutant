@@ -160,7 +160,7 @@ func run() (exitCode int) {
 
 	fs := flag.NewFlagSet("adjutant-acp", flag.ContinueOnError)
 	authKeeperFlag := fs.Bool("auth-keeper", false, "run single-writer OAuth credential keeper instead of ACP worker")
-	guardBashFlag := fs.Bool("guard-bash", false, "run the Bash guardrail hook (Claude Code PreToolUse or Copilot CLI preToolUse) on stdin and exit")
+	guardBashFlag := fs.Bool("guard-bash", false, "run the Bash guardrail hook (Claude Code PreToolUse, Copilot CLI preToolUse or agy PreToolUse) on stdin and exit")
 	workItemFlag := fs.String("work-item", "", "run one-shot ephemeral worker for this Flow work item id (overrides FLOW_WORK_ITEM_ID)")
 	flowInstanceFlag := fs.String("flow-instance", "", "Flow instance id for --work-item (overrides FLOW_INSTANCE_ID)")
 	checkFlag := fs.Bool(check.Command, false, "test the agent and its provider with one tiny prompt, print the result as JSON and exit")
@@ -1255,6 +1255,14 @@ func run() (exitCode int) {
 func prepareAgent(cfg config.Config) ([]string, error) {
 	if cfg.Harness() == config.HarnessCopilot {
 		return prepareCopilot(cfg)
+	}
+	if cfg.Harness() == config.HarnessAgy {
+		if err := ensureAgyHooks(cfg.GeminiDir, ""); err != nil {
+			// agy runs with --dangerously-skip-permissions, so this hook is
+			// its only guard; a hooks file of someone else is kept.
+			log.Printf("adjutant-acp: agy guard hook not written: %v", err)
+		}
+		return nil, nil
 	}
 	if cfg.Harness() != config.HarnessClaude {
 		return nil, nil
