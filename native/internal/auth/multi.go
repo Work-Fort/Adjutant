@@ -407,10 +407,23 @@ func assignFolders(current map[string]string, listed []hive.SignInAccount) (next
 func (m *Multi) reconcile(ctx context.Context) {
 	refs := map[string]string{}
 	for account, r := range m.records {
-		if r.CredentialRef == "" || !m.start(ctx, account) {
+		if r.CredentialRef == "" {
 			continue
 		}
-		refs[account] = r.CredentialRef
+		ref := r.CredentialRef
+		if err := m.share.claim(ref); err != nil {
+			if ref = m.formerFolder(account); ref == "" {
+				m.logOnce("claim "+account, "account %s: not served, nothing was changed (checking again): %v", account, err)
+				continue
+			}
+			m.logOnce("claim "+account, "account %s: cannot use its new folder, keeping folder %s (checking again): %v", account, ref, err)
+		} else {
+			delete(m.lastLog, "claim "+account)
+		}
+		if !m.start(ctx, account) {
+			continue
+		}
+		refs[account] = ref
 	}
 	// Renewals stop before tokens are removed, and start after folders are there.
 	for account, a := range m.served {
@@ -447,6 +460,21 @@ func (m *Multi) reconcile(ctx context.Context) {
 	for account := range refs {
 		m.served[account].setActive(true)
 	}
+}
+
+// formerFolder returns the folder that account had last, if it still may hold
+// its token and no account is to have it now; otherwise "".
+func (m *Multi) formerFolder(account string) string {
+	folders := m.share.used()
+	for _, r := range m.records {
+		delete(folders, r.CredentialRef)
+	}
+	for _, ref := range slices.Sorted(maps.Keys(folders)) {
+		if folders[ref] == account {
+			return ref
+		}
+	}
+	return ""
 }
 
 // save writes the records if they changed.

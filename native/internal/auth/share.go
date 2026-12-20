@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -114,7 +115,7 @@ func (s *share) makeFolder(ref string) error {
 	case !os.IsNotExist(err):
 		return err
 	}
-	tmp, err := os.MkdirTemp(s.dir, ".adjutant-keeper-*")
+	tmp, err := os.MkdirTemp(s.dir, tempPrefix+"*")
 	if err != nil {
 		return err
 	}
@@ -127,10 +128,49 @@ func (s *share) makeFolder(ref string) error {
 	return err
 }
 
+// claim reports why the keeper must not use the folder ref. The share also
+// holds folders of other sign-ins, such as those of Claude. A folder that the
+// keeper does not use yet must be missing, empty, or hold nothing but an
+// access token file, as the single-account mode leaves it.
+func (s *share) claim(ref string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ours := s.folders[ref]; ours {
+		return nil
+	}
+	dir := filepath.Join(s.dir, ref)
+	info, err := os.Lstat(dir)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("%s is not a directory", dir)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if !e.Type().IsRegular() || (e.Name() != tokenFile && !strings.HasPrefix(e.Name(), tempPrefix)) {
+			return fmt.Errorf("the folder %s holds files of something else", dir)
+		}
+	}
+	return nil
+}
+
 // clear removes the token file of a folder, and temporary files that a crash
-// left there. The folder stays: a VM may have it mounted.
+// left there. The folder stays: a VM may have it mounted. It never follows a
+// symbolic link that took the folder's place.
 func (s *share) clear(ref string) (bool, error) {
-	left, _ := filepath.Glob(filepath.Join(s.dir, ref, ".adjutant-keeper-*"))
+	if info, err := os.Lstat(filepath.Join(s.dir, ref)); os.IsNotExist(err) || (err == nil && !info.IsDir()) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	left, _ := filepath.Glob(filepath.Join(s.dir, ref, tempPrefix+"*"))
 	for _, f := range left {
 		_, _ = removeFile(f)
 	}

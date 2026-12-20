@@ -472,24 +472,35 @@ func TestMultiChangedCredentialRef(t *testing.T) {
 		t.Error("the exchange did not last")
 	}
 
-	// A new folder that cannot be written: the old one stays until it can.
+	// A new folder that cannot be used: the old one is served until it can.
 	if err := os.WriteFile(filepath.Join(h.share, "blocked"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	h.answer(nil, chatGPT("one", "blocked"), chatGPT("two", "z"))
-	h.until("the error", func() bool { return strings.Contains(h.log(), "account one: cannot update") })
+	h.until("the error", func() bool {
+		return strings.Contains(h.log(), "account one: cannot use its new folder, keeping folder y")
+	})
 	h.rounds()
 	if h.token("y") != "acc-c1-0" {
 		t.Error("the old token was removed before the new one was written")
 	}
-	// Also when the keeper stops in between.
+	h.advance(56 * time.Minute)
+	h.untilToken("y", "acc-c1-1")
+	h.untilToken("z", "acc-c2-1")
+	// Also after a restart, and when the keeper stops in between.
+	h.stop()
+	h.start()
+	h.rounds()
+	if h.token("y") != "acc-c1-1" {
+		t.Error("the old token was removed after a restart")
+	}
 	h.stop()
 	if err := os.Remove(filepath.Join(h.share, "blocked")); err != nil {
 		t.Fatal(err)
 	}
 	h.answer(errors.New("down"))
 	h.start()
-	h.until("the move is completed", func() bool { return h.token("blocked") == "acc-c1-0" && h.token("y") == "" })
+	h.until("the move is completed", func() bool { return h.token("blocked") == "acc-c1-1" && h.token("y") == "" })
 }
 
 func TestMultiSlowAccountDelaysNobody(t *testing.T) {
@@ -895,4 +906,122 @@ func TestMultiUnreadableSignInOfOneAccount(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.untilToken("one", "acc-c1-0")
+}
+
+// The share also holds the sign-ins of other programs.
+func TestMultiLeavesFoldersOfOthersAlone(t *testing.T) {
+	h := newMultiHarness(t)
+	write := func(path, content string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	claude := filepath.Join(h.share, "claude", ".credentials.json")
+	both := filepath.Join(h.share, "gemini", "antigravity-oauth-token")
+	write(claude, "claude sign-in")
+	write(both, "gemini sign-in")
+	write(filepath.Join(h.share, "gemini", "access-token"), "not ours")
+	elsewhere := filepath.Join(filepath.Dir(h.share), "elsewhere")
+	write(filepath.Join(elsewhere, "access-token"), "not ours either")
+	if err := os.Symlink(elsewhere, filepath.Join(h.share, "link")); err != nil {
+		t.Fatal(err)
+	}
+	unchanged := func(when string) {
+		t.Helper()
+		for path, want := range map[string]string{
+			claude: "claude sign-in", both: "gemini sign-in",
+			filepath.Join(h.share, "gemini", "access-token"): "not ours",
+			filepath.Join(elsewhere, "access-token"):         "not ours either",
+		} {
+			if data, err := os.ReadFile(path); err != nil || string(data) != want {
+				t.Errorf("%s: %s: %q %v", when, path, data, err)
+			}
+		}
+		for dir, want := range map[string]int{filepath.Join(h.share, "claude"): 1, filepath.Join(h.share, "gemini"): 2, elsewhere: 1} {
+			if entries, _ := os.ReadDir(dir); len(entries) != want {
+				t.Errorf("%s: %s holds %v", when, dir, entries)
+			}
+		}
+	}
+
+	all := []hive.SignInAccount{chatGPT("good", "good"), chatGPT("claude", "claude"), chatGPT("gemini", "gemini"), chatGPT("link", "link")}
+	h.answer(nil, all...)
+	h.start()
+	h.signIn("good", "good", "c1")
+	h.rounds()
+	for _, account := range []string{"claude", "gemini", "link"} {
+		if h.hive(account).current() != nil {
+			t.Errorf("a sign-in was opened for %s", account)
+		}
+		if n := strings.Count(h.log(), "account "+account+": not served"); n != 1 {
+			t.Errorf("%s logged %d times:\n%s", account, n, h.log())
+		}
+	}
+	unchanged("while listed")
+	h.stop()
+	h.start()
+	h.rounds()
+	unchanged("after a restart")
+	h.answer(nil, all[0])
+	h.rounds()
+	h.advance(2 * time.Hour)
+	h.rounds()
+	unchanged("after the accounts are gone")
+
+	// Once the folder is free, the account is served without a restart.
+	h.answer(nil, all...)
+	if err := os.RemoveAll(filepath.Dir(claude)); err != nil {
+		t.Fatal(err)
+	}
+	h.until("a request for claude", func() bool { return h.hive("claude").current() != nil })
+	h.deliver("claude", *h.hive("claude").current(), "c2")
+	h.untilToken("claude", "acc-c2-1") // the delivered token has expired by now
+}
+
+// The folder of the single-account mode holds only its access token.
+func TestMultiTakesOverATokenFolder(t *testing.T) {
+	h := newMultiHarness(t)
+	dir := filepath.Join(h.share, "one")
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "access-token"), []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.answer(nil, chatGPT("one", "one"))
+	h.start()
+	h.signIn("one", "one", "c1")
+}
+
+// A link that takes the place of a folder in use is not followed.
+func TestMultiFolderReplacedByALink(t *testing.T) {
+	h := newMultiHarness(t)
+	h.answer(nil, chatGPT("one", "one"))
+	h.start()
+	h.signIn("one", "one", "c1")
+	elsewhere := filepath.Join(filepath.Dir(h.share), "elsewhere")
+	if err := os.Mkdir(elsewhere, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(elsewhere, "access-token"), []byte("not ours"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.stop()
+	if err := os.RemoveAll(filepath.Join(h.share, "one")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(elsewhere, filepath.Join(h.share, "one")); err != nil {
+		t.Fatal(err)
+	}
+	h.start()
+	h.rounds()
+	h.answer(nil)
+	h.rounds()
+	if data, _ := os.ReadFile(filepath.Join(elsewhere, "access-token")); string(data) != "not ours" {
+		t.Errorf("followed the link: %q", data)
+	}
 }

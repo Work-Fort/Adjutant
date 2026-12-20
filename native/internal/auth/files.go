@@ -12,6 +12,9 @@ import (
 	"syscall"
 )
 
+// tempPrefix starts the names of the keeper's temporary files and folders.
+const tempPrefix = ".adjutant-keeper-"
+
 // writeFileAtomic writes data to a temporary file in the directory of dst with
 // mode perm, syncs it and renames it onto dst, so a reader sees either the old
 // or the new content, never a part of it.
@@ -21,7 +24,7 @@ func writeFileAtomic(dst string, data []byte, perm os.FileMode) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create dir %s: %w", dir, err)
 	}
-	tmp, err := os.CreateTemp(dir, ".adjutant-keeper-*")
+	tmp, err := os.CreateTemp(dir, tempPrefix+"*")
 	if err != nil {
 		return fmt.Errorf("create temp file in %s: %w", dir, err)
 	}
