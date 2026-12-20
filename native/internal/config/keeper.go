@@ -3,6 +3,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -15,9 +16,12 @@ import (
 type KeeperSettings struct {
 	// Enabled is ADJUTANT_AUTH_KEEPER (the --auth-keeper flag also enables it).
 	Enabled bool
-	// Account is the Hive account name (ADJUTANT_AUTH_KEEPER_ACCOUNT).
+	// ShareDir turns on the multi-account mode: the token of each account goes
+	// to <ShareDir>/<credential_ref>/access-token (ADJUTANT_AUTH_KEEPER_SHARE_DIR).
+	ShareDir string
+	// Account is the Hive account name of the single-account mode (ADJUTANT_AUTH_KEEPER_ACCOUNT).
 	Account string
-	// OutputPath receives the access token alone (ADJUTANT_AUTH_KEEPER_CHATGPT_OUT).
+	// OutputPath receives its access token alone (ADJUTANT_AUTH_KEEPER_CHATGPT_OUT).
 	OutputPath string
 	// StateDir is the private directory of the sign-in
 	// (ADJUTANT_AUTH_KEEPER_STATE_DIR, default <ADJUTANT_STATE_DIR>/chatgpt-keeper).
@@ -27,6 +31,18 @@ type KeeperSettings struct {
 	RefreshTimeout time.Duration
 	RequestTTL     time.Duration
 	OutputMode     os.FileMode
+}
+
+// CheckMode refuses settings of both modes together, and of neither.
+func (k KeeperSettings) CheckMode() error {
+	single := k.Account != "" || k.OutputPath != ""
+	switch {
+	case k.ShareDir != "" && single:
+		return errors.New("ADJUTANT_AUTH_KEEPER_SHARE_DIR (all accounts) cannot be combined with ADJUTANT_AUTH_KEEPER_ACCOUNT or ADJUTANT_AUTH_KEEPER_CHATGPT_OUT (one account)")
+	case k.ShareDir == "" && !single:
+		return errors.New("ADJUTANT_AUTH_KEEPER_SHARE_DIR (all accounts), or ADJUTANT_AUTH_KEEPER_ACCOUNT with ADJUTANT_AUTH_KEEPER_CHATGPT_OUT (one account), is required")
+	}
+	return nil
 }
 
 // maxKeeperRequestTTL is the longest life of a sign-in request in Hive.
@@ -41,6 +57,7 @@ func LoadKeeper(getenv func(string) string) (KeeperSettings, error) {
 	}
 	k := KeeperSettings{
 		Enabled:    enabled,
+		ShareDir:   strings.TrimSpace(getenv("ADJUTANT_AUTH_KEEPER_SHARE_DIR")),
 		Account:    strings.TrimSpace(getenv("ADJUTANT_AUTH_KEEPER_ACCOUNT")),
 		OutputPath: strings.TrimSpace(getenv("ADJUTANT_AUTH_KEEPER_CHATGPT_OUT")),
 		StateDir:   strings.TrimSpace(getenv("ADJUTANT_AUTH_KEEPER_STATE_DIR")),

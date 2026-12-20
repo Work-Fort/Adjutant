@@ -445,21 +445,52 @@ Provider `openai-chatgpt` runs an agent on one authorized ChatGPT plan through O
 
 ## ChatGPT plan keeper (`--auth-keeper`)
 
-`adjutant-native --auth-keeper` (or `ADJUTANT_AUTH_KEEPER=true`) runs the keeper of one ChatGPT sign-in instead of an agent: no Sharkfin watch, no `/livez`, no model loop. It follows OpenAI's [self-hosted VM model](https://developers.openai.com/siwc/token-sharing-open-source/self-hosted-vms) and runs in its own VM, one keeper per Hive account and host. Agent VMs never see the refresh token: the keeper publishes only the access token (one hour) to a file on a share that is read-only in every agent VM, such as `/run/workfort-auth/<ref>/access-token`.
+`adjutant-native --auth-keeper` (or `ADJUTANT_AUTH_KEEPER=true`) keeps ChatGPT sign-ins instead of running an agent: no Sharkfin watch, no `/livez`, no model loop. It follows OpenAI's [self-hosted VM model](https://developers.openai.com/siwc/token-sharing-open-source/self-hosted-vms) and runs in its own VM or container. Agents never see the refresh token: the keeper publishes only the access token (one hour) to a file that agents mount read-only.
+
+There are two modes:
+
+| Mode | Turned on by | Serves |
+|---|---|---|
+| [All accounts](#all-accounts-adjutant_auth_keeper_share_dir) | `ADJUTANT_AUTH_KEEPER_SHARE_DIR` | Every ChatGPT account whose `keeper` in Hive is this identity; one keeper per installation |
+| [One account](#one-account-adjutant_auth_keeper_account) | `ADJUTANT_AUTH_KEEPER_ACCOUNT` with `ADJUTANT_AUTH_KEEPER_CHATGPT_OUT` | The named account |
+
+Variables of both modes together, or of neither, are a configuration error (exit code `2`).
+
+### All accounts (`ADJUTANT_AUTH_KEEPER_SHARE_DIR`)
+
+The keeper asks Hive for its accounts (`GET /v1/catalog/sign-ins`) every `ADJUTANT_AUTH_KEEPER_INTERVAL`. An account added in the UI gets its sign-in request within seconds; nobody configures or restarts anything.
+
+- **Output:** `<share dir>/<credential_ref>/access-token`, one folder per account. New folders get the search permission that fits `ADJUTANT_AUTH_KEEPER_OUTPUT_MODE` (`0600` → `0700`, `0640` → `0750`, `0644` → `0755`); the mode of an existing folder is not changed. A folder exists from the moment its account is served, and an empty one stays after the account is gone, because a VM may have it mounted.
+- **Which accounts:** kind `openai-chatgpt` only. `account` and `credential_ref` must match `^[a-z0-9][a-z0-9._-]*$` (at most 128 characters). If two accounts have the same `credential_ref`, the one already served stays and no other is served. What is skipped is logged once.
+- **Folders of others:** the share directory can also hold the sign-ins of other programs, such as `claude/`. The keeper remembers which folders are its own and changes nothing in any other. A new account gets an existing folder only if that is empty or holds nothing but an `access-token` file; otherwise the account is not served, which is logged once, until the folder is free. Symbolic links in place of a folder are refused.
+- **Independence:** each account has its own sign-in, request, client ID, renewals and backoff; a slow or failing one does not delay the others. All share one host ID, under which OpenAI [keeps registrations apart by client ID](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions).
+- **Hive unreachable, an error, or a Hive without this endpoint (404):** the known accounts are served from the state directory, also after a restart. Only a successful, well-formed answer changes the set of accounts.
+- **Account gone from the list:** its access token file is removed at once and it is no longer renewed. Its private sign-in is deleted when it has been missing from every successful answer for one hour (restarts included); if it returns before, it continues with the kept sign-in.
+- **Changed `credential_ref`:** the token is written to the new folder first, then removed from the old one. While the new folder cannot be used (see above), the account stays in the old one.
+- **Models:** after each sign-in (and keeper restart), and then once a day, the keeper reads the account's models like [`adjutant-native models`](#model-catalog-cli-adjutant-native-models) and pushes them to Hive. Hive must allow this for the account's keeper; a refusal is logged once and retried with backoff (1m to 1h), and never affects the sign-in.
+
+**Moving from the one-account mode:** keep the state directory, remove `ADJUTANT_AUTH_KEEPER_ACCOUNT` and `ADJUTANT_AUTH_KEEPER_CHATGPT_OUT`, and set `ADJUTANT_AUTH_KEEPER_SHARE_DIR`. At its first start the keeper moves the sign-in and the open request to `accounts/<account>/` and keeps the host ID, so nobody has to sign in again. An interrupted move is continued at the next start, and a sign-in is never overwritten. Publishing starts with Hive's first answer, because only Hive knows the `credential_ref`. If the old output file was not `<share dir>/<credential_ref>/access-token`, delete it yourself. The one-account mode does not find a moved sign-in: to go back, stop the keeper and move `sign-in.json` and `request.json` back to the state directory first.
+
+### One account (`ADJUTANT_AUTH_KEEPER_ACCOUNT`)
+
+One keeper per Hive account and host, which publishes to the file `ADJUTANT_AUTH_KEEPER_CHATGPT_OUT`, such as `/run/workfort-auth/<ref>/access-token`. It does not push models.
+
+### How a sign-in works (both modes)
 
 1. **Sign-in through Hive:** the keeper keeps one request open under `/v1/catalog/accounts/<account>/sign-in`, with its host ID (`urn:uuid:…`, created once and kept) and a new X25519 key pair per request. The WorkFort app signs the user in ("Continue with ChatGPT" in Hive) and posts the result encrypted with `age`. The keeper collects it, checks the request, account, host, `chatgpt.tokens.use.direct` permission and version 1, saves it and only then reports `connected`. A refused delivery is reported as `failed` with a reason, and the keeper opens a new request with a new key. A sign-in with another ChatGPT account (another `sub`) is refused and the old one stays: use another Hive account for it.
 2. **Renewal:** the keeper renews the sign-in at `auth.openai.com` within `ADJUTANT_AUTH_KEEPER_REFRESH_LEAD` of its expiry (not before `earliest_refresh_at`), saves the rotated refresh token and then replaces the access token file atomically. Network and server errors are retried with backoff (30s to 15m). If OpenAI refuses the refresh token for good (`invalid_grant`, `refresh_token_expired`, `refresh_token_invalidated`, `refresh_token_reused`), the keeper removes the access token file, reports `sign_in_required`, and waits for a new sign-in; so does an expired access token.
 3. **Agents:** give the agent a Hive profile with [provider `openai-chatgpt`](#provider-openai-chatgpt) whose `credential_ref` names the keeper's folder on the share, read as `ADJUTANT_AUTH_SHARE_DIR/<ref>/access-token` (falling back to `ADJUTANT_SECRETS_DIR/<ref>` when that file does not exist) (or set `ADJUTANT_PROVIDER=openai-chatgpt` and `ADJUTANT_OPENAI_API_KEY_FILE`); a `responses-loop` agent of provider `openai-compatible` with `ADJUTANT_OPENAI_PLAN_USAGE=true` works as well. Key files are read again before every request, so a renewed token is used without a restart; a request refused with HTTP 401 while the file got a new token is sent once more. While the file is missing or empty, persistent agents keep their messages and continue when a token is back; Flow workers exit 77.
 
-The keeper's private state (`0700` directory, `0600` files) holds the host ID, the open request with its private key (kept until it is completed or replaced, also across restarts) and the sign-in. A lock on the directory allows one keeper per state directory. The keeper uses its own Hive identity (`HIVE_TOKEN`/`HIVE_TOKEN_FILE`, mTLS with `HIVE_CLIENT_*`), which Hive limits to that one account (account field `keeper`), and the network settings of the runner (`ADJUTANT_TLS_*`, proxy and CA files) for OpenAI. Tokens and keys never appear in logs or reports.
+The keeper's private state (`0700` directories, `0600` files) holds the host ID, the open request with its private key (kept until it is completed or replaced, also across restarts) and the sign-in; with all accounts, the last two are in `accounts/<account>/`, and `accounts.json` lists the known accounts. A lock on the directory allows one keeper per state directory. The keeper uses its own Hive identity (`HIVE_TOKEN`/`HIVE_TOKEN_FILE`, mTLS with `HIVE_CLIENT_*`), which Hive limits to the accounts that name it in their `keeper` field, and the network settings of the runner (`ADJUTANT_TLS_*`, proxy and CA files) for OpenAI. Tokens and keys never appear in logs or reports.
 
 | Variable | Default | Purpose |
 |---|---|---|
 | `ADJUTANT_AUTH_KEEPER` | `false` | Run the keeper (same as `--auth-keeper`) |
-| `ADJUTANT_AUTH_KEEPER_ACCOUNT` | — (required) | Hive account name, also the `account_id` of requests |
-| `ADJUTANT_AUTH_KEEPER_CHATGPT_OUT` | — (required) | File for the access token alone; must be outside the state directory |
+| `ADJUTANT_AUTH_KEEPER_SHARE_DIR` | — | All accounts: directory of the `<credential_ref>/access-token` files; must be outside the state directory and not contain it |
+| `ADJUTANT_AUTH_KEEPER_ACCOUNT` | — | One account: Hive account name, also the `account_id` of requests |
+| `ADJUTANT_AUTH_KEEPER_CHATGPT_OUT` | — | One account: file for the access token alone; must be outside the state directory |
 | `ADJUTANT_AUTH_KEEPER_STATE_DIR` | `<ADJUTANT_STATE_DIR>/chatgpt-keeper` | Private state directory |
-| `ADJUTANT_AUTH_KEEPER_INTERVAL` | `5s` | How often Hive is asked for a delivery and the renewal is checked |
+| `ADJUTANT_AUTH_KEEPER_INTERVAL` | `5s` | How often Hive is asked for accounts and deliveries and the renewal is checked |
 | `ADJUTANT_AUTH_KEEPER_REFRESH_LEAD` | `5m` | Renew this long before the access token expires |
 | `ADJUTANT_AUTH_KEEPER_REFRESH_TIMEOUT` | `30s` | Time limit of each OpenAI or Hive request |
 | `ADJUTANT_AUTH_KEEPER_REQUEST_TTL` | `24h` | Life of a sign-in request (at most `48h`); it is replaced shortly before it expires |

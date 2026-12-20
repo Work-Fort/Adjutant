@@ -77,6 +77,73 @@ type KeeperConfig struct {
 
 	Now  func() time.Time
 	Logf func(format string, args ...any)
+
+	// Set by Multi for one of its accounts; empty in single-account mode.
+	name   string         // named in every log line
+	hostID string         // the host ID shared by all accounts
+	out    output         // replaces OutputPath and OutputMode
+	legacy *legacyRequest // an open request of the single-account mode
+}
+
+// setDefaults fills in the optional settings.
+func (cfg *KeeperConfig) setDefaults() error {
+	if cfg.Interval <= 0 {
+		cfg.Interval = 5 * time.Second
+	}
+	if cfg.RefreshLead <= 0 {
+		cfg.RefreshLead = 5 * time.Minute
+	}
+	if cfg.RefreshTimeout <= 0 {
+		cfg.RefreshTimeout = 30 * time.Second
+	}
+	if cfg.RequestTTL <= 0 {
+		cfg.RequestTTL = 24 * time.Hour
+	}
+	if cfg.RequestTTL > MaxRequestTTL {
+		return fmt.Errorf("the request lifetime %s is longer than the %s Hive accepts", cfg.RequestTTL, MaxRequestTTL)
+	}
+	if cfg.OutputMode == 0 {
+		cfg.OutputMode = 0o600
+	}
+	if cfg.HTTPClient == nil {
+		cfg.HTTPClient = http.DefaultClient
+	}
+	if cfg.TokenURL == "" {
+		cfg.TokenURL = DefaultTokenURL
+	}
+	if cfg.Resource == "" {
+		cfg.Resource = DefaultResource
+	}
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+	if cfg.Logf == nil {
+		cfg.Logf = log.Printf
+	}
+	return nil
+}
+
+// output is where a keeper publishes its access token. Both calls return the
+// path concerned and whether they changed anything.
+type output interface {
+	publish(token string, expires time.Time) (path string, written bool, err error)
+	remove() (path string, removed bool, err error)
+}
+
+// fileOutput is the one output file of the single-account mode.
+type fileOutput struct {
+	path string
+	mode os.FileMode
+}
+
+func (o fileOutput) publish(token string, _ time.Time) (string, bool, error) {
+	written, err := writeIfChanged(o.path, []byte(token), o.mode)
+	return o.path, written, err
+}
+
+func (o fileOutput) remove() (string, bool, error) {
+	removed, err := removeFile(o.path)
+	return o.path, removed, err
 }
 
 // pendingRequest is the open request, kept on the private drive with its
@@ -125,6 +192,7 @@ type Keeper struct {
 	requestSent bool // Hive has k.request (this process sent it)
 	signIn      *signIn
 	unsaved     bool // k.signIn has changes the drive does not have yet
+	resync      bool // Hive needs the state of k.signIn once more
 
 	backoff     time.Duration
 	nextRefresh time.Time // earliest next renewal attempt after a failure
@@ -164,39 +232,10 @@ func NewKeeper(cfg KeeperConfig) (*Keeper, error) {
 		return nil, fmt.Errorf("the private state directory %s must not be inside %s", state, out)
 	}
 	cfg.OutputPath, cfg.StateDir = out, state
-	if cfg.Interval <= 0 {
-		cfg.Interval = 5 * time.Second
+	if err := cfg.setDefaults(); err != nil {
+		return nil, err
 	}
-	if cfg.RefreshLead <= 0 {
-		cfg.RefreshLead = 5 * time.Minute
-	}
-	if cfg.RefreshTimeout <= 0 {
-		cfg.RefreshTimeout = 30 * time.Second
-	}
-	if cfg.RequestTTL <= 0 {
-		cfg.RequestTTL = 24 * time.Hour
-	}
-	if cfg.RequestTTL > MaxRequestTTL {
-		return nil, fmt.Errorf("the request lifetime %s is longer than the %s Hive accepts", cfg.RequestTTL, MaxRequestTTL)
-	}
-	if cfg.OutputMode == 0 {
-		cfg.OutputMode = 0o600
-	}
-	if cfg.HTTPClient == nil {
-		cfg.HTTPClient = http.DefaultClient
-	}
-	if cfg.TokenURL == "" {
-		cfg.TokenURL = DefaultTokenURL
-	}
-	if cfg.Resource == "" {
-		cfg.Resource = DefaultResource
-	}
-	if cfg.Now == nil {
-		cfg.Now = time.Now
-	}
-	if cfg.Logf == nil {
-		cfg.Logf = log.Printf
-	}
+	cfg.out = fileOutput{path: cfg.OutputPath, mode: cfg.OutputMode}
 
 	if err := os.MkdirAll(cfg.StateDir, 0o700); err != nil {
 		return nil, fmt.Errorf("create state dir: %w", err)
@@ -215,6 +254,19 @@ func NewKeeper(cfg KeeperConfig) (*Keeper, error) {
 	return k, nil
 }
 
+// newAccountKeeper returns the keeper of one account of a Multi, which holds
+// the lock and has set the defaults of cfg. cfg.StateDir is the account's own.
+func newAccountKeeper(cfg KeeperConfig) (*Keeper, error) {
+	if err := mkdirPrivate(cfg.StateDir); err != nil {
+		return nil, err
+	}
+	k := &Keeper{cfg: cfg, lastLog: map[string]string{}}
+	if err := k.load(); err != nil {
+		return nil, err
+	}
+	return k, nil
+}
+
 // Close releases the lock of the state directory.
 func (k *Keeper) Close() {
 	if k.lock != nil {
@@ -228,25 +280,39 @@ func (k *Keeper) HostID() string { return k.hostID }
 
 func (k *Keeper) path(name string) string { return filepath.Join(k.cfg.StateDir, name) }
 
-func (k *Keeper) load() error {
-	data, err := os.ReadFile(k.path(hostIDFile))
+// loadHostID reads the host ID kept in dir, or creates it.
+func loadHostID(dir string) (id string, created bool, err error) {
+	path := filepath.Join(dir, hostIDFile)
+	data, err := os.ReadFile(path)
+	id = strings.TrimSpace(string(data))
 	switch {
-	case err == nil && strings.HasPrefix(strings.TrimSpace(string(data)), "urn:uuid:"):
-		k.hostID = strings.TrimSpace(string(data))
+	case err == nil && strings.HasPrefix(id, "urn:uuid:"):
+		return id, false, nil
 	case err == nil:
-		return fmt.Errorf("%s holds no urn:uuid host ID", k.path(hostIDFile))
-	case errors.Is(err, os.ErrNotExist):
-		id, err := newUUID()
+		return "", false, fmt.Errorf("%s holds no urn:uuid host ID", path)
+	case !errors.Is(err, os.ErrNotExist):
+		return "", false, fmt.Errorf("read host ID: %w", err)
+	}
+	if id, err = newUUID(); err != nil {
+		return "", false, err
+	}
+	id = "urn:uuid:" + id
+	if err := writeFileAtomic(path, []byte(id+"\n"), 0o600); err != nil {
+		return "", false, fmt.Errorf("save host ID: %w", err)
+	}
+	return id, true, nil
+}
+
+func (k *Keeper) load() error {
+	k.hostID = k.cfg.hostID
+	if k.hostID == "" {
+		id, created, err := loadHostID(k.cfg.StateDir)
 		if err != nil {
 			return err
 		}
-		k.hostID = "urn:uuid:" + id
-		if err := writeFileAtomic(k.path(hostIDFile), []byte(k.hostID+"\n"), 0o600); err != nil {
-			return fmt.Errorf("save host ID: %w", err)
+		if k.hostID = id; created {
+			k.logf("created host ID %s", id)
 		}
-		k.logf("created host ID %s", k.hostID)
-	default:
-		return fmt.Errorf("read host ID: %w", err)
 	}
 
 	var s signIn
@@ -311,6 +377,9 @@ func (k *Keeper) now() time.Time { return k.cfg.Now().UTC() }
 
 // logf logs a message.
 func (k *Keeper) logf(format string, args ...any) {
+	if k.cfg.name != "" {
+		format, args = "account %s: "+format, append([]any{k.cfg.name}, args...)
+	}
 	k.cfg.Logf("adjutant-native: auth-keeper: "+format, args...)
 }
 
@@ -440,25 +509,25 @@ func (k *Keeper) publish() {
 		k.removeOutput()
 		return
 	}
-	written, err := writeIfChanged(k.cfg.OutputPath, []byte(s.AccessToken), k.cfg.OutputMode)
+	path, written, err := k.cfg.out.publish(s.AccessToken, s.ExpiresAt)
 	if err != nil {
-		k.logOnce("publish", "cannot publish the access token to %s: %v", k.cfg.OutputPath, err)
+		k.logOnce("publish", "cannot publish the access token to %s: %v", path, err)
 		return
 	}
 	k.clearLog("publish")
 	if written {
-		k.logf("published the access token to %s", k.cfg.OutputPath)
+		k.logf("published the access token to %s", path)
 	}
 }
 
 func (k *Keeper) removeOutput() {
-	removed, err := removeFile(k.cfg.OutputPath)
+	path, removed, err := k.cfg.out.remove()
 	if err != nil {
-		k.logOnce("publish", "cannot remove %s: %v", k.cfg.OutputPath, err)
+		k.logOnce("publish", "cannot remove %s: %v", path, err)
 		return
 	}
 	if removed {
-		k.logf("removed the access token file %s: no valid sign-in", k.cfg.OutputPath)
+		k.logf("removed the access token file %s: no valid sign-in", path)
 	}
 }
 
@@ -507,6 +576,31 @@ func (k *Keeper) reportPending(ctx context.Context) {
 		}
 	case !s.SignInRequired && !s.ReportedConnected:
 		k.reportConnected(ctx)
+	case k.resync:
+		// Without a request ID: the request of this sign-in is long closed.
+		st := hive.SignInState{State: hive.SignInConnected, Connected: true}
+		if s.SignInRequired {
+			st = hive.SignInState{State: hive.SignInRequired, Reason: s.SignInRequiredReason}
+		}
+		if k.putState(ctx, st) {
+			k.resync = false
+		}
+	}
+}
+
+// resume continues after a time in which Hive did not list the account. It may
+// be a new account of the same name, so Hive gets the state and the open
+// request again.
+func (k *Keeper) resume() {
+	k.requestSent = false
+	k.resync = k.signIn != nil
+}
+
+// lostByHive repeats the reports when Hive says that the account has no
+// working sign-in although it has taken the report of one.
+func (k *Keeper) lostByHive() {
+	if k.signIn.usable() && k.signIn.ReportedConnected {
+		k.resume()
 	}
 }
 
@@ -550,6 +644,14 @@ func (k *Keeper) receive(ctx context.Context, sealed hive.SealedSignIn) bool {
 		return k.reportConnected(ctx)
 	}
 	req := k.request
+	legacy := k.cfg.legacy.get(sealed.RequestID)
+	if legacy != nil {
+		// The single-account mode opened this request and did not note its
+		// account: it is the one whose delivery the request opens.
+		if _, err := openDelivery(sealed.Sealed, legacy, k.cfg.Account, k.hostID); err == nil {
+			req = legacy
+		}
+	}
 	if req == nil || sealed.RequestID != req.RequestID {
 		// Not the request this keeper has open; Hive must get ours again.
 		k.requestSent = false
@@ -585,6 +687,9 @@ func (k *Keeper) receive(ctx context.Context, sealed hive.SealedSignIn) bool {
 	k.request, k.requestSent = nil, false
 	if _, err := removeFile(k.path(requestFile)); err != nil {
 		k.logf("cannot remove the completed request: %v", err)
+	}
+	if req == legacy {
+		k.cfg.legacy.drop()
 	}
 	return k.reportConnected(ctx)
 }

@@ -63,6 +63,12 @@ type ProfileSettings struct {
 // name under the secrets directory; no path separators).
 var credentialRefPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
 
+// ValidCredentialRef reports whether ref is acceptable as a credential_ref, and
+// so as a folder name. Hive account names follow the same pattern.
+func ValidCredentialRef(ref string) bool {
+	return len(ref) <= 128 && credentialRefPattern.MatchString(ref)
+}
+
 // ForbiddenExtraBodyKeys can never be overridden by extra_body.
 var ForbiddenExtraBodyKeys = []string{"model", "messages", "tools"}
 
