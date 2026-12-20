@@ -7,8 +7,6 @@ import (
 	"errors"
 	"log"
 	"maps"
-	"os"
-	"path/filepath"
 	"slices"
 	"sync"
 	"time"
@@ -37,17 +35,9 @@ func runSignInKeeper(ctx context.Context, cfg config.Config) int {
 		log.Printf("adjutant-acp: auth-keeper configuration error: %v", err)
 		return 1
 	}
-	claudeBin := cfg.ClaudeCodeExecutable
-	if claudeBin == "" {
-		claudeBin = "claude"
-	}
-	agyBin := ""
-	if candidate := filepath.Join(cfg.ToolsDir, "bin", "agy"); fileExists(candidate) {
-		agyBin = candidate
-	}
 	k, err := signin.New(signin.Config{
 		API: api, ShareDir: cfg.AuthKeeperShareDir, StateDir: cfg.StateDir,
-		ClaudeBin: claudeBin, AgyBin: agyBin, ClaudeRefreshArgs: cfg.AuthKeeperClaudeArgs,
+		ClaudeBin: cfg.ClaudeExplicit(), ToolsDir: cfg.ToolsDir, ClaudeRefreshArgs: cfg.AuthKeeperClaudeArgs,
 		RefreshLead: cfg.AuthKeeperRefreshLead, RefreshTimeout: cfg.AuthKeeperRefreshTimeout,
 		OutputMode: cfg.AuthKeeperOutputMode, PollInterval: cfg.AuthKeeperPoll, RenewInterval: cfg.AuthKeeperInterval,
 		Logf: log.Printf,
@@ -66,11 +56,6 @@ func runSignInKeeper(ctx context.Context, cfg config.Config) int {
 	}
 	log.Printf("adjutant-acp: auth-keeper shutting down")
 	return 0
-}
-
-func fileExists(p string) bool {
-	st, err := os.Stat(p)
-	return err == nil && !st.IsDir()
 }
 
 // startSignInModelReports reports the models of the listed claude-acp

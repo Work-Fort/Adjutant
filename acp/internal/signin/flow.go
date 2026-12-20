@@ -14,7 +14,7 @@ import (
 
 // Fixed texts of the reports to Hive.
 const (
-	textRestarted = "the keeper restarted; please start again"
+	textRestarted = "the sign-in service restarted; please start again"
 	textTooMany   = "too many sign-ins at the same time; please try again shortly"
 	textStart     = "the login program could not be started"
 	textNoLink    = "the login program showed no link"
@@ -105,9 +105,10 @@ func (k *Keeper) handleStart(ctx context.Context, l Account) {
 	}()
 }
 
-func (k *Keeper) program(a *acct) string {
+// program looks the login program up now, for each sign-in.
+func (k *Keeper) program(a *acct) (string, error) {
 	if a.kind == KindClaude {
-		return k.cfg.ClaudeBin
+		return k.claudeProgram()
 	}
 	return k.agyProgram()
 }
@@ -132,8 +133,13 @@ func (k *Keeper) runLogin(ctx context.Context, a *acct, r *loginRun) {
 		report(State{State: StateFailed, Connected: k.connectedNow(a), Reason: text, StartID: startID})
 	}
 
+	prog, err := k.program(a)
+	if err != nil {
+		fail(failText(err))
+		return
+	}
 	sess, err := login.Start(ctx, login.Options{
-		Kind: login.Kind(a.kind), Program: k.program(a), TempParent: k.tempDir(),
+		Kind: login.Kind(a.kind), Program: prog, TempParent: k.tempDir(),
 		LinkTimeout: k.cfg.LinkTimeout, Timeout: dflt(k.cfg.LoginTimeout, k.cfg.RequestTTL+k.cfg.ResultTimeout),
 	})
 	if err != nil {

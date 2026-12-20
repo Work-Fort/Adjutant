@@ -218,7 +218,7 @@ func askAgent(ctx context.Context, cfg config.Config, closeTime time.Duration) (
 	if err != nil {
 		return "", err
 	}
-	if cfg.Model != "" {
+	if cfg.SetsModel() {
 		if _, err := c.SetModel(ctx, sid, cfg.Model); err != nil {
 			return c.Model(), err
 		}

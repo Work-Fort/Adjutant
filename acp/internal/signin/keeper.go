@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -61,10 +60,12 @@ type Config struct {
 	ShareDir string // <share>/<credential_ref>/ receives the sign-ins
 	StateDir string // private; the keeper uses <StateDir>/signin
 
-	// ClaudeBin and AgyBin are the unmodified programs. An empty AgyBin is
-	// looked up as "agy" in PATH when a login needs it.
+	// ClaudeBin and AgyBin are explicit paths to the unmodified programs.
+	// When empty, the program is looked up each time it is needed (a
+	// sign-in or a renewal): <ToolsDir>/bin/<name>, then PATH.
 	ClaudeBin string
 	AgyBin    string
+	ToolsDir  string
 	// ClaudeRefreshArgs and RefreshFunc are those of auth.KeeperConfig.
 	ClaudeRefreshArgs []string
 	RefreshFunc       auth.RefreshFunc
@@ -616,11 +617,13 @@ func (k *Keeper) renewLoop(ctx context.Context, a *acct) {
 			OutputMode:        k.cfg.OutputMode,
 			ClaudePrivatePath: private,
 			ClaudeOutputPath:  shared,
-			ClaudeBin:         k.cfg.ClaudeBin,
+			ClaudeBin:         "claude",
 			ClaudeRefreshArgs: k.cfg.ClaudeRefreshArgs,
 			// The program's output may hold secrets: it never reaches a log.
 			RefreshFunc: func(ctx context.Context, bin string, args []string, dir string) error {
-				if refresh(ctx, bin, args, dir) != nil {
+				// Looked up at each renewal, so a program added later is found.
+				prog, ferr := k.claudeProgram()
+				if ferr != nil || refresh(ctx, prog, args, dir) != nil {
 					return errors.New("the renewal program failed")
 				}
 				return nil
@@ -951,13 +954,12 @@ func (k *Keeper) syncRenewReports() {
 	}
 }
 
-// agyProgram finds the Antigravity program.
-func (k *Keeper) agyProgram() string {
-	if k.cfg.AgyBin != "" {
-		return k.cfg.AgyBin
-	}
-	if p, err := exec.LookPath("agy"); err == nil {
-		return p
-	}
-	return ""
+// claudeProgram finds the Claude program now.
+func (k *Keeper) claudeProgram() (string, error) {
+	return login.Find(k.cfg.ClaudeBin, k.cfg.ToolsDir, "claude")
+}
+
+// agyProgram finds the Antigravity program now.
+func (k *Keeper) agyProgram() (string, error) {
+	return login.Find(k.cfg.AgyBin, k.cfg.ToolsDir, "agy")
 }

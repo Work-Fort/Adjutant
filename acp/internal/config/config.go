@@ -464,6 +464,9 @@ type explicitAgent struct {
 	claudeExec string
 }
 
+// ClaudeExplicit is CLAUDE_CODE_EXECUTABLE as set, "" if it is not set.
+func (c Config) ClaudeExplicit() string { return c.explicit.claudeExec }
+
 // resolveAgent sets the fields that follow from ACPMode and the credentials.
 func (c *Config) resolveAgent() {
 	claude := isClaudeACPMode(c.ACPMode)
