@@ -97,7 +97,7 @@ func Start(ctx context.Context, o Options) (*Session, error) {
 		return nil, ErrProgramFailed
 	}
 	fail := func() (*Session, error) { _ = os.RemoveAll(home); return nil, ErrProgramFailed }
-	for _, d := range []string{"run", ".config", ".cache", ".local/share", ".local/state", ".claude"} {
+	for _, d := range []string{"run", "tmp", ".config", ".cache", ".local/share", ".local/state", ".claude"} {
 		if os.MkdirAll(filepath.Join(home, d), 0o700) != nil {
 			return fail()
 		}
@@ -172,6 +172,7 @@ func buildEnv(home string, parent []string) []string {
 	return append(env,
 		"HOME="+home,
 		"TERM=dumb",
+		"TMPDIR="+filepath.Join(home, "tmp"), // deleted with the home
 		"XDG_CONFIG_HOME="+filepath.Join(home, ".config"),
 		"XDG_CACHE_HOME="+filepath.Join(home, ".cache"),
 		"XDG_DATA_HOME="+filepath.Join(home, ".local/share"),

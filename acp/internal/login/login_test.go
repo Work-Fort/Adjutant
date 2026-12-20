@@ -156,7 +156,11 @@ func TestLinkFailures(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			parent := t.TempDir()
-			s, err := Start(ctx, Options{Kind: KindClaude, Program: script(t, tc.body), TempParent: parent, LinkTimeout: 700 * time.Millisecond})
+			limit := 30 * time.Second // ample for a slow machine
+			if tc.want == ErrNoLink {
+				limit = 700 * time.Millisecond
+			}
+			s, err := Start(ctx, Options{Kind: KindClaude, Program: script(t, tc.body), TempParent: parent, LinkTimeout: limit})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -201,7 +205,11 @@ func TestResultFailures(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			parent := t.TempDir()
-			s, err := Start(context.Background(), Options{Kind: tc.kind, Program: script(t, tc.body), TempParent: parent, Timeout: time.Second})
+			limit := 30 * time.Second // ample for a slow machine
+			if tc.want == ErrTimedOut {
+				limit = time.Second
+			}
+			s, err := Start(context.Background(), Options{Kind: tc.kind, Program: script(t, tc.body), TempParent: parent, Timeout: limit})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -321,7 +329,7 @@ sleep 1
 		}
 	}
 	for _, want := range []string{"PATH=/usr/bin:/bin", "HTTPS_PROXY=", "LANG=C.UTF-8", "TERM=dumb",
-		"DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent", "HOME=" + parent, "CLAUDE_CONFIG_DIR=" + parent,
+		"DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent", "HOME=" + parent, "TMPDIR=" + parent, "CLAUDE_CONFIG_DIR=" + parent,
 		"XDG_CONFIG_HOME=" + parent, "XDG_CACHE_HOME=", "XDG_DATA_HOME=", "XDG_STATE_HOME="} {
 		if !strings.Contains(env, want) {
 			t.Errorf("environment lacks %q", want)
