@@ -56,6 +56,8 @@ type modelReporter struct {
 	keeper bool
 	// ask starts a new connector, asks it for its models and stops it.
 	ask func(ctx context.Context, candidates []string) (acpclient.ProviderModels, error)
+	// sizes reads each model's real context size; nil reads none.
+	sizes modelSizes
 }
 
 // round makes one report. It sends nothing, and says why in the error, unless
@@ -99,6 +101,9 @@ func (r modelReporter) round(ctx context.Context, account string, push, asJSON b
 	list := reportedModels(known, existing)
 	if len(list) == 0 {
 		return errors.New("the connector knows no model")
+	}
+	if r.sizes != nil {
+		withSizes(list, r.sizes(ctx, modelIDs(list)))
 	}
 	if asJSON {
 		if err := json.NewEncoder(stdout).Encode(list); err != nil {
@@ -226,7 +231,7 @@ func sortedStrings(in []string) []string {
 var newModelReporter = func(cfg config.Config) (modelReporter, error) {
 	r := modelReporter{ask: func(ctx context.Context, candidates []string) (acpclient.ProviderModels, error) {
 		return askConnectorModels(ctx, cfg, candidates)
-	}}
+	}, sizes: claudeModelSizes(cfg)}
 	if cfg.HiveURL != "" {
 		c, err := hive.NewCatalogClient(cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS)
 		if err != nil {
@@ -400,4 +405,12 @@ func startKeeperModelReports(ctx context.Context, cfg config.Config) (stop func(
 	}()
 	log.Printf("adjutant-acp: auth-keeper: reporting the models of %s to Hive every %s", strings.Join(cfg.ModelAccounts, ", "), modelsKeeperInterval)
 	return func() { cancel(); wg.Wait() }
+}
+
+func modelIDs(list []hive.PutModel) []string {
+	ids := make([]string, len(list))
+	for i, m := range list {
+		ids[i] = m.ID
+	}
+	return ids
 }

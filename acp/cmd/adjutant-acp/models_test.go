@@ -322,6 +322,10 @@ func fakeModelsEnv(t *testing.T) (log string) {
 		t.Fatal(err)
 	}
 	log = filepath.Join(root, "acp.log")
+	claude := filepath.Join(root, "claude-bin")
+	if err := os.WriteFile(claude, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil { // sizes cannot be read
+		t.Fatal(err)
+	}
 	for k, v := range map[string]string{
 		"ADJUTANT_ACP_BIN":           bin,
 		"ANTHROPIC_API_KEY":          "",
@@ -330,6 +334,7 @@ func fakeModelsEnv(t *testing.T) (log string) {
 		"HIVE_TOKEN_FILE":            "",
 		"HIVE_TOKEN":                 "",
 		"FAKE_LOG":                   log,
+		"CLAUDE_CODE_EXECUTABLE":     claude,
 		"FAKE_NO_METHOD":             "",
 		"CLAUDE_CONFIG_DIR":          filepath.Join(root, "claude"),
 		"ADJUTANT_CLAUDE_CONFIG_DIR": filepath.Join(root, "claude"),
