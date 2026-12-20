@@ -194,6 +194,10 @@ type Keeper struct {
 	unsaved     bool // k.signIn has changes the drive does not have yet
 	resync      bool // Hive needs the state of k.signIn once more
 
+	// Only with Multi; see refusal.go.
+	refusal      refusalReport
+	refusalShown bool // Hive may show the account as failed because of its folder
+
 	backoff     time.Duration
 	nextRefresh time.Time // earliest next renewal attempt after a failure
 
@@ -264,6 +268,7 @@ func newAccountKeeper(cfg KeeperConfig) (*Keeper, error) {
 	if err := k.load(); err != nil {
 		return nil, err
 	}
+	k.loadRefusal()
 	return k, nil
 }
 
@@ -540,6 +545,7 @@ func (k *Keeper) putState(ctx context.Context, st hive.SignInState) (done bool) 
 	cancel()
 	if err == nil {
 		k.clearLog("state")
+		k.refusalReplaced()
 		return true
 	}
 	if permanent(err) {
@@ -569,6 +575,9 @@ func (k *Keeper) reportPending(ctx context.Context) {
 	s := k.signIn
 	switch {
 	case s == nil:
+		if k.refusalShown && k.putState(ctx, hive.SignInState{State: hive.SignInRequired}) {
+			k.refusalReplaced()
+		}
 	case s.SignInRequired && !s.ReportedSignInRequired:
 		if k.putState(ctx, hive.SignInState{State: hive.SignInRequired, Connected: false, Reason: s.SignInRequiredReason}) {
 			s.ReportedSignInRequired = true
@@ -576,7 +585,7 @@ func (k *Keeper) reportPending(ctx context.Context) {
 		}
 	case !s.SignInRequired && !s.ReportedConnected:
 		k.reportConnected(ctx)
-	case k.resync:
+	case k.resync || k.refusalShown:
 		// Without a request ID: the request of this sign-in is long closed.
 		st := hive.SignInState{State: hive.SignInConnected, Connected: true}
 		if s.SignInRequired {
@@ -584,6 +593,7 @@ func (k *Keeper) reportPending(ctx context.Context) {
 		}
 		if k.putState(ctx, st) {
 			k.resync = false
+			k.refusalReplaced()
 		}
 	}
 }
