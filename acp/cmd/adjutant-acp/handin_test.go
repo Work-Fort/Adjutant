@@ -71,8 +71,13 @@ func TestWorkerNeverHandedInExitsOne(t *testing.T) {
 
 func TestWorkerRepromptsShareOneTimeout(t *testing.T) {
 	h := newWorkerHarness(t, "slow", map[string]string{"ADJUTANT_WORKER_TIMEOUT": "1s"})
+	limits := fakeWorkerLimits(t)
+	limits.onPrompt(t, h, map[int]func(){3: limits.end})
 	code, prompts, logs := runWorkerE2E(t, h)
-	if code != 1 || len(prompts) < 2 || len(prompts) > 4 || !strings.Contains(logs, "worker timeout (1s) exceeded") {
+	if n := limits.started.Load(); n != 1 {
+		t.Errorf("%d time limits were started, want 1 for all turns", n)
+	}
+	if code != 1 || len(prompts) != 3 || !strings.Contains(logs, "worker timeout (1s) exceeded") {
 		t.Fatalf("exit code %d with %d prompts; log:\n%s", code, len(prompts), logs)
 	}
 }

@@ -189,9 +189,13 @@ func TestFollowerRunsWatchInDir(t *testing.T) {
 	}
 	work := t.TempDir()
 	f := StartFollower(context.Background(), FollowerOptions{SharkfinBin: bin, Identity: "dev", Dir: work})
-	waitFor(t, "the watch", func() bool { _, err := os.Stat(filepath.Join(dir, "pwd")); return err == nil })
+	// The shell creates the file before pwd writes to it.
+	var got []byte
+	waitFor(t, "the watch", func() bool {
+		got, _ = os.ReadFile(filepath.Join(dir, "pwd"))
+		return strings.HasSuffix(string(got), "\n")
+	})
 	f.Stop()
-	got, _ := os.ReadFile(filepath.Join(dir, "pwd"))
 	want, _ := filepath.EvalSymlinks(work)
 	if gotPath, _ := filepath.EvalSymlinks(strings.TrimSpace(string(got))); gotPath != want {
 		t.Fatalf("watch ran in %q, want %q", got, want)

@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/Work-Fort/Adjutant/acp/internal/config"
 )
 
 // fakeWorkerACP answers initialize/session/new and handles session/prompt per
@@ -222,6 +224,7 @@ func newWorkerHarness(t *testing.T, mode string, extraEnv map[string]string) wor
 		"FAKE_FLOW_RECOVERS_AFTER":         "",
 		"FAKE_STEP_FILE":                   filepath.Join(root, "step"),
 		"ADJUTANT_ACP_MODE":                "claude-agent-acp",
+		config.DispatchProfileEnv:          "", // the tests can run in a Flow worker that has one
 		"ADJUTANT_ACP_BIN":                 acp,
 		"ADJUTANT_ACP_ARGS":                "",
 		"ADJUTANT_AGENT_NAME":              "agent-worker-test",
@@ -379,7 +382,9 @@ func TestWorkerModeIdleTimeoutExitsOne(t *testing.T) {
 }
 
 func TestWorkerModeWorkerTimeoutExitsOne(t *testing.T) {
-	h := newWorkerHarness(t, "idle", map[string]string{"ADJUTANT_WORKER_TIMEOUT": "300ms"})
+	h := newWorkerHarness(t, "idle", nil)
+	limits := fakeWorkerLimits(t)
+	limits.onPrompt(t, h, map[int]func(){1: limits.warn, 2: limits.end})
 	if code := runWithArgs(t, "--work-item", "wi_e2e"); code != 1 {
 		t.Fatalf("exit code %d, want 1 on worker timeout", code)
 	}

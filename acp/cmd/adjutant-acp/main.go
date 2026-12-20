@@ -67,6 +67,9 @@ const sessionRetryInterval = 30 * time.Second
 // Waits between retries of kept messages, replaced by tests.
 var retryFirstWait, retryMaxWait = retry.FirstWait, retry.MaxWait
 
+// The time limit of a worker, replaced by tests.
+var startLimits = wrapup.StartLimits
+
 // The clock of schedules, replaced by tests.
 var (
 	cronNow     = time.Now
@@ -1579,14 +1582,12 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 	}
 
 	// One time limit for the whole worker, however many turns it takes.
-	workCtx, cancel := context.WithTimeout(ctx, cfg.WorkerTimeout)
-	defer cancel()
 	// The agent is warned before the limit. A turn that is still running then
 	// is cancelled, and the session is prompted again with the warning.
-	warner := wrapup.NewWarner(time.Now(), cfg.WorkerTimeout)
+	limits := startLimits(ctx, cfg.WorkerTimeout)
+	defer limits.Cancel()
+	workCtx, warnCtx, warner := limits.Work, limits.Warn, limits.Warner
 	warner.NoGit = tpl.NoGit
-	warnCtx, cancelWarn := context.WithDeadline(workCtx, warner.At())
-	defer cancelWarn()
 	turnCtx := func() context.Context {
 		if warner.Sent() {
 			return workCtx

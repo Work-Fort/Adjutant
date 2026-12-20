@@ -87,7 +87,9 @@ func TestWorkerStartedBeforeTheWorkingStep(t *testing.T) {
 }
 
 func TestWorkerTimeLimitWithoutGit(t *testing.T) {
-	h := newWorkerHarness(t, "idle", writerEnv(map[string]string{"ADJUTANT_WORKER_TIMEOUT": "5s", "ADJUTANT_WORKER_WRAPUP": "300ms"}))
+	h := newWorkerHarness(t, "idle", writerEnv(map[string]string{"ADJUTANT_WORKER_TIMEOUT": "5s", "ADJUTANT_WORKER_WRAPUP": "2s"}))
+	limits := fakeWorkerLimits(t)
+	limits.onPrompt(t, h, map[int]func(){1: limits.warn, 2: limits.end})
 	setStep(t, h, "stp_tw_in_progress")
 	work, bare := gitWorkspace(t, h)
 	writeFile(t, work, "a.txt", "changed\n")

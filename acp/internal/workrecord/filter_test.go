@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -218,23 +219,46 @@ func TestTailStartsWithAWholeLine(t *testing.T) {
 	}
 }
 
+// The time grows with the length of the text, not with its square: some of the
+// patterns look ahead a long way. The CPU time of a text is compared with that
+// of an eighth of it, so the speed and the load of the machine do not matter.
 func TestFilterIsFast(t *testing.T) {
+	const factor = 8
 	for i, part := range []string{
 		"some text with token handling and /a/path=1 ", "token ", "token is ", "token\n", "password `x` ", "| token | x1 ", "| token | x1 |\n",
 		"echo a | ", "echo ", "docker login ", "docker ", "mysql ", "redis-cli ", "--with-token ", "--with-token <<", "<<<a ", "git config ", "a: **", "'\"`", "x",
 	} {
-		r, _ := newTest(t, Options{})
-		r.TurnStarted()
 		size := 2 * maxTextBytes
 		if i > 0 {
 			size /= 8 // the race detector makes it about 20 times slower
 		}
-		r.Text(strings.Repeat(part, size/len(part)))
-		start := time.Now()
-		r.Finish()
-		d := time.Since(start)
-		if d > 15*time.Second { // about 0.3 s without -race
-			t.Errorf("%q took %s", part, d)
+		small := min(filterTime(t, part, size/factor), filterTime(t, part, size/factor))
+		large := filterTime(t, part, size)
+		t.Logf("%q: %s, %s for %d times the text: %.1f", part, small, large, factor, float64(large)/float64(small))
+		// Linear is factor, quadratic is factor*factor.
+		if large > 3*factor*small+20*time.Millisecond {
+			t.Errorf("%q took %s, and %s for %d times the text", part, small, large, factor)
 		}
 	}
+}
+
+// filterTime is the CPU time of the filter for size bytes of part.
+func filterTime(t *testing.T, part string, size int) time.Duration {
+	t.Helper()
+	r, _ := newTest(t, Options{})
+	r.TurnStarted()
+	r.Text(strings.Repeat(part, size/len(part)))
+	start := cpuTime(t)
+	r.Finish()
+	return cpuTime(t) - start
+}
+
+// cpuTime is the CPU time this process has used.
+func cpuTime(t *testing.T) time.Duration {
+	t.Helper()
+	var u syscall.Rusage
+	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &u); err != nil {
+		t.Fatal(err)
+	}
+	return time.Duration(u.Utime.Nano() + u.Stime.Nano())
 }
