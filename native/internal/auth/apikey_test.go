@@ -542,9 +542,11 @@ func TestMultiReplacingAKeyAndRefusal(t *testing.T) {
 	var pm sync.Mutex
 	h.answer(nil, apiAccount("g", KindGoogleAPI, "g", ""))
 	h.startAPI(c, &pushed, &pm)
+	h.until("a request", func() bool { return h.hive("g").current() != nil })
+	first := h.hive("g").current().RequestID
 	h.deliverAPIKey("g", keyOne)
 	h.untilKey("g", keyOne)
-	h.deliverAPIKey("g", "sk-bad")
+	h.deliverAPIKeyAfter("g", "sk-bad", first)
 	h.until("a refusal", func() bool {
 		st := h.hive("g").lastState()
 		return st.State == hive.SignInFailed && strings.Contains(st.Reason, "403")
@@ -552,8 +554,8 @@ func TestMultiReplacingAKeyAndRefusal(t *testing.T) {
 	if h.apiKey("g") != keyOne {
 		t.Errorf("the key is %q", h.apiKey("g"))
 	}
-	h.until("a new request after the refusal", func() bool { return h.hive("g").current() != nil })
-	h.deliverAPIKey("g", keyTwo)
+	second := h.hive("g").lastState().RequestID
+	h.deliverAPIKeyAfter("g", keyTwo, second)
 	h.untilKey("g", keyTwo)
 }
 
