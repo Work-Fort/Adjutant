@@ -36,6 +36,9 @@ current turn if you are busy. Do not wait or poll for it.
   list         show your schedules
   rm           remove a schedule; a repeating one repeats until then, also
                across restarts, and a one-time one is removed once it fired
+
+See also: adjutant skills show adjutant-schedules (guide; adjutant skills list
+          shows all guides)
 `
 
 type cliRequest struct {

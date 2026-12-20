@@ -12,6 +12,9 @@ import (
 // TestMain lets the tests run the Bash guard hook the runner configures, which
 // is this binary with --guard-bash.
 func TestMain(m *testing.M) {
+	if os.Getenv(runMainEnv) != "" { // see runAsAdjutant
+		main()
+	}
 	if len(os.Args) == 2 && os.Args[1] == "--guard-bash" {
 		os.Exit(run())
 	}

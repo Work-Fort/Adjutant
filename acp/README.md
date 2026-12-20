@@ -151,6 +151,23 @@ With `FLOW_URL` set (and the runner not a one-shot worker), Flow keeps the sched
 
 `adjutant version` (or `adjutant-acp --version`) prints the runner's release, the same string as `adjutant_version` in [Sharkfin](#agent-metadata-in-sharkfin).
 
+## Built-in guides (`adjutant skills`)
+
+Short guides for the agent itself, as in `sharkfin`, `hive`, `combine` and `flow`:
+
+```sh
+adjutant skills list          # one line per guide: name, tab, description
+adjutant skills show <name>   # the guide as Markdown
+```
+
+| Guide | About |
+|---|---|
+| `adjutant-flow-worker` | Working as a [one-shot Flow worker](#ephemeral-flow-worker-mode---work-item) |
+| `adjutant-runtime` | Messages, restarts, `adjutant drain`, profile changes, `adjutant check` and the environment |
+| `adjutant-schedules` | [`adjutant cron`](#reminders-adjutant-cron) |
+
+They are part of the binary and need no configuration, network or running runner, so they also work in one-shot workers. Exit codes: `0` done, `1` unknown guide, `2` usage error. The guides are the same as in [`adjutant-native`](../native/README.md#built-in-guides-adjutant-skills) except where the runners differ; that image has one more, for background jobs. The files are in `internal/skills`; tests check that the commands and flags in them exist and that both copies stay the same.
+
 ## Graceful drain (`adjutant drain`)
 
 Lets a rolling update replace the runner without interrupting a turn. The command is the same in every image (`adjutant` links to `adjutant-acp`), talks to the running runner over a `0600` unix socket, and returns immediately. The drain itself lives in the runner.

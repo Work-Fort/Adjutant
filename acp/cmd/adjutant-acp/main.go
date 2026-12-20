@@ -36,6 +36,7 @@ import (
 	"github.com/Work-Fort/Adjutant/acp/internal/network"
 	"github.com/Work-Fort/Adjutant/acp/internal/profileboot"
 	"github.com/Work-Fort/Adjutant/acp/internal/retry"
+	"github.com/Work-Fort/Adjutant/acp/internal/skills"
 	"github.com/Work-Fort/Adjutant/acp/internal/watch"
 	"github.com/Work-Fort/Adjutant/acp/internal/worker"
 	"github.com/Work-Fort/Adjutant/acp/internal/workrecord"
@@ -83,6 +84,9 @@ func main() {
 	if isVersionCommand(os.Args[1:]) {
 		printVersion(os.Stdout)
 		os.Exit(0)
+	}
+	if len(os.Args) > 1 && os.Args[1] == skills.Command {
+		os.Exit(skills.RunCLI(os.Args[2:], os.Stdout, os.Stderr))
 	}
 	if len(os.Args) > 1 && os.Args[1] == cron.Action {
 		os.Exit(cron.RunCLI(os.Args[2:], os.Getenv, os.Stdout, os.Stderr))

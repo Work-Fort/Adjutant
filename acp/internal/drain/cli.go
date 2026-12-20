@@ -36,6 +36,14 @@ replaced. Every form returns immediately and prints the resulting state
              one non-empty file) and ADJUTANT_SECRETS_DIR (non-empty files)
 `
 
+// seeAlso follows usage in every help text.
+const seeAlso = `
+See also: adjutant skills list (built-in guides for agents)
+          adjutant cron --help (reminders, repeating or one-time)
+          adjutant check (one-shot provider test)
+          adjutant version
+`
+
 // statusJSON is the output of --json.
 type statusJSON struct {
 	State           State     `json:"state"`
@@ -56,8 +64,7 @@ func Dispatch(argv []string, getenv func(string) string, stdout, stderr io.Write
 		return RunCLI(argv[2:], getenv, stdout, stderr), true
 	}
 	if len(argv) > 0 && filepath.Base(argv[0]) == MultiCallName {
-		fmt.Fprint(stderr, usage)
-		fmt.Fprint(stderr, "\nSee also: adjutant cron --help (reminders, repeating or one-time)\n          adjutant check (one-shot provider test)\n          adjutant version\n")
+		fmt.Fprint(stderr, usage+seeAlso)
 		if len(argv) == 2 && (argv[1] == "-h" || argv[1] == "--help" || argv[1] == "help") {
 			return 0, true
 		}
@@ -71,7 +78,7 @@ func Dispatch(argv []string, getenv func(string) string, stdout, stderr io.Write
 func RunCLI(args []string, getenv func(string) string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("adjutant drain", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	fs.Usage = func() { fmt.Fprint(stderr, usage) }
+	fs.Usage = func() { fmt.Fprint(stderr, usage+seeAlso) }
 	status := fs.Bool("status", false, "")
 	cancel := fs.Bool("cancel", false, "")
 	asJSON := fs.Bool("json", false, "")
