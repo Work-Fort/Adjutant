@@ -261,6 +261,9 @@ func TestFailureReason(t *testing.T) {
 		{&acpclient.CallError{Code: -32603, Kind: "unknown", Message: `API Error: 401 {"type":"authentication_error"}`}, drain.ReasonSignIn},
 		{&acpclient.CallError{Code: 1, Message: "rpc error: code = Unauthenticated desc = expired"}, drain.ReasonSignIn},
 		{&acpclient.CallError{Code: 1, Message: "Not logged in · Please run /login"}, drain.ReasonSignIn},
+		// What the real agy answers to a sign-in it cannot use (session/new, no kind).
+		{&acpclient.CallError{Code: 1, Message: "Authentication required"}, drain.ReasonSignIn}, // by text alone
+		{fmt.Errorf("session/new: %w", &acpclient.CallError{Code: -32000, Message: "Authentication required"}), drain.ReasonSignIn},
 		{fmt.Errorf("set model: %w", &acpclient.CallError{Code: -32000}), drain.ReasonSignIn},
 		{&acpclient.CallError{Code: -32003, Message: "Quota exceeded"}, drain.ReasonProviderLimit},
 		{&acpclient.CallError{Code: -32603, Kind: "overloaded"}, drain.ReasonProviderLimit},
