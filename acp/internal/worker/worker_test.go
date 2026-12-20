@@ -101,6 +101,7 @@ func TestFetchContextHappyPathAndPrompt(t *testing.T) {
 func TestFetchContextReworkHistoryAndInstanceOverride(t *testing.T) {
 	history := `cat <<'J'
 [{"from_step_id":"stp_df_triage","to_step_id":"stp_df_in_progress","transition_id":"trn_df_start","triggered_by":"lead","timestamp":"t1"},
+ {"from_step_id":"stp_df_in_progress","to_step_id":"stp_df_local_review","transition_id":"trn_df_review","triggered_by":"worker","timestamp":"t1b"},
  {"from_step_id":"stp_df_local_review","to_step_id":"stp_df_in_progress","transition_id":"trn_df_rework","triggered_by":"reviewer","reason":"tests missing for SIGTERM","timestamp":"t2"}]
 J`
 	bin, log := fakeFlow(t, itemJSON, history, `echo '{"id":"ins_override","name":"other"}'`)

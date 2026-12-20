@@ -302,7 +302,7 @@ func FormatPrompt(c Context) string {
 			}
 			b.WriteString("\n")
 		}
-		if tpl.sentBack(c.History, hist) {
+		if tpl.sentBack(c.History) {
 			b.WriteString("\nThis item was sent back for rework: address every rejection reason above.\n")
 		}
 	}
