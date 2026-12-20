@@ -67,3 +67,30 @@ func TestLoadKeeperRefusesBadValues(t *testing.T) {
 		}
 	}
 }
+
+func TestKeeperMode(t *testing.T) {
+	for _, tc := range []struct {
+		share, account, out string
+		ok                  bool
+	}{
+		{share: "/share", ok: true},
+		{account: "a", out: "/out", ok: true},
+		{account: "a", ok: true}, // refused by the keeper, as before
+		{},
+		{share: "/share", account: "a"},
+		{share: "/share", out: "/out"},
+		{share: "/share", account: "a", out: "/out"},
+	} {
+		env := map[string]string{
+			"ADJUTANT_AUTH_KEEPER_SHARE_DIR": " " + tc.share, "ADJUTANT_AUTH_KEEPER_ACCOUNT": tc.account,
+			"ADJUTANT_AUTH_KEEPER_CHATGPT_OUT": tc.out,
+		}
+		k, err := LoadKeeper(func(key string) string { return env[key] })
+		if err != nil || k.ShareDir != tc.share {
+			t.Fatalf("%+v: %+v, %v", tc, k, err)
+		}
+		if err := k.CheckMode(); (err == nil) != tc.ok {
+			t.Errorf("%+v: %v", tc, err)
+		}
+	}
+}

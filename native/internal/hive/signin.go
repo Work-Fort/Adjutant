@@ -113,6 +113,78 @@ func (c *SignInClient) PutState(ctx context.Context, s SignInState) error {
 	return err
 }
 
+// SignInAccount is one account that the calling keeper serves.
+type SignInAccount struct {
+	Account       string `json:"account"`
+	Kind          string `json:"kind"`
+	CredentialRef string `json:"credential_ref"`
+	State         string `json:"state"`
+	Connected     bool   `json:"connected"`
+}
+
+// SignInLister calls GET /v1/catalog/sign-ins with the keeper's own identity.
+type SignInLister struct{ c *SignInClient }
+
+// NewSignInLister returns a lister for the Hive at baseURL.
+func NewSignInLister(baseURL, token string, tlsCfg config.TLSConfig) (*SignInLister, error) {
+	httpClient, err := newHTTPClient(tlsCfg)
+	if err != nil {
+		return nil, err
+	}
+	return &SignInLister{&SignInClient{http: httpClient, endpoint: strings.TrimRight(baseURL, "/") + "/v1/catalog", token: token}}, nil
+}
+
+// SignIns returns the accounts whose keeper is the caller. An answer that is
+// not clearly such a list is an error, never an empty list: the keeper stops
+// serving the accounts that are missing from it.
+func (l *SignInLister) SignIns(ctx context.Context) ([]SignInAccount, error) {
+	_, body, err := l.c.do(ctx, http.MethodGet, "/sign-ins", nil)
+	if err != nil {
+		return nil, err
+	}
+	return parseSignIns(body)
+}
+
+// parseSignIns reads the list, bare or as the field sign_ins, accounts or
+// items of an object. Its errors never quote the answer.
+func parseSignIns(body []byte) ([]SignInAccount, error) {
+	malformed := func(why string) ([]SignInAccount, error) {
+		return nil, fmt.Errorf("hive get sign-ins: malformed answer: %s", why)
+	}
+	raw := json.RawMessage(bytes.TrimSpace(body))
+	if bytes.HasPrefix(raw, []byte("{")) {
+		var object map[string]json.RawMessage
+		if json.Unmarshal(raw, &object) != nil {
+			return malformed("not JSON")
+		}
+		raw = nil
+		for _, key := range []string{"sign_ins", "accounts", "items"} {
+			if v, ok := object[key]; ok {
+				raw = v
+				break
+			}
+		}
+	}
+	if !bytes.HasPrefix(raw, []byte("[")) {
+		return malformed("no list")
+	}
+	var accounts []SignInAccount
+	if json.Unmarshal(raw, &accounts) != nil {
+		return malformed("not a list of accounts")
+	}
+	seen := map[string]bool{}
+	for _, a := range accounts {
+		if a.Account == "" || a.Kind == "" {
+			return malformed("an entry has no account or kind")
+		}
+		if seen[a.Account] {
+			return malformed("an account is listed twice")
+		}
+		seen[a.Account] = true
+	}
+	return accounts, nil
+}
+
 func (c *SignInClient) do(ctx context.Context, method, path string, payload any) (int, []byte, error) {
 	op := strings.ToLower(method) + " " + strings.TrimPrefix(path, "/")
 	var reader io.Reader

@@ -70,3 +70,43 @@ func TestSignInClient(t *testing.T) {
 		t.Errorf("empty request_id sent with a state: %v", bodies[1])
 	}
 }
+
+func TestSignInLister(t *testing.T) {
+	status, body := http.StatusOK, ""
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/catalog/sign-ins" || r.Header.Get("Authorization") != "Bearer keeper-key" {
+			t.Errorf("request %s %s", r.Method, r.URL.Path)
+		}
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, body)
+	}))
+	defer srv.Close()
+	l, err := NewSignInLister(srv.URL+"/", "keeper-key", config.TLSConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := `{"account":"a","kind":"openai-chatgpt","credential_ref":"r","state":"connected","connected":true,"new":1}`
+	for _, body = range []string{`[` + entry + `]`, `{"$schema":"x","sign_ins":[` + entry + `]}`, ` {"accounts":[` + entry + `]}`, `{"items":[` + entry + `]}`} {
+		got, err := l.SignIns(context.Background())
+		if err != nil || len(got) != 1 || got[0] != (SignInAccount{"a", "openai-chatgpt", "r", "connected", true}) {
+			t.Errorf("%s: %+v, %v", body, got, err)
+		}
+	}
+	body = `[]`
+	if got, err := l.SignIns(context.Background()); err != nil || len(got) != 0 {
+		t.Errorf("empty list: %v, %v", got, err)
+	}
+	for _, body = range []string{``, `null`, `{}`, `{"error":"x"}`, `{"sign_ins":null}`, `<html>`, `[` + entry, `[{"name":"a"}]`, `["a"]`, `[` + entry + `,` + entry + `]`, `[{"account":1}]`} {
+		if got, err := l.SignIns(context.Background()); err == nil {
+			t.Errorf("%q accepted as %v", body, got)
+		}
+	}
+	body = `[]`
+	for _, status = range []int{403, 404, 500} {
+		_, err := l.SignIns(context.Background())
+		var se *StatusError
+		if !errors.As(err, &se) || se.Status != status {
+			t.Errorf("HTTP %d: %v", status, err)
+		}
+	}
+}

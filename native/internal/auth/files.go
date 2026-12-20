@@ -49,10 +49,7 @@ func writeFileAtomic(dst string, data []byte, perm os.FileMode) error {
 		return fmt.Errorf("rename temp file to %s: %w", dst, err)
 	}
 	done = true
-	if d, err := os.Open(dir); err == nil {
-		_ = d.Sync()
-		_ = d.Close()
-	}
+	syncDir(dir)
 	return nil
 }
 
@@ -77,11 +74,16 @@ func writeIfChanged(dst string, data []byte, perm os.FileMode) (bool, error) {
 
 // saveJSON writes v as a private (0600) file.
 func saveJSON(path string, v any) error {
-	data, err := json.MarshalIndent(v, "", "  ")
+	data, err := encodeJSON(v)
 	if err != nil {
 		return err
 	}
-	return writeFileAtomic(path, append(data, '\n'), 0o600)
+	return writeFileAtomic(path, data, 0o600)
+}
+
+func encodeJSON(v any) ([]byte, error) {
+	data, err := json.MarshalIndent(v, "", "  ")
+	return append(data, '\n'), err
 }
 
 // loadJSON reads path into v; found is false when it does not exist.
@@ -107,6 +109,38 @@ func removeFile(path string) (bool, error) {
 		return false, nil
 	}
 	return err == nil, err
+}
+
+// mkdirPrivate creates dir (0700) below an existing directory.
+func mkdirPrivate(dir string) error {
+	err := os.Mkdir(dir, 0o700)
+	if err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	if chmodErr := os.Chmod(dir, 0o700); chmodErr != nil {
+		return chmodErr
+	}
+	if err == nil {
+		syncDir(filepath.Dir(dir))
+	}
+	return nil
+}
+
+// moveFile renames from to to, on the same drive, and syncs both directories.
+func moveFile(from, to string) error {
+	if err := os.Rename(from, to); err != nil {
+		return err
+	}
+	syncDir(filepath.Dir(to))
+	syncDir(filepath.Dir(from))
+	return nil
+}
+
+func syncDir(dir string) {
+	if d, err := os.Open(dir); err == nil {
+		_ = d.Sync()
+		_ = d.Close()
+	}
 }
 
 // lockDir takes an exclusive lock on dir, so that only one keeper renews a
