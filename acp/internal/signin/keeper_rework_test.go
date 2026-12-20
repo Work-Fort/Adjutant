@@ -186,6 +186,7 @@ func assertNoSecretsText(t *testing.T, e *env, s string) {
 
 func TestValidSignInReportsNothing(t *testing.T) {
 	h := newHive(claudeAcct("alice", ""))
+	h.accounts[0].Connected = true
 	e := newEnv(t, h, nil)
 	os.WriteFile(filepath.Join(e.k.dir, accountsFile), []byte(`{"alice":{"kind":"claude-acp","credential_ref":"alice","owned":true}}`), 0o600)
 	os.MkdirAll(e.k.claudeDir("alice"), 0o700)
@@ -382,5 +383,26 @@ func TestLinkRefusedHasItsOwnText(t *testing.T) {
 	waitFor(t, func() bool { return lastState(h, "alice").State == StateFailed })
 	if got := lastState(h, "alice").Reason; got != textLinkOdd {
 		t.Fatalf("reason %q", got)
+	}
+}
+
+// Hive still shows "failed" from before a restart, but the sign-in works.
+func TestRestartCorrectsAnOldFailedStateOnce(t *testing.T) {
+	for _, kind := range []string{KindClaude, KindAntigravity} {
+		t.Run(kind, func(t *testing.T) {
+			h := newHive(Account{Account: "alice", Kind: kind, CredentialRef: "alice", State: StateFailed})
+			e := newEnv(t, h, nil)
+			os.WriteFile(filepath.Join(e.k.dir, accountsFile), []byte(`{"alice":{"kind":"`+kind+`","credential_ref":"alice","owned":true}}`), 0o600)
+			priv := e.k.privateFile(&acct{name: "alice", kind: kind})
+			os.MkdirAll(filepath.Dir(priv), 0o700)
+			os.WriteFile(priv, []byte(credsExpiring("AT", time.Now().Add(time.Hour))), 0o600)
+			e.run()
+			waitFor(t, func() bool { return len(h.reportsFor("alice")) > 0 })
+			time.Sleep(200 * time.Millisecond) // many polls, one report
+			r := h.reportsFor("alice")
+			if len(r) != 1 || r[0].State != StateConnected || !r[0].Connected || r[0].StartID != "" {
+				t.Fatalf("reports %+v", r)
+			}
+		})
 	}
 }

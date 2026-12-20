@@ -104,6 +104,8 @@ type acct struct {
 	owned           bool // the keeper wrote the file on the share
 	renewBad        bool // the kept access token has expired and renewing fails
 	renewReported   bool // Hive was told about renewBad
+	checked         bool // the kept sign-in has been looked at since the start
+	synced          bool // renewReported is known to match what Hive shows
 	cancelRenew     context.CancelFunc
 }
 
@@ -430,8 +432,7 @@ func (k *Keeper) Poll(ctx context.Context) {
 	delete(k.lastLog, "list")
 	k.mu.Unlock()
 	k.take(list)
-	k.flushReports(ctx)
-	k.syncRenewReports()
+	k.syncRenewReports() // before sending, so that it compares with a fresh list
 	k.flushReports(ctx)
 	for _, l := range list {
 		if l.StartID != "" && k.served(l) {
@@ -672,12 +673,13 @@ func (k *Keeper) renewLoop(ctx context.Context, a *acct) {
 				return
 			}
 		}
-		if _, err := os.Lstat(shared); err == nil && !owned {
+		if _, err := os.Lstat(shared); err == nil {
 			k.mu.Lock()
-			if k.accts[a.name] == a {
+			if !owned && k.accts[a.name] == a {
 				a.owned = true
 				k.saveKnownLocked()
 			}
+			a.checked = true
 			k.mu.Unlock()
 		}
 	}
@@ -792,7 +794,8 @@ func (k *Keeper) store(a *acct, content []byte) error {
 		return errors.New("the sign-in cannot be published")
 	}
 	k.mu.Lock()
-	a.owned, a.renewBad, a.renewReported = true, false, false
+	a.owned, a.renewBad = true, false
+	a.renewReported, a.synced = false, true // the sign-in's own report follows
 	k.saveKnownLocked()
 	k.mu.Unlock()
 	return nil
@@ -924,12 +927,19 @@ func (k *Keeper) flushReports(ctx context.Context) {
 
 // syncRenewReports tells Hive when a kept Claude sign-in can no longer be
 // renewed, and when it works again: once per change, never during a sign-in
-// or while another report waits.
+// or while another report waits. After a start of the keeper, what Hive lists
+// is what it was told before, so an old "failed" does not stay for ever.
 func (k *Keeper) syncRenewReports() {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	for name, a := range k.accts {
-		if _, waiting := k.pending[name]; waiting || k.logins[name] != nil || a.renewBad == a.renewReported {
+		if _, waiting := k.pending[name]; waiting || k.logins[name] != nil || !a.checked {
+			continue
+		}
+		if !a.synced {
+			a.synced, a.renewReported = true, !a.listedConnected
+		}
+		if a.renewBad == a.renewReported {
 			continue
 		}
 		a.renewReported = a.renewBad

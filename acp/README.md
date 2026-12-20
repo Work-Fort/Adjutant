@@ -534,6 +534,8 @@ With `ADJUTANT_AUTH_KEEPER_SHARE_DIR` set, `adjutant-acp --auth-keeper` serves *
 - A failed attempt never breaks a working sign-in: the kept one is only replaced after a new one succeeded. A renewal and a replacement of the same account never run at the same time.
 - Private sign-ins live in `ADJUTANT_STATE_DIR/signin/` (`0700`, one folder per account). Published to `<share>/<credential_ref>/`: `.credentials.json` for Claude (without the refresh token; renewed by the keeper), `antigravity-oauth-token` for Antigravity (whole; each agent's copy renews itself).
 - After a restart the keeper deletes left-over temporary homes, reports an interrupted sign-in as `failed` and keeps serving the known accounts while Hive cannot be reached.
+- Reports that Hive could not take are kept, also over a restart, and sent again. A Claude sign-in that has expired and can't be renewed is reported `failed`, and `connected` once it works again.
+- A sign-in that the keeper did not write stays on the share until a new sign-in of that account has succeeded. When Hive no longer lists an account, the keeper takes its own file off the share at once and deletes its private copy after an hour.
 - The models of the listed `claude-acp` accounts are reported to Hive at first sight and then every 6 h. `ADJUTANT_ACCOUNT` keeps its meaning without the share variable.
 
 | Variable | Default | Meaning |

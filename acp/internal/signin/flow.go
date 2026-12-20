@@ -192,11 +192,11 @@ func (k *Keeper) runLogin(ctx context.Context, a *acct, r *loginRun) {
 		fail(textSave)
 		return
 	}
+	k.writeMarker(a.name, startID, true) // a restart now reports "connected"
 	k.logf("account %s: signed in", a.name)
 	if ctx.Err() != nil {
 		return
 	}
-	k.writeMarker(a.name, startID, true) // a restart now reports "connected"
 	// A 409 (the user started again, or the start expired) is answered with
 	// the account's real state, without the start: flushReports does that.
 	report(State{State: StateConnected, Connected: true, StartID: startID})
