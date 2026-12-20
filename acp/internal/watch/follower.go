@@ -36,6 +36,8 @@ const (
 	// have been sent and still reach the agent. `sharkfin watch --no-state`
 	// should start at "now"; this guards against it replaying older messages.
 	followerMaxAge = 30 * time.Second
+	// followerMaxUnreadLogs bounds the log lines about unreadable output.
+	followerMaxUnreadLogs = 3
 )
 
 // Waits between restarts of the follower's watch, replaced by tests.
@@ -126,6 +128,7 @@ type Follower struct {
 	queue   []Message
 	dropped int
 	lastID  int64
+	unread  int // lines that could not be read
 }
 
 // StartFollower starts following in the background until ctx ends or Stop is
@@ -273,12 +276,20 @@ func (f *Follower) watch(ctx context.Context) error {
 
 // receive handles one line of `sharkfin watch --format json`.
 func (f *Follower) receive(line []byte) {
-	var m Message
-	if json.Unmarshal(bytes.TrimSpace(line), &m) != nil || m.Channel == "" {
+	line = bytes.TrimSpace(line)
+	if len(line) == 0 {
 		return
 	}
+	var m Message
+	err := json.Unmarshal(line, &m)
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err != nil || m.Channel == "" {
+		if f.unread++; f.unread <= followerMaxUnreadLogs {
+			f.opts.Logf("sharkfin follower: cannot read a line of %d bytes from sharkfin watch; if it was a message, it does not reach the agent", len(line))
+		}
+		return
+	}
 	if m.ID > 0 && m.ID <= f.lastID {
 		return // seen before a restart
 	}

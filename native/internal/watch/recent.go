@@ -80,6 +80,11 @@ type recentMessage struct {
 	SentAt      string `json:"sent_at"`
 }
 
+// UnmarshalJSON reads the same formats as Message.
+func (m *recentMessage) UnmarshalJSON(data []byte) error {
+	return (*Message)(m).UnmarshalJSON(data)
+}
+
 // StartRecent starts reading the messages in the background. Call it before the
 // watch loop starts, which moves the cursor. It moves no cursor itself and takes
 // no messages away from the watch loop.

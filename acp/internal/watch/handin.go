@@ -88,6 +88,7 @@ func (g *HandInGate) HoldQueued() bool {
 func (g *HandInGate) hold() bool {
 	n := g.follower.Pending()
 	if n == 0 {
+		g.logf("checked the hand-in: no Sharkfin messages wait")
 		return false
 	}
 	if g.holds >= MaxHandInHolds {

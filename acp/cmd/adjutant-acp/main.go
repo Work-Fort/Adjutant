@@ -1261,6 +1261,8 @@ func prepareAgent(cfg config.Config) ([]string, error) {
 			// agy runs with --dangerously-skip-permissions, so this hook is
 			// its only guard; a hooks file of someone else is kept.
 			log.Printf("adjutant-acp: agy guard hook not written: %v", err)
+		} else {
+			log.Printf("adjutant-acp: agy guard hook is in %s", agyHooksPath(cfg.GeminiDir))
 		}
 		return nil, nil
 	}
