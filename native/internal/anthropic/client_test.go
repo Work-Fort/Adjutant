@@ -10,6 +10,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -304,5 +306,39 @@ func TestRateLimitCarriesRetryAfter(t *testing.T) {
 	_, err = c.Complete(context.Background(), llm.ChatRequest{Model: "claude-test", Messages: []llm.Message{{Role: "user", Content: "hi"}}})
 	if !errors.Is(err, llm.ErrRateLimited) || llm.RetryAfter(err) != 90*time.Second {
 		t.Fatalf("err %v, retry after %s", err, llm.RetryAfter(err))
+	}
+}
+
+// TestAnthropicKeyFileIsReadBeforeEveryRequest: a key replaced in the file is
+// used by the next request without a new client; a missing file is refused.
+func TestAnthropicKeyFileIsReadBeforeEveryRequest(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "api-key")
+	if err := os.WriteFile(file, []byte("key-one\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cap := &captured{}
+	srv := newServer(t, cap, streamResp(textStream("ok")), streamResp(textStream("ok")))
+	c, err := NewClient(Options{BaseURL: srv.URL, APIKey: "start-key", KeyFile: file})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := llm.ChatRequest{Model: "m", Messages: []llm.Message{{Role: "user", Content: "hi"}}}
+	if _, err := c.Complete(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("key-two\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Complete(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	if got := []string{cap.headers[0].Get("X-Api-Key"), cap.headers[1].Get("X-Api-Key")}; got[0] != "key-one" || got[1] != "key-two" {
+		t.Fatalf("keys sent: %v", got)
+	}
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Complete(context.Background(), req); !errors.Is(err, llm.ErrUnauthorized) {
+		t.Fatalf("missing key file: %v", err)
 	}
 }

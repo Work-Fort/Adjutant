@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"filippo.io/age"
 )
@@ -36,6 +37,8 @@ func refuse(format string, args ...any) error {
 // delivery is the decrypted sign-in from the app (format #workfort#810).
 type delivery struct {
 	Version           *int            `json:"version"`
+	Kind              string          `json:"kind"`
+	APIKey            string          `json:"api_key"`
 	RequestID         string          `json:"request_id"`
 	AccountID         string          `json:"account_id"`
 	HostID            string          `json:"host_id"`
@@ -48,10 +51,9 @@ type delivery struct {
 	EarliestRefreshAt json.RawMessage `json:"earliest_refresh_at"`
 }
 
-// openDelivery decrypts sealed (standard base64 of a binary age file) with the
-// request's private key and checks it against the request, the account and the
-// host. It returns the sign-in to keep.
-func openDelivery(sealed string, req *pendingRequest, account, hostID string) (*signIn, error) {
+// decrypt opens sealed (standard base64 of a binary age file) with the
+// request's private key and reads the version of its content.
+func decrypt(sealed string, req *pendingRequest) (*delivery, error) {
 	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(sealed))
 	if err != nil {
 		return nil, refuse("the delivery is not standard base64")
@@ -83,6 +85,77 @@ func openDelivery(sealed string, req *pendingRequest, account, hostID string) (*
 		return nil, refuse("the delivery has no version")
 	case *d.Version != 1:
 		return nil, refuse("the delivery has version %d; only version 1 is supported", *d.Version)
+	}
+	return &d, nil
+}
+
+// APIKeyKind is the kind field of a delivery of an API key.
+const APIKeyKind = "api-key"
+
+// maxAPIKeyBytes is the longest API key the keeper takes.
+const maxAPIKeyBytes = 8 << 10
+
+// openAPIKeyDelivery decrypts sealed and checks it against the request, the
+// account and the host. kind is the account's kind in Hive. It returns the
+// key to keep. Its errors never hold the key.
+func openAPIKeyDelivery(sealed string, req *pendingRequest, account, hostID, kind string) (*signIn, error) {
+	d, err := decrypt(sealed, req)
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case d.Kind == "" && d.APIKey == "":
+		return nil, refuse("the delivery is a ChatGPT sign-in, but this account takes an API key")
+	case d.Kind != APIKeyKind:
+		return nil, refuse("the delivery has kind %q; this account takes %q", d.Kind, APIKeyKind)
+	case strings.TrimSpace(d.RequestID) == "":
+		return nil, refuse("the delivery has no request_id")
+	case strings.TrimSpace(d.AccountID) == "":
+		return nil, refuse("the delivery has no account_id")
+	case strings.TrimSpace(d.HostID) == "":
+		return nil, refuse("the delivery has no host_id")
+	case d.RequestID != req.RequestID:
+		return nil, refuse("the delivery is for another request")
+	case d.AccountID != account:
+		return nil, refuse("the delivery is for another account")
+	case d.HostID != hostID:
+		return nil, refuse("the delivery is for another host")
+	}
+	key := strings.TrimSpace(d.APIKey)
+	if err := checkAPIKey(key); err != nil {
+		return nil, err
+	}
+	return &signIn{RequestID: d.RequestID, AccountID: d.AccountID, HostID: d.HostID, Kind: kind, APIKey: key}, nil
+}
+
+// checkAPIKey refuses a key that is empty or has spaces, line breaks or
+// control characters inside.
+func checkAPIKey(key string) error {
+	switch {
+	case key == "":
+		return refuse("the delivery has no api_key")
+	case len(key) > maxAPIKeyBytes:
+		return refuse("the api_key is too long")
+	}
+	for _, r := range key {
+		if unicode.IsSpace(r) || unicode.IsControl(r) || r == unicode.ReplacementChar {
+			return refuse("the api_key has spaces, line breaks or control characters")
+		}
+	}
+	return nil
+}
+
+// openDelivery decrypts sealed (standard base64 of a binary age file) with the
+// request's private key and checks it against the request, the account and the
+// host. It returns the ChatGPT sign-in to keep.
+func openDelivery(sealed string, req *pendingRequest, account, hostID string) (*signIn, error) {
+	dp, err := decrypt(sealed, req)
+	if err != nil {
+		return nil, err
+	}
+	d := *dp
+	if d.Kind == APIKeyKind || d.APIKey != "" {
+		return nil, refuse("the delivery is an API key, but this account signs in with ChatGPT")
 	}
 	for _, f := range []struct{ name, value string }{
 		{"request_id", d.RequestID}, {"account_id", d.AccountID}, {"host_id", d.HostID},

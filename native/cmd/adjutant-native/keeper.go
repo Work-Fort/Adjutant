@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -79,7 +80,8 @@ func runAuthKeeper(settings config.KeeperSettings) int {
 	return 0
 }
 
-// runMultiKeeper serves every ChatGPT account whose keeper is this identity.
+// runMultiKeeper serves every ChatGPT and API key account whose keeper is this
+// identity.
 func runMultiKeeper(ctx context.Context, settings config.KeeperSettings, cfg config.Config, httpClient *http.Client) int {
 	lister, err := hive.NewSignInLister(cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS)
 	if err != nil {
@@ -101,6 +103,9 @@ func runMultiKeeper(ctx context.Context, settings config.KeeperSettings, cfg con
 		},
 		PushModels: func(ctx context.Context, account, accessToken string) (int, error) {
 			return pushPlanModels(ctx, cfg, account, accessToken)
+		},
+		PushAPIModels: func(ctx context.Context, account, kind, baseURL, apiKey string) (int, error) {
+			return pushAPIKeyModels(ctx, cfg, account, kind, baseURL, apiKey)
 		},
 	})
 	if err != nil {
@@ -128,6 +133,43 @@ func pushPlanModels(ctx context.Context, cfg config.Config, account, accessToken
 	cfg.PlanUsage = true
 	cfg.OpenAIBaseURL = config.OpenAIChatGPTBaseURL
 	cfg.OpenAIAPIKey, cfg.OpenAIAPIKeyFile = accessToken, ""
+	cfg.OpenAITLS = cfg.TLS
+	models, whole, err := discoverModelsFn(ctx, cfg)
+	if err != nil {
+		return 0, err
+	}
+	kept, _, cut := catalog.NormalizeCut(models, catalog.DefaultMaxModels)
+	complete := whole && cut == 0
+	if !complete {
+		log.Printf("adjutant-native: auth-keeper: the model list of %s is not whole: pushing without complete", account)
+	}
+	return len(kept), catalog.PushList(ctx, cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, account, kept, complete)
+}
+
+// pushAPIKeyModels reads the models of an API key account with its key and
+// pushes them to Hive. baseURL "" is the provider's default address.
+func pushAPIKeyModels(ctx context.Context, cfg config.Config, account, kind, baseURL, apiKey string) (int, error) {
+	switch kind {
+	case auth.KindAnthropicAPI:
+		cfg.Provider, cfg.Harness, cfg.OpenAIBaseURL = config.ProviderAnthropic, config.HarnessAnthropicLoop, config.AnthropicBaseURL
+	case auth.KindGoogleAPI:
+		cfg.Provider, cfg.Harness, cfg.OpenAIBaseURL = config.ProviderGoogle, config.HarnessOpenAILoop, config.GoogleOpenAIBaseURL
+	case auth.KindOpenAICompat:
+		cfg.Provider, cfg.Harness, cfg.OpenAIBaseURL = config.ProviderOpenAICompatible, config.HarnessOpenAILoop, ""
+	default:
+		return 0, fmt.Errorf("account kind %q has no model list", kind)
+	}
+	if baseURL != "" {
+		if err := config.ValidateBaseURL(baseURL); err != nil {
+			return 0, err
+		}
+		cfg.OpenAIBaseURL = baseURL
+	}
+	if cfg.OpenAIBaseURL == "" {
+		return 0, errors.New("the account has no base_url")
+	}
+	cfg.PlanUsage = false
+	cfg.OpenAIAPIKey, cfg.OpenAIAPIKeyFile = apiKey, ""
 	cfg.OpenAITLS = cfg.TLS
 	models, whole, err := discoverModelsFn(ctx, cfg)
 	if err != nil {

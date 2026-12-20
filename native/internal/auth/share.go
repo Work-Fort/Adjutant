@@ -15,8 +15,29 @@ import (
 	"time"
 )
 
-// tokenFile is the access token file in an account's folder below the share.
-const tokenFile = "access-token"
+// The credential files in an account's folder below the share: the access
+// token of a ChatGPT account, or the key of an API account. A folder never
+// holds both.
+const (
+	tokenFile  = "access-token"
+	apiKeyFile = "api-key"
+)
+
+// credentialFile is the file that an account of kind holds in its folder.
+func credentialFile(kind string) string {
+	if isAPIKind(kind) {
+		return apiKeyFile
+	}
+	return tokenFile
+}
+
+// otherCredentialFile is the file that a folder must not hold beside file.
+func otherCredentialFile(file string) string {
+	if file == apiKeyFile {
+		return tokenFile
+	}
+	return apiKeyFile
+}
 
 // share holds the token folders of all accounts: <dir>/<credential_ref>. All
 // changes go through its lock, so a folder that passes from one account to
@@ -35,6 +56,7 @@ type share struct {
 
 type shareEntry struct {
 	ref    string // "" = the account has no folder now
+	file   string // the credential file of the account's kind
 	token  string // "" = no valid token
 	until  time.Time
 	failed bool // the folder does not hold the token yet
@@ -49,34 +71,42 @@ func newShare(dir string, mode os.FileMode, now func() time.Time, folders map[st
 // dirMode gives search permission to everyone who may read the token files.
 func (s *share) dirMode() os.FileMode { return s.mode | (s.mode&0o444)>>2 | 0o700 }
 
-func (s *share) path(ref string) string { return filepath.Join(s.dir, ref, tokenFile) }
+func (s *share) path(ref, file string) string { return filepath.Join(s.dir, ref, file) }
 
 // accountOutput is the output of one account's keeper.
 type accountOutput struct {
 	s       *share
 	account string
+	file    string // tokenFile or apiKeyFile
 }
 
 func (o accountOutput) publish(token string, expires time.Time) (string, bool, error) {
-	return o.s.set(o.account, token, expires)
+	return o.s.set(o.account, o.file, token, expires)
 }
 
 func (o accountOutput) remove() (string, bool, error) {
-	return o.s.set(o.account, "", time.Time{})
+	return o.s.set(o.account, o.file, "", time.Time{})
 }
 
 // set notes the account's token ("" for none) and updates its folder, if it
 // has one now.
-func (s *share) set(account, token string, until time.Time) (string, bool, error) {
+func (s *share) set(account, file, token string, until time.Time) (string, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	e := s.entry(account)
-	e.token, e.until = token, until
+	e.file, e.token, e.until = file, token, until
 	if e.ref == "" {
 		return "", false, nil
 	}
 	changed, err := s.update(e)
-	return s.path(e.ref), changed, err
+	return s.path(e.ref, e.credFile()), changed, err
+}
+
+func (e *shareEntry) credFile() string {
+	if e.file == "" {
+		return tokenFile
+	}
+	return e.file
 }
 
 func (s *share) entry(account string) *shareEntry {
@@ -95,7 +125,11 @@ func (s *share) update(e *shareEntry) (changed bool, err error) {
 	}
 	if err = s.makeFolder(e.ref); err == nil {
 		if e.token != "" {
-			changed, err = writeIfChanged(s.path(e.ref), []byte(e.token), s.mode)
+			// The other kind's file goes first: a folder never holds both,
+			// and a credential is never read as the other kind's.
+			if _, err = removeFile(s.path(e.ref, otherCredentialFile(e.credFile()))); err == nil {
+				changed, err = writeIfChanged(s.path(e.ref, e.credFile()), []byte(e.token), s.mode)
+			}
 		} else {
 			changed, err = s.clear(e.ref)
 		}
@@ -135,8 +169,9 @@ var errFolderTaken = errors.New("it belongs to something else")
 
 // claim reports why the keeper must not use the folder ref. The share also
 // holds folders of other sign-ins, such as those of Claude. A folder that the
-// keeper does not use yet must be missing, empty, or hold nothing but an
-// access token file, as the single-account mode leaves it. Otherwise the error
+// keeper does not use yet must be missing, empty, or hold nothing but a
+// credential file (access token or API key), as the single-account mode
+// leaves it. Otherwise the error
 // is an errFolderTaken, unless the folder could not be checked.
 func (s *share) claim(ref string) error {
 	s.mu.Lock()
@@ -163,14 +198,14 @@ func (s *share) claim(ref string) error {
 		return err
 	}
 	for _, e := range entries {
-		if !e.Type().IsRegular() || (e.Name() != tokenFile && !strings.HasPrefix(e.Name(), tempPrefix)) {
+		if !e.Type().IsRegular() || (e.Name() != tokenFile && e.Name() != apiKeyFile && !strings.HasPrefix(e.Name(), tempPrefix)) {
 			return fmt.Errorf("the folder %s holds other files: %w", dir, errFolderTaken)
 		}
 	}
 	return nil
 }
 
-// clear removes the token file of a folder, and temporary files that a crash
+// clear removes the credential files of a folder, and temporary files that a crash
 // left there. The folder stays: a VM may have it mounted. It never follows a
 // symbolic link that took the folder's place.
 func (s *share) clear(ref string) (bool, error) {
@@ -183,7 +218,12 @@ func (s *share) clear(ref string) (bool, error) {
 	for _, f := range left {
 		_, _ = removeFile(f)
 	}
-	return removeFile(s.path(ref))
+	removed, err := removeFile(s.path(ref, tokenFile))
+	if err != nil {
+		return removed, err
+	}
+	again, err := removeFile(s.path(ref, apiKeyFile))
+	return removed || again, err
 }
 
 // assign gives every account in refs its folder and takes it from all others.
@@ -237,7 +277,7 @@ func (s *share) apply() []shareEvent {
 		assigned[e.ref] = true
 		changed, err := s.update(e)
 		if changed || err != nil {
-			events = append(events, shareEvent{account, s.path(e.ref), changed && e.token != "", changed && e.token == "", err})
+			events = append(events, shareEvent{account, s.path(e.ref, e.credFile()), changed && e.token != "", changed && e.token == "", err})
 		}
 	}
 	for _, ref := range slices.Sorted(maps.Keys(s.folders)) {
@@ -253,7 +293,7 @@ func (s *share) apply() []shareEvent {
 			delete(s.folders, ref)
 		}
 		if removed || err != nil {
-			events = append(events, shareEvent{account, s.path(ref), false, removed, err})
+			events = append(events, shareEvent{account, s.path(ref, tokenFile), false, removed, err})
 		}
 	}
 	return events

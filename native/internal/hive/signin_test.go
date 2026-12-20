@@ -88,7 +88,7 @@ func TestSignInLister(t *testing.T) {
 	entry := `{"account":"a","kind":"openai-chatgpt","credential_ref":"r","state":"connected","connected":true,"new":1}`
 	for _, body = range []string{`[` + entry + `]`, `{"$schema":"x","sign_ins":[` + entry + `]}`, ` {"accounts":[` + entry + `]}`, `{"items":[` + entry + `]}`} {
 		got, err := l.SignIns(context.Background())
-		if err != nil || len(got) != 1 || got[0] != (SignInAccount{"a", "openai-chatgpt", "r", "connected", true}) {
+		if err != nil || len(got) != 1 || got[0] != (SignInAccount{Account: "a", Kind: "openai-chatgpt", CredentialRef: "r", State: "connected", Connected: true}) {
 			t.Errorf("%s: %+v, %v", body, got, err)
 		}
 	}
@@ -108,5 +108,12 @@ func TestSignInLister(t *testing.T) {
 		if !errors.As(err, &se) || se.Status != status {
 			t.Errorf("HTTP %d: %v", status, err)
 		}
+	}
+}
+
+func TestSignInsCarryBaseURL(t *testing.T) {
+	got, err := parseSignIns([]byte(`[{"account":"a","kind":"openai-compatible","credential_ref":"r","base_url":"https://gw.example/v1"},{"account":"b","kind":"anthropic-api","credential_ref":"s"}]`))
+	if err != nil || len(got) != 2 || got[0].BaseURL != "https://gw.example/v1" || got[1].BaseURL != "" {
+		t.Fatalf("%+v, %v", got, err)
 	}
 }

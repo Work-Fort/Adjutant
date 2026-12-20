@@ -921,6 +921,7 @@ func newCompleter(cfg config.Config) (loop.Completer, error) {
 			BaseURL:     cfg.OpenAIBaseURL,
 			APIKey:      cfg.OpenAIAPIKey,
 			AuthScheme:  cfg.AnthropicAuthScheme,
+			KeyFile:     cfg.OpenAIAPIKeyFile,
 			TLS:         cfg.OpenAITLS,
 			MaxTokens:   cfg.AnthropicMaxTokens,
 			Thinking:    cfg.AnthropicThinking,

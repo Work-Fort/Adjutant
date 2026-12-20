@@ -34,9 +34,13 @@ var reservedBodyKeys = map[string]bool{
 
 // Options configure a Client.
 type Options struct {
-	BaseURL     string
-	APIKey      string
-	AuthScheme  string // "x-api-key" (default) or "bearer"
+	BaseURL    string
+	APIKey     string
+	AuthScheme string // "x-api-key" (default) or "bearer"
+	// KeyFile, when set, is read before every request and replaces APIKey,
+	// so a key replaced in the file (such as by the auth keeper) is used
+	// without a restart. A missing or empty file refuses the request.
+	KeyFile     string
 	TLS         config.TLSConfig
 	MaxTokens   int
 	Thinking    string // adaptive (default) | enabled | off
@@ -80,7 +84,8 @@ func NewClient(o Options) (*Client, error) {
 		if err != nil {
 			return nil, err
 		}
-		httpClient = &http.Client{Transport: transport, Timeout: llm.RequestTimeout}
+		// A redirect to another origin would carry the key along.
+		httpClient = &http.Client{Transport: transport, Timeout: llm.RequestTimeout, CheckRedirect: sameOrigin}
 	}
 	if o.BaseURL == "" {
 		o.BaseURL = config.AnthropicBaseURL
@@ -125,7 +130,11 @@ func (c *Client) Complete(ctx context.Context, req llm.ChatRequest) (llm.ChatRes
 		if err != nil {
 			return llm.ChatResponse{}, err
 		}
-		resp, err := c.stream(ctx, params)
+		keyOpts, err := c.keyOptions()
+		if err != nil {
+			return llm.ChatResponse{}, err
+		}
+		resp, err := c.stream(ctx, params, keyOpts)
 		if err == nil {
 			return resp, nil
 		}
@@ -176,8 +185,8 @@ func (c *Client) limits(model string) modelLimits {
 
 // stream sends params and accumulates the streamed message. Errors are
 // returned unclassified so Complete can inspect the SDK error.
-func (c *Client) stream(ctx context.Context, params sdk.MessageNewParams) (llm.ChatResponse, error) {
-	stream := c.api.Messages.NewStreaming(ctx, params, c.extraBodyOptions()...)
+func (c *Client) stream(ctx context.Context, params sdk.MessageNewParams, keyOpts []option.RequestOption) (llm.ChatResponse, error) {
+	stream := c.api.Messages.NewStreaming(ctx, params, append(c.extraBodyOptions(), keyOpts...)...)
 	var msg sdk.Message
 	for stream.Next() {
 		if err := msg.Accumulate(stream.Current()); err != nil {
@@ -191,6 +200,22 @@ func (c *Client) stream(ctx context.Context, params sdk.MessageNewParams) (llm.C
 	}
 	_ = stream.Close()
 	return toChatResponse(msg)
+}
+
+// keyOptions returns the request options that carry the key read from the key
+// file now; none without a key file.
+func (c *Client) keyOptions() ([]option.RequestOption, error) {
+	if c.opts.KeyFile == "" {
+		return nil, nil
+	}
+	key, err := llm.ReadKeyFile(c.opts.KeyFile)
+	if err != nil {
+		return nil, err
+	}
+	if strings.EqualFold(c.opts.AuthScheme, "bearer") {
+		return []option.RequestOption{option.WithAuthToken(key)}, nil
+	}
+	return []option.RequestOption{option.WithAPIKey(key)}, nil
 }
 
 func (c *Client) extraBodyOptions() []option.RequestOption {
@@ -628,4 +653,12 @@ func classifyError(err error) error {
 		err = fmt.Errorf("%w: %w", llm.ErrModelNotFound, err)
 	}
 	return llm.WithHTTPStatus(err, apiErr.StatusCode)
+}
+
+// sameOrigin follows a redirect only within the origin that the key was sent to.
+func sameOrigin(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 || req.URL.Host != via[0].URL.Host || req.URL.Scheme != via[0].URL.Scheme {
+		return http.ErrUseLastResponse
+	}
+	return nil
 }

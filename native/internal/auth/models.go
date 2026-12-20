@@ -44,7 +44,7 @@ func (p *modelsPush) wait() {
 // pushModels notes the end of an attempt and starts one when it is due.
 func (a *servedAccount) pushModels(ctx context.Context) {
 	p, k := &a.models, a.k
-	if a.push == nil {
+	if (k.api() && a.pushAPI == nil) || (!k.api() && a.push == nil) {
 		return
 	}
 	if p.running {
@@ -57,25 +57,42 @@ func (a *servedAccount) pushModels(ctx context.Context) {
 		}
 	}
 	s, now := k.signIn, k.now()
-	if !s.usable() || !s.ReportedConnected || k.unsaved || !now.Before(s.ExpiresAt) || ctx.Err() != nil {
+	secret := s.secret()
+	if !s.usable() || !s.ReportedConnected || k.unsaved || secret == "" || ctx.Err() != nil {
 		return
 	}
-	if s.RequestID != p.signIn {
-		p.signIn, p.next, p.backoff, p.failed = s.RequestID, time.Time{}, 0, false
+	if !k.api() && !now.Before(s.ExpiresAt) {
+		return
+	}
+	base := k.baseURL()
+	if k.api() && k.accountKind() == KindOpenAICompat && base == "" {
+		k.logOnce("models", "no model list is read: the account has no base_url")
+		return
+	}
+	// A new sign-in or key, or another endpoint, starts again at once.
+	if id := s.RequestID + "\n" + base; id != p.signIn {
+		p.signIn, p.next, p.backoff, p.failed = id, time.Time{}, 0, false
 	}
 	if now.Before(p.next) {
 		return
 	}
 	p.running = true
-	go func(signIn, token string) {
+	kind := k.accountKind()
+	go func(signIn, secret string) {
 		mctx, cancel := context.WithTimeout(ctx, modelsTimeout)
 		defer cancel()
-		n, err := a.push(mctx, k.cfg.Account, token)
+		var n int
+		var err error
+		if k.api() {
+			n, err = a.pushAPI(mctx, k.cfg.Account, kind, base, secret)
+		} else {
+			n, err = a.push(mctx, k.cfg.Account, secret)
+		}
 		if err != nil {
-			err = &redactedError{err, token}
+			err = &redactedError{err, secret}
 		}
 		p.result <- modelsResult{signIn, n, err}
-	}(s.RequestID, s.AccessToken)
+	}(p.signIn, secret)
 }
 
 func (a *servedAccount) modelsDone(ctx context.Context, r modelsResult) {
@@ -96,13 +113,25 @@ func (a *servedAccount) modelsDone(ctx context.Context, r modelsResult) {
 	}
 }
 
-// redactedError hides the access token if a server repeats it in an answer.
+// secret is the credential that agents get: the access token or the API key.
+func (s *signIn) secret() string {
+	if s == nil {
+		return ""
+	}
+	if s.APIKey != "" {
+		return s.APIKey
+	}
+	return s.AccessToken
+}
+
+// redactedError hides the access token or key if a server repeats it in an
+// answer.
 type redactedError struct {
 	err   error
 	token string
 }
 
 func (e *redactedError) Error() string {
-	return strings.ReplaceAll(e.err.Error(), e.token, "[access token]")
+	return strings.ReplaceAll(e.err.Error(), e.token, "[secret]")
 }
 func (e *redactedError) Unwrap() error { return e.err }

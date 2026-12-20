@@ -320,13 +320,15 @@ func TestChatGPTCredentialRefAuthShare(t *testing.T) {
 	})
 }
 
-// TestOtherProvidersIgnoreAuthShare: only openai-chatgpt reads the auth share.
-func TestOtherProvidersIgnoreAuthShare(t *testing.T) {
+// TestOtherProvidersIgnoreAccessToken: only openai-chatgpt reads the keeper's
+// access-token; the API key providers read only an api-key file (see
+// TestKeeperAPIKeyCredentialRef) and never a ChatGPT token.
+func TestOtherProvidersIgnoreAccessToken(t *testing.T) {
 	for _, provider := range []string{"anthropic", "openai-compatible"} {
 		t.Run(provider, func(t *testing.T) {
 			secrets, share := t.TempDir(), t.TempDir()
-			writeShareToken(t, share, "acct", "share-token")
 			writeSecret(t, secrets, "acct", "secret-token")
+			// No folder of the ref: the secret is read.
 			cfg := Config{SecretsDir: secrets, AuthShareDir: share}
 			if err := cfg.ApplyProfile(&Profile{Provider: provider, CredentialRef: "acct"}); err != nil {
 				t.Fatal(err)
@@ -335,10 +337,12 @@ func TestOtherProvidersIgnoreAuthShare(t *testing.T) {
 				t.Fatalf("file=%q", cfg.OpenAIAPIKeyFile)
 			}
 
-			// No secret: the share token is never used.
-			cfg = Config{SecretsDir: t.TempDir(), AuthShareDir: share}
-			if err := cfg.ApplyProfile(&Profile{Provider: provider, CredentialRef: "acct"}); !errors.Is(err, drain.ErrNoSignIn) {
-				t.Fatalf("err = %v", err)
+			// A folder with an access token: that is no API key, and the old
+			// secret is not used instead.
+			writeShareToken(t, share, "acct", "share-token")
+			cfg = Config{SecretsDir: secrets, AuthShareDir: share}
+			if err := cfg.ApplyProfile(&Profile{Provider: provider, CredentialRef: "acct"}); !errors.Is(err, drain.ErrNoSignIn) || cfg.OpenAIAPIKey != "" {
+				t.Fatalf("err = %v key = %q", err, cfg.OpenAIAPIKey)
 			}
 		})
 	}
