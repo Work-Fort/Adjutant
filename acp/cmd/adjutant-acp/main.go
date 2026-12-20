@@ -94,6 +94,9 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == cron.Action {
 		os.Exit(cron.RunCLI(os.Args[2:], os.Getenv, os.Stdout, os.Stderr))
 	}
+	if len(os.Args) > 1 && os.Args[1] == "models" {
+		os.Exit(runModels(os.Args[2:], os.Stdout))
+	}
 	if len(os.Args) > 1 && os.Args[1] == check.Command {
 		os.Args = append([]string{os.Args[0], "--" + check.Command}, os.Args[2:]...)
 		os.Exit(run())
@@ -1992,6 +1995,7 @@ func runAuthKeeper(ctx context.Context, cfg config.Config) int {
 		return 1
 	}
 
+	defer startKeeperModelReports(ctx, cfg)()
 	log.Printf("adjutant-acp: starting auth-keeper (bin=%q, interval=%s, refresh_lead=%s, mode=%04o, claude_out=%q)",
 		claudeBin, cfg.AuthKeeperInterval, cfg.AuthKeeperRefreshLead, cfg.AuthKeeperOutputMode, cfg.AuthKeeperClaudeOut)
 	if err := k.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {

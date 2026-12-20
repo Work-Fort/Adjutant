@@ -1,0 +1,188 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package hive
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+
+	"github.com/Work-Fort/Adjutant/acp/internal/config"
+)
+
+// CatalogModel is a model of an account in Hive's catalog.
+type CatalogModel struct {
+	ID          string `json:"id"`
+	DisplayName string `json:"display_name,omitempty"`
+	// UnavailableSince is set by Hive for a model that it retired.
+	UnavailableSince string `json:"unavailable_since,omitempty"`
+}
+
+// CatalogClient reads and writes the model catalog of Hive's accounts. It
+// needs a catalog identity, not an agent.
+type CatalogClient struct {
+	http  *http.Client
+	base  string
+	token string
+}
+
+// NewCatalogClient returns a client for the Hive at baseURL.
+func NewCatalogClient(baseURL, token string, tlsCfg config.TLSConfig) (*CatalogClient, error) {
+	client, err := newHTTPClient(tlsCfg)
+	if err != nil {
+		return nil, err
+	}
+	return &CatalogClient{http: client, base: strings.TrimRight(baseURL, "/") + "/v1/catalog/accounts", token: token}, nil
+}
+
+func (c *CatalogClient) do(ctx context.Context, method, path string, payload any) ([]byte, error) {
+	var reader io.Reader
+	if payload != nil {
+		data, err := json.Marshal(payload)
+		if err != nil {
+			return nil, err
+		}
+		reader = bytes.NewReader(data)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.base+path, reader)
+	if err != nil {
+		return nil, err
+	}
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	req.Header.Set("Accept", "application/json")
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("hive %s %s: %w", strings.ToLower(method), strings.TrimPrefix(path, "/"), err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
+	if err != nil {
+		return nil, fmt.Errorf("hive %s %s: %w", strings.ToLower(method), strings.TrimPrefix(path, "/"), err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("hive %s %s: HTTP %d", strings.ToLower(method), strings.TrimPrefix(path, "/"), resp.StatusCode)
+	}
+	return body, nil
+}
+
+// list returns the entries of a bare list or of the field (one of keys) of an
+// object. Its errors never quote the answer.
+func list(body []byte, keys ...string) ([]json.RawMessage, error) {
+	raw := json.RawMessage(bytes.TrimSpace(body))
+	if bytes.HasPrefix(raw, []byte("{")) {
+		var object map[string]json.RawMessage
+		if json.Unmarshal(raw, &object) != nil {
+			return nil, fmt.Errorf("malformed answer: not JSON")
+		}
+		raw = nil
+		for _, key := range keys {
+			if v, ok := object[key]; ok {
+				raw = v
+				break
+			}
+		}
+	}
+	var items []json.RawMessage
+	if !bytes.HasPrefix(raw, []byte("[")) || json.Unmarshal(raw, &items) != nil {
+		return nil, fmt.Errorf("malformed answer: no list")
+	}
+	return items, nil
+}
+
+// Models returns the models of account, also those with UnavailableSince.
+func (c *CatalogClient) Models(ctx context.Context, account string) ([]CatalogModel, error) {
+	body, err := c.do(ctx, http.MethodGet, "/"+url.PathEscape(account)+"/models", nil)
+	if err != nil {
+		return nil, err
+	}
+	items, err := list(body, "models", "items")
+	if err != nil {
+		return nil, fmt.Errorf("hive get models: %w", err)
+	}
+	out := make([]CatalogModel, 0, len(items))
+	for _, item := range items {
+		var m CatalogModel
+		if json.Unmarshal(item, &m) != nil || m.ID == "" {
+			return nil, fmt.Errorf("hive get models: malformed answer: an entry has no id")
+		}
+		out = append(out, m)
+	}
+	return out, nil
+}
+
+// Account is one account of the catalog.
+type Account struct {
+	Name string
+	Kind string
+}
+
+type accountJSON struct {
+	Account string `json:"account"`
+	Name    string `json:"name"`
+	Kind    string `json:"kind"`
+}
+
+func (a accountJSON) name() string {
+	if a.Account != "" {
+		return a.Account
+	}
+	return a.Name
+}
+
+// Account returns the kind of account.
+func (c *CatalogClient) Account(ctx context.Context, account string) (Account, error) {
+	body, err := c.do(ctx, http.MethodGet, "/"+url.PathEscape(account), nil)
+	if err != nil {
+		return Account{}, err
+	}
+	var a accountJSON
+	if json.Unmarshal(body, &a) != nil || a.Kind == "" {
+		return Account{}, fmt.Errorf("hive get account: malformed answer: no kind")
+	}
+	return Account{Name: account, Kind: a.Kind}, nil
+}
+
+// Accounts lists the accounts of the catalog.
+func (c *CatalogClient) Accounts(ctx context.Context) ([]Account, error) {
+	body, err := c.do(ctx, http.MethodGet, "", nil)
+	if err != nil {
+		return nil, err
+	}
+	items, err := list(body, "accounts", "items")
+	if err != nil {
+		return nil, fmt.Errorf("hive list accounts: %w", err)
+	}
+	out := make([]Account, 0, len(items))
+	for _, item := range items {
+		var a accountJSON
+		if json.Unmarshal(item, &a) != nil || a.name() == "" {
+			return nil, fmt.Errorf("hive list accounts: malformed answer: an entry has no name")
+		}
+		out = append(out, Account{Name: a.name(), Kind: a.Kind})
+	}
+	return out, nil
+}
+
+// PutModel is a model sent to Hive. Only the ID and the name are sent: the
+// context window and default settings are not known here.
+type PutModel struct {
+	ID          string `json:"id"`
+	DisplayName string `json:"display_name,omitempty"`
+}
+
+// PutModels sends models for account. With complete the list is the whole
+// current list, and Hive retires the models of the account that are not in it.
+func (c *CatalogClient) PutModels(ctx context.Context, account string, models []PutModel, complete bool) error {
+	_, err := c.do(ctx, http.MethodPut, "/"+url.PathEscape(account)+"/models", map[string]any{"models": models, "complete": complete})
+	return err
+}

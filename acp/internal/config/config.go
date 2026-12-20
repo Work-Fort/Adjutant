@@ -143,6 +143,9 @@ type Config struct {
 	AuthKeeperOutputMode     os.FileMode
 	AuthKeeperClaudeOut      string
 	AuthKeeperClaudeArgs     []string
+	// ModelAccounts (ADJUTANT_ACCOUNT, comma-separated) are the Hive accounts
+	// whose models the auth keeper reports.
+	ModelAccounts []string
 
 	Workspace     string
 	BootstrapFile string
@@ -367,6 +370,7 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		AuthKeeperOutputMode:     envFileMode(getenv, "ADJUTANT_AUTH_KEEPER_OUTPUT_MODE", 0o600),
 		AuthKeeperClaudeOut:      authKeeperClaudeOut,
 		AuthKeeperClaudeArgs:     authKeeperClaudeArgs,
+		ModelAccounts:            splitList(getenv("ADJUTANT_ACCOUNT")),
 
 		Workspace:     envString(getenv, "ADJUTANT_WORKSPACE", "/workspace"),
 		BootstrapFile: envString(getenv, "ADJUTANT_BOOTSTRAP_FILE", "/etc/adjutant/bootstrap.md"),
@@ -738,4 +742,15 @@ func envFileMode(getenv func(string) string, key string, def os.FileMode) os.Fil
 		return def
 	}
 	return os.FileMode(parsed)
+}
+
+// splitList splits a comma-separated list, without empty entries.
+func splitList(v string) []string {
+	var out []string
+	for _, f := range strings.Split(v, ",") {
+		if f = strings.TrimSpace(f); f != "" {
+			out = append(out, f)
+		}
+	}
+	return out
 }

@@ -1,0 +1,346 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"os"
+	"os/signal"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/Work-Fort/Adjutant/acp/internal/acpclient"
+	"github.com/Work-Fort/Adjutant/acp/internal/check"
+	"github.com/Work-Fort/Adjutant/acp/internal/config"
+	"github.com/Work-Fort/Adjutant/acp/internal/hive"
+	"github.com/Work-Fort/Adjutant/acp/internal/network"
+)
+
+const (
+	// modelsAccountKind is the only kind of account that this command reports.
+	modelsAccountKind = "claude-acp"
+	// modelsAPIKind is the kind of the accounts whose models are also asked for.
+	modelsAPIKind = "anthropic-api"
+	// modelsKeeperInterval is the time between the rounds of --auth-keeper.
+	modelsKeeperInterval = 6 * time.Hour
+)
+
+var errModelsUnknownMethod = errors.New("the connector does not know _providers/models")
+
+// modelCatalog is what a round needs of Hive.
+type modelCatalog interface {
+	Account(ctx context.Context, account string) (hive.Account, error)
+	Accounts(ctx context.Context) ([]hive.Account, error)
+	Models(ctx context.Context, account string) ([]hive.CatalogModel, error)
+	PutModels(ctx context.Context, account string, models []hive.PutModel, complete bool) error
+}
+
+// modelReporter reads the models that the installed connector knows and sends
+// them to Hive as the whole list of an account.
+type modelReporter struct {
+	hive modelCatalog // nil without Hive
+	// ask starts a new connector, asks it for its models and stops it.
+	ask func(ctx context.Context, candidates []string) (acpclient.ProviderModels, error)
+}
+
+// round makes one report. It sends nothing, and says why in the error, unless
+// every step worked. With push false it only prints the list.
+func (r modelReporter) round(ctx context.Context, account string, push, asJSON bool, stdout io.Writer) error {
+	var existing []hive.CatalogModel
+	var candidates []string
+	if r.hive != nil && account != "" {
+		acct, err := r.hive.Account(ctx, account)
+		if err != nil {
+			return fmt.Errorf("the kind of account %s could not be read: %w", account, err)
+		}
+		if acct.Kind != modelsAccountKind {
+			return fmt.Errorf("account %s is of kind %q: only %s accounts are reported", account, acct.Kind, modelsAccountKind)
+		}
+		if existing, err = r.hive.Models(ctx, account); err != nil {
+			return fmt.Errorf("the candidates could not be read: %w", err)
+		}
+		for _, m := range existing {
+			candidates = append(candidates, m.ID)
+		}
+		candidates = append(candidates, r.apiModels(ctx)...)
+	}
+	candidates = slices.Compact(sortedStrings(candidates))
+
+	known, err := r.ask(ctx, candidates)
+	if err != nil {
+		var call *acpclient.CallError
+		if errors.As(err, &call) && call.Code == acpclient.MethodNotFound {
+			return errModelsUnknownMethod
+		}
+		return fmt.Errorf("asking the connector: %w", err)
+	}
+	list := reportedModels(known, existing)
+	if len(list) == 0 {
+		return errors.New("the connector knows no model")
+	}
+	if asJSON {
+		if err := json.NewEncoder(stdout).Encode(list); err != nil {
+			return err
+		}
+	} else {
+		for _, m := range list {
+			fmt.Fprintln(stdout, m.ID)
+		}
+	}
+	if !push {
+		return nil
+	}
+	if err := r.hive.PutModels(ctx, account, list, true); err != nil {
+		return err
+	}
+	log.Printf("adjutant-acp: models: reported %d model(s) for account %s", len(list), account)
+	return nil
+}
+
+// apiModels returns the model IDs of the anthropic-api accounts, as far as
+// they can be read. Candidates only widen the question: a failure is logged.
+func (r modelReporter) apiModels(ctx context.Context) []string {
+	accounts, err := r.hive.Accounts(ctx)
+	if err != nil {
+		log.Printf("adjutant-acp: models: the %s accounts could not be read, asking without their models: %v", modelsAPIKind, err)
+		return nil
+	}
+	var ids []string
+	for _, a := range accounts {
+		if a.Kind != modelsAPIKind {
+			continue
+		}
+		models, err := r.hive.Models(ctx, a.Name)
+		if err != nil {
+			log.Printf("adjutant-acp: models: the models of account %s could not be read: %v", a.Name, err)
+			continue
+		}
+		for _, m := range models {
+			ids = append(ids, m.ID)
+		}
+	}
+	return ids
+}
+
+// reportedModels is what the connector knows, plus each model already listed
+// for the account that it knows only as another name of a known model: such a
+// model still works, so it must not be retired.
+func reportedModels(known acpclient.ProviderModels, existing []hive.CatalogModel) []hive.PutModel {
+	var out []hive.PutModel
+	seen := map[string]bool{}
+	names := map[string]string{}
+	for _, m := range known.KnownModels {
+		id := strings.TrimSpace(m.ID)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		names[id] = strings.TrimSpace(m.Name)
+		out = append(out, hive.PutModel{ID: id, DisplayName: names[id]})
+	}
+	listed := map[string]hive.CatalogModel{}
+	for _, m := range existing {
+		listed[m.ID] = m
+	}
+	for _, c := range known.KnownCandidates {
+		have, ok := listed[c.ID]
+		if !ok || seen[c.ID] || c.KnownID == "" {
+			continue
+		}
+		seen[c.ID] = true
+		name := have.DisplayName
+		if name == "" {
+			name = names[c.KnownID]
+		}
+		out = append(out, hive.PutModel{ID: c.ID, DisplayName: name})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+func sortedStrings(in []string) []string {
+	out := slices.DeleteFunc(slices.Clone(in), func(s string) bool { return strings.TrimSpace(s) == "" })
+	sort.Strings(out)
+	return out
+}
+
+// newModelReporter is the reporter of cfg. Tests replace it.
+var newModelReporter = func(cfg config.Config) (modelReporter, error) {
+	r := modelReporter{ask: func(ctx context.Context, candidates []string) (acpclient.ProviderModels, error) {
+		return askConnectorModels(ctx, cfg, candidates)
+	}}
+	if cfg.HiveURL != "" {
+		c, err := hive.NewCatalogClient(cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS)
+		if err != nil {
+			return r, err
+		}
+		r.hive = c
+	}
+	return r, nil
+}
+
+// askConnectorModels starts a new connector, so that it does not answer from
+// its cache, and stops it again, also after an error or a timeout.
+func askConnectorModels(ctx context.Context, cfg config.Config, candidates []string) (acpclient.ProviderModels, error) {
+	env, err := prepareAgent(cfg)
+	if err != nil {
+		return acpclient.ProviderModels{}, err
+	}
+	dir, err := os.MkdirTemp("", "adjutant-models-*")
+	if err != nil {
+		return acpclient.ProviderModels{}, err
+	}
+	defer os.RemoveAll(dir)
+	c, err := acpclient.StartForCheck(cfg.ACPBin, cfg.CheckACPArgs(), dir, env)
+	if err != nil {
+		return acpclient.ProviderModels{}, err
+	}
+	defer c.CloseGroup(checkMaxCloseTime)
+	if err := c.Initialize(ctx, clientCapabilities(cfg)); err != nil {
+		return acpclient.ProviderModels{}, err
+	}
+	return c.ProviderModels(ctx, candidates)
+}
+
+// modelRounds makes rounds for accounts, once or every interval, until ctx
+// ends. A failed round is logged and, with an interval, followed by the next.
+// It returns the number of failed rounds of the last pass.
+func modelRounds(ctx context.Context, r modelReporter, accounts []string, push, asJSON bool, interval, timeout time.Duration, stdout io.Writer) int {
+	for {
+		failed := 0
+		for _, account := range accounts {
+			roundCtx, cancel := context.WithTimeout(ctx, timeout)
+			err := r.round(roundCtx, account, push, asJSON, stdout)
+			cancel()
+			if err != nil {
+				failed++
+				log.Printf("adjutant-acp: models: nothing sent for account %q: %v", account, err)
+			}
+		}
+		if interval == 0 {
+			return failed
+		}
+		select {
+		case <-ctx.Done():
+			return failed
+		case <-time.After(interval):
+		}
+	}
+}
+
+type accountFlags []string
+
+func (a *accountFlags) String() string     { return strings.Join(*a, ",") }
+func (a *accountFlags) Set(v string) error { *a = append(*a, strings.TrimSpace(v)); return nil }
+
+// runModels implements `adjutant-acp models`: ask the installed connector for
+// its models and optionally report them to Hive as the whole list of each
+// account. Run one reporter for each account: its answer depends on the
+// version of the connector.
+func runModels(args []string, stdout io.Writer) int {
+	fs := flag.NewFlagSet("adjutant-acp models", flag.ContinueOnError)
+	push := fs.Bool("push", false, "Report the models to Hive (PUT /v1/catalog/accounts/{account}/models with complete: true; requires HIVE_URL)")
+	var accounts accountFlags
+	fs.Var(&accounts, "account", "Hive account (kind claude-acp) to read and report (repeatable)")
+	asJSON := fs.Bool("json", false, "Print models as JSON instead of one ID per line")
+	interval := fs.Duration("interval", 0, "Repeat every interval until SIGTERM (0 = run once; minimum 1m)")
+	timeout := fs.Duration("timeout", 60*time.Second, "Timeout for each round")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if fs.NArg() > 0 {
+		log.Printf("adjutant-acp models: unexpected positional arguments: %v", fs.Args())
+		return 2
+	}
+	if *interval != 0 && *interval < time.Minute {
+		log.Printf("adjutant-acp models: --interval must be 0 or at least 1m")
+		return 2
+	}
+	if *timeout <= 0 {
+		log.Printf("adjutant-acp models: --timeout must be positive")
+		return 2
+	}
+	for _, a := range accounts {
+		if a == "" {
+			log.Printf("adjutant-acp models: --account must not be empty")
+			return 2
+		}
+	}
+	if err := network.Setup(); err != nil {
+		log.Printf("adjutant-acp models: network settings: %v", err)
+		return 2
+	}
+
+	// No Hive profile and no sign-in are needed, so a Hive identity that is
+	// not an agent works: only the environment is read.
+	lookup := check.Lookup(os.LookupEnv)
+	cfg, err := config.LoadFromLookup(lookup)
+	if errors.Is(err, config.ErrNoKey) {
+		cfg, err = config.LoadFromLookup(check.Without(lookup, "ANTHROPIC_API_KEY_FILE", "ANTHROPIC_API_KEY"))
+	}
+	if err != nil {
+		log.Printf("adjutant-acp models: config error: %v", err)
+		return 1
+	}
+	if *push {
+		if cfg.HiveURL == "" {
+			log.Printf("adjutant-acp models: --push requires HIVE_URL")
+			return 2
+		}
+		if len(accounts) == 0 {
+			log.Printf("adjutant-acp models: --push requires --account")
+			return 2
+		}
+	}
+	if len(accounts) == 0 {
+		accounts = accountFlags{""} // only prints what the connector knows
+	}
+	r, err := newModelReporter(cfg)
+	if err != nil {
+		log.Printf("adjutant-acp models: %v", err)
+		return 1
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
+	if modelRounds(ctx, r, accounts, *push, *asJSON, *interval, *timeout, stdout) > 0 {
+		return 1
+	}
+	return 0
+}
+
+// startKeeperModelReports runs the rounds of `models --push` in the
+// background for --auth-keeper, if Hive and an account are configured: at
+// start, then every modelsKeeperInterval. A failure only gets logged. The
+// returned function stops them and waits.
+func startKeeperModelReports(ctx context.Context, cfg config.Config) (stop func()) {
+	if cfg.HiveURL == "" || len(cfg.ModelAccounts) == 0 {
+		return func() {}
+	}
+	r, err := newModelReporter(cfg)
+	if err != nil {
+		log.Printf("adjutant-acp: auth-keeper: model reports are off: %v", err)
+		return func() {}
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		modelRounds(ctx, r, cfg.ModelAccounts, true, false, modelsKeeperInterval, 60*time.Second, io.Discard)
+	}()
+	log.Printf("adjutant-acp: auth-keeper: reporting the models of %s to Hive every %s", strings.Join(cfg.ModelAccounts, ", "), modelsKeeperInterval)
+	return func() { cancel(); wg.Wait() }
+}
