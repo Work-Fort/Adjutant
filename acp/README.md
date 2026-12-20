@@ -534,15 +534,15 @@ Flags: `--push`, `--account` (repeatable), `--json`, `--interval` (0 = once, min
 
 Each round:
 
-1. Reads the account's kind (it must be `claude-acp`, otherwise it refuses) and its models from Hive (`GET /v1/catalog/accounts/{account}/models`, including those with `unavailable_since`). Candidates are these IDs plus the IDs of the accounts of kind `anthropic-api`, if readable.
-2. Starts a **new** connector process, sends `initialize` and `_providers/models` with the candidates, and stops it, also after an error or a timeout. The connector caches its answers for the life of its process, so a process is never asked twice.
+1. Reads the account's models from Hive (`GET /v1/catalog/accounts/{account}/models`, including those with `unavailable_since`) and its kind from the same answer (only if it is missing there, from the list of accounts; with no kind, nothing is sent). The kind must be `claude-acp`, otherwise it refuses. The account's own models are required. The command adds the models of the accounts of kind `anthropic-api` as candidates when it can read them; a 403 or 404 there is normal, not a failure. `--auth-keeper` never asks for other accounts.
+2. Starts a **new** connector process in a new, empty `CLAUDE_CONFIG_DIR` (never the real one, which holds the keeper's refresh token) and without Claude credentials (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`; `CLAUDE_CODE_EXECUTABLE` is kept), sends `initialize` and `_providers/models` with the candidates, and stops it, also after an error or a timeout. The connector caches its answers for the life of its process, so a process is never asked twice.
 3. Sends `PUT /v1/catalog/accounts/{account}/models` with `"complete": true`: the `knownModels` (ID and name), plus each model already listed for the account that the connector knows only as another name of a known model (`knownCandidates`), so that a working alias is not retired. No context window or default settings are sent: they are not known here.
 
 It sends **nothing** if any step fails, if the candidates cannot be read, if the connector knows no model or does not know the method (JSON-RPC `-32601`); the reason is logged, and with `--interval` the next round goes on.
 
 **Run one reporter for each account.** What the connector knows depends on the installed Claude Code version, so two reporters with different versions for the same account would overwrite each other. Ordinary agents do not report.
 
-`--auth-keeper` also runs these rounds (at start, then every 6h) when `HIVE_URL` and `ADJUTANT_ACCOUNT` (the account, or several separated by commas) are set, for installations without a separate timer. A failure there is only logged and never disturbs the sign-in work.
+`--auth-keeper` also runs these rounds (at start, then every 6h) when `HIVE_URL` and `ADJUTANT_ACCOUNT` (the account, or several separated by commas) are set, for installations without a separate timer. A failure there is only logged and never disturbs the sign-in work. The keeper identity must be set explicitly as the keeper of the `claude-acp` account in Hive (or have `agent:configure`); on a 403 the log says so.
 
 ## Building & Testing
 

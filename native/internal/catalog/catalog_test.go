@@ -169,6 +169,31 @@ func TestListAnthropicContextWindow(t *testing.T) {
 	}
 }
 
+func TestListAnthropicLeavesOutRetired(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"data":[
+			{"type":"model","id":"active","lifecycle":"active"},
+			{"type":"model","id":"deprecated","lifecycle":"deprecated"},
+			{"type":"model","id":"retired","lifecycle":"retired"},
+			{"type":"model","id":"missing"}
+		],"has_more":false}`)
+	}))
+	defer srv.Close()
+	api := sdk.NewClient(option.WithBaseURL(srv.URL), option.WithAPIKey("k"), option.WithMaxRetries(0))
+	models, whole, err := ListAnthropicWhole(context.Background(), &api)
+	if err != nil || !whole {
+		t.Fatalf("whole=%v err=%v", whole, err)
+	}
+	var ids []string
+	for _, m := range models {
+		ids = append(ids, m.ID)
+	}
+	if strings.Join(ids, " ") != "active deprecated missing" {
+		t.Fatalf("ids: %v", ids)
+	}
+}
+
 func TestPushContextWindow(t *testing.T) {
 	var raw []byte
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

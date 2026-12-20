@@ -40,6 +40,14 @@ func NewCatalogClient(baseURL, token string, tlsCfg config.TLSConfig) (*CatalogC
 	return &CatalogClient{http: client, base: strings.TrimRight(baseURL, "/") + "/v1/catalog/accounts", token: token}, nil
 }
 
+// StatusError is an answer of Hive that is not a success.
+type StatusError struct {
+	Op     string
+	Status int
+}
+
+func (e *StatusError) Error() string { return fmt.Sprintf("hive %s: HTTP %d", e.Op, e.Status) }
+
 func (c *CatalogClient) do(ctx context.Context, method, path string, payload any) ([]byte, error) {
 	var reader io.Reader
 	if payload != nil {
@@ -70,7 +78,7 @@ func (c *CatalogClient) do(ctx context.Context, method, path string, payload any
 		return nil, fmt.Errorf("hive %s %s: %w", strings.ToLower(method), strings.TrimPrefix(path, "/"), err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("hive %s %s: HTTP %d", strings.ToLower(method), strings.TrimPrefix(path, "/"), resp.StatusCode)
+		return nil, &StatusError{Op: strings.ToLower(method) + " " + strings.TrimPrefix(path, "/"), Status: resp.StatusCode}
 	}
 	return body, nil
 }
@@ -99,25 +107,45 @@ func list(body []byte, keys ...string) ([]json.RawMessage, error) {
 	return items, nil
 }
 
-// Models returns the models of account, also those with UnavailableSince.
-func (c *CatalogClient) Models(ctx context.Context, account string) ([]CatalogModel, error) {
+// AccountModels is the answer of GET .../{account}/models.
+type AccountModels struct {
+	// Kind is the kind of the account; empty if Hive does not tell it here.
+	Kind   string
+	Models []CatalogModel
+}
+
+// AccountModels returns the models of account, also those with
+// UnavailableSince, and its kind if the answer has it.
+func (c *CatalogClient) AccountModels(ctx context.Context, account string) (AccountModels, error) {
 	body, err := c.do(ctx, http.MethodGet, "/"+url.PathEscape(account)+"/models", nil)
 	if err != nil {
-		return nil, err
+		return AccountModels{}, err
+	}
+	var kind struct {
+		Kind string `json:"kind"`
+	}
+	if t := bytes.TrimSpace(body); bytes.HasPrefix(t, []byte("{")) {
+		_ = json.Unmarshal(t, &kind)
 	}
 	items, err := list(body, "models", "items")
 	if err != nil {
-		return nil, fmt.Errorf("hive get models: %w", err)
+		return AccountModels{}, fmt.Errorf("hive get models: %w", err)
 	}
 	out := make([]CatalogModel, 0, len(items))
 	for _, item := range items {
 		var m CatalogModel
 		if json.Unmarshal(item, &m) != nil || m.ID == "" {
-			return nil, fmt.Errorf("hive get models: malformed answer: an entry has no id")
+			return AccountModels{}, fmt.Errorf("hive get models: malformed answer: an entry has no id")
 		}
 		out = append(out, m)
 	}
-	return out, nil
+	return AccountModels{Kind: kind.Kind, Models: out}, nil
+}
+
+// Models returns the models of account, also those with UnavailableSince.
+func (c *CatalogClient) Models(ctx context.Context, account string) ([]CatalogModel, error) {
+	r, err := c.AccountModels(ctx, account)
+	return r.Models, err
 }
 
 // Account is one account of the catalog.
@@ -137,19 +165,6 @@ func (a accountJSON) name() string {
 		return a.Account
 	}
 	return a.Name
-}
-
-// Account returns the kind of account.
-func (c *CatalogClient) Account(ctx context.Context, account string) (Account, error) {
-	body, err := c.do(ctx, http.MethodGet, "/"+url.PathEscape(account), nil)
-	if err != nil {
-		return Account{}, err
-	}
-	var a accountJSON
-	if json.Unmarshal(body, &a) != nil || a.Kind == "" {
-		return Account{}, fmt.Errorf("hive get account: malformed answer: no kind")
-	}
-	return Account{Name: account, Kind: a.Kind}, nil
 }
 
 // Accounts lists the accounts of the catalog.

@@ -262,6 +262,11 @@ func ListAnthropicWhole(ctx context.Context, api *sdk.Client) ([]Model, bool, er
 	pager := api.Models.ListAutoPaging(ctx, sdk.ModelListParams{Limit: sdk.Int(100)})
 	for pager.Next() {
 		m := pager.Current()
+		// The API keeps retired models in its list. Leaving them out keeps
+		// the list whole: a complete report must not offer them.
+		if m.Lifecycle == sdk.ModelInfoLifecycleRetired {
+			continue
+		}
 		// Raw values are parsed because the SDK coerces strings and
 		// fractions into MaxInputTokens and MaxTokens.
 		out = append(out, Model{

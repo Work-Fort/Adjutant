@@ -27,6 +27,10 @@ type fakeCatalog struct {
 	kinds     map[string]string
 	models    map[string][]hive.CatalogModel
 	failKind  bool
+	noKind    bool // the models answer carries no kind
+	status    int  // HTTP status of the models of the account itself (0 = ok)
+	apiStatus int  // HTTP status of the models of other accounts
+	reads     []string
 	failModel string // account whose models cannot be read
 	failList  bool
 	failPut   bool
@@ -37,13 +41,6 @@ type fakePut struct {
 	Account  string
 	Models   []hive.PutModel
 	Complete bool
-}
-
-func (f *fakeCatalog) Account(_ context.Context, a string) (hive.Account, error) {
-	if f.failKind {
-		return hive.Account{}, errors.New("hive down")
-	}
-	return hive.Account{Name: a, Kind: f.kinds[a]}, nil
 }
 
 func (f *fakeCatalog) Accounts(context.Context) ([]hive.Account, error) {
@@ -57,11 +54,29 @@ func (f *fakeCatalog) Accounts(context.Context) ([]hive.Account, error) {
 	return out, nil
 }
 
-func (f *fakeCatalog) Models(_ context.Context, a string) ([]hive.CatalogModel, error) {
-	if a == f.failModel {
-		return nil, errors.New("hive down")
+func (f *fakeCatalog) AccountModels(_ context.Context, a string) (hive.AccountModels, error) {
+	f.mu.Lock()
+	f.reads = append(f.reads, a)
+	f.mu.Unlock()
+	if f.failKind || a == f.failModel {
+		return hive.AccountModels{}, errors.New("hive down")
 	}
-	return f.models[a], nil
+	if f.kinds[a] == "anthropic-api" && f.apiStatus != 0 {
+		return hive.AccountModels{}, &hive.StatusError{Op: "get models", Status: f.apiStatus}
+	}
+	if f.kinds[a] != "anthropic-api" && f.status != 0 {
+		return hive.AccountModels{}, &hive.StatusError{Op: "get models", Status: f.status}
+	}
+	kind := f.kinds[a]
+	if f.noKind {
+		kind = ""
+	}
+	return hive.AccountModels{Kind: kind, Models: f.models[a]}, nil
+}
+
+func (f *fakeCatalog) Models(ctx context.Context, a string) ([]hive.CatalogModel, error) {
+	r, err := f.AccountModels(ctx, a)
+	return r.Models, err
 }
 
 func (f *fakeCatalog) PutModels(_ context.Context, a string, m []hive.PutModel, complete bool) error {
@@ -147,8 +162,8 @@ func TestModelsRoundSendsNothing(t *testing.T) {
 		account string
 		want    string
 	}{
-		{"kind unreadable", func(h *fakeCatalog) { h.failKind = true }, knownAnswer, nil, "claude", "kind"},
-		{"candidates unreadable", func(h *fakeCatalog) { h.failModel = "claude" }, knownAnswer, nil, "claude", "candidates"},
+		{"models unreadable", func(h *fakeCatalog) { h.failKind = true }, knownAnswer, nil, "claude", "could not be read"},
+		{"own models unreadable", func(h *fakeCatalog) { h.failModel = "claude" }, knownAnswer, nil, "claude", "could not be read"},
 		{"connector fails", nil, knownAnswer, errors.New("exited"), "claude", "connector"},
 		{"connector times out", nil, knownAnswer, context.DeadlineExceeded, "claude", "connector"},
 		{"no known model", nil, acpclient.ProviderModels{}, nil, "claude", "knows no model"},
@@ -282,6 +297,7 @@ func TestKeeperModelReportsFailureIsQuiet(t *testing.T) {
 
 const fakeModelsACP = `#!/usr/bin/env bash
 echo $$ >> "$FAKE_LOG.pids"
+{ echo "DIR=$CLAUDE_CONFIG_DIR $([ -d "$CLAUDE_CONFIG_DIR" ] && ls -A "$CLAUDE_CONFIG_DIR" | wc -l)"; echo "AUTH_TOKEN=$ANTHROPIC_AUTH_TOKEN"; echo "OAUTH_TOKEN=$CLAUDE_CODE_OAUTH_TOKEN"; echo "API_KEY=$ANTHROPIC_API_KEY"; echo "EXEC=$CLAUDE_CODE_EXECUTABLE"; } > "$FAKE_LOG.env"
 while IFS= read -r line; do
   printf '%s\n' "$line" >> "$FAKE_LOG"
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
@@ -413,5 +429,119 @@ func TestRunModelsNonAgentIdentity(t *testing.T) {
 	}
 	if code := runModels([]string{"--interval", "10s"}, io.Discard); code != 2 {
 		t.Errorf("short interval: exit %d", code)
+	}
+}
+
+// A: the kind comes from the models answer; the accounts list is the fallback.
+func TestModelsRoundKindSources(t *testing.T) {
+	h := newFakeCatalog()
+	var asked [][]string
+	if err := reporter(h, knownAnswer, nil, &asked).round(context.Background(), "claude", true, false, io.Discard); err != nil || len(h.puts) != 1 {
+		t.Fatalf("kind in the models answer: %v, %d", err, len(h.puts))
+	}
+	h = newFakeCatalog()
+	h.noKind, h.failList = true, true // kind in neither: nothing is sent
+	if err := reporter(h, knownAnswer, nil, &asked).round(context.Background(), "claude", true, false, io.Discard); err == nil || len(h.puts) != 0 {
+		t.Fatalf("no kind anywhere: %v, %d", err, len(h.puts))
+	}
+	h = newFakeCatalog()
+	h.noKind = true // fallback to the accounts list
+	if err := reporter(h, knownAnswer, nil, &asked).round(context.Background(), "claude", true, false, io.Discard); err != nil || len(h.puts) != 1 {
+		t.Fatalf("fallback: %v, %d", err, len(h.puts))
+	}
+	h = newFakeCatalog()
+	h.noKind = true
+	h.kinds["claude"] = "openai"
+	if err := reporter(h, knownAnswer, nil, &asked).round(context.Background(), "claude", true, false, io.Discard); err == nil || len(h.puts) != 0 {
+		t.Fatalf("wrong kind from the list: %v", err)
+	}
+}
+
+// B: keeper mode asks for no other account; the command does, and a 403 or
+// 404 there is normal.
+func TestModelsRoundKeeperReadsOnlyOwnModels(t *testing.T) {
+	h := newFakeCatalog()
+	var asked [][]string
+	r := reporter(h, knownAnswer, nil, &asked)
+	r.keeper = true
+	if err := r.round(context.Background(), "claude", true, false, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(h.reads, " ") != "claude" || strings.Contains(strings.Join(asked[0], " "), "claude-3-7-sonnet") {
+		t.Errorf("reads %v, asked %v", h.reads, asked)
+	}
+	for _, st := range []int{403, 404} {
+		h = newFakeCatalog()
+		h.apiStatus = st
+		if err := reporter(h, knownAnswer, nil, &asked).round(context.Background(), "claude", true, false, io.Discard); err != nil || len(h.puts) != 1 {
+			t.Errorf("status %d: %v, %d puts", st, err, len(h.puts))
+		}
+	}
+	h = newFakeCatalog()
+	h.failList = true
+	h.status = 0
+	if err := reporter(h, knownAnswer, nil, &asked).round(context.Background(), "claude", true, false, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// C: a 403 for the account itself says what to do, and sends nothing.
+func TestModelsRoundForbiddenSaysWhatToDo(t *testing.T) {
+	h := newFakeCatalog()
+	h.status = 403
+	var asked [][]string
+	err := reporter(h, knownAnswer, nil, &asked).round(context.Background(), "claude", true, false, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "agent:configure") || !strings.Contains(err.Error(), "keeper") || len(h.puts) != 0 || len(asked) != 0 {
+		t.Fatalf("%v, puts %d, asked %d", err, len(h.puts), len(asked))
+	}
+}
+
+// 6: the connector runs in a new empty config folder without Claude credentials.
+func TestAskConnectorModelsIsolatedFromSignIn(t *testing.T) {
+	logFile := fakeModelsEnv(t)
+	real := filepath.Join(t.TempDir(), "real")
+	if err := os.MkdirAll(real, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CLAUDE_CONFIG_DIR", real)
+	t.Setenv("ADJUTANT_CLAUDE_CONFIG_DIR", real)
+	t.Setenv("ANTHROPIC_AUTH_TOKEN", "tok")
+	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "oauth")
+	t.Setenv("ANTHROPIC_API_KEY", "key")
+	t.Setenv("CLAUDE_CODE_EXECUTABLE", "/opt/claude")
+	cfg, err := config.LoadFromLookup(os.LookupEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.ClaudeConfigDir = real
+	cfg.ClaudeCodeExecutable = "/opt/claude"
+	cfg.AnthropicAPIKey = "key"
+	var dirs []string
+	for i := 0; i < 2; i++ {
+		if _, err := askConnectorModels(context.Background(), cfg, nil); err != nil {
+			t.Fatal(err)
+		}
+		b, _ := os.ReadFile(logFile + ".env")
+		dirs = append(dirs, string(b))
+	}
+	if dirs[0] == "" || dirs[0] == dirs[1] {
+		t.Errorf("config folders must be new for each round: %q", dirs)
+	}
+	for _, line := range strings.Split(strings.TrimSpace(dirs[1]), "\n") {
+		if strings.Contains(line, real) {
+			t.Errorf("the real config folder is used: %s", line)
+		}
+	}
+	envLog, _ := os.ReadFile(logFile + ".env")
+	for _, bad := range []string{"AUTH_TOKEN=", "OAUTH_TOKEN=", "API_KEY="} {
+		if strings.Contains(string(envLog), bad+"tok") || strings.Contains(string(envLog), bad+"oauth") || strings.Contains(string(envLog), bad+"key") {
+			t.Errorf("credential passed: %s", bad)
+		}
+	}
+	if !strings.Contains(string(envLog), "EXEC=/opt/claude") {
+		t.Errorf("CLAUDE_CODE_EXECUTABLE missing: %s", envLog)
+	}
+	if entries, _ := os.ReadDir(real); len(entries) != 0 {
+		t.Errorf("the real config folder was written: %v", entries)
 	}
 }

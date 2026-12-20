@@ -10,8 +10,10 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -39,7 +41,7 @@ var errModelsUnknownMethod = errors.New("the connector does not know _providers/
 
 // modelCatalog is what a round needs of Hive.
 type modelCatalog interface {
-	Account(ctx context.Context, account string) (hive.Account, error)
+	AccountModels(ctx context.Context, account string) (hive.AccountModels, error)
 	Accounts(ctx context.Context) ([]hive.Account, error)
 	Models(ctx context.Context, account string) ([]hive.CatalogModel, error)
 	PutModels(ctx context.Context, account string, models []hive.PutModel, complete bool) error
@@ -49,6 +51,9 @@ type modelCatalog interface {
 // them to Hive as the whole list of an account.
 type modelReporter struct {
 	hive modelCatalog // nil without Hive
+	// keeper is set for --auth-keeper: only the models of the account itself
+	// are read from Hive, never those of other accounts.
+	keeper bool
 	// ask starts a new connector, asks it for its models and stops it.
 	ask func(ctx context.Context, candidates []string) (acpclient.ProviderModels, error)
 }
@@ -59,20 +64,27 @@ func (r modelReporter) round(ctx context.Context, account string, push, asJSON b
 	var existing []hive.CatalogModel
 	var candidates []string
 	if r.hive != nil && account != "" {
-		acct, err := r.hive.Account(ctx, account)
+		got, err := r.hive.AccountModels(ctx, account)
 		if err != nil {
-			return fmt.Errorf("the kind of account %s could not be read: %w", account, err)
+			return fmt.Errorf("the models of account %s could not be read: %w%s", account, err, forbiddenHint(err))
 		}
-		if acct.Kind != modelsAccountKind {
-			return fmt.Errorf("account %s is of kind %q: only %s accounts are reported", account, acct.Kind, modelsAccountKind)
+		kind := got.Kind
+		if kind == "" {
+			// Older Hive: the kind is only in the list of accounts.
+			if kind, err = r.accountKind(ctx, account); err != nil {
+				return err
+			}
 		}
-		if existing, err = r.hive.Models(ctx, account); err != nil {
-			return fmt.Errorf("the candidates could not be read: %w", err)
+		if kind != modelsAccountKind {
+			return fmt.Errorf("account %s is of kind %q: only %s accounts are reported", account, kind, modelsAccountKind)
 		}
+		existing = got.Models
 		for _, m := range existing {
 			candidates = append(candidates, m.ID)
 		}
-		candidates = append(candidates, r.apiModels(ctx)...)
+		if !r.keeper {
+			candidates = append(candidates, r.apiModels(ctx)...)
+		}
 	}
 	candidates = slices.Compact(sortedStrings(candidates))
 
@@ -107,12 +119,46 @@ func (r modelReporter) round(ctx context.Context, account string, push, asJSON b
 	return nil
 }
 
+// forbiddenHint says what to do about a 403 of Hive.
+func forbiddenHint(err error) string {
+	var se *hive.StatusError
+	if errors.As(err, &se) && se.Status == http.StatusForbidden {
+		return " (forbidden: the identity needs agent:configure, or must be set as the keeper of this account in Hive)"
+	}
+	return ""
+}
+
+// accountKind reads the kind of account from the list of accounts. Without a
+// kind there, nothing may be sent.
+func (r modelReporter) accountKind(ctx context.Context, account string) (string, error) {
+	accounts, err := r.hive.Accounts(ctx)
+	if err != nil {
+		return "", fmt.Errorf("the kind of account %s is not in its models and the accounts could not be read: %w", account, err)
+	}
+	for _, a := range accounts {
+		if a.Name == account && a.Kind != "" {
+			return a.Kind, nil
+		}
+	}
+	return "", fmt.Errorf("the kind of account %s is not known", account)
+}
+
+// expected is a refusal that is normal for an identity without that access.
+func expected(err error) bool {
+	var se *hive.StatusError
+	return errors.As(err, &se) && (se.Status == http.StatusForbidden || se.Status == http.StatusNotFound)
+}
+
 // apiModels returns the model IDs of the anthropic-api accounts, as far as
 // they can be read. Candidates only widen the question: a failure is logged.
 func (r modelReporter) apiModels(ctx context.Context) []string {
 	accounts, err := r.hive.Accounts(ctx)
 	if err != nil {
-		log.Printf("adjutant-acp: models: the %s accounts could not be read, asking without their models: %v", modelsAPIKind, err)
+		if expected(err) {
+			log.Printf("adjutant-acp: models: the %s accounts are not readable by this identity, asking without their models", modelsAPIKind)
+		} else {
+			log.Printf("adjutant-acp: models: the %s accounts could not be read, asking without their models: %v", modelsAPIKind, err)
+		}
 		return nil
 	}
 	var ids []string
@@ -122,7 +168,9 @@ func (r modelReporter) apiModels(ctx context.Context) []string {
 		}
 		models, err := r.hive.Models(ctx, a.Name)
 		if err != nil {
-			log.Printf("adjutant-acp: models: the models of account %s could not be read: %v", a.Name, err)
+			if !expected(err) {
+				log.Printf("adjutant-acp: models: the models of account %s could not be read: %v", a.Name, err)
+			}
 			continue
 		}
 		for _, m := range models {
@@ -192,16 +240,24 @@ var newModelReporter = func(cfg config.Config) (modelReporter, error) {
 // askConnectorModels starts a new connector, so that it does not answer from
 // its cache, and stops it again, also after an error or a timeout.
 func askConnectorModels(ctx context.Context, cfg config.Config, candidates []string) (acpclient.ProviderModels, error) {
-	env, err := prepareAgent(cfg)
-	if err != nil {
-		return acpclient.ProviderModels{}, err
-	}
 	dir, err := os.MkdirTemp("", "adjutant-models-*")
 	if err != nil {
 		return acpclient.ProviderModels{}, err
 	}
 	defer os.RemoveAll(dir)
-	c, err := acpclient.StartForCheck(cfg.ACPBin, cfg.CheckACPArgs(), dir, env)
+	// The question needs no sign-in: Claude Code starts in a new empty config
+	// folder, never in the real one (in keeper mode it holds the only refresh
+	// token), and gets no Claude credentials.
+	cfgDir := filepath.Join(dir, "claude-config")
+	if err := os.Mkdir(cfgDir, 0o700); err != nil {
+		return acpclient.ProviderModels{}, err
+	}
+	env := []string{"CLAUDE_CONFIG_DIR=" + cfgDir}
+	if cfg.ClaudeCodeExecutable != "" {
+		env = append(env, "CLAUDE_CODE_EXECUTABLE="+cfg.ClaudeCodeExecutable)
+	}
+	c, err := acpclient.StartForCheck(cfg.ACPBin, cfg.CheckACPArgs(), dir, env,
+		"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")
 	if err != nil {
 		return acpclient.ProviderModels{}, err
 	}
@@ -334,6 +390,7 @@ func startKeeperModelReports(ctx context.Context, cfg config.Config) (stop func(
 		log.Printf("adjutant-acp: auth-keeper: model reports are off: %v", err)
 		return func() {}
 	}
+	r.keeper = true
 	ctx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	wg.Add(1)
