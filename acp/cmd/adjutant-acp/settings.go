@@ -145,6 +145,10 @@ func writeAgyDecision(stdout io.Writer, reason string) int {
 // agyHookName is our entry in agy's hooks.json.
 const agyHookName = "adjutant-guard"
 
+func agyHooksPath(geminiDir string) string {
+	return filepath.Join(geminiDir, "config", "hooks.json")
+}
+
 // ensureAgyHooks writes agy's PreToolUse hook that runs `<selfBin>
 // --guard-bash` into <geminiDir>/config/hooks.json. Only our own entry is
 // written; the others stay. A file that is not a JSON object is left alone.
@@ -152,8 +156,8 @@ func ensureAgyHooks(geminiDir, selfBin string) error {
 	if strings.TrimSpace(geminiDir) == "" {
 		return nil
 	}
-	dir := filepath.Join(geminiDir, "config")
-	path := filepath.Join(dir, "hooks.json")
+	path := agyHooksPath(geminiDir)
+	dir := filepath.Dir(path)
 	existingRaw, readErr := os.ReadFile(path)
 	root := make(map[string]any)
 	if readErr == nil {

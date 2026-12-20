@@ -64,7 +64,7 @@ func msgLine(id, seq int, channel, kind, from, body string) string {
 }
 
 func msgLineAt(id, seq int, channel, kind, from, body, sentAt string) string {
-	return fmt.Sprintf(`{"id":%d,"seq":%d,"channel":%q,"channel_type":%q,"from":%q,"from_type":"user","body":%q,"sent_at":%q}`+"\n", id, seq, channel, kind, from, body, sentAt)
+	return fmt.Sprintf(`{"id":"%d","channel":%q,"channel_type":%q,"from":%q,"from_type":"user","title":"t","body":%q,"urgency":"active","sent_at":%q,"metadata":{"seq":%d},"sound":"urgent"}`+"\n", id, channel, kind, from, body, sentAt, seq)
 }
 
 func waitFor(t *testing.T, what string, cond func() bool) {
