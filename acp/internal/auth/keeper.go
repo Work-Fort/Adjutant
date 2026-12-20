@@ -416,3 +416,13 @@ func parseEpochTimestamp(v any) time.Time {
 	}
 	return time.Unix(raw, 0).UTC()
 }
+
+// ClaudeExpiry returns the access token's expiry of a Claude credentials file.
+// ok is false when the file has no usable expiry.
+func ClaudeExpiry(raw []byte) (time.Time, bool) {
+	_, _, exp, err := parseClaudeCredentials(raw)
+	return exp, err == nil && !exp.IsZero()
+}
+
+// DefaultRefresh is the refresh that a Keeper runs without a RefreshFunc.
+var DefaultRefresh RefreshFunc = runClaudeCLI

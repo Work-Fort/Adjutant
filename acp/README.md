@@ -525,6 +525,32 @@ Run a single designated auth-keeper instance (`adjutant-acp --auth-keeper`, or `
 | `CLAUDE_CODE_EXECUTABLE` | `<ToolsDir>/bin/claude` | Unmodified `claude` binary path invoked by `--auth-keeper` |
 | `ADJUTANT_ACCOUNT` | – | With `HIVE_URL`: the Hive account(s) whose model list the keeper reports (see below) |
 
+### Sign-ins started from the UI (several accounts)
+
+With `ADJUTANT_AUTH_KEEPER_SHARE_DIR` set, `adjutant-acp --auth-keeper` serves **all accounts that Hive lists for it** (`GET /v1/catalog/sign-ins`, every 5 s) instead of the single Claude folder. It needs `HIVE_URL` and `HIVE_TOKEN_FILE` (or `HIVE_TOKEN`). Without the variable the keeper behaves as described above, unchanged.
+
+- Kinds served: `claude-acp` and `agy-acp`. Other kinds are skipped (logged once per account).
+- When a user starts a sign-in in the UI, the keeper runs the provider's own, unmodified login program (`claude auth login`, `agy login --no-browser`) in a private temporary home, passes the link to Hive (`PUT .../sign-in/request`, with an age public key), takes the user's sealed code or callback URL back, gives it to the program and keeps the result. The link, codes and files never appear in logs or reports. At most one login per account and three at once; a fourth is reported `failed` at once.
+- A failed attempt never breaks a working sign-in: the kept one is only replaced after a new one succeeded. A renewal and a replacement of the same account never run at the same time.
+- Private sign-ins live in `ADJUTANT_STATE_DIR/signin/` (`0700`, one folder per account). Published to `<share>/<credential_ref>/`: `.credentials.json` for Claude (without the refresh token; renewed by the keeper), `antigravity-oauth-token` for Antigravity (whole; each agent's copy renews itself).
+- After a restart the keeper deletes left-over temporary homes, reports an interrupted sign-in as `failed` and keeps serving the known accounts while Hive cannot be reached.
+- Reports that Hive could not take are kept, also over a restart, and sent again. A Claude sign-in that has expired and can't be renewed is reported `failed`, and `connected` once it works again.
+- A sign-in that the keeper did not write stays on the share until a new sign-in of that account has succeeded. When Hive no longer lists an account, the keeper takes its own file off the share at once and deletes its private copy after an hour.
+- The models of the listed `claude-acp` accounts are reported to Hive at first sight and then every 6 h. `ADJUTANT_ACCOUNT` keeps its meaning without the share variable.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `ADJUTANT_AUTH_KEEPER_SHARE_DIR` | (unset) | Switches this mode on; the folder that receives `<credential_ref>/` per account |
+| `ADJUTANT_AUTH_KEEPER_POLL` | `5s` | Time between asks of Hive |
+| `ADJUTANT_AUTH_KEEPER_OUTPUT_MODE` | `0600` | Mode of the published files (folders get search permission to the same readers) |
+| `HIVE_URL`, `HIVE_TOKEN_FILE` | | Hive and the keeper's own identity |
+
+**For Scope and Infrastructure:**
+
+- A local stack runs **two keepers**: this one (Claude/Antigravity) and the ChatGPT and API-key keeper (`adjutant-native`), each with its own Hive identity, its own state folder and its own share folder, side by side. Never point both at one share folder.
+- Mount an account's **folder** (`<share>/<credential_ref>/`) into an agent, not the single file: a replaced file (atomic rename) is not seen through a file mount.
+- `adjutant-acp`'s accounts that have a keeper here must be left out of the refresh job.
+
 ## Model list for Hive (`adjutant-acp models`)
 
 `adjutant-acp models` reports the whole current model list of a Hive account of kind `claude-acp`, so that Hive can retire the models that are gone. It always asks `claude-agent-acp` (its binary and arguments, as `ADJUTANT_ACP_MODE=claude` would choose them), whatever `ADJUTANT_ACP_MODE` says (the default is `agy`); an explicit `ADJUTANT_ACP_BIN` or `ADJUTANT_ACP_ARGS` is kept only when the mode is Claude. `--auth-keeper` model reports do the same. It asks the connector with its ACP request `_providers/models`, which needs no session, no prompt and no sign-in, and it needs no agent profile in Hive: a Hive identity that is not an agent works (`HIVE_URL`, `HIVE_TOKEN` or `HIVE_TOKEN_FILE`).

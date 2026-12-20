@@ -147,7 +147,12 @@ type Config struct {
 	AuthKeeperRefreshTimeout time.Duration
 	AuthKeeperOutputMode     os.FileMode
 	AuthKeeperClaudeOut      string
-	AuthKeeperClaudeArgs     []string
+	// AuthKeeperShareDir (ADJUTANT_AUTH_KEEPER_SHARE_DIR) switches on the
+	// several-account sign-in keeper: <dir>/<credential_ref>/ per account.
+	AuthKeeperShareDir string
+	// AuthKeeperPoll is the time between asks of Hive for sign-ins (5 s).
+	AuthKeeperPoll       time.Duration
+	AuthKeeperClaudeArgs []string
 	// ModelAccounts (ADJUTANT_ACCOUNT, comma-separated) are the Hive accounts
 	// whose models the auth keeper reports.
 	ModelAccounts []string
@@ -374,6 +379,8 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		AuthKeeperRefreshTimeout: envDuration(getenv, "ADJUTANT_AUTH_KEEPER_REFRESH_TIMEOUT", 2*time.Minute),
 		AuthKeeperOutputMode:     envFileMode(getenv, "ADJUTANT_AUTH_KEEPER_OUTPUT_MODE", 0o600),
 		AuthKeeperClaudeOut:      authKeeperClaudeOut,
+		AuthKeeperShareDir:       strings.TrimSpace(getenv("ADJUTANT_AUTH_KEEPER_SHARE_DIR")),
+		AuthKeeperPoll:           envDuration(getenv, "ADJUTANT_AUTH_KEEPER_POLL", 5*time.Second),
 		AuthKeeperClaudeArgs:     authKeeperClaudeArgs,
 		ModelAccounts:            splitList(getenv("ADJUTANT_ACCOUNT")),
 
