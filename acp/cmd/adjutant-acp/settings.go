@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/Work-Fort/Adjutant/acp/internal/auth"
+	"github.com/Work-Fort/Adjutant/acp/internal/config"
 	"github.com/Work-Fort/Adjutant/acp/internal/guard"
 	"github.com/Work-Fort/Adjutant/acp/internal/watch"
 	"github.com/Work-Fort/Adjutant/acp/internal/worker"
@@ -215,7 +216,7 @@ func ensureCopilotHooks(copilotConfigDir, selfBin string) error {
 // claudeConfigDir, then the bash timeouts (unless the overlay sets them) and
 // the `<selfBin> --guard-bash` PreToolUse hook. The file is only written when
 // it changes.
-func ensureClaudeSettings(claudeConfigDir, selfBin string, defaultTimeoutMS, maxTimeoutMS int, overlay map[string]any) error {
+func ensureClaudeSettings(claudeConfigDir, selfBin string, defaultTimeoutMS, maxTimeoutMS int, overlay map[string]any, contextWindow int) error {
 	if strings.TrimSpace(claudeConfigDir) == "" {
 		return nil
 	}
@@ -246,6 +247,12 @@ func ensureClaudeSettings(claudeConfigDir, selfBin string, defaultTimeoutMS, max
 	}
 	if _, set := overlayEnv["BASH_MAX_TIMEOUT_MS"]; !set && maxTimeoutMS > 0 {
 		envMap["BASH_MAX_TIMEOUT_MS"] = strconv.Itoa(maxTimeoutMS)
+	}
+
+	// An env entry of settings.json would win over the variable that carries
+	// Hive's window to Claude Code (see prepareAgent), so Hive's value drops it.
+	if contextWindow > 0 {
+		delete(envMap, config.ClaudeContextWindowEnv)
 	}
 
 	// After the overlay, so that it cannot drop the guard.
@@ -350,4 +357,17 @@ func upsertGuardBashHook(hooksMap map[string]any, guardCmd string) {
 		"matcher": "Bash",
 		"hooks":   []any{desiredHook},
 	})
+}
+
+// claudeContextWindowLog says which context window applies to Claude Code
+// and where it comes from.
+func claudeContextWindowLog(cfg config.Config) string {
+	switch {
+	case cfg.ClaudeContextWindow <= 0:
+		return "adjutant-acp: claude context window: Claude Code's own default for the model (the Hive profile has no settings.context_window)"
+	case cfg.ClaudeContextWindowRaised:
+		return fmt.Sprintf("adjutant-acp: claude context window: %d tokens (Hive profile settings.context_window, raised to Claude Code's minimum); Claude Code limits it to the model's size", cfg.ClaudeContextWindow)
+	default:
+		return fmt.Sprintf("adjutant-acp: claude context window: %d tokens (Hive profile settings.context_window); Claude Code limits it to the model's size", cfg.ClaudeContextWindow)
+	}
 }

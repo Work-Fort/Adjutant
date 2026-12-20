@@ -269,10 +269,10 @@ func TestRunGuardBashPreToolUseAndSettings(t *testing.T) {
 	if err := os.WriteFile(settingsPath, []byte(`{"model":"sonnet","env":{"CUSTOM_FLAG":"yes"}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := ensureClaudeSettings(claudeDir, "/usr/local/bin/adjutant-acp", 120000, 300000, nil); err != nil {
+	if err := ensureClaudeSettings(claudeDir, "/usr/local/bin/adjutant-acp", 120000, 300000, nil, 0); err != nil {
 		t.Fatalf("ensureClaudeSettings(first): %v", err)
 	}
-	if err := ensureClaudeSettings(claudeDir, "/usr/local/bin/adjutant-acp", 120000, 300000, nil); err != nil {
+	if err := ensureClaudeSettings(claudeDir, "/usr/local/bin/adjutant-acp", 120000, 300000, nil, 0); err != nil {
 		t.Fatalf("ensureClaudeSettings(second): %v", err)
 	}
 

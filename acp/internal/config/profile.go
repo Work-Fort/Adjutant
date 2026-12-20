@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -56,8 +57,41 @@ type Profile struct {
 // credentialRefPattern is Hive's credential_ref contract: a bare name.
 var credentialRefPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
 
-// IgnoredKeys names the API-only parts of the profile, which ACP agents ignore.
-func (p *Profile) IgnoredKeys() []string {
+// MinClaudeContextWindow is Claude Code's smallest auto-compact window.
+const MinClaudeContextWindow = 100000
+
+// ClaudeContextWindowEnv is the variable with which Claude Code takes its
+// auto-compact window. It wins over autoCompactWindow in settings.json (but
+// not over the same variable in the env of settings.json, which we drop).
+const ClaudeContextWindowEnv = "CLAUDE_CODE_AUTO_COMPACT_WINDOW"
+
+// ContextWindow returns settings.context_window of the profile: 0 if it has
+// none or none that can be used. Claude Code's minimum is applied, and
+// raised reports that the value was smaller.
+func (p *Profile) ContextWindow() (window int, raised bool) {
+	if p == nil || len(p.Settings) == 0 {
+		return 0, false
+	}
+	var settings struct {
+		ContextWindow json.RawMessage `json:"context_window"`
+	}
+	if json.Unmarshal(p.Settings, &settings) != nil || len(settings.ContextWindow) == 0 {
+		return 0, false
+	}
+	var f float64
+	if json.Unmarshal(settings.ContextWindow, &f) != nil || f != math.Trunc(f) || f <= 0 || f > math.MaxInt32 {
+		return 0, false
+	}
+	window = int(f)
+	if window < MinClaudeContextWindow {
+		return MinClaudeContextWindow, true
+	}
+	return window, false
+}
+
+// IgnoredKeys names the parts of the profile that this agent ignores:
+// the API-only ones, and settings.context_window unless harness is Claude.
+func (p *Profile) IgnoredKeys(harness string) []string {
 	if p == nil {
 		return nil
 	}
@@ -70,6 +104,11 @@ func (p *Profile) IgnoredKeys() []string {
 		return append(keys, "settings")
 	}
 	for k := range settings {
+		if k == "context_window" && harness == HarnessClaude {
+			if w, _ := p.ContextWindow(); w > 0 {
+				continue
+			}
+		}
 		keys = append(keys, "settings."+k)
 	}
 	sort.Strings(keys)
@@ -135,6 +174,10 @@ func (c *Config) ApplyProfile(p *Profile) error {
 	c.AllotAccount = strings.TrimSpace(p.AllotAccount)
 	c.AllotProvider = strings.TrimSpace(p.AllotProvider)
 	c.ProfileRevision = p.ProfileRevision
+	c.ClaudeContextWindow, c.ClaudeContextWindowRaised = 0, false
+	if harness == HarnessClaude {
+		c.ClaudeContextWindow, c.ClaudeContextWindowRaised = p.ContextWindow()
+	}
 	c.FromProfile = true
 	return nil
 }
@@ -224,4 +267,13 @@ func (c Config) ModelEnv() []string {
 		return nil
 	}
 	return []string{"ANTHROPIC_MODEL", "AGY_CLI_MODEL", "COPILOT_MODEL"}
+}
+
+// HarnessFor returns the harness the profile selects, "" if it names none.
+func (p *Profile) HarnessFor(envMode string) string {
+	h, err := profileHarness(p, envMode)
+	if err != nil {
+		return ""
+	}
+	return h
 }

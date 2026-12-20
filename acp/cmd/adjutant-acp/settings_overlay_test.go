@@ -60,7 +60,7 @@ func guardHookCount(settings map[string]any) int {
 func TestEnsureClaudeSettingsOverlayEmpty(t *testing.T) {
 	dir := t.TempDir()
 	overlay := overlayOf(t, `{"attribution":{"commit":"","pr":""}}`)
-	if err := ensureClaudeSettings(dir, testSelfBin, 120000, 300000, overlay); err != nil {
+	if err := ensureClaudeSettings(dir, testSelfBin, 120000, 300000, overlay, 0); err != nil {
 		t.Fatal(err)
 	}
 	got := readSettings(t, dir)
@@ -84,7 +84,7 @@ func TestEnsureClaudeSettingsOverlayDeepMerge(t *testing.T) {
 		t.Fatal(err)
 	}
 	overlay := overlayOf(t, `{"attribution":{"commit":"","pr":""},"env":{"BASH_DEFAULT_TIMEOUT_MS":"60000","OTHER":"1"},"permissions":{"allow":["Bash(pwd)"]},"includeCoAuthoredBy":false}`)
-	if err := ensureClaudeSettings(dir, testSelfBin, 120000, 300000, overlay); err != nil {
+	if err := ensureClaudeSettings(dir, testSelfBin, 120000, 300000, overlay, 0); err != nil {
 		t.Fatal(err)
 	}
 	got := readSettings(t, dir)
@@ -120,10 +120,10 @@ func TestEnsureClaudeSettingsOverlayKeepsGuardHook(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
-			if err := ensureClaudeSettings(dir, testSelfBin, 120000, 300000, nil); err != nil {
+			if err := ensureClaudeSettings(dir, testSelfBin, 120000, 300000, nil, 0); err != nil {
 				t.Fatal(err)
 			}
-			if err := ensureClaudeSettings(dir, testSelfBin, 120000, 300000, overlayOf(t, overlay)); err != nil {
+			if err := ensureClaudeSettings(dir, testSelfBin, 120000, 300000, overlayOf(t, overlay), 0); err != nil {
 				t.Fatal(err)
 			}
 			if n := guardHookCount(readSettings(t, dir)); n != 1 {
@@ -140,7 +140,7 @@ func TestEnsureClaudeSettingsOverlayIdempotent(t *testing.T) {
 		t.Fatal(err)
 	}
 	overlay := overlayOf(t, `{"attribution":{"commit":"","pr":""},"hooks":{"PreToolUse":[]}}`)
-	if err := ensureClaudeSettings(dir, testSelfBin, 120000, 300000, overlay); err != nil {
+	if err := ensureClaudeSettings(dir, testSelfBin, 120000, 300000, overlay, 0); err != nil {
 		t.Fatal(err)
 	}
 	first, _ := os.ReadFile(path)
@@ -149,7 +149,7 @@ func TestEnsureClaudeSettingsOverlayIdempotent(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 2 { // restarts
-		if err := ensureClaudeSettings(dir, testSelfBin, 120000, 300000, overlay); err != nil {
+		if err := ensureClaudeSettings(dir, testSelfBin, 120000, 300000, overlay, 0); err != nil {
 			t.Fatal(err)
 		}
 	}
