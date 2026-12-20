@@ -860,15 +860,18 @@ func run() (exitCode int) {
 	openDrain()
 
 	var guard turnGuard
+	// Read now: a profile reload replaces cfg while the watch runs. A Hive
+	// profile does not change these settings.
+	sharkfinBin, watchBurst, stateDir, preemptGrace := cfg.SharkfinBin, cfg.WatchBurst, cfg.StateDir, cfg.PreemptGrace
 	var watchWG sync.WaitGroup
 	watchWG.Add(1)
 	go func() {
 		defer watchWG.Done()
-		watch.StartWatchLoop(ctx, cfg.SharkfinBin, cfg.WatchBurst, cfg.StateDir, inbox, func(b string) {
+		watch.StartWatchLoop(ctx, sharkfinBin, watchBurst, stateDir, inbox, func(b string) {
 			if ctl.Active() {
 				return // never preempt the last turn before a restart
 			}
-			if guard.tryPreempt(cfg.PreemptGrace, watch.IsUrgentHumanMention(b, agentName, sharkfinHandle)) {
+			if guard.tryPreempt(preemptGrace, watch.IsUrgentHumanMention(b, agentName, sharkfinHandle)) {
 				log.Printf("adjutant-acp: urgent user mention received mid-turn; cancelling stalled/active turn")
 			}
 		}, state.WatchRestarted, watch.WatchHealth{
