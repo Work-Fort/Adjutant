@@ -7,7 +7,6 @@ import (
 	"errors"
 	"log"
 	"maps"
-	"os"
 	"slices"
 	"sync"
 	"time"
@@ -57,11 +56,6 @@ func runSignInKeeper(ctx context.Context, cfg config.Config) int {
 	}
 	log.Printf("adjutant-acp: auth-keeper shutting down")
 	return 0
-}
-
-func fileExists(p string) bool {
-	st, err := os.Stat(p)
-	return err == nil && !st.IsDir()
 }
 
 // startSignInModelReports reports the models of the listed claude-acp

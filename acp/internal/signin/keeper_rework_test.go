@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -428,5 +429,51 @@ func TestProgramLookedUpAtEachSignIn(t *testing.T) {
 		if got, err := e.k.program(&acct{kind: kind}); err != nil || got != want {
 			t.Fatalf("%s: got %q, %v", kind, got, err)
 		}
+	}
+}
+
+// At a renewal the program is looked up again: claude is missing at the start,
+// is added to the tools folder later (not on PATH), and the next renewal uses it.
+func TestRenewalFindsProgramAddedLater(t *testing.T) {
+	tools := t.TempDir()
+	t.Setenv("PATH", t.TempDir())
+	h := newHive(claudeAcct("alice", ""))
+	h.accounts[0].Connected = true
+	var mu sync.Mutex
+	var used []string
+	var skew atomic.Int64 // seconds added to the clock: gets past the backoff after a failed renewal
+	e := newEnv(t, h, func(c *Config) {
+		c.ClaudeBin, c.ToolsDir = "", tools
+		c.Now = func() time.Time { return time.Now().Add(time.Duration(skew.Load()) * time.Second) }
+		c.RefreshFunc = func(_ context.Context, bin string, _ []string, _ string) error {
+			mu.Lock()
+			used = append(used, bin)
+			mu.Unlock()
+			return nil
+		}
+	})
+	os.WriteFile(filepath.Join(e.k.dir, accountsFile), []byte(`{"alice":{"kind":"claude-acp","credential_ref":"alice","owned":true}}`), 0o600)
+	os.MkdirAll(e.k.claudeDir("alice"), 0o700)
+	os.WriteFile(filepath.Join(e.k.claudeDir("alice"), ".credentials.json"), []byte(credsExpiring("OLD-AT", time.Now().Add(-time.Hour))), 0o600)
+	e.run()
+	waitFor(t, func() bool { return len(h.reportsFor("alice")) > 0 }) // the renewal failed: no program
+	mu.Lock()
+	if len(used) != 0 {
+		t.Fatalf("refresh ran without a program: %v", used)
+	}
+	mu.Unlock()
+	want := filepath.Join(tools, "bin", "claude")
+	os.MkdirAll(filepath.Dir(want), 0o755)
+	os.WriteFile(want, []byte("#!/bin/sh\n"), 0o755)
+	skew.Store(3600)
+	waitFor(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(used) > 0
+	})
+	mu.Lock()
+	defer mu.Unlock()
+	if used[0] != want {
+		t.Fatalf("used %q, want %q", used[0], want)
 	}
 }

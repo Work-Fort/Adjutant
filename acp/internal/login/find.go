@@ -13,14 +13,17 @@ import (
 // by another program: if it is not usable, Find fails.
 func Find(explicit, toolsDir, name string) (string, error) {
 	if explicit != "" {
+		if filepath.Base(explicit) == explicit {
+			// A bare name is looked up in PATH only, never in the current folder.
+			if p, err := exec.LookPath(explicit); err == nil {
+				if abs, err := filepath.Abs(p); err == nil {
+					return abs, nil
+				}
+			}
+			return "", ErrProgramMissing
+		}
 		if p, ok := usable(explicit); ok {
 			return p, nil
-		}
-		// A bare name is looked up in PATH only.
-		if filepath.Base(explicit) == explicit {
-			if p, err := exec.LookPath(explicit); err == nil {
-				return p, nil
-			}
 		}
 		return "", ErrProgramMissing
 	}

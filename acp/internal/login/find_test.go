@@ -74,3 +74,24 @@ func TestFindExplicitMissingFails(t *testing.T) {
 		t.Fatalf("got %q, %v", got, err)
 	}
 }
+
+// A bare explicit name is looked up in PATH only, never in the current folder.
+func TestFindBareExplicitIgnoresCurrentFolder(t *testing.T) {
+	cwd, bin := t.TempDir(), t.TempDir()
+	prog(t, cwd, "claude")
+	want := prog(t, bin, "claude")
+	t.Setenv("PATH", bin)
+	t.Chdir(cwd)
+	got, err := Find("claude", "", "claude")
+	if err != nil || got != want {
+		t.Fatalf("got %q, %v; want %q", got, err, want)
+	}
+	if !filepath.IsAbs(got) {
+		t.Fatalf("not absolute: %q", got)
+	}
+	// Not on PATH: fails, although the current folder has it.
+	t.Setenv("PATH", t.TempDir())
+	if _, err := Find("claude", "", "claude"); !errors.Is(err, ErrProgramMissing) {
+		t.Fatalf("err %v", err)
+	}
+}
