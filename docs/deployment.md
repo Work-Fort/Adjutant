@@ -38,6 +38,26 @@ This guide defines the runtime authentication, secret-handling, and container mo
 - **First install:** an empty volume is enough. `claude`, `agy` and `claude-agent-acp` come straight from their vendors; pick tools with `TOOLS_ENABLED`.
 - **Results:** `tools-updater-result.json` in the volume has the state, version and failure reason per tool, also during the run. See [tools-updater/README.md](../tools-updater/README.md#result-file).
 
+## Flow Templates Other Than the Dual-Forge SDLC
+
+Workers of both variants follow the dual-forge SDLC template (`stp_df_in_progress`, `trn_df_review`, a pushed branch) unless the runtime config of the Flow instance sets these variables. Unset means unchanged, and persistent runners ignore them.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `FLOW_WORKING_STEP` | `stp_df_in_progress` | Step in which the worker works |
+| `FLOW_HAND_IN_TRANSITION` | `trn_df_review` | Transition that hands the item in; required with `FLOW_WORKER_OUTPUT=none` |
+| `FLOW_WORKER_OUTPUT` | `git` | `git`, or `none` for items without a git repository |
+
+For example, for a template without git (leave `ADJUTANT_GIT_REPO` unset, too):
+
+```sh
+FLOW_WORKING_STEP=stp_tw_in_progress
+FLOW_HAND_IN_TRANSITION=trn_tw_hand_in
+FLOW_WORKER_OUTPUT=none
+```
+
+The item's description or the agent's role instructions must then say how the result is delivered: the runner saves nothing from the VM, also not at the time limit. Invalid values end the worker with exit code `2` before its first turn. See "Other Flow templates" in `acp/README.md` and `native/README.md`.
+
 ## Time Limit of a Flow Worker
 
 Both variants handle `ADJUTANT_WORKER_TIMEOUT` (`45m`) the same way. At 80 % the agent is warned once to commit and push. At the limit it gets one last turn of at most `ADJUTANT_WORKER_WRAPUP` (`5m`, on top of the limit, so plan for 50 minutes plus a minute for git) to push and say what is left, without handing in. Then the runner itself commits what is left (`git add -A`, respecting `.gitignore`) and pushes it to `wip/<item>` on the remote of the item's branch, never to the item's branch or `master` and never with force, and not at all if the record's secret filter matches the changes. The record says `wip pushed: ...` or `wip not pushed: <reason>`. The exit code stays `1`.

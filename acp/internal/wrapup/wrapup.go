@@ -31,19 +31,34 @@ const WarnShare = 0.8
 // Prompt is the last turn, after the time limit.
 const Prompt = "Time is up. Commit and push what you have to the item's branch now, and say in one or two sentences what is left. Do not hand in."
 
+// PromptNoGit is Prompt for a work item without a git repository.
+const PromptNoGit = "Time is up. Deliver what you have now, the way the work item says, and say in one or two sentences what is left. Do not hand in."
+
 // Warning is what the agent is told when left is what remains of its time.
 func Warning(left time.Duration) string {
+	return warning(left, "Commit and push your work to the item's branch now.")
+}
+
+// WarningNoGit is Warning for a work item without a git repository.
+func WarningNoGit(left time.Duration) string {
+	return warning(left, "Deliver your work now, the way the work item says: everything left in this VM is lost.")
+}
+
+func warning(left time.Duration, save string) string {
 	n := max(1, int(math.Round(left.Minutes())))
 	unit := "minutes"
 	if n == 1 {
 		unit = "minute"
 	}
-	return fmt.Sprintf("About %d %s left before this worker is stopped. Commit and push your work to the item's branch now. Hand in only if the work is done.", n, unit)
+	return fmt.Sprintf("About %d %s left before this worker is stopped. %s Hand in only if the work is done.", n, unit, save)
 }
 
 // Warner gives the warning once, as soon as it is due. It is safe for
 // concurrent use.
 type Warner struct {
+	// NoGit gives WarningNoGit. It must be set before the first use.
+	NoGit bool
+
 	at, deadline time.Time
 
 	mu   sync.Mutex
@@ -70,6 +85,9 @@ func (w *Warner) Take() string {
 		return ""
 	}
 	w.sent = true
+	if w.NoGit {
+		return WarningNoGit(w.deadline.Sub(now))
+	}
 	return Warning(w.deadline.Sub(now))
 }
 

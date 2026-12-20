@@ -15,7 +15,7 @@ func TestSameAsInACPModule(t *testing.T) {
 	if _, err := os.Stat(acp); err != nil {
 		t.Skip("the acp module is not here")
 	}
-	for _, name := range []string{"workrecord.go", "workrecord_test.go", "filter.go", "filter_test.go", "push.go", "shell.go"} {
+	for _, name := range []string{"workrecord.go", "workrecord_test.go", "filter.go", "filter_test.go", "push.go", "shell.go", "template_test.go"} {
 		want, err := os.ReadFile(filepath.Join(acp, name))
 		if err != nil {
 			t.Fatal(err)

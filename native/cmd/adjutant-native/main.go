@@ -67,6 +67,13 @@ Use bash and installed CLI utilities (such as flow, combine, hive, git, mise, jq
 There is no Sharkfin chat loop: do not run sharkfin watch or wait for messages; execute the assigned work item below and finish by submitting it for review.
 Never print or commit secret keys, credentials, or internal deployment hostnames.`
 
+// workerBootstrapPromptNoGit is defaultWorkerBootstrapPrompt for a work item
+// without a git repository (FLOW_WORKER_OUTPUT=none).
+const workerBootstrapPromptNoGit = `You are a one-shot ephemeral WorkFort worker spawned by Flow for a single work item.
+Use bash and installed CLI utilities (such as flow, hive, jq, and curl) directly.
+There is no Sharkfin chat loop: do not run sharkfin watch or wait for messages; execute the assigned work item below, deliver the result the way it says, and finish by handing it in.
+Never print or deliver secret keys, credentials, or internal deployment hostnames.`
+
 func main() {
 	if isVersionCommand(os.Args[1:]) {
 		printVersion(os.Stdout)
@@ -354,7 +361,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 	}
 	systemPrompt := func() string {
 		if fetchItem {
-			return composeWorkerSystemPrompt(promptName, promptProv, memoryBudget)
+			return composeWorkerSystemPrompt(cfg.FlowTemplate.NoGit, promptName, promptProv, memoryBudget)
 		}
 		return note.Extend(composeSystemPrompt(cfg.BootstrapFile, headlessDefault, promptName, promptProv, memoryBudget))
 	}
@@ -801,6 +808,10 @@ func resolveConfigOpts(ctx context.Context, exitCode func(error) int, worker, al
 	if code != 0 {
 		return base, prov, code
 	}
+	if worker && base.FlowTemplateErr != nil {
+		log.Printf("adjutant-native: worker: config error: %v", base.FlowTemplateErr)
+		return base, prov, 2
+	}
 	dispatch, err := dispatchProfile(base, worker, os.Getenv)
 	if err != nil {
 		log.Printf("adjutant-native: worker: the dispatch profile cannot be used: %s", profileboot.Sanitize(err))
@@ -1105,8 +1116,12 @@ func composeSystemPrompt(path string, headlessDefault bool, agentName string, pr
 
 // composeWorkerSystemPrompt is what adjutant-acp tells a Flow worker before the
 // work item.
-func composeWorkerSystemPrompt(agentName string, prov hive.ProvisioningResponse, budget hive.MemoryBudget) string {
-	base := fmt.Sprintf("Agent identity: %s\n\n%s", agentName, defaultWorkerBootstrapPrompt)
+func composeWorkerSystemPrompt(noGit bool, agentName string, prov hive.ProvisioningResponse, budget hive.MemoryBudget) string {
+	text := defaultWorkerBootstrapPrompt
+	if noGit {
+		text = workerBootstrapPromptNoGit
+	}
+	base := fmt.Sprintf("Agent identity: %s\n\n%s", agentName, text)
 	if formatted := hive.FormatProvisioning(prov, budget); formatted != "" {
 		return base + "\n\n---\n\n" + formatted
 	}

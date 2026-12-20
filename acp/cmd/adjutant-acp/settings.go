@@ -17,6 +17,7 @@ import (
 	"github.com/Work-Fort/Adjutant/acp/internal/auth"
 	"github.com/Work-Fort/Adjutant/acp/internal/guard"
 	"github.com/Work-Fort/Adjutant/acp/internal/watch"
+	"github.com/Work-Fort/Adjutant/acp/internal/worker"
 )
 
 // preToolUsePayload is the input of a preToolUse hook: Claude Code's
@@ -70,7 +71,7 @@ func runGuardBash(stdin io.Reader, stdout, stderr io.Writer, getenv func(string)
 	if reason == "" {
 		if err := guard.CheckBashCommand(command); err != nil {
 			reason = "Blocked by Adjutant bash guardrail: " + err.Error()
-		} else if guard.IsHandIn(command) {
+		} else if guard.RunsTransition(command, worker.HandInTransition(getenv)) {
 			reason = askHandInGate(getenv(watch.HandInSocketEnv), stderr)
 		}
 	}

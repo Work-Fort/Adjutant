@@ -74,6 +74,12 @@ func Enabled(value string) bool {
 type Options struct {
 	Prefix    string // of every line, after the time
 	Workspace string // where commands run unless they say otherwise
+	// HandIn is the Flow transition that hands the work item in
+	// (trn_df_review if empty).
+	HandIn string
+	// NoGit means that the work is not delivered with git, so that no push is
+	// nothing to point out.
+	NoGit bool
 	// Off turns the record off. Only AddSecrets and Filter still work.
 	Off bool
 	// Redact, if set, is applied in addition to the filter of this package.
@@ -127,6 +133,9 @@ type command struct {
 
 // New returns a Recorder that prints to the standard logger.
 func New(opts Options) *Recorder {
+	if opts.HandIn == "" {
+		opts.HandIn = defaultHandIn
+	}
 	return &Recorder{opts: opts, overhead: logTimeBytes + len(opts.Prefix)}
 }
 
@@ -274,7 +283,7 @@ func (r *Recorder) Command(id, text string) {
 	}
 	c.text = text
 	c.pushes = r.findPushes(text)
-	c.handIn = findHandIn(text)
+	c.handIn = runsHandIn(text, r.opts.HandIn)
 	for _, p := range c.pushes {
 		r.pushed = r.pushed || !p.dryRun
 	}
@@ -415,12 +424,13 @@ func (r *Recorder) commandLine(text string) string {
 	return cutChars(line, maxCommandChars)
 }
 
-// findHandIn tells whether a command hands the work item in.
-func findHandIn(text string) bool {
-	if !strings.Contains(text, handInTransition) || len(text) > maxCommandBytes {
+// runsHandIn tells whether a command hands the work item in, with the
+// transition handIn.
+func runsHandIn(text, handIn string) bool {
+	if !strings.Contains(text, handIn) || len(text) > maxCommandBytes {
 		return false
 	}
-	return parseHandIn(text, 0)
+	return parseHandIn(text, handIn, 0)
 }
 
 // handInLine returns the line of a command that hands in: the first one that
@@ -436,7 +446,7 @@ func (r *Recorder) handInLine(text string) string {
 	lines := strings.Split(strings.TrimSpace(r.filter(text)), "\n")
 	line := lines[0]
 	for _, l := range lines {
-		if strings.Contains(l, handInTransition) {
+		if strings.Contains(l, r.opts.HandIn) {
 			line = l
 			break
 		}
@@ -528,7 +538,7 @@ func (r *Recorder) Finish() {
 		}
 		r.print(StartLine)
 		r.printLate()
-		if !r.pushed {
+		if !r.pushed && !r.opts.NoGit {
 			r.print("No git push was run")
 		}
 		for _, n := range r.notes {

@@ -23,6 +23,8 @@ func newWorkRecord(cfg config.Config) *workrecord.Recorder {
 		Off:       !cfg.WorkerRecord,
 		Prefix:    "adjutant-native: worker: record: ",
 		Workspace: cfg.Workspace,
+		HandIn:    cfg.FlowTemplate.HandIn,
+		NoGit:     cfg.FlowTemplate.NoGit,
 		Redact:    redactRecord,
 	})
 	// The ones in the environment it finds by itself.

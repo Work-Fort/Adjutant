@@ -7,36 +7,34 @@ import (
 	"strings"
 )
 
-// handInTransition is the Flow transition that hands a work item in.
-const handInTransition = "trn_df_review"
-
-// IsHandIn tells whether command runs `flow ... transition` with the hand-in
-// transition (trn_df_review), in any order of the arguments. Text in heredocs,
-// in quotes and in comments is not a command, so it never counts.
-func IsHandIn(command string) bool {
+// RunsTransition tells whether command runs `flow ... transition` with the
+// given transition (the one that hands the work item in), in any order of the
+// arguments. Text in heredocs, in quotes and in comments is not a command, so
+// it never counts.
+func RunsTransition(command, transition string) bool {
 	for _, words := range simpleCommands(stripHeredocs(command)) {
-		if isHandInCall(words) {
+		if isTransitionCall(words, transition) {
 			return true
 		}
 	}
 	return false
 }
 
-func isHandInCall(words []shellWord) bool {
+func isTransitionCall(words []shellWord, id string) bool {
 	i := programIndex(words)
 	if i < 0 || path.Base(words[i].text) != "flow" {
 		return false
 	}
-	transition, review := false, false
+	transition, found := false, false
 	for _, w := range words[i+1:] {
 		switch {
 		case w.text == "transition":
 			transition = true
-		case w.text == handInTransition, strings.HasSuffix(w.text, "="+handInTransition):
-			review = true
+		case w.text == id, strings.HasSuffix(w.text, "="+id):
+			found = true
 		}
 	}
-	return transition && review
+	return transition && found
 }
 
 // programIndex is the index of the program a simple command runs, after

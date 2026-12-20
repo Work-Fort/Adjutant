@@ -88,19 +88,20 @@ func parsePushes(script string, depth int) []push {
 	return out
 }
 
-// handInTransition is the Flow transition with which a worker hands in.
-const handInTransition = "trn_df_review"
+// defaultHandIn is the Flow transition with which a worker hands in, unless
+// Options.HandIn names another one.
+const defaultHandIn = "trn_df_review"
 
 // parseHandIn tells whether a shell script runs a hand-in: `flow ... transition
-// ... trn_df_review`, with the arguments in any order. Words in quotes,
+// ... <handIn>`, with the arguments in any order. Words in quotes,
 // here-documents and comments are not commands, so they do not count.
-func parseHandIn(script string, depth int) bool {
+func parseHandIn(script, handIn string, depth int) bool {
 	if depth > maxNesting {
 		return false
 	}
 	for _, c := range splitShell(script) {
 		for _, n := range c.nested {
-			if parseHandIn(n, depth+1) {
+			if parseHandIn(n, handIn, depth+1) {
 				return true
 			}
 		}
@@ -110,15 +111,15 @@ func parseHandIn(script string, depth int) bool {
 		}
 		switch name := path.Base(words[0]); {
 		case name == "flow":
-			if isHandInArgs(words[1:]) {
+			if isHandInArgs(words[1:], handIn) {
 				return true
 			}
 		case name == "eval":
-			if parseHandIn(strings.Join(words[1:], " "), depth+1) {
+			if parseHandIn(strings.Join(words[1:], " "), handIn, depth+1) {
 				return true
 			}
 		case isShell(name):
-			if parseHandIn(shellScript(words[1:]), depth+1) {
+			if parseHandIn(shellScript(words[1:]), handIn, depth+1) {
 				return true
 			}
 		}
@@ -127,15 +128,15 @@ func parseHandIn(script string, depth int) bool {
 }
 
 // isHandInArgs reads the arguments of flow.
-func isHandInArgs(args []string) bool {
+func isHandInArgs(args []string, handIn string) bool {
 	transition, review := false, false
 	for _, a := range args {
 		switch {
 		case a == "transition", a == "--transition":
 			transition = true
-		case a == "--transition="+handInTransition:
+		case a == "--transition="+handIn:
 			transition, review = true, true
-		case a == handInTransition:
+		case a == handIn:
 			review = true
 		}
 	}

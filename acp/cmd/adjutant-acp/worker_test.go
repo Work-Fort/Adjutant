@@ -36,7 +36,7 @@ limited='{"code":-32003,"message":"quota exceeded, key sk-ant-api-LEAK"}'
 late='{"code":-32000,"message":"late"}'
 update() { printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess_w","update":%s}}\n' "$1"; }
 end_turn() { printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"; }
-hand_in() { echo stp_df_local_review > "$FAKE_STEP_FILE"; }
+hand_in() { echo "${FAKE_HAND_IN_STEP:-stp_df_local_review}" > "$FAKE_STEP_FILE"; }
 # sf_send has the fake sharkfin watch print the messages in file $1, and waits
 # until it has.
 sf_send() { cp "$1" "$FAKE_SF_MSGS.tmp" && mv "$FAKE_SF_MSGS.tmp" "$FAKE_SF_MSGS"; sleep 0.5; }
@@ -110,6 +110,16 @@ while IFS= read -r line; do
           else hand_in; fi
           end_turn ;;
         slow) sleep 0.4; end_turn ;;
+        triage) if [ "$count" -ge 2 ]; then hand_in; else echo stp_tw_in_progress > "$FAKE_STEP_FILE"; fi; end_turn ;;
+        guard)
+          # Like Claude Code: the hook in settings.json decides on each command.
+          hook=$(sed -n 's/.*"command": *"\([^"]*--guard-bash\)".*/\1/p' "$ADJUTANT_CLAUDE_CONFIG_DIR/settings.json" | head -1)
+          [ "$count" -eq 1 ] && sf_send "$FAKE_SF_SEND"
+          for transition in trn_df_review trn_tw_hand_in trn_tw_hand_in; do
+            answer=$(printf '{"tool_name":"Bash","tool_input":{"command":"flow items transition wi_e2e --transition %s"}}' "$transition" | $hook 2>&1) || answer="hook failed: $answer"
+            printf '%s: %s\n' "$transition" "$answer" >> "$FAKE_PROMPT_LOG.guard"
+          done
+          hand_in; end_turn ;;
         second) if [ "$count" -ge 2 ]; then hand_in; fi; end_turn ;;
         errlate) hand_in; printf '{"jsonrpc":"2.0","id":%s,"error":%s}\n' "$id" "${FAKE_ACP_ERROR:-$late}" ;;
         signout)
@@ -241,6 +251,10 @@ func newWorkerHarness(t *testing.T, mode string, extraEnv map[string]string) wor
 		"ALLOT_HUB_URL":                    "",
 		"FLOW_WORK_ITEM_ID":                "",
 		"FLOW_INSTANCE_ID":                 "",
+		"FLOW_WORKING_STEP":                "",
+		"FLOW_HAND_IN_TRANSITION":          "",
+		"FLOW_WORKER_OUTPUT":               "",
+		"FAKE_HAND_IN_STEP":                "",
 		"SHARKFIN_IDENTITY":                "",
 		"SHARKFIN_CLIENT_CERT":             "",
 		"XDG_CONFIG_HOME":                  filepath.Join(root, "xdg"),

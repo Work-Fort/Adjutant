@@ -21,6 +21,7 @@ import (
 	"github.com/Work-Fort/Adjutant/acp/internal/hook"
 	"github.com/Work-Fort/Adjutant/acp/internal/livez"
 	"github.com/Work-Fort/Adjutant/acp/internal/webhook"
+	"github.com/Work-Fort/Adjutant/acp/internal/worker"
 	"github.com/Work-Fort/Adjutant/acp/internal/workrecord"
 )
 
@@ -213,9 +214,15 @@ type Config struct {
 	// (FLOW_WORK_ITEM_ID, overridden by --work-item).
 	FlowWorkItemID string
 	FlowInstanceID string
-	FlowBin        string
-	WorkerTimeout  time.Duration
-	WorkerTaskWait time.Duration
+	// FlowTemplate is the Flow template of a worker's item (FLOW_WORKING_STEP,
+	// FLOW_HAND_IN_TRANSITION, FLOW_WORKER_OUTPUT).
+	FlowTemplate worker.Template
+	// FlowTemplateErr says why FlowTemplate is invalid. It stops workers;
+	// persistent runners ignore both.
+	FlowTemplateErr error
+	FlowBin         string
+	WorkerTimeout   time.Duration
+	WorkerTaskWait  time.Duration
 	// WorkerWrapup is the last turn after WorkerTimeout, to save the work;
 	// 0 turns it and the runner's own save off.
 	WorkerWrapup      time.Duration
@@ -421,6 +428,7 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		FlowRetryInterval: envDuration(getenv, "ADJUTANT_FLOW_RETRY_INTERVAL", 2*time.Second),
 	}
 	cfg.TLS = fallbackTLS
+	cfg.FlowTemplate, cfg.FlowTemplateErr = worker.LoadTemplate(getenv)
 	// Webhooks are fail-open: an invalid setting disables them (the runner
 	// logs WebhookErr) instead of stopping the runner.
 	cfg.Webhook, cfg.WebhookErr = webhook.LoadConfig(getenv, ReadSecretFile)
