@@ -31,16 +31,13 @@ func waitCancel(r *http.Request) {
 	}
 }
 
-// warnDelay is just past the warning time (80% of 6s), with 1.1s left before
-// the time limit so slow, loaded CI runners do not hit the limit first.
-const warnDelay = 4900 * time.Millisecond
-
 // The warning comes before the next model call of a long turn, once.
 func TestWorkerWarnsBeforeNextModelCall(t *testing.T) {
+	limits := fakeWorkerLimits(t)
 	w, code, _, logs := runItemWorker(t, map[string]string{"ADJUTANT_WORKER_TIMEOUT": "6s"}, func(n int, setStep func(string), rw http.ResponseWriter, _ *http.Request) {
 		switch n {
 		case 1:
-			time.Sleep(warnDelay)
+			limits.warn()
 			toolCall(rw)
 		case 2:
 			setStep("stp_df_local_review")
@@ -59,10 +56,12 @@ func TestWorkerWarnsBeforeNextModelCall(t *testing.T) {
 
 // A prompt after the warning time carries the warning, once.
 func TestWorkerWarningWithReminder(t *testing.T) {
+	limits := fakeWorkerLimits(t)
 	w, _, _, logs := runItemWorker(t, map[string]string{"ADJUTANT_WORKER_TIMEOUT": "6s"}, func(n int, _ func(string), _ http.ResponseWriter, r *http.Request) {
 		if n == 1 {
-			time.Sleep(warnDelay)
+			limits.warn()
 		} else {
+			limits.end()
 			waitCancel(r)
 		}
 	})
@@ -73,13 +72,17 @@ func TestWorkerWarningWithReminder(t *testing.T) {
 
 func TestWorkerWrapupTurnIsBounded(t *testing.T) {
 	start := time.Now()
-	w, code, _, logs := runItemWorker(t, map[string]string{"ADJUTANT_WORKER_TIMEOUT": "1s", "ADJUTANT_WORKER_WRAPUP": "300ms"}, func(_ int, _ func(string), _ http.ResponseWriter, r *http.Request) {
+	limits := fakeWorkerLimits(t)
+	w, code, _, logs := runItemWorker(t, map[string]string{"ADJUTANT_WORKER_TIMEOUT": "1s", "ADJUTANT_WORKER_WRAPUP": "2s"}, func(n int, _ func(string), _ http.ResponseWriter, r *http.Request) {
+		if n == 1 {
+			limits.end()
+		}
 		waitCancel(r)
 	})
 	if code != 1 || len(w.prompts) != 2 || w.prompts[1] != wrapupText {
 		t.Fatalf("exit code %d, prompts %q; log:\n%s", code, w.prompts, logs)
 	}
-	if d := time.Since(start); d > 6*time.Second {
+	if d := time.Since(start); d > 15*time.Second { // waitCancel gives up after 20s
 		t.Errorf("took %s", d)
 	}
 	if !strings.Contains(lastLine(logs), "worker timeout (1s) exceeded; work item wi_1 was NOT handed in") {

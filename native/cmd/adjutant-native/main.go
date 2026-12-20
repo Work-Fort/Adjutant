@@ -41,6 +41,7 @@ import (
 	"github.com/Work-Fort/Adjutant/native/internal/usagelog"
 	"github.com/Work-Fort/Adjutant/native/internal/watch"
 	"github.com/Work-Fort/Adjutant/native/internal/workspace"
+	"github.com/Work-Fort/Adjutant/native/internal/wrapup"
 )
 
 const maxPromptFileBytes = 4 << 20
@@ -53,6 +54,9 @@ var (
 
 // Waits between retries of kept messages, replaced by tests.
 var retryFirstWait, retryMaxWait = retry.FirstWait, retry.MaxWait
+
+// The time limit of a worker, replaced by tests.
+var startLimits = wrapup.StartLimits
 
 const defaultBootstrapPrompt = `You are a WorkFort agent running inside a container environment.
 Use your bash tool and installed CLI utilities (such as sharkfin, git, mise, jq, and curl) to inspect context and carry out tasks.

@@ -128,7 +128,8 @@ func TestKeyFileManyReadersDuringRenewals(t *testing.T) {
 	var wg sync.WaitGroup
 	stop := make(chan struct{})
 	var failures atomic.Int32
-	for _, c := range clients {
+	done := make([]atomic.Int64, len(clients)) // requests of each client
+	for i, c := range clients {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -143,15 +144,23 @@ func TestKeyFileManyReadersDuringRenewals(t *testing.T) {
 					t.Errorf("request failed during renewal: %v", err)
 					return
 				}
+				done[i].Add(1)
 			}
 		}()
 	}
 	for n := 1; n <= renewals; n++ {
-		// The previous token stays valid until it expires, as with OpenAI.
+		// The previous token stays valid until it expires, as with OpenAI. A
+		// request under way then is sent once more, so it must not meet two
+		// renewals: the next one waits until each client has finished the
+		// request it had under way, however long that takes.
 		srv.allow(token(n))
 		replaceFile(t, keyFile, token(n))
-		time.Sleep(5 * time.Millisecond)
 		srv.revoke(token(n - 1))
+		for i := range done {
+			for before := done[i].Load(); done[i].Load() == before && failures.Load() == 0; {
+				time.Sleep(100 * time.Microsecond)
+			}
+		}
 	}
 	close(stop)
 	wg.Wait()

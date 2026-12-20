@@ -15,7 +15,6 @@ import (
 	"sync"
 	"syscall"
 	"testing"
-	"time"
 )
 
 // TestMain keeps the tests independent of a Flow worker they may run in, and
@@ -204,6 +203,7 @@ func handInOn(turn int) onTurnFunc {
 func lastLine(logs string) string { return logs[strings.LastIndexByte(logs, '\n')+1:] }
 
 func TestOneShotWorkerExitsOnlyAfterHandIn(t *testing.T) {
+	var limits *fakeLimits // of the case "shared timeout"
 	for _, tc := range []struct {
 		name    string
 		env     map[string]string
@@ -227,14 +227,20 @@ func TestOneShotWorkerExitsOnlyAfterHandIn(t *testing.T) {
 		}, 0, 1, "cancelled", "stopped by a shutdown signal (normal after a hand-in); work item"},
 		{"shared timeout", map[string]string{"ADJUTANT_WORKER_TIMEOUT": "1s"}, func(n int, _ func(string), _ http.ResponseWriter, r *http.Request) {
 			if n == 2 {
-				select {
-				case <-r.Context().Done():
-				case <-time.After(10 * time.Second):
-				}
+				limits.end()
+				waitCancel(r)
 			}
 		}, 1, 2, "ok timeout", "worker timeout (1s) exceeded"},
 	} {
 		check := func(t *testing.T, args []string) {
+			if tc.name == "shared timeout" {
+				limits = fakeWorkerLimits(t)
+				defer func() {
+					if n := limits.started.Load(); n != 1 {
+						t.Errorf("%d time limits were started, want 1 for all turns", n)
+					}
+				}()
+			}
 			w, code, stdout, logs := runWorkerArgs(t, args, tc.env, tc.onTurn)
 			if code != tc.code || len(w.prompts) != tc.turns {
 				t.Fatalf("exit code %d after %d turns, want %d after %d; log:\n%s", code, len(w.prompts), tc.code, tc.turns, logs)

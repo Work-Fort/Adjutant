@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 const (
@@ -96,12 +95,16 @@ func TestWorkerTimeLimitWithoutGit(t *testing.T) {
 	work, bare := gitWorkspace(t)
 	writeFile(t, work, "a.txt", "changed\n")
 	env := writerEnv(atStep("stp_tw_in_progress"))
-	env["ADJUTANT_WORKER_TIMEOUT"], env["ADJUTANT_WORKER_WRAPUP"], env["ADJUTANT_WORKSPACE"] = "6s", "300ms", work
+	env["ADJUTANT_WORKER_TIMEOUT"], env["ADJUTANT_WORKER_WRAPUP"], env["ADJUTANT_WORKSPACE"] = "6s", "2s", work
+	limits := fakeWorkerLimits(t)
 	w, code, _, logs := runItemWorker(t, env, func(n int, _ func(string), rw http.ResponseWriter, r *http.Request) {
 		if n == 1 {
-			time.Sleep(warnDelay)
+			limits.warn()
 			toolCall(rw)
 			return
+		}
+		if n == 2 {
+			limits.end()
 		}
 		waitCancel(r)
 	})

@@ -220,14 +220,12 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt string
 	}
 
 	// One time limit for the whole worker, however many turns it takes.
-	workCtx, cancel := context.WithTimeout(ctx, cfg.WorkerTimeout)
-	defer cancel()
 	// The agent is warned before the limit: before its next model call, or
 	// with its next prompt.
-	warner := wrapup.NewWarner(time.Now(), cfg.WorkerTimeout)
+	limits := startLimits(ctx, cfg.WorkerTimeout)
+	defer limits.Cancel()
+	workCtx, warnCtx, warner := limits.Work, limits.Warn, limits.Warner
 	warner.NoGit = tpl.NoGit
-	warnCtx, cancelWarn := context.WithDeadline(workCtx, warner.At())
-	defer cancelWarn()
 	setNotice(func() string {
 		text := warner.Take()
 		if text != "" {
@@ -263,7 +261,7 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt string
 		}
 	}
 	for reprompts := 0; ; {
-		if !warner.Sent() && !time.Now().Before(warner.At()) {
+		if warner.Due() {
 			logf("80%% of the worker timeout (%s) passed; warning the agent", cfg.WorkerTimeout)
 		}
 		prompt = warner.Add(strings.TrimSpace(takeMessages(false) + "\n\n" + prompt))

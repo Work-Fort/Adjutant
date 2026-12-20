@@ -67,6 +67,9 @@ const sessionRetryInterval = 30 * time.Second
 // Waits between retries of kept messages, replaced by tests.
 var retryFirstWait, retryMaxWait = retry.FirstWait, retry.MaxWait
 
+// The time limit of a worker, replaced by tests.
+var startLimits = wrapup.StartLimits
+
 // The clock of schedules, replaced by tests.
 var (
 	cronNow     = time.Now
@@ -857,15 +860,18 @@ func run() (exitCode int) {
 	openDrain()
 
 	var guard turnGuard
+	// Read now: a profile reload replaces cfg while the watch runs. A Hive
+	// profile does not change these settings.
+	sharkfinBin, watchBurst, stateDir, preemptGrace := cfg.SharkfinBin, cfg.WatchBurst, cfg.StateDir, cfg.PreemptGrace
 	var watchWG sync.WaitGroup
 	watchWG.Add(1)
 	go func() {
 		defer watchWG.Done()
-		watch.StartWatchLoop(ctx, cfg.SharkfinBin, cfg.WatchBurst, cfg.StateDir, inbox, func(b string) {
+		watch.StartWatchLoop(ctx, sharkfinBin, watchBurst, stateDir, inbox, func(b string) {
 			if ctl.Active() {
 				return // never preempt the last turn before a restart
 			}
-			if guard.tryPreempt(cfg.PreemptGrace, watch.IsUrgentHumanMention(b, agentName, sharkfinHandle)) {
+			if guard.tryPreempt(preemptGrace, watch.IsUrgentHumanMention(b, agentName, sharkfinHandle)) {
 				log.Printf("adjutant-acp: urgent user mention received mid-turn; cancelling stalled/active turn")
 			}
 		}, state.WatchRestarted, watch.WatchHealth{
@@ -1579,14 +1585,12 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 	}
 
 	// One time limit for the whole worker, however many turns it takes.
-	workCtx, cancel := context.WithTimeout(ctx, cfg.WorkerTimeout)
-	defer cancel()
 	// The agent is warned before the limit. A turn that is still running then
 	// is cancelled, and the session is prompted again with the warning.
-	warner := wrapup.NewWarner(time.Now(), cfg.WorkerTimeout)
+	limits := startLimits(ctx, cfg.WorkerTimeout)
+	defer limits.Cancel()
+	workCtx, warnCtx, warner := limits.Work, limits.Warn, limits.Warner
 	warner.NoGit = tpl.NoGit
-	warnCtx, cancelWarn := context.WithDeadline(workCtx, warner.At())
-	defer cancelWarn()
 	turnCtx := func() context.Context {
 		if warner.Sent() {
 			return workCtx

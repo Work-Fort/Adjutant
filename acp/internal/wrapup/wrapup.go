@@ -58,6 +58,8 @@ func warning(left time.Duration, save string) string {
 type Warner struct {
 	// NoGit gives WarningNoGit. It must be set before the first use.
 	NoGit bool
+	// Now is the clock, replaced by tests before the first use.
+	Now func() time.Time
 
 	at, deadline time.Time
 
@@ -67,11 +69,18 @@ type Warner struct {
 
 // NewWarner warns at WarnShare of limit from start. limit is the time limit.
 func NewWarner(start time.Time, limit time.Duration) *Warner {
-	return &Warner{at: start.Add(time.Duration(float64(limit) * WarnShare)), deadline: start.Add(limit)}
+	return &Warner{Now: time.Now, at: start.Add(time.Duration(float64(limit) * WarnShare)), deadline: start.Add(limit)}
 }
 
 // At is when the warning is due.
 func (w *Warner) At() time.Time { return w.at }
+
+// Due tells whether the warning is due and was not given yet.
+func (w *Warner) Due() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return !w.sent && !w.Now().Before(w.at)
+}
 
 // Take returns the warning if it is due and was not given yet, and "" otherwise.
 func (w *Warner) Take() string {
@@ -80,7 +89,7 @@ func (w *Warner) Take() string {
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	now := time.Now()
+	now := w.Now()
 	if w.sent || now.Before(w.at) {
 		return ""
 	}

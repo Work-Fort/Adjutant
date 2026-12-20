@@ -20,6 +20,8 @@ const (
 // counting as a reminder.
 func TestWorkerWarnsOnceBeforeTheLimit(t *testing.T) {
 	h := newWorkerHarness(t, "idle", map[string]string{"ADJUTANT_WORKER_TIMEOUT": "1s"})
+	limits := fakeWorkerLimits(t)
+	limits.onPrompt(t, h, map[int]func(){1: limits.warn, 2: limits.end})
 	prompts := requireWorker(t, h, 1, 2, "cancelled timeout", "worker timeout (1s) exceeded; work item wi_e2e was NOT handed in")
 	if strings.Contains(prompts[0], "minute left") || !strings.Contains(prompts[1], warningText) {
 		t.Fatalf("prompts:\n%s", strings.Join(prompts, "\n"))
@@ -34,18 +36,32 @@ func TestWorkerWarnsOnceBeforeTheLimit(t *testing.T) {
 
 // A reminder after the warning time carries the warning.
 func TestWorkerWarningWithReminder(t *testing.T) {
-	h := newWorkerHarness(t, "slow", map[string]string{"ADJUTANT_WORKER_TIMEOUT": "1s"})
+	h := newWorkerHarness(t, "never", nil)
+	limits := fakeWorkerLimits(t)
+	limits.onNow = func() { // the first turn ended before the warning time
+		if readLog(t, h.hookLog) != "" {
+			limits.warn()
+		}
+	}
+	limits.onPrompt(t, h, map[int]func(){3: limits.end})
 	_, prompts, logs := runWorkerE2E(t, h)
-	if n := strings.Count(strings.Join(prompts, "\n"), "minute left before this worker is stopped"); n != 1 {
-		t.Fatalf("%d warnings, want 1; log:\n%s", n, logs)
+	if n := strings.Count(strings.Join(prompts, "\n"), "minute left before this worker is stopped"); n != 1 || len(prompts) < 3 {
+		t.Fatalf("%d warnings in %d prompts, want 1 in at least 3; log:\n%s", n, len(prompts), logs)
+	}
+	if !strings.Contains(prompts[1], "reminder 1 of 5") || !strings.Contains(prompts[1], warningText) {
+		t.Errorf("second prompt: %s", prompts[1])
 	}
 }
 
 func TestWorkerWrapupTurnIsBounded(t *testing.T) {
-	h := newWorkerHarness(t, "idle", map[string]string{"ADJUTANT_WORKER_TIMEOUT": "1s", "ADJUTANT_WORKER_WRAPUP": "500ms"})
+	// Nothing but the agent reading its prompt has to fit in the last turn, and
+	// only its limit ends it: the idle timeout is far longer.
+	h := newWorkerHarness(t, "idle", map[string]string{"ADJUTANT_WORKER_TIMEOUT": "1s", "ADJUTANT_WORKER_WRAPUP": "2s", "ADJUTANT_IDLE_TURN_TIMEOUT": "5m"})
+	limits := fakeWorkerLimits(t)
+	limits.onPrompt(t, h, map[int]func(){1: limits.warn, 2: limits.end})
 	start := time.Now()
 	prompts := requireWorker(t, h, 1, 3, "cancelled timeout timeout", "worker timeout (1s) exceeded; work item wi_e2e was NOT handed in")
-	if d := time.Since(start); d > 6*time.Second {
+	if d := time.Since(start); d > time.Minute {
 		t.Errorf("took %s", d)
 	}
 	if !strings.Contains(prompts[2], wrapupText) || strings.Contains(prompts[2], "Build the widget.") {

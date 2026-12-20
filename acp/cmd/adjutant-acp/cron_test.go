@@ -135,6 +135,9 @@ func TestScheduleAcrossDrainAndRestart(t *testing.T) {
 	advance(10 * time.Hour)
 	h.start()
 	h.waitFor("reminder turn", func() bool { return h.turnsDone() == 1 })
+	// prompt_done runs before the reminder is committed; a firing in between is
+	// skipped as undelivered.
+	h.waitFor("reminder commit", func() bool { return h.savedJobs() == "" })
 	advance(time.Hour) // the schedule itself resumed as well
 	h.waitFor("next reminder", func() bool { return h.turnsDone() == 2 })
 	if got := h.prompts(); len(got) != 2 || strings.Count(got[0], reminderMarker) != 1 || strings.Count(got[1], reminderMarker) != 1 {

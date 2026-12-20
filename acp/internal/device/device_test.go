@@ -173,7 +173,7 @@ func TestConnectRetryThenSuccess(t *testing.T) {
 }
 
 func TestConnectTimeout(t *testing.T) {
-	bin, calls := fakeADB(t, "exec sleep 30")
+	bin, _ := fakeADB(t, "exec sleep 30")
 	e := env{AddrEnv: "a:1"}
 	var logs []string
 	o := options(e, bin, &logs)
@@ -186,11 +186,10 @@ func TestConnectTimeout(t *testing.T) {
 	if d := time.Since(start); d > 10*time.Second {
 		t.Fatalf("took %s", d)
 	}
-	if got := readCalls(t, calls); len(got) != 2 {
-		t.Fatalf("calls %q", got)
-	}
-	if !strings.Contains(strings.Join(logs, "\n"), "timed out") {
-		t.Fatalf("logs %v", logs)
+	// The fake's own log does not tell: a slow machine may not get to run its
+	// first line before the timeout.
+	if len(logs) != 3 || !strings.Contains(logs[0], "(attempt 1 of 2) failed: timed out") || !strings.Contains(logs[1], "(attempt 2 of 2) failed: timed out") {
+		t.Fatalf("logs %q", logs)
 	}
 }
 
