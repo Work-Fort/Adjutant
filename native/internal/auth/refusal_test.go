@@ -178,7 +178,7 @@ func TestHangingRefusalReport(t *testing.T) {
 	h.stop = func() { cancel(); <-done; h.stop = func() {} }
 
 	h.answer(nil, chatGPT("claude", "claude"), chatGPT("one", "one"))
-	<-slow.called
+	h.until("the report", func() bool { return len(slow.called) > 0 })
 	h.signIn("one", "one", "c1")
 	h.rounds()
 	h.advance(56 * time.Minute)
