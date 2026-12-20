@@ -100,16 +100,16 @@ func runModels(args []string, stdout io.Writer) int {
 
 // discoverModelsFn is discoverModels; tests replace it (openai-chatgpt only
 // talks to the official endpoint).
-var discoverModelsFn = discoverModels
+var discoverModelsFn = discoverModels // the bool: the list is whole
 
 func modelsRound(ctx context.Context, cfg config.Config, account string, push, asJSON bool, max int, stdout io.Writer) error {
-	models, err := discoverModelsFn(ctx, cfg)
+	models, whole, err := discoverModelsFn(ctx, cfg)
 	if err != nil {
 		return err
 	}
-	kept, dropped := catalog.Normalize(models, max)
-	if dropped > 0 {
-		log.Printf("adjutant-native models: dropped %d invalid, duplicate or over-cap model(s)", dropped)
+	kept, dropped, cut := catalog.NormalizeCut(models, max)
+	if dropped > 0 || cut > 0 {
+		log.Printf("adjutant-native models: dropped %d invalid or duplicate and %d over-cap model(s)", dropped, cut)
 	}
 	if asJSON {
 		enc := json.NewEncoder(stdout)
@@ -124,14 +124,18 @@ func modelsRound(ctx context.Context, cfg config.Config, account string, push, a
 	if !push {
 		return nil
 	}
-	if err := catalog.Push(ctx, cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, account, kept); err != nil {
+	complete := whole && cut == 0
+	if !complete {
+		log.Printf("adjutant-native models: the model list is not whole (cut off or more pages): pushing without complete")
+	}
+	if err := catalog.PushList(ctx, cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, account, kept, complete); err != nil {
 		return err
 	}
-	log.Printf("adjutant-native models: pushed %d model(s) for account %s", len(kept), account)
+	log.Printf("adjutant-native models: pushed %d model(s) for account %s (complete=%t)", len(kept), account, complete)
 	return nil
 }
 
-func discoverModels(ctx context.Context, cfg config.Config) ([]catalog.Model, error) {
+func discoverModels(ctx context.Context, cfg config.Config) ([]catalog.Model, bool, error) {
 	// A file-backed key (such as the ChatGPT keeper's hourly access token) is
 	// read again every round, so --interval keeps working after it rotates.
 	if cfg.OpenAIAPIKeyFile != "" {
@@ -141,7 +145,7 @@ func discoverModels(ctx context.Context, cfg config.Config) ([]catalog.Model, er
 		}
 		key, err := read(cfg.OpenAIAPIKeyFile)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		cfg.OpenAIAPIKey = key
 	}
@@ -154,15 +158,15 @@ func discoverModels(ctx context.Context, cfg config.Config) ([]catalog.Model, er
 			MaxRetries: cfg.LLMMaxRetries,
 		})
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		return catalog.ListAnthropic(ctx, c.API())
+		return catalog.ListAnthropicWhole(ctx, c.API())
 	}
 	transport, err := config.ProviderTransport(cfg.OpenAITLS)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	models, err := catalog.ListOpenAI(ctx, &http.Client{Transport: transport, Timeout: 60 * time.Second}, cfg.OpenAIBaseURL, cfg.OpenAIAPIKey)
+	models, whole, err := catalog.ListOpenAIWhole(ctx, &http.Client{Transport: transport, Timeout: 60 * time.Second}, cfg.OpenAIBaseURL, cfg.OpenAIAPIKey)
 	if cfg.Provider == config.ProviderOpenAIChatGPT {
 		// Provider openai-chatgpt refuses every default setting (temperature,
 		// top_p, max_output_tokens, extra_body): pushing one would give Hive
@@ -171,5 +175,5 @@ func discoverModels(ctx context.Context, cfg config.Config) ([]catalog.Model, er
 			models[i].DefaultSettings = nil
 		}
 	}
-	return models, err
+	return models, whole, err
 }

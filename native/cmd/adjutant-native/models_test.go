@@ -115,7 +115,7 @@ func TestModelsChatGPTPlan(t *testing.T) {
 	if err := modelsRound(context.Background(), cfg, "chatgpt-plan", true, true, 0, io.Discard); err != nil {
 		t.Fatal(err)
 	}
-	if want := `{"models":[{"id":"gpt-5.5","display_name":"GPT-5.5","context_window":272000}]}`; pushed != want {
+	if want := `{"models":[{"id":"gpt-5.5","display_name":"GPT-5.5","context_window":272000}],"complete":true}`; pushed != want {
 		t.Fatalf("pushed %s, want %s", pushed, want)
 	}
 	if err := os.WriteFile(keyFile, []byte("sk-proj-x\n"), 0o600); err != nil {
@@ -190,9 +190,9 @@ func TestModelsPushNonAgentIdentity(t *testing.T) {
 
 			var seenCfg config.Config
 			orig := discoverModelsFn
-			discoverModelsFn = func(_ context.Context, cfg config.Config) ([]catalog.Model, error) {
+			discoverModelsFn = func(_ context.Context, cfg config.Config) ([]catalog.Model, bool, error) {
 				seenCfg = cfg
-				return []catalog.Model{{ID: "gpt-5.5"}}, nil
+				return []catalog.Model{{ID: "gpt-5.5"}}, true, nil
 			}
 			defer func() { discoverModelsFn = orig }()
 

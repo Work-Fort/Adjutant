@@ -217,3 +217,31 @@ func TestListOpenAIChatGPTPlanModels(t *testing.T) {
 		t.Fatalf("model without limits = %+v", models[1])
 	}
 }
+
+func TestListOpenAIWholePages(t *testing.T) {
+	for body, want := range map[string]bool{
+		`{"data":[{"id":"a"}]}`:                              true,
+		`{"data":[{"id":"a"}],"has_more":false,"next":null}`: true,
+		`{"data":[{"id":"a"}],"has_more":true}`:              false,
+		`{"data":[{"id":"a"}],"next_page_token":"abc"}`:      false,
+		`{"models":[{"name":"a"}],"nextPageToken":"abc"}`:    false,
+		`{"data":[{"id":"a"}],"next_page_token":""}`:         true,
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, body)
+		}))
+		models, whole, err := ListOpenAIWhole(context.Background(), srv.Client(), srv.URL, "")
+		srv.Close()
+		if err != nil || len(models) != 1 || whole != want {
+			t.Errorf("%s: %v, whole=%t (want %t), %v", body, models, whole, want, err)
+		}
+	}
+}
+
+func TestNormalizeCutCounts(t *testing.T) {
+	in := []Model{{ID: "a"}, {ID: "a"}, {ID: "bad id"}, {ID: "b"}, {ID: "c"}}
+	out, dropped, cut := NormalizeCut(in, 2)
+	if len(out) != 2 || dropped != 2 || cut != 1 {
+		t.Fatalf("%v dropped=%d cut=%d", out, dropped, cut)
+	}
+}

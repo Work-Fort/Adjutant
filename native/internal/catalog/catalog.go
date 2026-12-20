@@ -2,8 +2,9 @@
 
 // Package catalog discovers the models an inference account offers and pushes
 // them to Hive's model catalog (PUT /v1/catalog/accounts/{account}/models).
-// The push is bounded (capped count, validated IDs) and additive-only: it
-// sends only what the provider's model list reports (IDs, display names,
+// The push is bounded (capped count, validated IDs). Hive adds the models
+// unless the list is marked complete: then it also retires the account's
+// models that are not in it. The push sends only what the provider's model list reports (IDs, display names,
 // context windows, default settings and features), never base_url,
 // credential_ref or presets.
 package catalog
@@ -110,6 +111,14 @@ func ValidModelID(id string) bool {
 // list at max (DefaultMaxModels when <= 0, never above HardMaxModels). It
 // returns the kept models and how many were dropped.
 func Normalize(in []Model, max int) ([]Model, int) {
+	out, dropped, cut := NormalizeCut(in, max)
+	return out, dropped + cut
+}
+
+// NormalizeCut is Normalize, but counts separately how many valid models the
+// cap cut off (cut) and how many invalid or duplicate ones were dropped. A
+// list with cut > 0 is not the whole list of the account.
+func NormalizeCut(in []Model, max int) (out []Model, dropped, cut int) {
 	if max <= 0 {
 		max = DefaultMaxModels
 	}
@@ -117,8 +126,7 @@ func Normalize(in []Model, max int) ([]Model, int) {
 		max = HardMaxModels
 	}
 	seen := map[string]bool{}
-	out := make([]Model, 0, len(in))
-	dropped := 0
+	out = make([]Model, 0, len(in))
 	for _, m := range in {
 		m.ID = strings.TrimSpace(m.ID)
 		m.DisplayName = strings.TrimSpace(m.DisplayName)
@@ -134,10 +142,10 @@ func Normalize(in []Model, max int) ([]Model, int) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	if len(out) > max {
-		dropped += len(out) - max
+		cut = len(out) - max
 		out = out[:max]
 	}
-	return out, dropped
+	return out, dropped, cut
 }
 
 // ListOpenAI lists models from an OpenAI-compatible GET {baseURL}/models.
@@ -147,9 +155,17 @@ func Normalize(in []Model, max int) ([]Model, int) {
 // server reports a limit in one of the contextLimits fields, DefaultSettings
 // and Features when it reports any of the modelDefaults fields.
 func ListOpenAI(ctx context.Context, httpClient *http.Client, baseURL, apiKey string) ([]Model, error) {
+	models, _, err := ListOpenAIWhole(ctx, httpClient, baseURL, apiKey)
+	return models, err
+}
+
+// ListOpenAIWhole is ListOpenAI. It also reports whether the list is whole:
+// false if the server points to a further page (has_more, next_page_token,
+// nextPageToken or next) that is not followed.
+func ListOpenAIWhole(ctx context.Context, httpClient *http.Client, baseURL, apiKey string) ([]Model, bool, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(baseURL, "/")+"/models", nil)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	req.Header.Set("Accept", "application/json")
 	if apiKey != "" {
@@ -157,15 +173,15 @@ func ListOpenAI(ctx context.Context, httpClient *http.Client, baseURL, apiKey st
 	}
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("list models: %w", err)
+		return nil, false, fmt.Errorf("list models: %w", err)
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxListBytes))
 	if err != nil {
-		return nil, fmt.Errorf("read models response: %w", err)
+		return nil, false, fmt.Errorf("read models response: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("list models: HTTP %d: %s", resp.StatusCode, truncate(strings.TrimSpace(string(body)), 300))
+		return nil, false, fmt.Errorf("list models: HTTP %d: %s", resp.StatusCode, truncate(strings.TrimSpace(string(body)), 300))
 	}
 	var parsed struct {
 		Data []struct {
@@ -175,7 +191,11 @@ func ListOpenAI(ctx context.Context, httpClient *http.Client, baseURL, apiKey st
 			contextLimits
 			modelDefaults
 		} `json:"data"`
-		Models []struct {
+		HasMore       bool            `json:"has_more"`
+		NextPageToken json.RawMessage `json:"next_page_token"`
+		NextPageCamel json.RawMessage `json:"nextPageToken"`
+		Next          json.RawMessage `json:"next"`
+		Models        []struct {
 			Slug             string `json:"slug"`
 			Name             string `json:"name"`
 			Model            string `json:"model"`
@@ -187,7 +207,7 @@ func ListOpenAI(ctx context.Context, httpClient *http.Client, baseURL, apiKey st
 		} `json:"models"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
-		return nil, fmt.Errorf("decode models response: %w", err)
+		return nil, false, fmt.Errorf("decode models response: %w", err)
 	}
 	var out []Model
 	for _, d := range parsed.Data {
@@ -219,12 +239,26 @@ func ListOpenAI(ctx context.Context, httpClient *http.Client, baseURL, apiKey st
 			Features:        m.features(),
 		})
 	}
-	return out, nil
+	whole := !parsed.HasMore
+	for _, raw := range []json.RawMessage{parsed.NextPageToken, parsed.NextPageCamel, parsed.Next} {
+		if t := strings.TrimSpace(string(raw)); t != "" && t != "null" && t != `""` && t != "false" {
+			whole = false
+		}
+	}
+	return out, whole, nil
 }
 
 // ListAnthropic lists models through the Anthropic Models API.
 func ListAnthropic(ctx context.Context, api *sdk.Client) ([]Model, error) {
+	models, _, err := ListAnthropicWhole(ctx, api)
+	return models, err
+}
+
+// ListAnthropicWhole is ListAnthropic. It also reports whether the list is
+// whole: false if the loop stopped at its cap before the last page.
+func ListAnthropicWhole(ctx context.Context, api *sdk.Client) ([]Model, bool, error) {
 	var out []Model
+	whole := true
 	pager := api.Models.ListAutoPaging(ctx, sdk.ModelListParams{Limit: sdk.Int(100)})
 	for pager.Next() {
 		m := pager.Current()
@@ -237,23 +271,33 @@ func ListAnthropic(ctx context.Context, api *sdk.Client) ([]Model, error) {
 			DefaultSettings: DefaultSettings{MaxOutputTokens: parseTokens(m.JSON.MaxTokens.Raw())}.orNil(),
 		})
 		if len(out) >= HardMaxModels*2 {
+			whole = false
 			break
 		}
 	}
 	if err := pager.Err(); err != nil {
-		return nil, fmt.Errorf("list anthropic models: %w", err)
+		return nil, false, fmt.Errorf("list anthropic models: %w", err)
 	}
-	return out, nil
+	return out, whole, nil
 }
 
 // PushRequest is the body of PUT /v1/catalog/accounts/{account}/models.
 type PushRequest struct {
 	Models []Model `json:"models"`
+	// Complete says that Models is the whole current list of the account, so
+	// Hive may retire the models that are not in it. Sent only when true.
+	Complete bool `json:"complete,omitempty"`
 }
 
-// Push sends discovered models to Hive for account (additive-only on the
-// Hive side). It never sends base_url or credential_ref.
+// Push sends discovered models to Hive for account (Hive adds them; it retires
+// others only for a complete list, see PushList). It never sends base_url or credential_ref.
 func Push(ctx context.Context, hiveURL, token string, tlsCfg config.TLSConfig, account string, models []Model) error {
+	return PushList(ctx, hiveURL, token, tlsCfg, account, models, false)
+}
+
+// PushList is Push. With complete the request says that models is the whole
+// current list of the account.
+func PushList(ctx context.Context, hiveURL, token string, tlsCfg config.TLSConfig, account string, models []Model, complete bool) error {
 	if !accountPattern.MatchString(account) {
 		return fmt.Errorf("invalid account name %q", account)
 	}
@@ -263,7 +307,7 @@ func Push(ctx context.Context, hiveURL, token string, tlsCfg config.TLSConfig, a
 	if len(models) > HardMaxModels {
 		return fmt.Errorf("refusing to push %d models (cap %d)", len(models), HardMaxModels)
 	}
-	body, err := json.Marshal(PushRequest{Models: models})
+	body, err := json.Marshal(PushRequest{Models: models, Complete: complete})
 	if err != nil {
 		return err
 	}
