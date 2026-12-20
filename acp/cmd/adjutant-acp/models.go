@@ -58,6 +58,9 @@ type modelReporter struct {
 	ask func(ctx context.Context, candidates []string) (acpclient.ProviderModels, error)
 	// sizes reads each model's real context size; nil reads none.
 	sizes modelSizes
+	// sizeCache keeps the sizes read in the current pass of modelRounds, so
+	// that the accounts of a pass do not read a model twice. Nil: no sharing.
+	sizeCache map[string]int
 }
 
 // round makes one report. It sends nothing, and says why in the error, unless
@@ -103,7 +106,7 @@ func (r modelReporter) round(ctx context.Context, account string, push, asJSON b
 		return errors.New("the connector knows no model")
 	}
 	if r.sizes != nil {
-		withSizes(list, r.sizes(ctx, modelIDs(list)))
+		withSizes(list, r.readSizes(ctx, modelIDs(list)))
 	}
 	if asJSON {
 		if err := json.NewEncoder(stdout).Encode(list); err != nil {
@@ -122,6 +125,41 @@ func (r modelReporter) round(ctx context.Context, account string, push, asJSON b
 	}
 	log.Printf("adjutant-acp: models: reported %d model(s) for account %s", len(list), account)
 	return nil
+}
+
+// readSizes reads the sizes that the pass has not read yet. All reads together
+// get at most half of the round's remaining time, so that the report is still
+// sent without the sizes that are missing.
+func (r modelReporter) readSizes(ctx context.Context, ids []string) map[string]int {
+	cache := r.sizeCache
+	if cache == nil {
+		cache = map[string]int{}
+	}
+	var todo []string
+	for _, id := range ids {
+		if _, ok := cache[id]; !ok {
+			todo = append(todo, id)
+		}
+	}
+	if len(todo) > 0 {
+		sctx, cancel := ctx, context.CancelFunc(func() {})
+		if dl, ok := ctx.Deadline(); ok {
+			sctx, cancel = context.WithTimeout(ctx, time.Until(dl)/2)
+		}
+		for id, n := range r.sizes(sctx, todo) {
+			if n > 0 {
+				cache[id] = n
+			}
+		}
+		cancel()
+	}
+	out := map[string]int{}
+	for _, id := range ids {
+		if n, ok := cache[id]; ok {
+			out[id] = n
+		}
+	}
+	return out
 }
 
 // forbiddenHint says what to do about a 403 of Hive.
@@ -261,7 +299,9 @@ func askConnectorModels(ctx context.Context, cfg config.Config, candidates []str
 	if cfg.ClaudeCodeExecutable != "" {
 		env = append(env, "CLAUDE_CODE_EXECUTABLE="+cfg.ClaudeCodeExecutable)
 	}
-	c, err := acpclient.StartForCheck(cfg.ACPBin, cfg.CheckACPArgs(), dir, env,
+	// Always claude-agent-acp, whatever ADJUTANT_ACP_MODE says.
+	bin, args := cfg.ClaudeConnector()
+	c, err := acpclient.StartForCheck(bin, args, dir, env,
 		"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")
 	if err != nil {
 		return acpclient.ProviderModels{}, err
@@ -279,6 +319,7 @@ func askConnectorModels(ctx context.Context, cfg config.Config, candidates []str
 func modelRounds(ctx context.Context, r modelReporter, accounts []string, push, asJSON bool, interval, timeout time.Duration, stdout io.Writer) int {
 	for {
 		failed := 0
+		r.sizeCache = map[string]int{} // sizes are read once per pass
 		for _, account := range accounts {
 			roundCtx, cancel := context.WithTimeout(ctx, timeout)
 			err := r.round(roundCtx, account, push, asJSON, stdout)

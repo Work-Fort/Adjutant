@@ -519,6 +519,16 @@ func (c *Config) resolveAgent() {
 	}
 }
 
+// ClaudeConnector is the binary and the arguments of claude-agent-acp, as
+// ADJUTANT_ACP_MODE=claude would choose them, whatever the mode is. An explicit
+// ADJUTANT_ACP_BIN and ADJUTANT_ACP_ARGS are kept only when the mode is Claude.
+func (c Config) ClaudeConnector() (bin string, args []string) {
+	if isClaudeACPMode(c.ACPMode) {
+		return c.ACPBin, c.ACPArgs
+	}
+	return resolveToolsBinary(c.ToolsDir, HarnessClaude, "/usr/local/bin/"+HarnessClaude), nil
+}
+
 // copilotArgs are the default arguments of the Copilot CLI. Without onlyIfSet,
 // --available-tools is passed also when availableTools is "" (no tools).
 func (c Config) copilotArgs(availableTools string, onlyIfSet bool) []string {

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Work-Fort/Adjutant/acp/internal/config"
 )
@@ -89,5 +90,73 @@ func TestClaudeModelSizesMissingBinary(t *testing.T) {
 	got := claudeModelSizes(config.Config{ClaudeCodeExecutable: "/nonexistent/claude"})(context.Background(), []string{"x"})
 	if len(got) != 0 {
 		t.Errorf("sizes: %v", got)
+	}
+}
+
+// A size reader that blocks until its context ends must not cost the report.
+func TestModelsRoundSizesNeverCostTheReport(t *testing.T) {
+	h := newFakeCatalog()
+	var asked [][]string
+	r := reporter(h, knownAnswer, nil, &asked)
+	r.sizes = func(ctx context.Context, _ []string) map[string]int {
+		<-ctx.Done()
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := r.round(ctx, "claude", true, false, os.Stderr); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.puts) != 1 {
+		t.Fatalf("puts: %d", len(h.puts))
+	}
+	for _, m := range h.puts[0].Models {
+		if m.ContextWindow != nil {
+			t.Errorf("%s has a size", m.ID)
+		}
+	}
+}
+
+// The sizes are read once per pass, and again in the next pass.
+func TestModelRoundsReadSizesOncePerPass(t *testing.T) {
+	h := newFakeCatalog()
+	var asked [][]string
+	r := reporter(h, knownAnswer, nil, &asked)
+	reads := 0
+	r.sizes = func(_ context.Context, ids []string) map[string]int {
+		reads += len(ids)
+		out := map[string]int{}
+		for _, id := range ids {
+			out[id] = 1000000
+		}
+		return out
+	}
+	modelRounds(context.Background(), r, []string{"claude", "claude"}, true, false, 0, time.Minute, os.Stderr)
+	if reads != 3 || len(h.puts) != 2 {
+		t.Errorf("reads %d, puts %d", reads, len(h.puts))
+	}
+	if h.puts[1].Models[0].ContextWindow == nil {
+		t.Error("second account lacks the sizes")
+	}
+	modelRounds(context.Background(), r, []string{"claude"}, true, false, 0, time.Minute, os.Stderr)
+	if reads != 6 {
+		t.Errorf("next pass must read again: %d", reads)
+	}
+}
+
+// A read that ends with its context leaves no process behind.
+func TestReadClaudeModelSizeKillsOnTimeout(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "claude")
+	pidf := filepath.Join(dir, "pid")
+	os.WriteFile(bin, []byte("#!/bin/sh\necho $$ > "+pidf+"\nsleep 60 &\nwait\n"), 0o755)
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	if _, err := readClaudeModelSize(ctx, config.Config{ClaudeCodeExecutable: bin}, "m"); err == nil {
+		t.Fatal("expected error")
+	}
+	b, _ := os.ReadFile(pidf)
+	if processRunsText(strings.TrimSpace(string(b))) {
+		t.Error("process is left")
 	}
 }

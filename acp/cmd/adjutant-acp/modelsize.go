@@ -98,13 +98,16 @@ func readClaudeModelSize(ctx context.Context, cfg config.Config, model string) (
 	if err := os.Mkdir(cfgDir, 0o700); err != nil {
 		return 0, err
 	}
-	cmd := exec.Command(bin, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--model", model)
+	cmd := exec.CommandContext(ctx, bin, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--model", model)
 	cmd.Dir = dir
 	cmd.Env = append(slices.DeleteFunc(os.Environ(), func(kv string) bool {
 		name, _, _ := strings.Cut(kv, "=")
 		return slices.Contains(claudeSizeDropEnv, name)
 	}), "CLAUDE_CONFIG_DIR="+cfgDir, "DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent", "GIT_TERMINAL_PROMPT=0")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	// exec kills the group only while the process is not yet waited for.
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = 2 * time.Second
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return 0, err
@@ -118,12 +121,9 @@ func readClaudeModelSize(ctx context.Context, cfg config.Config, model string) (
 	}
 	defer func() {
 		_ = stdin.Close()
+		// Not yet waited for, so the process ID is still ours.
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		_ = cmd.Wait()
-	}()
-	go func() { // unblock the read when the time is over
-		<-ctx.Done()
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}()
 	if _, err := io.WriteString(stdin, `{"type":"control_request","request_id":"size","request":{"subtype":"get_context_usage"}}`+"\n"); err != nil {
 		return 0, err
