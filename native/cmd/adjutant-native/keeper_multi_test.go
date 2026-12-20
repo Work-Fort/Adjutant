@@ -115,16 +115,16 @@ func TestPushPlanModels(t *testing.T) {
 	defer srv.Close()
 	var seen config.Config
 	orig := discoverModelsFn
-	discoverModelsFn = func(_ context.Context, cfg config.Config) ([]catalog.Model, error) {
+	discoverModelsFn = func(_ context.Context, cfg config.Config) ([]catalog.Model, bool, error) {
 		seen = cfg
-		return []catalog.Model{{ID: "gpt-5.5"}, {ID: "gpt-5.5"}}, nil
+		return []catalog.Model{{ID: "gpt-5.5"}, {ID: "gpt-5.5"}}, true, nil
 	}
 	defer func() { discoverModelsFn = orig }()
 	cfg := config.Config{HiveURL: srv.URL, TLS: config.TLSConfig{CAFile: "/ca"}, OpenAIAPIKeyFile: "/other"}
 	if n, err := pushPlanModels(context.Background(), cfg, "one", "plan-token"); err != nil || n != 1 {
 		t.Fatalf("%d, %v", n, err)
 	}
-	if path != "PUT /v1/catalog/accounts/one/models" || body != `{"models":[{"id":"gpt-5.5"}]}` {
+	if path != "PUT /v1/catalog/accounts/one/models" || body != `{"models":[{"id":"gpt-5.5"}],"complete":true}` {
 		t.Errorf("%s %s", path, body)
 	}
 	if seen.Provider != config.ProviderOpenAIChatGPT || seen.OpenAIBaseURL != config.OpenAIChatGPTBaseURL ||

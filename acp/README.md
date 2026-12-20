@@ -522,6 +522,31 @@ Run a single designated auth-keeper instance (`adjutant-acp --auth-keeper`, or `
 | `ADJUTANT_AUTH_KEEPER_OUTPUT_MODE` | `0600` | File permissions applied to published worker credential files |
 | `ADJUTANT_AUTH_KEEPER_CLAUDE_ARGS` | `-p --no-session-persistence --output-format text Reply OK` | Optional space-separated args passed to `claude` for proactive refresh |
 | `CLAUDE_CODE_EXECUTABLE` | `<ToolsDir>/bin/claude` | Unmodified `claude` binary path invoked by `--auth-keeper` |
+| `ADJUTANT_ACCOUNT` | – | With `HIVE_URL`: the Hive account(s) whose model list the keeper reports (see below) |
+
+## Model list for Hive (`adjutant-acp models`)
+
+`adjutant-acp models` reports the whole current model list of a Hive account of kind `claude-acp`, so that Hive can retire the models that are gone. It asks the connector (`claude-agent-acp`) with its ACP request `_providers/models`, which needs no session, no prompt and no sign-in, and it needs no agent profile in Hive: a Hive identity that is not an agent works (`HIVE_URL`, `HIVE_TOKEN` or `HIVE_TOKEN_FILE`).
+
+```sh
+adjutant-acp models --account claude-max                  # print what the connector knows
+adjutant-acp models --push --account claude-max           # PUT .../models with "complete": true
+adjutant-acp models --push --account a --account b --interval 6h
+```
+
+Flags: `--push`, `--account` (repeatable), `--json`, `--interval` (0 = once, minimum 1m), `--timeout` (per round, default 60s).
+
+Each round:
+
+1. Reads the account's models from Hive (`GET /v1/catalog/accounts/{account}/models`, including those with `unavailable_since`) and its kind from the same answer (only if it is missing there, from the list of accounts; with no kind, nothing is sent). The kind must be `claude-acp`, otherwise it refuses. The account's own models are required. The command adds the models of the accounts of kind `anthropic-api` as candidates when it can read them; a 403 or 404 there is normal, not a failure. `--auth-keeper` never asks for other accounts.
+2. Starts a **new** connector process in a new, empty `CLAUDE_CONFIG_DIR` (never the real one, which holds the keeper's refresh token) and without Claude credentials (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`; `CLAUDE_CODE_EXECUTABLE` is kept), sends `initialize` and `_providers/models` with the candidates, and stops it, also after an error or a timeout. The connector caches its answers for the life of its process, so a process is never asked twice.
+3. Sends `PUT /v1/catalog/accounts/{account}/models` with `"complete": true`: the `knownModels` (ID and name), plus each model already listed for the account that the connector knows only as another name of a known model (`knownCandidates`), so that a working alias is not retired. No context window or default settings are sent: they are not known here.
+
+It sends **nothing** if any step fails, if the candidates cannot be read, if the connector knows no model or does not know the method (JSON-RPC `-32601`); the reason is logged, and with `--interval` the next round goes on.
+
+**Run one reporter for each account.** What the connector knows depends on the installed Claude Code version, so two reporters with different versions for the same account would overwrite each other. Ordinary agents do not report.
+
+`--auth-keeper` also runs these rounds (at start, then every 6h) when `HIVE_URL` and `ADJUTANT_ACCOUNT` (the account, or several separated by commas) are set, for installations without a separate timer. A failure there is only logged and never disturbs the sign-in work. The keeper identity must be set explicitly as the keeper of the `claude-acp` account in Hive (or have `agent:configure`); on a 403 the log says so.
 
 ## Building & Testing
 

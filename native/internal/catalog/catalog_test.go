@@ -169,6 +169,31 @@ func TestListAnthropicContextWindow(t *testing.T) {
 	}
 }
 
+func TestListAnthropicLeavesOutRetired(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"data":[
+			{"type":"model","id":"active","lifecycle":"active"},
+			{"type":"model","id":"deprecated","lifecycle":"deprecated"},
+			{"type":"model","id":"retired","lifecycle":"retired"},
+			{"type":"model","id":"missing"}
+		],"has_more":false}`)
+	}))
+	defer srv.Close()
+	api := sdk.NewClient(option.WithBaseURL(srv.URL), option.WithAPIKey("k"), option.WithMaxRetries(0))
+	models, whole, err := ListAnthropicWhole(context.Background(), &api)
+	if err != nil || !whole {
+		t.Fatalf("whole=%v err=%v", whole, err)
+	}
+	var ids []string
+	for _, m := range models {
+		ids = append(ids, m.ID)
+	}
+	if strings.Join(ids, " ") != "active deprecated missing" {
+		t.Fatalf("ids: %v", ids)
+	}
+}
+
 func TestPushContextWindow(t *testing.T) {
 	var raw []byte
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -215,5 +240,33 @@ func TestListOpenAIChatGPTPlanModels(t *testing.T) {
 	}
 	if models[1].ContextWindow != 0 || models[1].DefaultSettings != nil {
 		t.Fatalf("model without limits = %+v", models[1])
+	}
+}
+
+func TestListOpenAIWholePages(t *testing.T) {
+	for body, want := range map[string]bool{
+		`{"data":[{"id":"a"}]}`:                              true,
+		`{"data":[{"id":"a"}],"has_more":false,"next":null}`: true,
+		`{"data":[{"id":"a"}],"has_more":true}`:              false,
+		`{"data":[{"id":"a"}],"next_page_token":"abc"}`:      false,
+		`{"models":[{"name":"a"}],"nextPageToken":"abc"}`:    false,
+		`{"data":[{"id":"a"}],"next_page_token":""}`:         true,
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, body)
+		}))
+		models, whole, err := ListOpenAIWhole(context.Background(), srv.Client(), srv.URL, "")
+		srv.Close()
+		if err != nil || len(models) != 1 || whole != want {
+			t.Errorf("%s: %v, whole=%t (want %t), %v", body, models, whole, want, err)
+		}
+	}
+}
+
+func TestNormalizeCutCounts(t *testing.T) {
+	in := []Model{{ID: "a"}, {ID: "a"}, {ID: "bad id"}, {ID: "b"}, {ID: "c"}}
+	out, dropped, cut := NormalizeCut(in, 2)
+	if len(out) != 2 || dropped != 2 || cut != 1 {
+		t.Fatalf("%v dropped=%d cut=%d", out, dropped, cut)
 	}
 }

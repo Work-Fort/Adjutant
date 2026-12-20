@@ -37,7 +37,7 @@ func TestClientCATrust(t *testing.T) {
 		}
 		discover := func(harness string) func(string) error {
 			return func(url string) error {
-				_, err := discoverModels(ctx, config.Config{Harness: harness, OpenAIBaseURL: url, OpenAITLS: tlsCfg})
+				_, _, err := discoverModels(ctx, config.Config{Harness: harness, OpenAIBaseURL: url, OpenAITLS: tlsCfg})
 				return err
 			}
 		}

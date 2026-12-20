@@ -99,7 +99,7 @@ func companyProxy(t *testing.T, version uint16) {
 				if got := proxy.Requests(); !slices.Contains(got, name+"llm.example"+tc.chat) {
 					t.Errorf("%s %s: requests %q, error %v", tc.provider, tc.harness, got, err)
 				}
-				_, err = discoverModels(ctx, cfg)
+				_, _, err = discoverModels(ctx, cfg)
 				if got := proxy.Requests(); !slices.Contains(got, name+"llm.example"+tc.models) {
 					t.Errorf("%s %s models: requests %q, error %v", tc.provider, tc.harness, got, err)
 				}

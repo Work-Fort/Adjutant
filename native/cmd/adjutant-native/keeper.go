@@ -129,10 +129,14 @@ func pushPlanModels(ctx context.Context, cfg config.Config, account, accessToken
 	cfg.OpenAIBaseURL = config.OpenAIChatGPTBaseURL
 	cfg.OpenAIAPIKey, cfg.OpenAIAPIKeyFile = accessToken, ""
 	cfg.OpenAITLS = cfg.TLS
-	models, err := discoverModelsFn(ctx, cfg)
+	models, whole, err := discoverModelsFn(ctx, cfg)
 	if err != nil {
 		return 0, err
 	}
-	kept, _ := catalog.Normalize(models, catalog.DefaultMaxModels)
-	return len(kept), catalog.Push(ctx, cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, account, kept)
+	kept, _, cut := catalog.NormalizeCut(models, catalog.DefaultMaxModels)
+	complete := whole && cut == 0
+	if !complete {
+		log.Printf("adjutant-native: auth-keeper: the model list of %s is not whole: pushing without complete", account)
+	}
+	return len(kept), catalog.PushList(ctx, cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, account, kept, complete)
 }
