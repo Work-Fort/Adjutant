@@ -90,7 +90,7 @@ When Hive provisioning returns a `profile`, the runner applies it over the envir
 | Profile field | Effect |
 |---|---|
 | `runtime` | Must be `adjutant-acp` |
-| `harness` | `claude-agent-acp`, `agy` or `copilot` (without it, `provider` `github-copilot` selects `copilot`); replaces `ADJUTANT_ACP_MODE`. If that changes the agent, `ADJUTANT_ACP_BIN` and `ADJUTANT_ACP_ARGS` are ignored |
+| `harness` | `claude-agent-acp`, `agy` or `copilot` (without it, `provider` `github-copilot` selects `copilot`); replaces `ADJUTANT_ACP_MODE`. `ADJUTANT_ACP_BIN` and `ADJUTANT_ACP_ARGS` are ignored if that changes the agent, or if the binary has the name of another harness's program (`claude-agent-acp`, `agy` or `copilot`) |
 | `model` | Set in every ACP session, see below |
 | `credential_ref` | Folder name below `ADJUTANT_AUTH_SHARE_DIR`, for example `claude` for `/run/workfort-auth/claude/.credentials.json` (Claude) or `gemini` for `.../gemini/antigravity-oauth-token` (`agy`), or, for `copilot`, the name of a secret file below `ADJUTANT_SECRETS_DIR` holding a GitHub token (for example `copilot-token` for `/run/secrets/copilot-token`). This is not the account name. Required for Claude; without it `agy` uses its own login in `ADJUTANT_GEMINI_DIR` and `copilot` its own sign-in in `ADJUTANT_COPILOT_CONFIG_DIR` |
 | `account`, `profile_revision` | Logged and reported |
