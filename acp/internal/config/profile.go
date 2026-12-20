@@ -131,7 +131,7 @@ func (c *Config) ApplyProfile(p *Profile) error {
 	if err != nil {
 		return err
 	}
-	if harness != c.ACPMode && !(harness == HarnessClaude && isClaudeACPMode(c.ACPMode)) {
+	if harness != c.ACPMode && !(harness == HarnessClaude && isClaudeACPMode(c.ACPMode)) || otherHarnessBinary(c.explicit.bin, harness) {
 		c.explicit.bin, c.explicit.args = "", nil
 	}
 	c.explicit.sentinel = "" // the profile decides the credentials
@@ -180,6 +180,18 @@ func (c *Config) ApplyProfile(p *Profile) error {
 	}
 	c.FromProfile = true
 	return nil
+}
+
+// otherHarnessBinary reports whether bin has the name of another harness's
+// program. ADJUTANT_ACP_MODE alone does not show that: Flow removes it for a
+// routed worker but keeps ADJUTANT_ACP_BIN, and the mode then defaults to agy.
+// A binary with any other name is a custom one and is kept.
+func otherHarnessBinary(bin, harness string) bool {
+	switch name := filepath.Base(bin); name {
+	case HarnessClaude, HarnessAgy, HarnessCopilot:
+		return name != harness
+	}
+	return false
 }
 
 func profileHarness(p *Profile, envMode string) (string, error) {
