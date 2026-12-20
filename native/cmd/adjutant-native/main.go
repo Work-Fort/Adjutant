@@ -37,6 +37,7 @@ import (
 	"github.com/Work-Fort/Adjutant/native/internal/network"
 	"github.com/Work-Fort/Adjutant/native/internal/profileboot"
 	"github.com/Work-Fort/Adjutant/native/internal/retry"
+	"github.com/Work-Fort/Adjutant/native/internal/skills"
 	"github.com/Work-Fort/Adjutant/native/internal/usagelog"
 	"github.com/Work-Fort/Adjutant/native/internal/watch"
 	"github.com/Work-Fort/Adjutant/native/internal/workspace"
@@ -78,6 +79,9 @@ func main() {
 	if isVersionCommand(os.Args[1:]) {
 		printVersion(os.Stdout)
 		os.Exit(0)
+	}
+	if len(os.Args) > 1 && os.Args[1] == skills.Command {
+		os.Exit(skills.RunCLI(os.Args[2:], os.Stdout, os.Stderr))
 	}
 	if len(os.Args) > 1 && os.Args[1] == jobs.Action {
 		os.Exit(jobs.RunCLI(os.Args[2:], os.Getenv, os.Stdout, os.Stderr))
