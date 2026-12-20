@@ -87,6 +87,8 @@ Minimal, container-native Go runtime (`CGO_ENABLED=0`) built on `registry.fedora
 | `ADJUTANT_WEBHOOK_EVENTS` | no | `turn.finished,agent.state_changed` | Comma-separated event filter |
 | `ADJUTANT_WEBHOOK_TIMEOUT` | no | `5s` | Time limit of one delivery request |
 
+Hive does not send memory documents with `load: reference`. For each memory level that has some, the hydrated prompt ends that level's section with their number and the `hive memory search` command to find them. This line does not count toward the `ADJUTANT_HIVE_*_MEMORY_MAX_BYTES` budgets.
+
 ## Background jobs (`adjutant bg`)
 
 Lets the agent start a long command and be woken by its result, instead of blocking a turn or polling. There is no extra model tool: the agent calls the CLI from `bash`, and the CLI talks to the runner over the [drain control socket](#graceful-drain-adjutant-drain).

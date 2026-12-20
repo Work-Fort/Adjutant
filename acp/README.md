@@ -78,6 +78,8 @@ Because `agy` (`antigravity-cli`) and `claude-agent-acp` (via `@anthropic-ai/cla
 | `ADJUTANT_FLOW_BIN` | no | `flow` | Flow CLI used to fetch the work item (inherits `FLOW_*` mTLS/token env; nothing secret in argv) |
 | `ADJUTANT_FLOW_RETRY_ATTEMPTS` / `ADJUTANT_FLOW_RETRY_INTERVAL` | no | `5` / `2s` | Bounded retry for `flow items get`: at the start on transport/5xx errors (4xx fails fast), after a turn on every error |
 
+Hive does not send memory documents with `load: reference`. For each memory level that has some, the hydrated prompt ends that level's section with their number and the `hive memory search` command to find them. This line does not count toward the `ADJUTANT_HIVE_*_MEMORY_MAX_BYTES` budgets.
+
 ## Hive profile
 
 When Hive provisioning returns a `profile`, the runner applies it over the environment at boot. A later change applies at the next turn when it can, see [profile changes](#profile-changes-between-turns), else at the next restart. Without a profile the environment variables above apply unchanged. If Hive answers provisioning with `403` or `404`, the runner cannot see a profile, says so in the log and uses the environment.
