@@ -4,6 +4,7 @@ package auth
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -19,7 +20,8 @@ import (
 // none.
 var neverExpires = time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)
 
-// keyRefusedError: the provider refused the API key (HTTP 401 or 403).
+// keyRefusedError: the provider refused the API key (HTTP 401 or 403, or 400
+// from Google).
 type keyRefusedError struct{ status int }
 
 func (e *keyRefusedError) Error() string {
@@ -101,8 +103,26 @@ func sameOrigin(req *http.Request, via []*http.Request) error {
 	return nil
 }
 
-// httpKeyCheck reads the provider's model list with the key. 401 and 403
-// refuse the key. Nothing of the answer or the key is in its errors.
+// googleInvalidArgument reports whether body is Google's INVALID_ARGUMENT
+// error. Google answers a wrong key with it and HTTP 400, not 401; the model
+// list request has no other argument. Other 400s, such as FAILED_PRECONDITION
+// for an unsupported location, say nothing about the key.
+func googleInvalidArgument(body []byte) bool {
+	type answer struct {
+		Error struct {
+			Status string `json:"status"`
+		} `json:"error"`
+	}
+	var one answer
+	if json.Unmarshal(body, &one) == nil {
+		return one.Error.Status == "INVALID_ARGUMENT"
+	}
+	var list []answer // some Google endpoints wrap the error in a list
+	return json.Unmarshal(body, &list) == nil && len(list) > 0 && list[0].Error.Status == "INVALID_ARGUMENT"
+}
+
+// httpKeyCheck reads the provider's model list with the key. 401 and 403, and
+// Google's 400 for a wrong key, refuse the key. Nothing of the answer or the key is in its errors.
 func httpKeyCheck(client *http.Client) func(ctx context.Context, kind, baseURL, key string) error {
 	c := *client
 	c.CheckRedirect = sameOrigin
@@ -131,9 +151,10 @@ func httpKeyCheck(client *http.Client) func(ctx context.Context, kind, baseURL, 
 			return fmt.Errorf("model list request: %w", err)
 		}
 		defer resp.Body.Close()
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 		switch {
-		case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
+		case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden,
+			kind == KindGoogleAPI && resp.StatusCode == http.StatusBadRequest && googleInvalidArgument(body):
 			return &keyRefusedError{resp.StatusCode}
 		case resp.StatusCode < 200 || resp.StatusCode >= 300:
 			return fmt.Errorf("model list request: HTTP %d", resp.StatusCode)

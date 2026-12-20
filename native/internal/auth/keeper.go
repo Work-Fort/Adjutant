@@ -108,7 +108,7 @@ type KeeperConfig struct {
 	Logf func(format string, args ...any)
 
 	// CheckKey asks the provider whether it accepts an API key before it is
-	// stored (default: read the provider's model list, see apicheck.go).
+	// stored (default: read the provider's model list, see apikey.go).
 	CheckKey func(ctx context.Context, kind, baseURL, key string) error
 
 	// Set by Multi for one of its accounts; empty in single-account mode.

@@ -374,7 +374,7 @@ func (m *Multi) take(listed []hive.SignInAccount) {
 			r.MissingSince = time.Time{}
 		case r.MissingSince.IsZero():
 			r.MissingSince = now
-			m.logf("account %s: no longer in Hive's list; removing its access token, and its sign-in if it stays away for %s", account, signInRetention)
+			m.logf("account %s: no longer in Hive's list; removing its credential from the share, and the saved one if it stays away for %s", account, signInRetention)
 		case r.MissingSince.After(now): // the clock was set back
 			r.MissingSince = now
 		}
@@ -485,9 +485,9 @@ func (m *Multi) reconcile(ctx context.Context) {
 			failed[e.account] = true
 			m.logOnce("share "+e.account, "account %s: cannot update %s (retrying): %v", e.account, e.path, e.err)
 		case e.written:
-			m.logf("account %s: published the access token to %s", e.account, e.path)
+			m.logf("account %s: published the credential to %s", e.account, e.path)
 		case e.wiped:
-			m.logf("account %s: removed the access token file %s", e.account, e.path)
+			m.logf("account %s: removed the credential file %s", e.account, e.path)
 		}
 	}
 	for account := range refs {

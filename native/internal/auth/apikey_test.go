@@ -420,6 +420,36 @@ func TestHTTPKeyCheck(t *testing.T) {
 	}
 }
 
+// Google answers a wrong key with 400 INVALID_ARGUMENT (seen live on
+// 2026-12-20), not with 401.
+func TestHTTPKeyCheckGoogleWrongKey(t *testing.T) {
+	const wrongKey = `{"error":{"code":400,"message":"Please pass a valid API key","status":"INVALID_ARGUMENT"}}`
+	const location = `{"error":{"code":400,"message":"User location is not supported","status":"FAILED_PRECONDITION"}}`
+	for _, tc := range []struct {
+		name, kind, body string
+		refused          bool
+	}{
+		{"wrong key", KindGoogleAPI, wrongKey, true},
+		{"wrong key, in a list", KindGoogleAPI, "[" + wrongKey + "]", true},
+		{"unsupported location", KindGoogleAPI, location, false},
+		{"not JSON", KindGoogleAPI, "bad request", false},
+		{"another provider", KindOpenAICompat, wrongKey, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+			err := httpKeyCheck(srv.Client())(context.Background(), tc.kind, srv.URL, keyOne)
+			var re *keyRefusedError
+			if err == nil || errors.As(err, &re) != tc.refused {
+				t.Errorf("err = %v, want refused: %v", err, tc.refused)
+			}
+		})
+	}
+}
+
 func TestHTTPKeyCheckDoesNotFollowRedirectsToAnotherHost(t *testing.T) {
 	var hits atomic.Int32
 	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
