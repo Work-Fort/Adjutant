@@ -119,6 +119,10 @@ func agentState(ch drain.Change, state string) webhook.State {
 		BootError:       ch.Boot.Error,
 		AdjutantVersion: adjutantVersion(),
 	}
+	if ch.BackgroundTasksKnown {
+		n := ch.BackgroundTaskCount
+		s.BackgroundTaskCount = &n
+	}
 	if name := webhookAgent.Load(); name != nil {
 		s.AgentName = *name
 	}

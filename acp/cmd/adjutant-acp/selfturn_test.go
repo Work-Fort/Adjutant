@@ -225,3 +225,71 @@ func TestBackgroundTaskNoticeIsBounded(t *testing.T) {
 		t.Fatalf("%d bytes: %.200s", len(got), got)
 	}
 }
+
+// statusJSON is `adjutant drain --status --json`.
+func statusJSON(t *testing.T) map[string]any {
+	t.Helper()
+	code, out, errOut := drainCLI("--status", "--json")
+	if code != 0 {
+		t.Fatalf("drain --status --json: code=%d err=%q", code, errOut)
+	}
+	var got map[string]any
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("%q: %v", out, err)
+	}
+	return got
+}
+
+func TestDrainStatusListsBackgroundTasks(t *testing.T) {
+	h := startDaemon(t, map[string]string{"ADJUTANT_ACP_MODE": "claude", "ANTHROPIC_API_KEY": "test"})
+	h.work()
+	if got := statusJSON(t); got["background_task_count"] != float64(0) || len(got["background_tasks"].([]any)) != 0 {
+		t.Fatalf("no tasks: %v", got)
+	}
+	long := strings.Repeat("x", 500)
+	h.emit(
+		`{"sessionUpdate":"async_task_spawned","asyncTaskId":"b1","taskType":"shell","name":"long\nbuild","outputFilePath":"/tmp/secret.output"}`,
+		`{"sessionUpdate":"async_task_spawned","asyncTaskId":"b2","taskType":"subagent","name":"`+long+`"}`,
+	)
+	h.waitFor("two tasks", func() bool { return statusJSON(t)["background_task_count"] == float64(2) })
+	got := statusJSON(t)
+	tasks := got["background_tasks"].([]any)
+	first := tasks[0].(map[string]any)
+	if first["name"] != "long build" || first["type"] != "shell" || len(first) != 2 {
+		t.Errorf("first task %v", first)
+	}
+	if n := len([]rune(tasks[1].(map[string]any)["name"].(string))); n != maxTaskFieldSize+3 {
+		t.Errorf("name of %d characters", n)
+	}
+
+	// While draining and drained the tasks are still listed, and not waited for.
+	h.drained()
+	if got := statusJSON(t); got["state"] != "drained" || got["background_task_count"] != float64(2) {
+		t.Errorf("drained: %v", got)
+	}
+
+	// A task that ends disappears.
+	h.emit(`{"sessionUpdate":"async_task_state_update","asyncTaskId":"b1","state":"completed"}`)
+	h.waitFor("one task", func() bool { return statusJSON(t)["background_task_count"] == float64(1) })
+	h.sigterm(5 * time.Second)
+}
+
+func TestDrainStatusLeavesOutTasksOfAgentThatDoesNotReportThem(t *testing.T) {
+	h := startDaemon(t, map[string]string{"ADJUTANT_ACP_MODE": "generic"})
+	h.work()
+	got := statusJSON(t)
+	if _, has := got["background_tasks"]; has {
+		t.Fatalf("tasks reported by an agent that cannot: %v", got)
+	}
+	if _, has := got["background_task_count"]; has {
+		t.Fatalf("count reported by an agent that cannot: %v", got)
+	}
+	h.sigterm(5 * time.Second)
+}
+
+func TestRunningBackgroundTasksWithoutSession(t *testing.T) {
+	liveClient.Store(nil)
+	if tasks, known := runningBackgroundTasks(); known || tasks != nil {
+		t.Fatalf("known without a session: %v", tasks)
+	}
+}

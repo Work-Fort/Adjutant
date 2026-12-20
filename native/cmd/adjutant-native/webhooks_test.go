@@ -166,3 +166,41 @@ func TestAgentStateChangedFromDrain(t *testing.T) {
 		t.Errorf("events:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
+
+func TestRunningJobsNotKnownWithoutManager(t *testing.T) {
+	if tasks, known := runningJobs(nil); known || tasks != nil {
+		t.Fatalf("known without a job manager: %v", tasks)
+	}
+}
+
+func TestAgentStateChangedCarriesTaskCountOnly(t *testing.T) {
+	sink := withWebhooks(t, webhook.EventAgentStateChanged)
+	setWebhookAgent("agent-y")
+	tasks, known := []drain.Task{{Type: "job", Name: "secret-name"}}, true
+	ctl := drain.NewController(drain.Options{
+		OnChange:        onStateChange,
+		BackgroundTasks: func() ([]drain.Task, bool) { return tasks, known },
+	})
+	ctl.Request()
+	tasks = nil // ending a task sends nothing
+	known = false
+	ctl.Cancel()
+	stopWebhooks(ctl, time.Second)
+
+	var counts []string
+	for _, b := range sink.list() {
+		if strings.Contains(string(b), "secret-name") {
+			t.Fatalf("a task name in %s", b)
+		}
+		var ev adjutantv1.AgentStateChanged
+		if _, _, err := wire.UnmarshalStandardWebhook(b, &ev); err != nil {
+			t.Fatal(err)
+		}
+		v, ok := ev.GetMetadata().AsMap()["background_task_count"]
+		counts = append(counts, fmt.Sprintf("%s:%v:%v", ev.GetReason(), v, ok))
+	}
+	want := "drain_requested:1:true,drain_cancelled:<nil>:false,shutdown:<nil>:false"
+	if got := strings.Join(counts, ","); got != want {
+		t.Errorf("got %s, want %s", got, want)
+	}
+}

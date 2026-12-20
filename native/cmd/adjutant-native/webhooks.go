@@ -13,6 +13,7 @@ import (
 	"github.com/Work-Fort/Adjutant/native/internal/config"
 	"github.com/Work-Fort/Adjutant/native/internal/drain"
 	"github.com/Work-Fort/Adjutant/native/internal/hook"
+	"github.com/Work-Fort/Adjutant/native/internal/jobs"
 	"github.com/Work-Fort/Adjutant/native/internal/llm"
 	"github.com/Work-Fort/Adjutant/native/internal/profileboot"
 	"github.com/Work-Fort/Adjutant/native/internal/webhook"
@@ -121,6 +122,10 @@ func agentState(ch drain.Change, state string) webhook.State {
 		BootError:       ch.Boot.Error,
 		AdjutantVersion: adjutantVersion(),
 	}
+	if ch.BackgroundTasksKnown {
+		n := ch.BackgroundTaskCount
+		s.BackgroundTaskCount = &n
+	}
 	if name := webhookAgent.Load(); name != nil {
 		s.AgentName = *name
 	}
@@ -189,3 +194,17 @@ func turnErrorDetail(cfg config.Config, status string, err error) string {
 }
 
 func setWebhookAgent(name string) { webhookAgent.Store(&name) }
+
+// runningJobs lists the running background jobs for the drain status. It is not
+// known before the job manager exists. Names only, never commands.
+func runningJobs(m *jobs.Manager) ([]drain.Task, bool) {
+	if m == nil {
+		return nil, false
+	}
+	names := m.RunningNames()
+	out := make([]drain.Task, len(names))
+	for i, n := range names {
+		out[i] = drain.Task{Type: "job", Name: n}
+	}
+	return out, true
+}
