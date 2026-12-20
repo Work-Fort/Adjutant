@@ -35,7 +35,8 @@ type AccountLister interface {
 
 // MultiConfig configures a Multi.
 type MultiConfig struct {
-	// ShareDir receives <credential_ref>/access-token for every account.
+	// ShareDir receives <credential_ref>/access-token (ChatGPT) or
+	// <credential_ref>/api-key (API key) for every account.
 	ShareDir string
 	// StateDir is the private directory (0700) of the keeper.
 	StateDir string
@@ -58,6 +59,12 @@ type MultiConfig struct {
 	// PushModels reads the account's models with its access token and sends
 	// them to Hive; it returns their number. nil turns this off.
 	PushModels func(ctx context.Context, account, accessToken string) (int, error)
+	// PushAPIModels does the same for an account with an API key, of the
+	// given kind and base URL ("" = the provider's default). nil turns this
+	// off.
+	PushAPIModels func(ctx context.Context, account, kind, baseURL, apiKey string) (int, error)
+	// CheckKey overrides the check of a new API key (tests).
+	CheckKey func(ctx context.Context, kind, baseURL, key string) error
 }
 
 // accountRecord is what the keeper remembers about an account, apart from its
@@ -65,6 +72,10 @@ type MultiConfig struct {
 type accountRecord struct {
 	// CredentialRef is the account's folder on the share; "" = not served.
 	CredentialRef string `json:"credential_ref,omitempty"`
+	// Kind is the account's kind in Hive; "" = ChatGPT.
+	Kind string `json:"kind,omitempty"`
+	// BaseURL is the account's endpoint; "" = the provider's default.
+	BaseURL string `json:"base_url,omitempty"`
 	// MissingSince is the first answer of Hive without the account.
 	MissingSince time.Time `json:"missing_since,omitzero"`
 }
@@ -76,7 +87,16 @@ type accountsState struct {
 	Folders map[string]string `json:"folders"`
 }
 
-// Multi is the keeper of all ChatGPT accounts that Hive assigns to it. Each
+// setKind notes the kind and endpoint that Hive names.
+func (r *accountRecord) setKind(l hive.SignInAccount) {
+	r.Kind = l.Kind
+	if r.Kind == KindChatGPT {
+		r.Kind = ""
+	}
+	r.BaseURL = strings.TrimRight(strings.TrimSpace(l.BaseURL), "/")
+}
+
+// Multi is the keeper of all accounts with a sign-in or API key that Hive assigns to it. Each
 // account has its own Keeper, state directory and goroutine.
 type Multi struct {
 	cfg    MultiConfig
@@ -122,6 +142,7 @@ func NewMulti(cfg MultiConfig) (*Multi, error) {
 		Interval: cfg.Interval, RefreshLead: cfg.RefreshLead, RefreshTimeout: cfg.RefreshTimeout,
 		RequestTTL: cfg.RequestTTL, OutputMode: cfg.OutputMode, HTTPClient: cfg.HTTPClient,
 		TokenURL: cfg.TokenURL, Resource: cfg.Resource, Now: cfg.Now, Logf: cfg.Logf,
+		CheckKey: cfg.CheckKey,
 	}
 	if err := kc.setDefaults(); err != nil {
 		return nil, err
@@ -334,12 +355,17 @@ func (m *Multi) take(listed []hive.SignInAccount) {
 	m.skipped = skipped
 
 	present := map[string]bool{}
+	byAccount := map[string]hive.SignInAccount{}
 	for _, l := range listed {
 		present[l.Account] = true
+		byAccount[l.Account] = l
 	}
 	now := m.now()
 	for account, r := range m.records {
 		r.CredentialRef = next[account]
+		if l, ok := byAccount[account]; ok && servedKind(l.Kind) {
+			r.setKind(l)
+		}
 		switch {
 		case present[account]:
 			if !r.MissingSince.IsZero() {
@@ -355,7 +381,9 @@ func (m *Multi) take(listed []hive.SignInAccount) {
 	}
 	for account, ref := range next {
 		if m.records[account] == nil {
-			m.records[account] = &accountRecord{CredentialRef: ref}
+			r := &accountRecord{CredentialRef: ref}
+			r.setKind(byAccount[account])
+			m.records[account] = r
 			m.logf("account %s: serving it in folder %s", account, ref)
 		}
 	}
@@ -380,7 +408,7 @@ func assignFolders(current map[string]string, listed []hive.SignInAccount) (next
 		switch {
 		case !config.ValidCredentialRef(l.Account):
 			skipped[l.Account] = "skipped: not a valid account name"
-		case l.Kind != config.ProviderOpenAIChatGPT:
+		case !servedKind(l.Kind):
 			skipped[l.Account] = fmt.Sprintf("skipped: this keeper does not serve kind %q", l.Kind)
 		case !config.ValidCredentialRef(ref):
 			skipped[l.Account] = fmt.Sprintf("credential_ref %q is not a valid folder name", ref)
@@ -469,6 +497,8 @@ func (m *Multi) reconcile(ctx context.Context) {
 	}
 	m.save(m.share.used())
 	for account := range refs {
+		// A changed base_url applies from the next check and model read.
+		m.served[account].k.setBaseURL(m.records[account].BaseURL)
 		m.served[account].setActive(true, "")
 	}
 }
@@ -507,6 +537,15 @@ func (m *Multi) save(folders map[string]string) {
 
 // start makes sure that the account has a running keeper.
 func (m *Multi) start(ctx context.Context, account string) bool {
+	rec := m.records[account]
+	if a := m.served[account]; a != nil && rec != nil && !a.stopping && a.k.accountKind() != normKind(rec.Kind) {
+		// The kind changed in Hive: the keeper of the former kind ends, and
+		// its credential is never published under the new kind.
+		m.logf("account %s: its kind changed from %s to %s", account, a.k.accountKind(), normKind(rec.Kind))
+		a.cancel()
+		<-a.done
+		m.drop(account)
+	}
 	if a := m.served[account]; a != nil {
 		if !a.stopping {
 			return true
@@ -521,14 +560,15 @@ func (m *Multi) start(ctx context.Context, account string) bool {
 	kc := m.keeper
 	kc.Account, kc.name, kc.hostID, kc.legacy = account, account, m.hostID, m.legacy
 	kc.StateDir = filepath.Join(m.keeper.StateDir, accountsDir, account)
-	kc.out = accountOutput{m.share, account}
+	kc.kind, kc.baseURL = rec.Kind, rec.BaseURL
+	kc.out = accountOutput{m.share, account, credentialFile(kc.kind)}
 	var err error
 	if kc.Hive, err = m.cfg.SignIn(account); err == nil {
 		var k *Keeper
 		if k, err = newAccountKeeper(kc); err == nil {
 			delete(m.lastLog, "start "+account)
 			k.publish()
-			m.served[account] = startAccount(ctx, k, m.cfg.PushModels)
+			m.served[account] = startAccount(ctx, k, m.cfg.PushModels, m.cfg.PushAPIModels)
 			return true
 		}
 	}
@@ -588,11 +628,13 @@ func (m *Multi) purge() {
 // keeper stays while the account is missing from Hive's list, so that a
 // renewal under way is finished and saved, and nothing is renewed twice.
 type servedAccount struct {
-	k      *Keeper
-	push   func(ctx context.Context, account, accessToken string) (int, error)
-	cancel context.CancelFunc
-	done   chan struct{}
-	wake   chan struct{}
+	k    *Keeper
+	push func(ctx context.Context, account, accessToken string) (int, error)
+	// pushAPI is push for an API key account.
+	pushAPI func(ctx context.Context, account, kind, baseURL, apiKey string) (int, error)
+	cancel  context.CancelFunc
+	done    chan struct{}
+	wake    chan struct{}
 
 	mu     sync.Mutex
 	active bool // in Hive's list, with a folder
@@ -610,10 +652,11 @@ type servedAccount struct {
 	models modelsPush // only the account's goroutine uses it
 }
 
-func startAccount(ctx context.Context, k *Keeper, push func(context.Context, string, string) (int, error)) *servedAccount {
+func startAccount(ctx context.Context, k *Keeper, push func(context.Context, string, string) (int, error),
+	pushAPI func(context.Context, string, string, string, string) (int, error)) *servedAccount {
 	ctx, cancel := context.WithCancel(ctx)
 	a := &servedAccount{
-		k: k, push: push, cancel: cancel, done: make(chan struct{}), wake: make(chan struct{}, 1),
+		k: k, push: push, pushAPI: pushAPI, cancel: cancel, done: make(chan struct{}), wake: make(chan struct{}, 1),
 		hiveConnected: true, models: modelsPush{result: make(chan modelsResult, 1)},
 	}
 	go a.run(ctx)

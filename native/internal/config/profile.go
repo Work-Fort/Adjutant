@@ -229,6 +229,11 @@ func (c *Config) useCredentialRef(ref string) error {
 	if c.Provider == ProviderOpenAIChatGPT && c.AuthShareDir != "" {
 		return c.useChatGPTCredentialRef(ref)
 	}
+	if c.AuthShareDir != "" && keeperAPIKeyProvider(c.Provider) {
+		if used, err := c.useKeeperAPIKey(ref); used || err != nil {
+			return err
+		}
+	}
 	path := filepath.Join(c.SecretsDir, ref)
 	key, err := ReadSecretFile(path)
 	if err != nil {
@@ -262,6 +267,41 @@ func (c *Config) useChatGPTCredentialRef(ref string) error {
 		return keyError{fmt.Errorf("credential_ref %q (%s): %w: %w", ref, sharePath, drain.ErrNoSignIn, shareErr)}
 	}
 	return keyError{fmt.Errorf("credential_ref %q (%s): %w: %w", ref, secretPath, drain.ErrNoSignIn, err)}
+}
+
+// keeperAPIKeyProvider reports whether the provider may get its API key from
+// the auth keeper (an account whose keeper holds the key entered in the UI).
+func keeperAPIKeyProvider(provider string) bool {
+	switch provider {
+	case ProviderAnthropic, ProviderGoogle, ProviderOpenAICompatible:
+		return true
+	}
+	return false
+}
+
+// useKeeperAPIKey resolves a credential_ref from the keeper's folder
+// <AuthShareDir>/<ref>. used is false when there is no such folder: the key
+// comes from SecretsDir then. With the folder, only its api-key file counts:
+// a missing or unusable file is a missing sign-in and never falls back, so a
+// deleted key is not replaced by an old secret of the same name.
+func (c *Config) useKeeperAPIKey(ref string) (used bool, err error) {
+	dir := filepath.Join(c.AuthShareDir, ref)
+	info, statErr := os.Lstat(dir)
+	switch {
+	case errors.Is(statErr, os.ErrNotExist):
+		return false, nil
+	case statErr != nil:
+		return true, keyError{fmt.Errorf("credential_ref %q (%s): %w: %w", ref, dir, drain.ErrNoSignIn, statErr)}
+	case !info.IsDir():
+		return false, nil
+	}
+	path := filepath.Join(dir, "api-key")
+	key, err := ReadSecretFile(path)
+	if err != nil {
+		return true, keyError{fmt.Errorf("credential_ref %q (%s): %w: %w", ref, path, drain.ErrNoSignIn, err)}
+	}
+	c.setCredential(ref, key, path)
+	return true, nil
 }
 
 func (c *Config) setCredential(ref, key, path string) {

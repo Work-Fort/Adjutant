@@ -118,8 +118,11 @@ type SignInAccount struct {
 	Account       string `json:"account"`
 	Kind          string `json:"kind"`
 	CredentialRef string `json:"credential_ref"`
-	State         string `json:"state"`
-	Connected     bool   `json:"connected"`
+	// BaseURL is the account's endpoint, if it has one; "" = the default
+	// address of the provider.
+	BaseURL   string `json:"base_url,omitempty"`
+	State     string `json:"state"`
+	Connected bool   `json:"connected"`
 }
 
 // SignInLister calls GET /v1/catalog/sign-ins with the keeper's own identity.

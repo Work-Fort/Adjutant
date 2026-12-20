@@ -23,6 +23,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"filippo.io/age"
@@ -38,6 +39,34 @@ const (
 	// MaxRequestTTL is the longest life of a request that Hive accepts.
 	MaxRequestTTL = 48 * time.Hour
 )
+
+// Kinds of account that the keeper serves (the kind of Hive's account). An
+// empty kind in saved state is ChatGPT: state of earlier versions has none.
+const (
+	KindChatGPT      = "openai-chatgpt"
+	KindAnthropicAPI = "anthropic-api"
+	KindGoogleAPI    = "google-api"
+	KindOpenAICompat = "openai-compatible"
+)
+
+// servedKind reports whether the keeper serves accounts of kind.
+func servedKind(kind string) bool {
+	return kind == KindChatGPT || isAPIKind(kind)
+}
+
+// isAPIKind reports whether accounts of kind hold an API key, not a ChatGPT
+// sign-in.
+func isAPIKind(kind string) bool {
+	return kind == KindAnthropicAPI || kind == KindGoogleAPI || kind == KindOpenAICompat
+}
+
+// normKind gives the kind of saved state; "" is ChatGPT.
+func normKind(kind string) string {
+	if kind == "" {
+		return KindChatGPT
+	}
+	return kind
+}
 
 // File names in the private state directory.
 const (
@@ -78,11 +107,17 @@ type KeeperConfig struct {
 	Now  func() time.Time
 	Logf func(format string, args ...any)
 
+	// CheckKey asks the provider whether it accepts an API key before it is
+	// stored (default: read the provider's model list, see apicheck.go).
+	CheckKey func(ctx context.Context, kind, baseURL, key string) error
+
 	// Set by Multi for one of its accounts; empty in single-account mode.
-	name   string         // named in every log line
-	hostID string         // the host ID shared by all accounts
-	out    output         // replaces OutputPath and OutputMode
-	legacy *legacyRequest // an open request of the single-account mode
+	kind    string         // the account's kind; "" = ChatGPT
+	baseURL string         // the account's endpoint; "" = the provider's default
+	name    string         // named in every log line
+	hostID  string         // the host ID shared by all accounts
+	out     output         // replaces OutputPath and OutputMode
+	legacy  *legacyRequest // an open request of the single-account mode
 }
 
 // setDefaults fills in the optional settings.
@@ -113,6 +148,9 @@ func (cfg *KeeperConfig) setDefaults() error {
 	}
 	if cfg.Resource == "" {
 		cfg.Resource = DefaultResource
+	}
+	if cfg.CheckKey == nil {
+		cfg.CheckKey = httpKeyCheck(cfg.HTTPClient)
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
@@ -156,6 +194,8 @@ type pendingRequest struct {
 	ExpiresAt  time.Time `json:"expires_at"`
 	ClientID   string    `json:"client_id,omitempty"`
 	Subject    string    `json:"subject,omitempty"`
+	// Kind is the account's kind when the request was opened; "" = ChatGPT.
+	Kind string `json:"kind,omitempty"`
 }
 
 // signIn is the kept ChatGPT sign-in.
@@ -171,6 +211,10 @@ type signIn struct {
 	Scope             string    `json:"scope"`
 	ExpiresAt         time.Time `json:"expires_at"`
 	EarliestRefreshAt time.Time `json:"earliest_refresh_at,omitzero"`
+	// Kind is the account's kind; "" = ChatGPT. An API key has the kind of
+	// its account and none of the ChatGPT fields.
+	Kind   string `json:"kind,omitempty"`
+	APIKey string `json:"api_key,omitempty"`
 	// ReportedConnected: Hive knows that RequestID is connected.
 	ReportedConnected bool `json:"reported_connected"`
 	// SignInRequired: OpenAI refused the refresh token for good. The record
@@ -203,6 +247,8 @@ type Keeper struct {
 
 	lastLog map[string]string
 	lock    *os.File
+
+	cfgMu sync.Mutex // guards cfg.baseURL: Multi changes it, goroutines read it
 }
 
 // NewKeeper validates cfg, applies defaults, takes the lock of the state
@@ -283,6 +329,24 @@ func (k *Keeper) Close() {
 // HostID is the keeper's stable ext_agent_host_id.
 func (k *Keeper) HostID() string { return k.hostID }
 
+// accountKind is the kind of the keeper's account.
+func (k *Keeper) accountKind() string { return normKind(k.cfg.kind) }
+
+// api reports whether the account holds an API key.
+func (k *Keeper) api() bool { return isAPIKind(k.accountKind()) }
+
+func (k *Keeper) baseURL() string {
+	k.cfgMu.Lock()
+	defer k.cfgMu.Unlock()
+	return k.cfg.baseURL
+}
+
+func (k *Keeper) setBaseURL(u string) {
+	k.cfgMu.Lock()
+	defer k.cfgMu.Unlock()
+	k.cfg.baseURL = u
+}
+
 func (k *Keeper) path(name string) string { return filepath.Join(k.cfg.StateDir, name) }
 
 // loadHostID reads the host ID kept in dir, or creates it.
@@ -331,7 +395,14 @@ func (k *Keeper) load() error {
 		if s.HostID != k.hostID || s.AccountID != k.cfg.Account {
 			return fmt.Errorf("the sign-in in %s is for another host or account", k.path(signInFile))
 		}
-		k.signIn = &s
+		if normKind(s.Kind) == k.accountKind() {
+			k.signIn = &s
+		} else {
+			// The account's kind changed in Hive: the credential of the
+			// former kind is never published under the new one. It stays
+			// on the drive until a new sign-in replaces it.
+			k.logf("ignoring the saved credential of kind %s: the account is now of kind %s", normKind(s.Kind), k.accountKind())
+		}
 	}
 
 	var r pendingRequest
@@ -340,8 +411,11 @@ func (k *Keeper) load() error {
 	case err != nil:
 		k.logf("dropping unreadable open request: %v", err)
 		_, _ = removeFile(k.path(requestFile))
-	case found && k.signIn != nil && r.RequestID == k.signIn.RequestID:
+	case found && k.signIn != nil && r.RequestID == k.signIn.RequestID && normKind(r.Kind) == k.accountKind():
 		// The keeper stopped after saving this request's sign-in.
+		_, _ = removeFile(k.path(requestFile))
+	case found && normKind(r.Kind) != k.accountKind():
+		k.logf("dropping the open request of kind %s: the account is now of kind %s", normKind(r.Kind), k.accountKind())
 		_, _ = removeFile(k.path(requestFile))
 	case found && r.RequestID != "" && r.PrivateKey != "":
 		k.request = &r
@@ -443,7 +517,7 @@ func (k *Keeper) refreshDue(now time.Time) bool {
 func (k *Keeper) renew(ctx context.Context) {
 	s := k.signIn
 	now := k.now()
-	if !s.usable() || k.unsaved || !k.refreshDue(now) {
+	if k.api() || !s.usable() || k.unsaved || !k.refreshDue(now) {
 		return
 	}
 	if !k.nextRefresh.IsZero() && now.Before(k.nextRefresh) {
@@ -510,18 +584,31 @@ func (k *Keeper) publish() {
 		// Renewed tokens are published once they are saved.
 		return
 	}
+	if k.api() {
+		if !s.usable() || s.APIKey == "" {
+			k.removeOutput()
+			return
+		}
+		k.publishSecret(s.APIKey, neverExpires, "the API key")
+		return
+	}
 	if !s.usable() || !k.now().Before(s.ExpiresAt) {
 		k.removeOutput()
 		return
 	}
-	path, written, err := k.cfg.out.publish(s.AccessToken, s.ExpiresAt)
+	k.publishSecret(s.AccessToken, s.ExpiresAt, "the access token")
+}
+
+// publishSecret writes the secret that agents read.
+func (k *Keeper) publishSecret(secret string, expires time.Time, what string) {
+	path, written, err := k.cfg.out.publish(secret, expires)
 	if err != nil {
-		k.logOnce("publish", "cannot publish the access token to %s: %v", path, err)
+		k.logOnce("publish", "cannot publish %s to %s: %v", what, path, err)
 		return
 	}
 	k.clearLog("publish")
 	if written {
-		k.logf("published the access token to %s", path)
+		k.logf("published %s to %s", what, path)
 	}
 }
 
@@ -532,7 +619,7 @@ func (k *Keeper) removeOutput() {
 		return
 	}
 	if removed {
-		k.logf("removed the access token file %s: no valid sign-in", path)
+		k.logf("removed the credential file %s: no valid sign-in", path)
 	}
 }
 
@@ -670,7 +757,13 @@ func (k *Keeper) receive(ctx context.Context, sealed hive.SealedSignIn) bool {
 	if !now.Before(req.ExpiresAt) {
 		return k.fail(ctx, sealed.RequestID, "the request has expired", true)
 	}
-	fresh, err := openDelivery(sealed.Sealed, req, k.cfg.Account, k.hostID)
+	var fresh *signIn
+	var err error
+	if k.api() {
+		fresh, err = openAPIKeyDelivery(sealed.Sealed, req, k.cfg.Account, k.hostID, k.accountKind())
+	} else {
+		fresh, err = openDelivery(sealed.Sealed, req, k.cfg.Account, k.hostID)
+	}
 	if err != nil {
 		var de *deliveryError
 		if !errors.As(err, &de) {
@@ -678,6 +771,16 @@ func (k *Keeper) receive(ctx context.Context, sealed hive.SealedSignIn) bool {
 			return k.fail(ctx, sealed.RequestID, "the keeper cannot open the delivery", true)
 		}
 		return k.fail(ctx, sealed.RequestID, de.reason, true)
+	}
+	if k.api() {
+		// The old key stays in use until the new one is checked and stored.
+		reason, retry := k.checkAPIKey(ctx, fresh.APIKey)
+		if retry {
+			return false
+		}
+		if reason != "" {
+			return k.fail(ctx, sealed.RequestID, reason, true)
+		}
 	}
 	if old := k.signIn; old != nil && old.Subject != "" && fresh.Subject != old.Subject {
 		return k.fail(ctx, sealed.RequestID, "signed in with another ChatGPT account; use another Hive account for it", true)
@@ -692,7 +795,11 @@ func (k *Keeper) receive(ctx context.Context, sealed hive.SealedSignIn) bool {
 		return false
 	}
 	k.backoff, k.nextRefresh = 0, time.Time{}
-	k.logf("saved the sign-in from request %s (access token expires %s)", fresh.RequestID, fresh.ExpiresAt.Format(time.RFC3339))
+	if k.api() {
+		k.logf("saved the API key from request %s", fresh.RequestID)
+	} else {
+		k.logf("saved the sign-in from request %s (access token expires %s)", fresh.RequestID, fresh.ExpiresAt.Format(time.RFC3339))
+	}
 	k.publish()
 	k.request, k.requestSent = nil, false
 	if _, err := removeFile(k.path(requestFile)); err != nil {
@@ -750,8 +857,9 @@ func (k *Keeper) ensureRequest(ctx context.Context) {
 		PrivateKey: identity.String(),
 		PublicKey:  identity.Recipient().String(),
 		ExpiresAt:  now.Add(k.cfg.RequestTTL).Truncate(time.Second),
+		Kind:       k.cfg.kind,
 	}
-	if s := k.signIn; s != nil {
+	if s := k.signIn; s != nil && !k.api() {
 		req.ClientID, req.Subject = s.ClientID, s.Subject
 	}
 	// The private key is on the drive before Hive knows the request.

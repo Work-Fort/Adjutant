@@ -166,7 +166,8 @@ func discoverModels(ctx context.Context, cfg config.Config) ([]catalog.Model, bo
 	if err != nil {
 		return nil, false, err
 	}
-	models, whole, err := catalog.ListOpenAIWhole(ctx, &http.Client{Transport: transport, Timeout: 60 * time.Second}, cfg.OpenAIBaseURL, cfg.OpenAIAPIKey)
+	client := &http.Client{Transport: transport, Timeout: 60 * time.Second, CheckRedirect: sameOriginRedirect}
+	models, whole, err := catalog.ListOpenAIWhole(ctx, client, cfg.OpenAIBaseURL, cfg.OpenAIAPIKey)
 	if cfg.Provider == config.ProviderOpenAIChatGPT {
 		// Provider openai-chatgpt refuses every default setting (temperature,
 		// top_p, max_output_tokens, extra_body): pushing one would give Hive
@@ -176,4 +177,13 @@ func discoverModels(ctx context.Context, cfg config.Config) ([]catalog.Model, bo
 		}
 	}
 	return models, whole, err
+}
+
+// sameOriginRedirect follows a redirect only within the origin that the key
+// was sent to.
+func sameOriginRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 || req.URL.Host != via[0].URL.Host || req.URL.Scheme != via[0].URL.Scheme {
+		return http.ErrUseLastResponse
+	}
+	return nil
 }
