@@ -8,10 +8,10 @@ import (
 )
 
 const (
-	refOrg     = "150 reference documents are not shown here. Find them with `hive memory search <words> --level org`, then `hive memory get <id>`."
-	refTeam    = "2 reference documents are not shown here. Find them with `hive memory search <words> --level team`, then `hive memory get <id>`."
-	refProject = "1 reference document is not shown here. Find it with `hive memory search <words> --level project`, then `hive memory get <id>`."
-	refAgent   = "3 reference documents are not shown here. Find them with `hive memory search <words> --level agent`, then `hive memory get <id>`."
+	refOrg     = "150 reference documents are not shown here. Find them with `hive memory search \"<words>\" --level org`, then `hive memory get <id>`."
+	refTeam    = "2 reference documents are not shown here. Find them with `hive memory search \"<words>\" --level team`, then `hive memory get <id>`."
+	refProject = "1 reference document is not shown here. Find it with `hive memory search \"<words>\" --level project`, then `hive memory get <id>`."
+	refAgent   = "3 reference documents are not shown here. Find them with `hive memory search \"<words>\" --level agent --owner ag_1`, then `hive memory get <id>`."
 )
 
 func TestReferenceCountsMissingNullOrZeroChangeNothing(t *testing.T) {
@@ -36,7 +36,7 @@ func TestReferenceCountsMissingNullOrZeroChangeNothing(t *testing.T) {
 }
 
 func TestReferenceCountsRenderForLevelsWithoutDocuments(t *testing.T) {
-	resp := fetchBody(t, `{"agent":{"name":"lead","runtime":"RT","project":"adjutant"},
+	resp := fetchBody(t, `{"agent":{"id":"ag_1","name":"lead","runtime":"RT","project":"adjutant"},
 		"reference_counts":{"org":150,"team":2,"project":1,"memory":3,"galaxy":9}}`)
 	const want = "## Organization Memory\n\n" + refOrg +
 		"\n\n## Team Memory\n\n" + refTeam +
@@ -62,5 +62,12 @@ func TestReferenceCountFollowsDocumentsAndOverflow(t *testing.T) {
 		"### Additional Memory\n- Big (id: o2) — run `hive memory get o2`\n\n" + refOrg
 	if out := FormatProvisioning(resp, budget); out != want {
 		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
+	}
+}
+
+func TestReferenceCountWithoutAgentIDHasNoOwner(t *testing.T) {
+	out := FormatProvisioning(ProvisioningResponse{ReferenceCounts: ReferenceCounts{Agent: 3}}, MemoryBudget{})
+	if !strings.Contains(out, "--level agent`") || strings.Contains(out, "--owner") {
+		t.Fatalf("got:\n%s", out)
 	}
 }
