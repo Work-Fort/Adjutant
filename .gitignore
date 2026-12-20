@@ -6,3 +6,5 @@
 # Per-variant build artifacts.
 */bin/
 *.log
+/acp/adjutant-acp
+/native/adjutant-native

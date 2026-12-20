@@ -1993,6 +1993,9 @@ func hasSharedCredentials(cfg config.Config) bool {
 }
 
 func runAuthKeeper(ctx context.Context, cfg config.Config) int {
+	if cfg.AuthKeeperShareDir != "" {
+		return runSignInKeeper(ctx, cfg)
+	}
 	claudePrivate := filepath.Join(cfg.ClaudeConfigDir, ".credentials.json")
 	claudeBin := cfg.ClaudeCodeExecutable
 	if claudeBin == "" {
