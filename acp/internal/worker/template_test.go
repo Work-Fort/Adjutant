@@ -140,3 +140,39 @@ func TestReworkNoteWithConfiguredHandIn(t *testing.T) {
 		}
 	}
 }
+
+func TestReworkNoteDefaultTemplate(t *testing.T) {
+	tr := func(id, from, to string) Transition {
+		return Transition{TransitionID: id, FromStepID: from, ToStepID: to}
+	}
+	start := tr("trn_df_start", "stp_df_triage", "stp_df_in_progress")
+	review := tr("trn_df_review", "stp_df_in_progress", "stp_df_local_review")
+	publish := tr("trn_df_approve", "stp_df_local_review", "stp_df_publish_gate")
+	requeue := tr("trn_df_requeue", "stp_df_in_progress", "stp_df_triage")
+	rework := tr("trn_df_rework", "stp_df_local_review", "stp_df_in_progress")
+	prOpen := tr("trn_df_publish", "stp_df_publish_gate", "stp_df_github_pr_open")
+	prRework := tr("trn_df_pr_rework", "stp_df_github_pr_open", "stp_df_in_progress")
+	reviewRework := tr("trn_df_review_rework", "stp_df_local_review", "stp_df_in_progress")
+	filler := []Transition{}
+	for range maxHistoryEntries {
+		filler = append(filler, tr("trn_df_note", "stp_df_in_progress", "stp_df_triage"), start)
+	}
+	for name, tc := range map[string]struct {
+		history []Transition
+		want    bool
+	}{
+		"started":                  {[]Transition{start}, false},
+		"handed in":                {[]Transition{start, review}, false},
+		"at publish gate":          {[]Transition{start, review, publish}, false},
+		"requeued, never handed":   {[]Transition{start, requeue, start}, false},
+		"rework":                   {[]Transition{start, review, rework}, true},
+		"pr rework":                {[]Transition{start, review, publish, prOpen, prRework}, true},
+		"review rework":            {[]Transition{start, review, reviewRework}, true},
+		"hand-in older than shown": {append([]Transition{start, review, rework}, filler...), true},
+	} {
+		p := FormatPrompt(Context{Item: WorkItem{ID: "wi_1"}, History: tc.history})
+		if got := strings.Contains(p, "sent back for rework"); got != tc.want {
+			t.Errorf("%s: rework note %v, want %v", name, got, tc.want)
+		}
+	}
+}

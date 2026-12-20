@@ -19,7 +19,6 @@ const (
 const (
 	defaultWorkingStep = "stp_df_in_progress"
 	defaultHandIn      = "trn_df_review"
-	defaultRework      = "trn_df_rework"
 )
 
 // Template is what a worker has to know about the Flow template of its item.
@@ -90,18 +89,11 @@ func (t Template) HandedIn(start, now string) bool {
 	return now != "" && now != start && now != t.withDefaults().WorkingStep
 }
 
-// sentBack tells whether the item came back after a hand-in. shown is the part
-// of history that the prompt has.
-func (t Template) sentBack(history, shown []Transition) bool {
+// sentBack tells whether the item came back after a hand-in: a transition
+// that leads to the working step follows an earlier hand-in. It looks at the
+// whole history, not only the part the prompt shows.
+func (t Template) sentBack(history []Transition) bool {
 	t = t.withDefaults()
-	if t.HandIn == defaultHandIn {
-		for _, h := range shown {
-			if h.TransitionID == defaultRework {
-				return true
-			}
-		}
-		return false
-	}
 	handedIn := false
 	for _, h := range history {
 		if handedIn && h.ToStepID == t.WorkingStep {
