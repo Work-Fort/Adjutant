@@ -85,7 +85,7 @@ var claudeSizeDropEnv = []string{
 }
 
 func readClaudeModelSize(ctx context.Context, cfg config.Config, model string) (int, error) {
-	bin := cfg.ClaudeCodeExecutable
+	bin := claudeExecutable(cfg)
 	if bin == "" {
 		bin = "claude"
 	}

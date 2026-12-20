@@ -271,6 +271,19 @@ func (c Config) AccountEnv() []string {
 	}
 }
 
+// DefaultModel is the profile model that means "set no model" on Antigravity.
+const DefaultModel = "default"
+
+// SetsModel reports whether the agent is told a model at all. On Antigravity,
+// the model "default" means the account's own default: no model is set.
+// Claude keeps its own "default", a real alias there.
+func (c Config) SetsModel() bool {
+	if c.Model == "" {
+		return false
+	}
+	return !(c.Harness() == HarnessAgy && c.Model == DefaultModel)
+}
+
 // ModelEnv lists the environment variables that select a model. They are
 // removed when the profile sets one: the agent would list an unknown name from
 // there as valid, and a wrong model would only fail in the first turn.

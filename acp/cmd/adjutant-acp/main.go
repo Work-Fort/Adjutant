@@ -511,7 +511,10 @@ func run() (exitCode int) {
 			_ = c.Close()
 			return err
 		}
-		if cfg.Model != "" {
+		if cfg.Model != "" && !cfg.SetsModel() {
+			log.Printf("adjutant-acp: model %q on Antigravity: no model set; the agent uses the account's default (%q)", cfg.Model, c.Model())
+		}
+		if cfg.SetsModel() {
 			modelCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 			selected, err := c.SetModel(modelCtx, sid, cfg.Model)
 			cancel()
@@ -731,7 +734,11 @@ func run() (exitCode int) {
 		case old.ClaudeContextWindow != next.ClaudeContextWindow:
 			log.Printf("adjutant-acp: Hive profile_revision %d changes the context window (%d to %d; 0: Claude Code's default); restarting the ACP session", next.ProfileRevision, old.ClaudeContextWindow, next.ClaudeContextWindow)
 			closeSession()
-		case next.Model != "" && next.Model != old.Model:
+		case next.Model != old.Model && next.Harness() == config.HarnessAgy && next.Model == config.DefaultModel:
+			// The old named model would stay selected in a live session.
+			log.Printf("adjutant-acp: Hive profile_revision %d changes the model to %q (no model set); restarting the ACP session", next.ProfileRevision, next.Model)
+			closeSession()
+		case next.SetsModel() && next.Model != old.Model:
 			modelCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 			selected, err := client.SetModel(modelCtx, sessionID, next.Model)
 			cancel()

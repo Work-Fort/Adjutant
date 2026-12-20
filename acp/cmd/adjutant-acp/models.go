@@ -25,6 +25,7 @@ import (
 	"github.com/Work-Fort/Adjutant/acp/internal/check"
 	"github.com/Work-Fort/Adjutant/acp/internal/config"
 	"github.com/Work-Fort/Adjutant/acp/internal/hive"
+	"github.com/Work-Fort/Adjutant/acp/internal/login"
 	"github.com/Work-Fort/Adjutant/acp/internal/network"
 )
 
@@ -296,8 +297,8 @@ func askConnectorModels(ctx context.Context, cfg config.Config, candidates []str
 		return acpclient.ProviderModels{}, err
 	}
 	env := []string{"CLAUDE_CONFIG_DIR=" + cfgDir}
-	if cfg.ClaudeCodeExecutable != "" {
-		env = append(env, "CLAUDE_CODE_EXECUTABLE="+cfg.ClaudeCodeExecutable)
+	if bin := claudeExecutable(cfg); bin != "" {
+		env = append(env, "CLAUDE_CODE_EXECUTABLE="+bin)
 	}
 	// Always claude-agent-acp, whatever ADJUTANT_ACP_MODE says.
 	bin, args := cfg.ClaudeConnector()
@@ -454,4 +455,18 @@ func modelIDs(list []hive.PutModel) []string {
 		ids[i] = m.ID
 	}
 	return ids
+}
+
+// claudeExecutable looks the Claude program up now (explicit path, tools
+// folder, PATH), so a program added after the start is found. If it is not
+// found, the configured value is kept.
+func claudeExecutable(cfg config.Config) string {
+	explicit := cfg.ClaudeExplicit()
+	if explicit == "" && strings.Contains(cfg.ClaudeCodeExecutable, "/") {
+		explicit = cfg.ClaudeCodeExecutable // resolved at the start: kept
+	}
+	if p, err := login.Find(explicit, cfg.ToolsDir, "claude"); err == nil {
+		return p
+	}
+	return cfg.ClaudeCodeExecutable
 }

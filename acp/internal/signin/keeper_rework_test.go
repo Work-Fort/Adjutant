@@ -12,6 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/Work-Fort/Adjutant/acp/internal/login"
 )
 
 func (h *fakeHive) setAccounts(a ...Account) {
@@ -404,5 +406,27 @@ func TestRestartCorrectsAnOldFailedStateOnce(t *testing.T) {
 				t.Fatalf("reports %+v", r)
 			}
 		})
+	}
+}
+
+// The programs are looked up for each sign-in: one added to the tools folder
+// after the start is found without a restart.
+func TestProgramLookedUpAtEachSignIn(t *testing.T) {
+	tools := t.TempDir()
+	t.Setenv("PATH", t.TempDir())
+	e := newEnv(t, newHive(), func(c *Config) { c.ClaudeBin, c.AgyBin, c.ToolsDir = "", "", tools })
+	for _, kind := range []string{KindClaude, KindAntigravity} {
+		a := &acct{kind: kind}
+		if _, err := e.k.program(a); !errors.Is(err, login.ErrProgramMissing) {
+			t.Fatalf("%s: err %v", kind, err)
+		}
+	}
+	for name, kind := range map[string]string{"claude": KindClaude, "agy": KindAntigravity} {
+		want := filepath.Join(tools, "bin", name)
+		os.MkdirAll(filepath.Dir(want), 0o755)
+		os.WriteFile(want, []byte("#!/bin/sh\n"), 0o755)
+		if got, err := e.k.program(&acct{kind: kind}); err != nil || got != want {
+			t.Fatalf("%s: got %q, %v", kind, got, err)
+		}
 	}
 }
