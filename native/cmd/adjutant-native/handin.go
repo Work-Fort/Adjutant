@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 	"github.com/Work-Fort/Adjutant/native/internal/gitauthor"
 	"github.com/Work-Fort/Adjutant/native/internal/guard"
 	"github.com/Work-Fort/Adjutant/native/internal/jobs"
+	"github.com/Work-Fort/Adjutant/native/internal/loop"
 	"github.com/Work-Fort/Adjutant/native/internal/watch"
 	"github.com/Work-Fort/Adjutant/native/internal/worker"
 	"github.com/Work-Fort/Adjutant/native/internal/workrecord"
@@ -109,7 +111,7 @@ const maxWorkerReprompts = 5
 // setNotice registers what the agent is told before its next model call.
 // setHold registers what refuses a bash command (a hand-in held for Sharkfin
 // messages). author is the git author the runner saves the workspace as.
-func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt string, author gitauthor.Author, background *workerJobs, record *workrecord.Recorder, turn func(context.Context, string) (string, error), setNotice func(func() string), setHold func(func(string) string)) int {
+func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt string, author gitauthor.Author, background *workerJobs, record *workrecord.Recorder, turn func(context.Context, string) (string, error), setNotice func(func(int) string), setHold func(func(string) string)) int {
 	logf := func(format string, args ...any) { log.Printf("adjutant-native: worker: "+format, args...) }
 	tpl := cfg.FlowTemplate
 	flowOpts := worker.Options{
@@ -161,18 +163,35 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt string
 		return exit(0, "stopped by a shutdown signal (normal after a hand-in); work item %s", itemID)
 	}
 	itemBranch := ""
-	// timedOut ends a worker at its time limit. Unless ADJUTANT_WORKER_WRAPUP
-	// is 0, the agent first has one more turn to save its work, and then the
-	// runner saves what is left.
-	timedOut := func() int {
+	// Both limits end normal work. The last burst runs directly, never
+	// through the recovery path, even if it also exhausts its iterations.
+	finishLimit := func(limit *loop.TurnLimitError) int {
+		if ctx.Err() != nil {
+			return shutdown()
+		}
+		setNotice(nil)
+		cause := fmt.Sprintf("worker timeout (%s)", cfg.WorkerTimeout)
+		if limit != nil {
+			cause = fmt.Sprintf("worker turn limit (%d)", limit.Limit)
+		}
+		record.Note(cause + " exceeded")
 		if cfg.WorkerWrapup > 0 {
-			logf("worker timeout (%s) reached; giving the agent a last turn of at most %s to save its work", cfg.WorkerTimeout, cfg.WorkerWrapup)
+			logf("%s reached; giving the agent a last turn of at most %s to save its work", cause, cfg.WorkerWrapup)
 			wrapCtx, cancelWrap := context.WithTimeout(ctx, cfg.WorkerWrapup)
 			record.TurnStarted()
 			text := wrapup.Prompt
-			if tpl.NoGit {
+			if limit != nil {
+				text = wrapup.TurnLimitPrompt(tpl.NoGit)
+			} else if tpl.NoGit {
 				text = wrapup.PromptNoGit
 			}
+			setHold(func(command string) string {
+				if guard.RunsTransition(command, tpl.HandIn) {
+					return "This last turn is only for saving progress. Do not hand in."
+				}
+				return ""
+			})
+			defer setHold(nil)
 			_, err := turn(wrapCtx, text)
 			record.TurnEnded(err == nil)
 			cancelWrap()
@@ -185,7 +204,7 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt string
 		}
 		if cfg.WorkerWrapup > 0 && !tpl.NoGit {
 			background.Close() // no job may change the workspace while it is saved
-			res := wrapup.Save(ctx, wrapup.Options{Dir: cfg.Workspace, ItemID: itemID, Branch: itemBranch, Secret: record.Secret, Name: author.Name, Email: author.Email})
+			res := wrapup.Save(ctx, wrapup.Options{TurnLimit: limit != nil, Dir: cfg.Workspace, ItemID: itemID, Branch: itemBranch, Secret: record.Secret, Name: author.Name, Email: author.Email})
 			if ctx.Err() != nil {
 				return shutdown()
 			}
@@ -194,7 +213,7 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt string
 				record.Note(line)
 			}
 		}
-		return exit(1, "worker timeout (%s) exceeded; work item %s was NOT handed in", cfg.WorkerTimeout, itemID)
+		return exit(1, "%s exceeded; work item %s was NOT handed in", cause, itemID)
 	}
 
 	var startStep string
@@ -226,10 +245,21 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt string
 	defer limits.Cancel()
 	workCtx, warnCtx, warner := limits.Work, limits.Warn, limits.Warner
 	warner.NoGit = tpl.NoGit
-	setNotice(func() string {
+	setNotice(func(completed int) string {
 		text := warner.Take()
 		if text != "" {
 			logf("80%% of the worker timeout (%s) passed; warning the agent", cfg.WorkerTimeout)
+		}
+		// Leave ceil(20%) of the budget, including the upcoming call.
+		remaining := cfg.MaxTurns - completed
+		if cfg.MaxTurns > 0 && remaining == 1+(cfg.MaxTurns-1)/5 {
+			checkpoint := "Commit and push your progress to the item's branch now."
+			if tpl.NoGit {
+				checkpoint = "Save your progress now as the work item directs."
+			}
+			warning := fmt.Sprintf("Model calls remaining in this burst: %d (including this call). %s Hand in only if the work is done.", remaining, checkpoint)
+			logf("turn limit (%d): warning the agent with %d calls remaining", cfg.MaxTurns, remaining)
+			text = strings.TrimSpace(text + "\n\n" + warning)
 		}
 		return text
 	})
@@ -273,6 +303,7 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt string
 			return shutdown()
 		}
 		step, stepErr := worker.CurrentStep(ctx, flowOpts)
+		var limit *loop.TurnLimitError
 		switch {
 		case ctx.Err() != nil:
 			return shutdown()
@@ -285,7 +316,9 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt string
 			}
 			return exit(0, "work item %s handed in (step %s -> %s); exiting", itemID, startStep, step)
 		case errors.Is(workCtx.Err(), context.DeadlineExceeded):
-			return timedOut()
+			return finishLimit(nil)
+		case errors.As(err, &limit):
+			return finishLimit(limit)
 		case failureReason(err) == drain.ReasonSignIn:
 			record.Finish()
 			// The last line has no provider output.
@@ -317,7 +350,7 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt string
 		case ctx.Err() != nil:
 			return shutdown()
 		case workCtx.Err() != nil:
-			return timedOut()
+			return finishLimit(nil)
 		case notices != "":
 			prompt = notices
 			continue

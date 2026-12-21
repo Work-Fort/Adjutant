@@ -29,10 +29,20 @@ const EnvName = "ADJUTANT_WORKER_WRAPUP"
 const WarnShare = 0.8
 
 // Prompt is the last turn, after the time limit.
-const Prompt = "Time is up. Commit and push what you have to the item's branch now, and say in one or two sentences what is left. Do not hand in."
+const Prompt = "Time is up. " + savePrompt
+const savePrompt = "Commit and push what you have to the item's branch now, and say in one or two sentences what is left. Do not hand in."
 
 // PromptNoGit is Prompt for a work item without a git repository.
-const PromptNoGit = "Time is up. Deliver what you have now, the way the work item says, and say in one or two sentences what is left. Do not hand in."
+const PromptNoGit = "Time is up. " + deliverPrompt
+const deliverPrompt = "Deliver what you have now, the way the work item says, and say in one or two sentences what is left. Do not hand in."
+
+// TurnLimitPrompt asks for a checkpoint after the burst budget runs out.
+func TurnLimitPrompt(noGit bool) string {
+	if noGit {
+		return "Turn limit reached. " + deliverPrompt
+	}
+	return "Turn limit reached. " + savePrompt
+}
 
 // Warning is what the agent is told when left is what remains of its time.
 func Warning(left time.Duration) string {
@@ -124,8 +134,9 @@ const maxDiffBytes = 8 << 20
 
 // Options configures Save.
 type Options struct {
-	Dir    string // the workspace
-	ItemID string
+	TurnLimit bool   // saving after burst exhaustion rather than timeout
+	Dir       string // the workspace
+	ItemID    string
 	// Branch is the item's branch; its remote is the one that is pushed to. If
 	// it is empty or has none, it is the remote of the current branch, then
 	// "origin", then the only remote.
@@ -259,7 +270,11 @@ func Save(ctx context.Context, opts Options) Result {
 		if v, _ := g.run("config", "user.email"); strings.TrimSpace(v) == "" {
 			args = append(args, "-c", "user.email="+email)
 		}
-		args = append(args, "commit", "-q", "--no-verify", "-m", CommitMessage(opts.ItemID))
+		message := CommitMessage(opts.ItemID)
+		if opts.TurnLimit {
+			message = fmt.Sprintf("wip(%s): auto-save after worker turn limit", opts.ItemID)
+		}
+		args = append(args, "commit", "-q", "--no-verify", "-m", message)
 		if _, err := g.run(args...); err != nil {
 			return fail("git commit failed: %v", err)
 		}

@@ -57,7 +57,7 @@ type Runner struct {
 	turnUsage             llm.Usage
 	SystemPromptRefresher func(ctx context.Context) (string, error)
 	steerFn               func() string
-	noticeFn              func() string
+	noticeFn              func(int) string
 	holdFn                func(command string) string
 	acceptedFn            func()
 	progressFn            func()
@@ -95,10 +95,10 @@ func (r *Runner) SetSteerFunc(fn func() string) {
 	r.steerFn = fn
 }
 
-// SetNoticeFunc registers a callback polled before every model request of a
-// turn but its first. A text it returns is added as it is, as a message of the
-// user, such as a worker's warning that its time is running out.
-func (r *Runner) SetNoticeFunc(fn func() string) {
+// SetNoticeFunc registers a callback polled with the number of completed
+// iterations before each iteration of a burst. Its text is appended to the
+// initial prompt or added as a new user message between iterations.
+func (r *Runner) SetNoticeFunc(fn func(int) string) {
 	r.noticeFn = fn
 }
 
@@ -109,14 +109,11 @@ func (r *Runner) SetHoldFunc(fn func(command string) string) {
 	r.holdFn = fn
 }
 
-func (r *Runner) appendNotice() {
+func (r *Runner) notice(completed int) string {
 	if r.noticeFn == nil {
-		return
+		return ""
 	}
-	if text := strings.TrimSpace(r.noticeFn()); text != "" {
-		r.history = append(r.history, llm.Message{Role: "user", Content: text})
-		r.unseen++
-	}
+	return strings.TrimSpace(r.noticeFn(completed))
 }
 
 // SetAcceptedFunc registers a callback run after every successful turn
@@ -217,11 +214,21 @@ func (r *Runner) History() []llm.Message {
 	return out
 }
 
+// TurnLimitError means the burst used its last iteration without finishing.
+type TurnLimitError struct{ Limit int }
+
+func (e *TurnLimitError) Error() string {
+	return fmt.Sprintf("exceeded max turns (%d) handling burst", e.Limit)
+}
+
 // HandleBurst appends an incoming message burst and runs tool turns until completion.
 func (r *Runner) HandleBurst(ctx context.Context, burstText string) (string, error) {
 	r.turnUsage = llm.Usage{}
 	if strings.TrimSpace(burstText) == "" {
 		return "", nil
+	}
+	if text := r.notice(0); text != "" {
+		burstText += "\n\n" + text
 	}
 	r.history = append(r.history, llm.Message{
 		Role:    "user",
@@ -232,7 +239,10 @@ func (r *Runner) HandleBurst(ctx context.Context, burstText string) (string, err
 	for turn := 0; turn < r.cfg.MaxTurns; turn++ {
 		if turn > 0 {
 			r.appendPendingSteer()
-			r.appendNotice()
+			if text := r.notice(turn); text != "" {
+				r.history = append(r.history, llm.Message{Role: "user", Content: text})
+				r.unseen++
+			}
 		}
 		if r.shouldCompact() {
 			if err := r.Compact(ctx); err != nil {
@@ -289,7 +299,7 @@ func (r *Runner) HandleBurst(ctx context.Context, burstText string) (string, err
 		}
 	}
 
-	return "", fmt.Errorf("exceeded max turns (%d) handling burst", r.cfg.MaxTurns)
+	return "", &TurnLimitError{Limit: r.cfg.MaxTurns}
 }
 
 func (r *Runner) completeTurn(ctx context.Context) (llm.ChatResponse, error) {

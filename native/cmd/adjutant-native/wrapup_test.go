@@ -197,3 +197,89 @@ func writeFile(t *testing.T, dir, name, text string) {
 		t.Fatal(err)
 	}
 }
+
+func TestWorkerTurnLimitWarningResetsAndLastCallCanFinish(t *testing.T) {
+	w, code, _, logs := runItemWorker(t, map[string]string{"ADJUTANT_MAX_TURNS": "6", "ADJUTANT_WORKER_WRAPUP": "2s"}, func(n int, setStep func(string), rw http.ResponseWriter, _ *http.Request) {
+		if n%6 != 0 {
+			toolCall(rw)
+		} else if n == 12 {
+			setStep("stp_df_local_review")
+		}
+	})
+	if code != 0 || len(w.prompts) != 12 {
+		t.Fatalf("code %d: %s", code, logs)
+	}
+	for i, p := range w.prompts {
+		if strings.Contains(p, "Model calls remaining in this burst: 2") != (i%6 == 4) {
+			t.Errorf("call %d: %q", i+1, p)
+		}
+	}
+}
+
+func TestWorkerTurnLimitSavesAfterFailedWrapup(t *testing.T) {
+	work, bare := gitWorkspace(t)
+	writeFile(t, work, "a.txt", "changed\n")
+	w, code, _, logs := runItemWorker(t, map[string]string{"ADJUTANT_MAX_TURNS": "1", "ADJUTANT_WORKER_WRAPUP": "2s", "ADJUTANT_WORKSPACE": work}, func(_ int, _ func(string), rw http.ResponseWriter, _ *http.Request) { toolCall(rw) })
+	if code != 1 || len(w.prompts) != 2 || !strings.Contains(w.prompts[0], "Model calls remaining in this burst: 1") || !strings.HasPrefix(w.prompts[1], "Turn limit reached.") || !strings.Contains(w.prompts[1], "Do not hand in.") {
+		t.Fatalf("code %d prompts %q: %s", code, w.prompts, logs)
+	}
+	_, record, _ := strings.Cut(logs, "worker record: start")
+	record, _, _ = strings.Cut(record, "worker record: end")
+	if !strings.Contains(record, "worker turn limit (1) exceeded") || strings.Count(record, "wip pushed: branch wip/wi_1") != 1 || !strings.Contains(lastLine(logs), "worker turn limit (1) exceeded; work item wi_1 was NOT handed in") {
+		t.Fatal(logs)
+	}
+	if got := gitRun(t, bare, "show", "wip/wi_1:a.txt"); got != "changed" {
+		t.Fatal(got)
+	}
+}
+
+func TestWorkerTurnLimitWithoutSave(t *testing.T) {
+	for _, tc := range []string{"disabled", "no git"} {
+		t.Run(tc, func(t *testing.T) {
+			work, bare := gitWorkspace(t)
+			writeFile(t, work, "a.txt", "changed\n")
+			env := map[string]string{}
+			want := 2
+			if tc == "no git" {
+				env = writerEnv(atStep("stp_tw_in_progress"))
+				env["ADJUTANT_WORKER_WRAPUP"] = "2s"
+				want++
+			}
+			env["ADJUTANT_MAX_TURNS"], env["ADJUTANT_WORKSPACE"] = "2", work
+			w, code, _, logs := runItemWorker(t, env, func(n int, _ func(string), rw http.ResponseWriter, _ *http.Request) {
+				if n <= 2 {
+					toolCall(rw)
+				}
+			})
+			if code != 1 || len(w.prompts) != want || strings.Contains(logs, "wip ") || gitRun(t, bare, "branch", "--list", "wip/*") != "" {
+				t.Fatalf("code %d: %s", code, logs)
+			}
+			if tc == "no git" && (!strings.Contains(w.prompts[1], "Save your progress") || !strings.Contains(w.prompts[2], "Deliver what you have") || strings.Contains(strings.Join(w.prompts[1:], " "), "push")) {
+				t.Fatal(w.prompts)
+			}
+		})
+	}
+}
+
+func TestWorkerTurnLimitConcurrentTimeout(t *testing.T) {
+	limits := fakeWorkerLimits(t)
+	w, code, _, logs := runItemWorker(t, map[string]string{"ADJUTANT_MAX_TURNS": "1", "ADJUTANT_WORKER_WRAPUP": "2s"}, func(n int, _ func(string), rw http.ResponseWriter, _ *http.Request) {
+		if n == 1 {
+			limits.end()
+			toolCall(rw)
+		}
+	})
+	if code != 1 || len(w.prompts) != 2 || w.prompts[1] != wrapupText || !strings.Contains(lastLine(logs), "worker timeout") {
+		t.Fatalf("code %d: %s", code, logs)
+	}
+}
+
+func TestWorkerTurnLimitHandInOnLastToolWins(t *testing.T) {
+	w, code, _, logs := runItemWorker(t, map[string]string{"ADJUTANT_MAX_TURNS": "1", "ADJUTANT_WORKER_WRAPUP": "2s"}, func(_ int, setStep func(string), rw http.ResponseWriter, _ *http.Request) {
+		setStep("stp_df_local_review")
+		toolCall(rw)
+	})
+	if code != 0 || len(w.prompts) != 1 || !strings.Contains(lastLine(logs), handedIn) {
+		t.Fatalf("code %d: %s", code, logs)
+	}
+}

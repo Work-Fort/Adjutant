@@ -432,7 +432,10 @@ func TestNoticeBeforeTheNextModelCall(t *testing.T) {
 	notice := "About 9 minutes left"
 	runner := NewRunner(client, "m", "sys", testConfig(), nil, func(context.Context, string) string { return "ok" })
 	polls := 0
-	runner.SetNoticeFunc(func() string {
+	runner.SetNoticeFunc(func(completed int) string {
+		if completed == 0 {
+			return ""
+		}
 		polls++
 		out := notice
 		notice = ""
@@ -476,5 +479,25 @@ func TestRunBashHoldFunc(t *testing.T) {
 	held = false
 	if got := runner.runBash(context.Background(), handIn); got != "exit_code: 0" || len(executed) != 2 {
 		t.Fatalf("released hand-in: result %q, executed %q", got, executed)
+	}
+}
+
+// Outside Flow there is still a hard cap and no checkpoint prompt or retry.
+func TestTurnLimitError(t *testing.T) {
+	cfg := testConfig()
+	cfg.MaxTurns = 1
+	calls := 0
+	client := fakeCompleter{fn: func(_ context.Context, req llm.ChatRequest) (llm.ChatResponse, error) {
+		calls++
+		if got := req.Messages[len(req.Messages)-1].Content; got != "start" {
+			t.Fatalf("prompt: %q", got)
+		}
+		return llm.ChatResponse{Message: llm.Message{ToolCalls: []llm.ToolCall{{ID: "tool", Type: "function", Function: llm.FunctionCall{Name: "bash", Arguments: `{"command":"true"}`}}}}}, nil
+	}}
+	runner := NewRunner(client, "m", "sys", cfg, nil, func(context.Context, string) string { return "ok" })
+	_, err := runner.HandleBurst(context.Background(), "start")
+	var limit *TurnLimitError
+	if calls != 1 || !errors.As(err, &limit) || limit.Limit != 1 || err.Error() != "exceeded max turns (1) handling burst" {
+		t.Fatalf("calls %d, error %v", calls, err)
 	}
 }
