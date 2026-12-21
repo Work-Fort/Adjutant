@@ -278,7 +278,12 @@ func TestGoogleRetryBoundedThenErrRateLimited(t *testing.T) {
 	}))
 	defer srv.Close()
 	sleeps := &recordedSleeps{}
-	_, err := newGoogleClient(t, srv.URL, sleeps).Complete(context.Background(), ChatRequest{Model: "m"})
+	attempts := 0
+	ctx := WithAttemptObserver(context.Background(), AttemptObserver{BeforeSend: func() { attempts++ }})
+	_, err := newGoogleClient(t, srv.URL, sleeps).Complete(ctx, ChatRequest{Model: "m"})
+	if attempts != 5 {
+		t.Fatalf("observed %d attempts, want 5", attempts)
+	}
 	if !errors.Is(err, ErrRateLimited) {
 		t.Fatalf("expected ErrRateLimited, got %v", err)
 	}
@@ -454,5 +459,21 @@ func TestParseRetryAfter(t *testing.T) {
 	}
 	if d := ParseRetryAfter("garbage", now); d != 0 {
 		t.Fatalf("garbage: %v", d)
+	}
+}
+
+func TestRetryReportsOnlyDiscardedUsage(t *testing.T) {
+	var discarded []int
+	ctx := WithAttemptObserver(context.Background(), AttemptObserver{
+		DiscardedUsage: func(u Usage) { discarded = append(discarded, u.PromptTokens) },
+	})
+	p := RetryPolicy{MaxRetries: 1, Sleep: func(context.Context, time.Duration) error { return nil }}
+	calls := 0
+	final, err := p.run(ctx, func() (ChatResponse, error) {
+		calls++
+		return ChatResponse{Usage: Usage{Reported: true, PromptTokens: calls}}, &providerError{status: http.StatusTooManyRequests}
+	})
+	if !errors.Is(err, ErrRateLimited) || final.Usage.PromptTokens != 2 || !reflect.DeepEqual(discarded, []int{1}) {
+		t.Fatalf("discarded=%v final=%d err=%v", discarded, final.Usage.PromptTokens, err)
 	}
 }

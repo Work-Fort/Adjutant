@@ -135,6 +135,7 @@ func TestHandleBurstOverflowCompactsOnceAndFailsFast(t *testing.T) {
 			calls++
 			if req.ReasoningBudgetTokens == 512 {
 				return llm.ChatResponse{
+					Usage: llm.Usage{Reported: true, PromptTokens: 12, CompletionTokens: 3},
 					Message: llm.Message{
 						Role: "assistant",
 						ToolCalls: []llm.ToolCall{{
@@ -150,6 +151,10 @@ func TestHandleBurstOverflowCompactsOnceAndFailsFast(t *testing.T) {
 	}
 
 	runner := NewRunner(client, "qwen-test", "sys", testConfig(), nil, nil)
+	var events []string
+	runner.SetWorkerLog(func(format string, args ...any) { events = append(events, fmt.Sprintf(format, args...)) })
+	callbacks := 0
+	runner.SetResponseFunc(func(llm.ChatResponse) { callbacks++ })
 	// Seed prior history so overflow triggers one compaction + retry, then fails fast.
 	runner.history = append(runner.history,
 		llm.Message{Role: "user", Content: "first"},
@@ -157,6 +162,11 @@ func TestHandleBurstOverflowCompactsOnceAndFailsFast(t *testing.T) {
 	)
 
 	_, err := runner.HandleBurst(context.Background(), "third")
+	const unknown = "worker_context summary=0 input_tokens=-1 output_tokens=-1 cached_input_tokens=-1"
+	want := []string{unknown, "worker_context summary=1 input_tokens=12 output_tokens=3 cached_input_tokens=-1", "worker_context compaction=1", "worker_context overflow_retry=1", unknown}
+	if callbacks != 1 || strings.Join(events, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("callbacks=%d log=%q", callbacks, events)
+	}
 	if !errors.Is(err, llm.ErrContextOverflow) {
 		t.Fatalf("expected ErrContextOverflow fail-fast, got %v", err)
 	}

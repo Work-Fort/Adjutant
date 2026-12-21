@@ -362,6 +362,22 @@ Every model response adds one JSON line to `usage/<YYYY-MM>.jsonl` (UTC month, m
 - If a line cannot be written, the error is logged and the turn goes on.
 - The runner never deletes these files.
 
+### Saved Flow worker log
+
+Flow workers also emit `worker_context` lines before tool execution, so hand-in
+need not finish for the counts to survive. Each usage line covers one model
+call (`summary=1` for summaries, `summary=0` otherwise). Take the maximum
+`input_tokens` for peak input. Sum `input_tokens` and `output_tokens` across
+both kinds for total tokens; never add `cached_input_tokens` again. `-1` means
+unknown: exclude it and treat the corresponding total as incomplete.
+
+Event lines each count once: `compaction=1` after history replacement,
+`overflow_retry=1` for a turn or summary retried after context overflow,
+`provider_retry=1` for an additional send within a provider call, and
+`image_retry=1` or `shorter_retry=1` for retries without images or with a
+shorter summary requested. A failed provider attempt that reports usage
+before a retry also gets its own usage line.
+
 ### ChatGPT plan limits
 
 With `ADJUTANT_OPENAI_PLAN_USAGE=true`, a Responses API `subscription_sharing_usage_limit_exceeded` error (HTTP 429 or streamed failure) adds one line to `limits/<YYYY-MM>.jsonl` alongside `usage/`, with the same UTC rotation and permissions. Each line has `time`, `session_id`, `provider`, `account` (if configured), `model`, `error_code` and optionally `retry_after` (a string containing HTTP delay-seconds or an HTTP-date). Missing or invalid `Retry-After` values and provider messages are not recorded. Only failures that also report token counts add a token record.
