@@ -78,6 +78,7 @@ func (t Template) ContinuePrompt(itemID, step string, reminder, reminders int, r
 		b.WriteString("- Finish the work, commit it and push the branch to Combine `origin`.\n")
 		fmt.Fprintf(&b, "- Make sure the item's `combine_branch` names that branch: `flow items update %s --fields-patch '{\"combine_branch\":\"<branch>\"}'`.\n", itemID)
 	}
+	b.WriteString(reportInstruction)
 	fmt.Fprintf(&b, "- Then hand the item in: `flow items transition %s --transition %s`.\n", itemID, t.HandIn)
 	b.WriteString("- Run commands in the foreground and wait for them; do not end your turn while one is still running.\n")
 	b.WriteString("- Do not wait for an answer: a reply reaches you only after your turn ends, if at all. Use your best judgement, and note open questions with `--reason` when you hand the item in.\n")
@@ -94,3 +95,5 @@ func (t Template) ContinuePrompt(itemID, step string, reminder, reminders int, r
 	}
 	return b.String()
 }
+
+const reportInstruction = "- If a report is requested or you are unsure about anything, write your report or concerns BEFORE the hand-in command, as text of its own. Nothing written after the hand-in is kept.\n"

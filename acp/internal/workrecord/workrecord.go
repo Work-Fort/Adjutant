@@ -118,7 +118,7 @@ type Recorder struct {
 	running   bool // a turn
 	completed bool // the last turn ended by itself
 	text      message
-	lastText  message // the last one that is not empty, before text
+	recent    [5]message // nonblank texts before text, newest first
 	notes     []string
 }
 
@@ -257,7 +257,8 @@ func (r *Recorder) resume() {
 
 func (r *Recorder) nextText() {
 	if !r.text.blank() {
-		r.lastText = r.text
+		copy(r.recent[1:], r.recent[:])
+		r.recent[0] = r.text
 	}
 	r.text = message{}
 }
@@ -576,26 +577,42 @@ func (r *Recorder) printLate() {
 
 func (r *Recorder) printMessage() {
 	text, title := r.text, "final message:"
+	var longer message
 	if r.running || !r.completed || text.blank() {
 		title = "last text the agent wrote:"
-		if text.blank() {
-			text = r.lastText
+		r.nextText()
+		text = r.recent[0]
+		// Short progress notes between tool calls can follow the actual report.
+		for _, prev := range r.recent[1:] {
+			if prev.size > text.size && prev.size > longer.size {
+				longer = prev
+			}
 		}
 	}
-	var lines []string
-	if !text.blank() {
-		lines = r.messageLines(text)
-	}
-	if len(lines) == 0 {
+	if text.blank() {
 		r.print("no final message: the agent wrote no text")
 		return
 	}
+	if longer.size == 0 {
+		r.printText(title, text, maxMessageBytes, 1)
+		return
+	}
+	// Reserve half for the earlier text, plus anything the latest didn't use.
+	used := r.printText(title, text, maxMessageBytes/2, 2)
+	r.printText("longest recent text the agent wrote:", longer, maxMessageBytes-used, 1)
+}
+
+func (r *Recorder) printText(title string, text message, budget, parts int) int {
 	r.print(title)
 	const mark = "| " // no line of the message can pass for one of the record
-	room := maxBytes - r.bytes - len(EndLine) - r.overhead
-	for _, l := range cutMiddle(lines, maxMessageBytes, room, maxLines-r.lines-1, r.overhead+len(mark)) {
+	room := (maxBytes - r.bytes - len(EndLine) - r.overhead) / parts
+	count := (maxLines - r.lines - 1) / parts
+	used := 0
+	for _, l := range cutMiddle(r.messageLines(text), budget, room, count, r.overhead+len(mark)) {
 		r.print(mark + l)
+		used += len(l) + 1
 	}
+	return used
 }
 
 // messageLines filters the whole message and splits it into lines.
@@ -624,9 +641,13 @@ func (r *Recorder) messageLines(m message) []string {
 }
 
 // message is a text of which only the start and the end are kept if it is long.
-type message struct{ head, tail []byte }
+type message struct {
+	head, tail []byte
+	size       int
+}
 
 func (m *message) add(s string) {
+	m.size += len(s)
 	if m.tail == nil && len(m.head)+len(s) <= maxTextBytes {
 		m.head = append(m.head, s...)
 		return
