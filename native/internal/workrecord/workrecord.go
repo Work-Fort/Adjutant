@@ -98,10 +98,11 @@ type Result struct {
 
 // Recorder collects and prints the record. It is safe for concurrent use.
 type Recorder struct {
-	opts     Options
-	overhead int // bytes of a log line besides its text
-	secrets  secrets
-	finish   sync.Once
+	lookupWait time.Duration
+	opts       Options
+	overhead   int // bytes of a log line besides its text
+	secrets    secrets
+	finish     sync.Once
 
 	mu        sync.Mutex
 	done      bool
@@ -136,7 +137,11 @@ func New(opts Options) *Recorder {
 	if opts.HandIn == "" {
 		opts.HandIn = defaultHandIn
 	}
-	return &Recorder{opts: opts, overhead: logTimeBytes + len(opts.Prefix)}
+	return &Recorder{
+		opts:       opts,
+		overhead:   logTimeBytes + len(opts.Prefix),
+		lookupWait: defaultLookupWait,
+	}
 }
 
 func (r *Recorder) off() bool { return r == nil || r.opts.Off }

@@ -12,8 +12,8 @@ import (
 	"time"
 )
 
-// lookupWait limits a look at the local repository.
-const lookupWait = 250 * time.Millisecond
+// defaultLookupWait limits a look at the local repository.
+const defaultLookupWait = 250 * time.Millisecond
 
 // refLine is git's line about one branch, for example
 // " ! [rejected]  a -> b (fetch first)" or "   1234567..89abcde  a -> b".
@@ -305,7 +305,7 @@ func (r *Recorder) lookup(dir, ref string) string {
 	if !filepath.IsAbs(dir) {
 		dir = filepath.Join(r.opts.Workspace, dir)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), lookupWait)
+	ctx, cancel := context.WithTimeout(context.Background(), r.lookupWait)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", "rev-parse", "--verify", "--quiet", "--short", ref+"^{commit}")
 	cmd.Dir = dir

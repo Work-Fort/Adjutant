@@ -287,6 +287,8 @@ func TestCommitFromRepository(t *testing.T) {
 	} {
 		output := git(work, "push", "origin", "feat/a")
 		r, out := newTest(t, Options{Workspace: tc.workspace})
+		// Allow for slow git startup under load; this tests ref resolution, not latency.
+		r.lookupWait = 10 * time.Second
 		run(r, "1", tc.command, 0, output)
 		if want := "git push accepted: branch feat/a, commit " + tc.want; !strings.Contains(out.String(), want) {
 			t.Errorf("%s: want %q in:\n%s", tc.command, want, out)
