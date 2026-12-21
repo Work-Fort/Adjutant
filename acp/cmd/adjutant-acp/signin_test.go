@@ -86,6 +86,7 @@ type signInCase struct {
 }
 
 var signInCases = []signInCase{
+	{"copilot profile", "copilot", true, true},
 	{"claude own folder", "claude-agent-acp", false, false},
 	{"claude shared", "claude-agent-acp", false, true},
 	{"claude profile", "claude-agent-acp", true, true},
@@ -101,6 +102,7 @@ func (c signInCase) env(t *testing.T) (env map[string]string, file string) {
 	t.Helper()
 	root := t.TempDir()
 	own := map[string]string{
+		"copilot":          "github-token",
 		"claude-agent-acp": filepath.Join(root, "claude", ".credentials.json"),
 		"agy":              filepath.Join(root, "gemini", "antigravity-cli", "antigravity-oauth-token"),
 	}[c.mode]
@@ -117,6 +119,7 @@ func (c signInCase) env(t *testing.T) (env map[string]string, file string) {
 		"ADJUTANT_CLAUDE_CONFIG_DIR":   filepath.Join(root, "claude"),
 		"ADJUTANT_GEMINI_DIR":          filepath.Join(root, "gemini"),
 		"ADJUTANT_GEMINI_TOKEN_FILE":   "",
+		"ADJUTANT_SECRETS_DIR":         filepath.Join(root, "secrets"),
 		"ADJUTANT_AUTH_SHARE_DIR":      filepath.Join(root, "share"),
 		"ADJUTANT_AUTH_POLL_INTERVAL":  "10ms",
 		"ADJUTANT_EXPECTED_RUNTIME":    "",
@@ -302,4 +305,25 @@ func TestWorkerOnProfileWithRefusedSignIn(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestWorkerCopilotRenewedOnRefusal(t *testing.T) {
+	env, file := (signInCase{"copilot profile", "copilot", true, true}).env(t)
+	putSignIn(t, file)
+	h := newWorkerHarness(t, "renew-copilot", env)
+	requireWorker(t, h, 0, 2, "error ok", handedInLog)
+}
+
+func TestWorkerCopilotEmptyAccountOverridesSecret(t *testing.T) {
+	setSignInWait(t, 100*time.Millisecond)
+	env, file := (signInCase{"copilot profile", "copilot", true, true}).env(t)
+	if err := os.MkdirAll(env["ADJUTANT_SECRETS_DIR"], 0700); err != nil {
+		t.Fatal(err)
+	}
+	putSignIn(t, filepath.Join(env["ADJUTANT_SECRETS_DIR"], "ref"))
+	if err := os.WriteFile(file, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	h := newWorkerHarness(t, "ok", env)
+	requireWorker(t, h, 77, 0, "", noSignInLog)
 }

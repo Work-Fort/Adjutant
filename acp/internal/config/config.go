@@ -133,6 +133,7 @@ type Config struct {
 	// read for each session, so a rotated token is used. It takes precedence
 	// over CopilotGitHubToken.
 	CopilotGitHubTokenFile string
+	copilotRef             string // validated profile ref; the selected file may change between sessions
 	// CopilotGitHubToken is the token from COPILOT_GITHUB_TOKEN.
 	CopilotGitHubToken string
 	// CopilotAvailableTools and CopilotExcludedTools are passed to the Copilot
@@ -566,6 +567,14 @@ func (c Config) CheckACPArgs() []string {
 // CopilotGitHubTokenFile, or "" if the CLI uses its own sign-in. An unreadable
 // or empty token file gives an ErrNoKey error.
 func (c Config) CopilotToken() (string, error) {
+	if c.copilotRef != "" {
+		_, kind, token, err := c.copilotCredential()
+		if err != nil {
+			return "", keyError{err}
+		}
+		log.Printf("adjutant-acp: Copilot sign-in from %s", kind)
+		return token, nil
+	}
 	if c.CopilotGitHubTokenFile != "" {
 		token, err := ReadSecretFile(c.CopilotGitHubTokenFile)
 		if err != nil {

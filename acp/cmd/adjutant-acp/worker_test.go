@@ -124,6 +124,12 @@ while IFS= read -r line; do
           hand_in; end_turn ;;
         second) if [ "$count" -ge 2 ]; then hand_in; fi; end_turn ;;
         errlate) hand_in; printf '{"jsonrpc":"2.0","id":%s,"error":%s}\n' "$id" "${FAKE_ACP_ERROR:-$late}" ;;
+        renew-copilot)
+          if [ "$count" -eq 1 ]; then
+            echo renewed > "$FAKE_SIGN_IN"
+            printf '{"jsonrpc":"2.0","id":%s,"error":%s}\n' "$id" "$refused"
+          elif [ "$COPILOT_GITHUB_TOKEN" = renewed ]; then hand_in; end_turn
+          else exit 1; fi ;;
         signout)
           rm -f "$FAKE_SIGN_IN"
           printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32603,"message":"Internal error","data":{"details":"Not logged in · Please run /login"}}}\n' "$id" ;;
