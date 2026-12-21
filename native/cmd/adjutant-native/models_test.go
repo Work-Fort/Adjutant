@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -87,7 +88,10 @@ func TestModelsChatGPTPlan(t *testing.T) {
 	var listed int
 	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		listed++
-		_, _ = io.WriteString(w, `{"models":[{"slug":"gpt-5.5","display_name":"GPT-5.5","visibility":"list","context_window":272000,"max_output_tokens":128000},{"slug":"hidden","visibility":"hide"}]}`)
+		_, _ = io.WriteString(w, `{"models":[{"slug":"gpt-5.5","display_name":"GPT-5.5","visibility":"list","context_window":272000,"max_context_window":872000,"auto_compact_token_limit":null,"effective_context_window_percent":95,"max_output_tokens":128000},
+ {"slug":"large","context_window":500000,"max_context_window":872000,"auto_compact_token_limit":420000},
+ {"slug":"unknown","context_window":null,"max_context_window":null,"effective_context_window_percent":null},
+ {"slug":"hidden","visibility":"hide"}]}`)
 	}))
 	defer llmSrv.Close()
 	var pushed string
@@ -115,8 +119,17 @@ func TestModelsChatGPTPlan(t *testing.T) {
 	if err := modelsRound(context.Background(), cfg, "chatgpt-plan", true, true, 0, io.Discard); err != nil {
 		t.Fatal(err)
 	}
-	if want := `{"models":[{"id":"gpt-5.5","display_name":"GPT-5.5","context_window":272000}],"complete":true}`; pushed != want {
+	if want := `{"models":[{"id":"gpt-5.5","display_name":"GPT-5.5","context_window":272000,"max_context_window":872000,"effective_context_window_percent":95},{"id":"large","context_window":500000,"max_context_window":872000,"auto_compact_token_limit":420000},{"id":"unknown"}],"complete":true}`; pushed != want {
 		t.Fatalf("pushed %s, want %s", pushed, want)
+	}
+	// A legacy reader still sees numeric defaults, not the ceilings.
+	var legacy struct {
+		Models []struct {
+			Window *int `json:"context_window"`
+		} `json:"models"`
+	}
+	if err := json.Unmarshal([]byte(pushed), &legacy); err != nil || len(legacy.Models) != 3 || legacy.Models[0].Window == nil || *legacy.Models[0].Window != 272000 || legacy.Models[1].Window == nil || *legacy.Models[1].Window != 500000 || legacy.Models[2].Window != nil {
+		t.Fatalf("legacy decode: %v, body %s", err, pushed)
 	}
 	if err := os.WriteFile(keyFile, []byte("sk-proj-x\n"), 0o600); err != nil {
 		t.Fatal(err)

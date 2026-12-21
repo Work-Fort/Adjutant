@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/Work-Fort/Adjutant/native/internal/drain"
+	hivev1 "github.com/Work-Fort/Proto/gen/go/workfort/hive/v1"
 )
 
 // ErrProfile marks a Hive profile this runtime cannot serve (wrong runtime,
@@ -29,18 +30,21 @@ type Profile struct {
 	// AllotAccount and AllotProvider are Hive's Allot slug overrides
 	// (Hive v0.48.0+), exported to the prompt_done hook as ALLOT_ACCOUNT and
 	// ALLOT_PROVIDER.
-	AllotAccount             string          `json:"allot_account,omitempty"`
-	AllotProvider            string          `json:"allot_provider,omitempty"`
-	AccountKind              string          `json:"account_kind,omitempty"`
-	Runtime                  string          `json:"runtime,omitempty"`
-	Harness                  string          `json:"harness,omitempty"`
-	Provider                 string          `json:"provider,omitempty"`
-	Model                    string          `json:"model,omitempty"`
-	BaseURL                  string          `json:"base_url,omitempty"`
-	CredentialRef            string          `json:"credential_ref,omitempty"`
-	Settings                 ProfileSettings `json:"settings,omitempty"`
-	ProfileRevision          int64           `json:"profile_revision,omitempty"`
-	RestartRequestedRevision int64           `json:"restart_requested_revision,omitempty"`
+	AllotAccount  string `json:"allot_account,omitempty"`
+	AllotProvider string `json:"allot_provider,omitempty"`
+	AccountKind   string `json:"account_kind,omitempty"`
+	Runtime       string `json:"runtime,omitempty"`
+	Harness       string `json:"harness,omitempty"`
+	Provider      string `json:"provider,omitempty"`
+	Model         string `json:"model,omitempty"`
+	BaseURL       string `json:"base_url,omitempty"`
+	CredentialRef string `json:"credential_ref,omitempty"`
+	// ModelContext is informational. Hive resolves the selected window in settings;
+	// never forward catalog metadata as inference parameters.
+	ModelContext             *hivev1.ModelContextMetadata `json:"model_context,omitempty"`
+	Settings                 ProfileSettings              `json:"settings,omitempty"`
+	ProfileRevision          int64                        `json:"profile_revision,omitempty"`
+	RestartRequestedRevision int64                        `json:"restart_requested_revision,omitempty"`
 }
 
 // ProfileSettings are the merged per-model settings; unset knobs are omitted.

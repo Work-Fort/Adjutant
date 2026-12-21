@@ -111,7 +111,7 @@ func TestPushDefaultSettings(t *testing.T) {
 	if err := Push(context.Background(), srv.URL, "", config.TLSConfig{}, "novita", models); err != nil {
 		t.Fatal(err)
 	}
-	want := `{"models":[{"id":"a","context_window":200000,"default_settings":{"max_output_tokens":65536,"temperature":1,"extra_body":{"top_k":20}},"features":["reasoning","tools"]},{"id":"b"}]}`
+	want := `{"models":[{"id":"a","context_window":200000,"default_settings":{"extra_body":{"top_k":20},"max_output_tokens":65536,"temperature":1},"features":["reasoning","tools"]},{"id":"b"}]}`
 	if string(raw) != want {
 		t.Fatalf("push body:\n got %s\nwant %s", raw, want)
 	}

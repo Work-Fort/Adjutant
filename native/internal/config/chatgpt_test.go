@@ -347,3 +347,37 @@ func TestOtherProvidersIgnoreAccessToken(t *testing.T) {
 		})
 	}
 }
+
+func TestChatGPTModelContextIsInformational(t *testing.T) {
+	p := chatGPTProfile(t)
+	if p.ModelContext != nil {
+		t.Fatal("legacy profile has metadata")
+	}
+	if err := json.Unmarshal([]byte(`{"context_window":500000,"settings":{"context_window":128000},"model_context":{"context_window":272000,"max_context_window":872000,"auto_compact_token_limit":230000,"effective_context_window_percent":95}}`), p); err != nil {
+		t.Fatal(err)
+	}
+	m := p.ModelContext
+	if m.GetContextWindow() != 272000 || m.GetMaxContextWindow() != 872000 || m.GetAutoCompactTokenLimit() != 230000 || m.GetEffectiveContextWindowPercent() != 95 {
+		t.Fatalf("metadata: %v", m)
+	}
+	dir := t.TempDir()
+	writeSecret(t, dir, "chatgpt-plan", fakeJWT(t, map[string]any{"scope": ChatGPTTokenScope}))
+	cfg := openAIEnv(t, dir)
+	if err := cfg.ApplyProfile(p); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ContextWindow != 128000 || cfg.CompactThreshold != 0.8 || cfg.ExtraBody != nil {
+		t.Fatalf("window=%d threshold=%g extra=%v", cfg.ContextWindow, cfg.CompactThreshold, cfg.ExtraBody)
+	}
+}
+
+func TestProfileModelContextPresence(t *testing.T) {
+	var p Profile
+	if err := json.Unmarshal([]byte(`{"model_context":{"context_window":500000,"auto_compact_token_limit":null,"effective_context_window_percent":0}}`), &p); err != nil {
+		t.Fatal(err)
+	}
+	m := p.ModelContext
+	if m.GetContextWindow() != 500000 || m.MaxContextWindow != nil || m.AutoCompactTokenLimit != nil || m.EffectiveContextWindowPercent == nil {
+		t.Fatalf("metadata: %v", m)
+	}
+}
