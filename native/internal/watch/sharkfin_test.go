@@ -24,6 +24,9 @@ func TestWaitOnceInvokesWatchAndRespectsStateFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("WaitOnce: %v", err)
 	}
+	if !strings.Contains(out, "--format json") {
+		t.Fatalf("missing JSON flag: %q", out)
+	}
 	if !strings.Contains(out, "watch --once --burst 3s --state-file "+filepath.Join(stateDir, "sharkfin-watch.state")) {
 		t.Fatalf("unexpected sharkfin args: %q", out)
 	}

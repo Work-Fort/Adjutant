@@ -87,6 +87,7 @@ func WorkerIdentity(getenv func(string) string, dirs ...string) (name, source st
 
 // Message is a Sharkfin message for the worker.
 type Message struct {
+	action      cardAction
 	ID          int64  `json:"id"`
 	Seq         int64  `json:"seq"`
 	Channel     string `json:"channel"`
@@ -381,6 +382,7 @@ func FormatMessages(identity, workItemID string, msgs []Message, dropped int, ha
 		if m.FromType != "" {
 			fmt.Fprintf(&b, " (%s)", oneLineText(m.FromType))
 		}
+		b.WriteString(m.press())
 		if m.SentAt != "" {
 			fmt.Fprintf(&b, " at %s", oneLineText(m.SentAt))
 		}

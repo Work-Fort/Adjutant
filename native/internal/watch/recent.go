@@ -148,7 +148,7 @@ func (m recentMessage) line() string {
 	if len(text) == 0 {
 		text = []rune("(no text)")
 	}
-	return fmt.Sprintf("%s#%d %s (%s) %s: %s", target, m.Seq, oneLine(m.From), oneLine(m.FromType), oneLine(m.SentAt), string(text))
+	return fmt.Sprintf("%s#%d %s (%s)%s %s: %s", target, m.Seq, oneLine(m.From), oneLine(m.FromType), Message(m).press(), oneLine(m.SentAt), string(text))
 }
 
 // oneLine replaces every run of whitespace and control characters by a space.

@@ -23,6 +23,9 @@ func TestWaitOnceInvokesSharkfin(t *testing.T) {
 	if err != nil {
 		t.Fatalf("WaitOnce: %v", err)
 	}
+	if !strings.Contains(out, "--format json") {
+		t.Fatalf("missing JSON flag: %q", out)
+	}
 	if !strings.Contains(out, "--state-file "+filepath.Join(stateDir, "sharkfin-watch.state")) {
 		t.Fatalf("unexpected args: %q", out)
 	}

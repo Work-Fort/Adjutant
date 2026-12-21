@@ -23,6 +23,7 @@ func (m *Message) UnmarshalJSON(data []byte) error {
 		var old legacy
 		if json.Unmarshal(data, &old) == nil && old.ID != 0 {
 			*m = Message(old)
+			m.action = readAction(data)
 			return nil
 		}
 		// The follower still delivers messages with a missing or unreadable
@@ -66,7 +67,8 @@ func (m *Message) UnmarshalJSON(data []byte) error {
 		}
 	}
 	*m = Message{
-		ID: id, Seq: seq, Channel: n.GetChannel(), ChannelType: n.GetChannelType(),
+		action: readAction(data),
+		ID:     id, Seq: seq, Channel: n.GetChannel(), ChannelType: n.GetChannelType(),
 		From: n.GetFrom(), FromType: n.GetFromType(), Body: n.GetBody(),
 	}
 	if ts := n.GetSentAt(); ts != nil {
