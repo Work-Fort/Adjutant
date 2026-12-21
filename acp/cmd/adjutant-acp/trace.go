@@ -49,14 +49,15 @@ func (t *sessionTrace) update(p *sessionUpdate, meta updateMeta) {
 	}
 	switch u.Kind {
 	case "agent_message_chunk":
-		var b struct{ Type, Text string }
-		if json.Unmarshal(u.Content, &b) == nil && b.Type == "text" {
-			if len(t.answer)+len(b.Text) > 64<<10 {
-				t.sink.Stop()
-				return
-			}
-			t.answer += b.Text
+		var b struct {
+			Type string
+			Text *string
 		}
+		if json.Unmarshal(u.Content, &b) != nil || b.Type != "text" || b.Text == nil || len(t.answer)+len(*b.Text) > 64<<10 {
+			t.sink.Stop()
+			return
+		}
+		t.answer += *b.Text
 		return
 	case "tool_call":
 		if t.id != "" || u.ToolCallID == "" || len(u.ToolCallID)+len(p.SessionID)+len(u.Name) > 1024 {
@@ -76,9 +77,19 @@ func (t *sessionTrace) update(p *sessionUpdate, meta updateMeta) {
 		return
 	}
 	terminal := u.Status == "completed" || u.Status == "failed"
-	input := u.RawInput
-	if len(input) == 0 || string(input) == "{}" {
-		input = u.Args
+	// An empty placeholder isn't evidence of a call. Wait for actual
+	// arguments, or freeze the prefix if the terminal update lacks them.
+	var input json.RawMessage
+	for _, raw := range []json.RawMessage{u.RawInput, u.Args} {
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(raw, &fields) == nil && len(fields) > 0 {
+			input = raw
+			break
+		}
+	}
+	if terminal && !t.called && input == nil {
+		t.sink.Stop()
+		return
 	}
 	if t.name == "" && len(u.Name) <= 128 {
 		t.name = u.Name
@@ -88,7 +99,7 @@ func (t *sessionTrace) update(p *sessionUpdate, meta updateMeta) {
 		t.sink.Stop()
 		return
 	}
-	if !t.called && (len(input) > 0 || terminal) {
+	if !t.called && len(input) > 0 {
 		t.sink.Call(t.name, input)
 		t.called = true
 		if guard.RunsTransition(commandOf(input), t.handIn) {

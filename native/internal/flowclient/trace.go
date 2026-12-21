@@ -233,7 +233,21 @@ func (t *Trace) clean(s string, drop bool) (string, *a.WorkerTraceMarkers) {
 	return s, nil
 }
 
-func (t *Trace) Start(runner, task string) {
+// Metadata is optional. Reject paths, endpoints, account labels and anything
+// the worker's secret filter recognizes rather than copying profile fields.
+var traceLabel = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.+-]{0,95}$`)
+
+func (t *Trace) label(value string) string {
+	if !traceLabel.MatchString(value) {
+		return ""
+	}
+	if _, markers := t.clean(value, false); markers != nil {
+		return ""
+	}
+	return value
+}
+
+func (t *Trace) Start(runner, provider, model, task string) {
 	if t == nil {
 		return
 	}
@@ -244,7 +258,7 @@ func (t *Trace) Start(runner, task string) {
 		return
 	}
 	text, m := t.clean(task, false)
-	t.emit(&a.WorkerTraceEvent{Body: &a.WorkerTraceEvent_Start{Start: &a.WorkerTraceStart{Runner: runner, Task: text, TaskMarkers: m}}})
+	t.emit(&a.WorkerTraceEvent{Body: &a.WorkerTraceEvent_Start{Start: &a.WorkerTraceStart{Runner: runner, Provider: t.label(provider), Model: t.label(model), Task: text, TaskMarkers: m}}})
 }
 
 func (t *Trace) Call(name string, input []byte) {

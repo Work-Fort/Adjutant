@@ -43,7 +43,7 @@ func TestSyntheticWorkerTrace(t *testing.T) {
 				t.Fatal("capture disabled")
 			}
 			defer tr.Close()
-			tr.Start("native", "Fix Sum")
+			tr.Start("native", "local", "model-a", "Fix Sum")
 			for _, s := range os.Environ() {
 				if strings.Contains(s, capability) {
 					t.Fatal("capability in child environment")

@@ -447,7 +447,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 			runner.SetObserver(&recordObserver{ctx: ctx, record: record, trace: trace, handIn: cfg.FlowTemplate.HandIn})
 			background := openWorkerJobs(cfg, bashEnv, record, logf)
 			defer background.Close()
-			return runFlowWorker(ctx, cfg, workItem, oneShotPrompt, author, background, record, trace, turn, runner.SetNoticeFunc, runner.SetHoldFunc)
+			return runFlowWorker(ctx, cfg, workItem, oneShotPrompt, model, author, background, record, trace, turn, runner.SetNoticeFunc, runner.SetHoldFunc)
 		}
 		reply, err := turn(ctx, oneShotPrompt)
 		if err != nil {

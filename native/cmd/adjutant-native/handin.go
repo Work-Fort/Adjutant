@@ -112,7 +112,7 @@ const maxWorkerReprompts = 5
 // setNotice registers what the agent is told before its next model call.
 // setHold registers what refuses a bash command (a hand-in held for Sharkfin
 // messages). author is the git author the runner saves the workspace as.
-func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt string, author gitauthor.Author, background *workerJobs, record *workrecord.Recorder, trace *flowclient.Trace, turn func(context.Context, string) (string, error), setNotice func(func(int) string), setHold func(func(string) string)) int {
+func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt, model string, author gitauthor.Author, background *workerJobs, record *workrecord.Recorder, trace *flowclient.Trace, turn func(context.Context, string) (string, error), setNotice func(func(int) string), setHold func(func(string) string)) int {
 	logf := func(format string, args ...any) { log.Printf("adjutant-native: worker: "+format, args...) }
 	tpl := cfg.FlowTemplate
 	flowOpts := worker.Options{
@@ -223,7 +223,7 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt string
 		var wc worker.Context
 		wc, err = worker.FetchContext(ctx, flowOpts)
 		if err == nil {
-			trace.Start("native", wc.Item.Title+"\n"+wc.Item.Description)
+			trace.Start("native", cfg.Provider, model, wc.Item.Title+"\n"+wc.Item.Description)
 		}
 		wc.Template = tpl
 		startStep, prompt = wc.Item.CurrentStepID, worker.FormatPrompt(wc)

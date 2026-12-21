@@ -195,6 +195,9 @@ func (u *updateReader) read(params json.RawMessage) {
 	}
 	var p sessionUpdate
 	if json.Unmarshal(params, &p) != nil {
+		if u.trace != nil {
+			u.trace.sink.Stop()
+		}
 		return
 	}
 	var meta updateMeta

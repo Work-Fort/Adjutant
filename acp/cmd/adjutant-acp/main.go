@@ -1603,9 +1603,7 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 		}
 		return exit(1, "fetch work item %s failed: %v", cfg.FlowWorkItemID, err)
 	}
-	if s.trace != nil {
-		s.trace.sink.Start("acp", wc.Item.Title+"\n"+wc.Item.Description)
-	}
+	traceStarted := false
 	itemID, startStep := wc.Item.ID, wc.Item.CurrentStepID
 	flowOpts.WorkItemID = itemID
 	tpl := cfg.FlowTemplate
@@ -1784,6 +1782,15 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 			return exit(1, "session start failed: %s", record.Filter(err.Error()))
 		}
 
+		if s.trace != nil && !traceStarted {
+			// The configured selection may have been rejected. Only record what the session reported.
+			model := ""
+			if c := s.client(); c != nil {
+				model = c.Model()
+			}
+			s.trace.sink.Start("acp", cfg.Provider, model, wc.Item.Title+"\n"+wc.Item.Description)
+			traceStarted = true
+		}
 		promptText := strings.TrimSpace(takeMessages(false) + "\n\n" + reminder)
 		if newSession {
 			promptText = strings.TrimSpace(s.bootstrap() + "\n\n---\n\n" + itemPrompt + "\n\n" + promptText)

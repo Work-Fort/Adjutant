@@ -79,7 +79,7 @@ func TestTraceTerminal(t *testing.T) {
 				w.WriteHeader(test.status)
 				io.WriteString(w, test.body)
 			})
-			tr.Start("native", "task")
+			tr.Start("native", "local", "model-a", "task")
 			tr.Finish("done")
 			tr.Close()
 			if calls.Load() != 1 {
@@ -146,7 +146,7 @@ func TestTraceSanitizedQueue(t *testing.T) {
 		events = append(events, req.Events...)
 		ack(w, int64(len(events)))
 	})
-	tr.Start("acp", "token: CANARY")
+	tr.Start("acp", "local", "model-a", "token: CANARY")
 	tr.Call("Bash", []byte(`{"command":"go test ./...","nested":[{"key":"CANARY"}]}`))
 	tr.Result("CANARY", true, nil)
 	tr.Call("bash", []byte(`{"command":"cat ~/.ssh/id_rsa"}`))
@@ -162,7 +162,7 @@ func TestTraceSanitizedQueue(t *testing.T) {
 
 func TestTraceBudgetAndTimeout(t *testing.T) {
 	tr := synthetic(t, `{"enabled":true,"attempt_id":"tiny","max_bytes":"1"}`, func(http.ResponseWriter, *http.Request) { t.Error("over budget") })
-	tr.Start("native", "task")
+	tr.Start("native", "local", "model-a", "task")
 	tr.Close()
 	tr = synthetic(t, enabledTrace, func(w http.ResponseWriter, r *http.Request) {
 		select {
@@ -171,7 +171,7 @@ func TestTraceBudgetAndTimeout(t *testing.T) {
 		}
 	})
 	start := time.Now()
-	tr.Start("acp", "task")
+	tr.Start("acp", "local", "model-a", "task")
 	tr.Flush()
 	tr.Close()
 	if time.Since(start) > time.Second {
@@ -216,7 +216,7 @@ func TestTraceRework(t *testing.T) {
 	client := func() (*Client, error) { return c, nil }
 	for _, run := range []struct{ id, cap string }{{"first", first}, {"second", first}, {"second", second}} {
 		tr := NewTrace(t.Context(), "wi_fake", `{"enabled":true,"attempt_id":"`+run.id+`"}`, run.cap, func(string) bool { return false }, client)
-		tr.Start("acp", "test")
+		tr.Start("acp", "local", "model-a", "test")
 		tr.Close()
 	}
 	if _, err := c.do(t.Context(), "GET", "/v1/items/wi_fake/traces", nil, nil, 200); err != nil {
