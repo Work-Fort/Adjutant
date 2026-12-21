@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -71,7 +72,10 @@ func profileConfig(base config.Config, profile *config.Profile, creds *auth.Sync
 	}
 	if cfg.ACPMode == config.HarnessAgy && cfg.GeminiTokenFile == "" {
 		creds.Forget(cfg.AgyTokenPath())
-		if sharedCopy(cfg.AgyTokenPath(), agyMarker, base.GeminiTokenFile, base.AuthShareDir) {
+		// Even a legacy marker or a refreshed token is suspect for login,
+		// though neither alone is sufficient evidence for deletion.
+		_, markerErr := os.Lstat(filepath.Join(filepath.Dir(cfg.AgyTokenPath()), agyMarker))
+		if !errors.Is(markerErr, os.ErrNotExist) || sharedCopy(cfg.AgyTokenPath(), agyMarker, base.GeminiTokenFile, base.AuthShareDir, false) {
 			return cfg, fmt.Errorf("%w: the profile has no credential_ref and agy has no login of its own; replace the shared token with a personal login and clear %s", drain.ErrNoSignIn, agyMarker)
 		}
 		if info, err := os.Stat(cfg.AgyTokenPath()); err != nil || info.Size() == 0 {
@@ -113,50 +117,54 @@ const (
 	claudeMarker = ".adjutant-shared-credentials"
 )
 
-// Mark only after copying. A failed sync must not claim an existing login.
-func markSharedCopy(dst, name string) error {
-	return auth.WriteFileAtomic(filepath.Join(filepath.Dir(dst), name), []byte("Shared credential copy.\n"), 0o600)
-}
-
-// Older copies have no marker. Only an exact match with a still-mounted
-// source (environment or Hive credential_ref) identifies those safely.
-func sharedCopy(dst, marker, envShared, shareDir string) bool {
+// sharedCopy checks every possible source before allowing deletion. A
+// matching marker must never authorize unlinking the mounted file itself.
+func sharedCopy(dst, marker, envShared, shareDir string, forDeletion bool) bool {
 	info, err := os.Lstat(dst)
 	if err != nil || !info.Mode().IsRegular() {
 		return false
-	}
-	if _, err := os.Stat(filepath.Join(filepath.Dir(dst), marker)); err == nil {
-		return true
 	}
 	local, err := os.ReadFile(dst)
 	if err != nil || len(local) == 0 {
 		return false
 	}
-	matches := func(src string) bool {
+	digest := sha256.Sum256(local)
+	proof, _ := os.ReadFile(filepath.Join(filepath.Dir(dst), marker))
+	matched := bytes.Equal(proof, digest[:])
+	var sources []string
+	if envShared != "" {
+		sources = append(sources, envShared)
+	}
+	if shareDir != "" {
+		refs, err := os.ReadDir(shareDir)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return !forDeletion
+		}
+		for _, ref := range refs {
+			sources = append(sources, filepath.Join(shareDir, ref.Name(), filepath.Base(dst)))
+		}
+	}
+	for _, src := range sources {
 		other, err := os.Stat(src)
-		if err != nil || !other.Mode().IsRegular() || os.SameFile(info, other) || other.Size() != info.Size() {
-			return false
+		if errors.Is(err, os.ErrNotExist) {
+			continue
 		}
-		data, err := os.ReadFile(src)
-		return err == nil && bytes.Equal(local, data)
-	}
-	if envShared != "" && matches(envShared) {
-		return true
-	}
-	refs, _ := os.ReadDir(shareDir)
-	for _, ref := range refs {
-		if matches(filepath.Join(shareDir, ref.Name(), filepath.Base(dst))) {
-			return true
+		if err != nil || os.SameFile(info, other) {
+			return !forDeletion
+		}
+		if !matched && other.Mode().IsRegular() && other.Size() == info.Size() {
+			data, err := os.ReadFile(src)
+			matched = err == nil && bytes.Equal(local, data)
 		}
 	}
-	return false
+	return matched
 }
 
 // Only after the new session accepts its model can we retire the old login.
 // Cleanup failures must not roll back a running session.
 func dropInactiveCopies(cfg, base config.Config) {
 	drop := func(dst, marker, envShared string) {
-		if !sharedCopy(dst, marker, envShared, base.AuthShareDir) {
+		if !sharedCopy(dst, marker, envShared, base.AuthShareDir, true) {
 			return
 		}
 		for _, path := range []string{dst, filepath.Join(filepath.Dir(dst), marker)} {

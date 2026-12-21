@@ -2115,18 +2115,10 @@ func runAuthKeeper(ctx context.Context, cfg config.Config) int {
 // rewrites its copy keeps it until the shared file changes; with a nil tracker
 // the copy is compared with the shared file instead.
 func syncWorkerCredentials(cfg config.Config, tracker *auth.SyncTracker) (bool, error) {
-	syncFile := auth.SyncFileAtomic
-	if tracker != nil {
-		syncFile = tracker.Sync
-	}
 	claudeDst := filepath.Join(cfg.ClaudeConfigDir, ".credentials.json")
 	agyDst := cfg.AgyTokenPath()
 	syncCopy := func(src, dst, marker string) (bool, error) {
-		updated, err := syncFile(src, dst, 0o600)
-		if err != nil || !updated {
-			return updated, err
-		}
-		return true, markSharedCopy(dst, marker)
+		return tracker.SyncMarked(src, dst, 0o600, filepath.Join(filepath.Dir(dst), marker))
 	}
 	if cfg.Harness() == config.HarnessClaude && cfg.ClaudeCredentialsFile != "" && cfg.AnthropicAPIKey == "" {
 		tracker.Forget(agyDst)

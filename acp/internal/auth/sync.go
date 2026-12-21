@@ -108,6 +108,15 @@ func NewSyncTracker() *SyncTracker {
 // non-empty regular file. It returns true if dst was written, and an error
 // wrapping ErrNoCredentials if src is missing or empty.
 func (t *SyncTracker) Sync(src, dst string, perm os.FileMode) (bool, error) {
+	return t.SyncMarked(src, dst, perm, "")
+}
+
+// SyncMarked binds a private marker to the source bytes installed at dst.
+// A nil tracker compares against dst on every call, like SyncFileAtomic.
+func (t *SyncTracker) SyncMarked(src, dst string, perm os.FileMode, marker string) (bool, error) {
+	if t == nil {
+		t = NewSyncTracker()
+	}
 	cleanSrc := filepath.Clean(src)
 	cleanDst := filepath.Clean(dst)
 	if cleanSrc == cleanDst {
@@ -143,6 +152,14 @@ func (t *SyncTracker) Sync(src, dst string, perm os.FileMode) (bool, error) {
 	wrote, err := writeIfChanged(cleanDst, srcData, perm)
 	if err != nil {
 		return false, err
+	}
+	if marker != "" {
+		// Commit tracking only after the marker succeeds. Retry even when
+		// the previous attempt already installed these bytes at dst.
+		if err := WriteFileAtomic(marker, srcHash[:], 0o600); err != nil {
+			delete(t.synced, cleanDst)
+			return wrote, err
+		}
 	}
 	t.synced[cleanDst] = syncedSource{src: cleanSrc, hash: srcHash}
 	return wrote, nil
