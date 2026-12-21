@@ -61,21 +61,23 @@ type Client struct {
 	agentVersion string       // from initialize; "" if not reported
 	stopReason   string       // of the last successful PromptWithSent
 
-	stateMu  sync.Mutex
-	onUpdate func(params json.RawMessage) // see SetUpdateFunc
-	calls    map[string]*pendingCall      // by request id
-	turns    turnTracker
-	session  sessionModel
+	stateMu       sync.Mutex
+	onModelChange func()
+	onUpdate      func(params json.RawMessage) // see SetUpdateFunc
+	calls         map[string]*pendingCall      // by request id
+	turns         turnTracker
+	session       sessionModel
 }
 
 // pendingCall is a request waiting for its response.
 type pendingCall struct {
-	method   string
-	prompt   bool
-	onNotify func(method string, params json.RawMessage) // runs on the reader goroutine
-	activity chan struct{}
-	response rpcEnvelope // valid after done
-	done     chan struct{}
+	selection modelSelection
+	method    string
+	prompt    bool
+	onNotify  func(method string, params json.RawMessage) // runs on the reader goroutine
+	activity  chan struct{}
+	response  rpcEnvelope // valid after done
+	done      chan struct{}
 }
 
 type rpcError struct {
@@ -251,6 +253,12 @@ func (c *Client) dispatch(env rpcEnvelope) {
 		// the agent may first need its output read.
 		go func() { _ = c.handleServerRequest(env) }()
 	}
+	var changed func()
+	defer func() {
+		if changed != nil {
+			changed()
+		}
+	}()
 	c.stateMu.Lock()
 	defer c.stateMu.Unlock()
 	for _, call := range c.calls {
@@ -262,7 +270,11 @@ func (c *Client) dispatch(env rpcEnvelope) {
 	if env.Method != "" {
 		c.turns.observe(c, env.Method, env.Params)
 		if env.Method == "session/update" {
+			before := c.session
 			c.session.observeUpdate(env.Params)
+			if c.session != before {
+				changed = c.onModelChange
+			}
 			if c.onUpdate != nil {
 				c.onUpdate(env.Params)
 			}
@@ -274,10 +286,27 @@ func (c *Client) dispatch(env rpcEnvelope) {
 		c.forgetLocked(id)
 		call.response = env
 		if env.Error == nil {
+			// Apply an acknowledged selection in wire order, never overwriting
+			// a later fallback from the reader with a caller-side assignment.
+			if sel := call.selection; sel.requested != "" {
+				c.session.requested = sel.requested
+				c.session.model, c.session.inferred = sel.Value, true
+				if sel.ModelID != "" {
+					c.session.model = sel.ModelID
+				}
+			}
 			c.session.observeResult(call.method, env.Result)
 		}
 		close(call.done)
 	}
+}
+
+// SetModelChangeFunc runs fn after a main-session model update, outside
+// stateMu but before reading the next event (which may authorize a tool).
+func (c *Client) SetModelChangeFunc(fn func()) {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	c.onModelChange = fn
 }
 
 // SetUpdateFunc registers fn for the parameters of every session/update, in and
@@ -511,6 +540,7 @@ func (c *Client) callSent(ctx context.Context, method string, params any, sessio
 		activity: make(chan struct{}, 1),
 		done:     make(chan struct{}),
 	}
+	call.selection, _ = params.(modelSelection)
 	c.stateMu.Lock()
 	c.calls[id] = call
 	if call.prompt {

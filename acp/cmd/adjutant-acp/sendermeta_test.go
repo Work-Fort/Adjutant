@@ -31,13 +31,13 @@ func TestWorkerWritesSenderMetadataFile(t *testing.T) {
 	h.assertNoSharkfin(t) // no "sharkfin metadata set"
 
 	lines := strings.Split(strings.TrimSpace(readLog(t, h.promptLog+".meta")), "\n")
-	if len(lines) != 3 {
+	if len(lines) != 4 {
 		t.Fatalf("meta log %q", lines)
 	}
 	if want := "init " + path + " missing"; lines[0] != want {
 		t.Errorf("at initialize %q, want %q", lines[0], want)
 	}
-	for i, model := range []string{"opus-y", "fallback"} {
+	for i, model := range []string{"opus-y", "claude-sonnet-5-5", "fallback"} {
 		fields := strings.SplitN(lines[i+1], " ", 3)
 		if len(fields) != 3 || fields[1] != path {
 			t.Fatalf("prompt %d: %q", i+1, lines[i+1])
@@ -54,6 +54,9 @@ func TestWorkerWritesSenderMetadataFile(t *testing.T) {
 			"provider":         "anthropic",
 			"adjutant_version": m["adjutant_version"],
 			"label":            "claude-agent-acp · " + model,
+		}
+		if i == 1 {
+			want["resolved_model"] = model
 		}
 		if m["adjutant_version"] == "" {
 			delete(want, "adjutant_version")

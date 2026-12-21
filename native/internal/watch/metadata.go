@@ -9,6 +9,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -36,8 +37,22 @@ type Metadata struct {
 	Harness         string
 	HarnessVersion  string
 	Model           string
+	RequestedModel  string
+	ResolvedModel   string
 	Provider        string
 	AdjutantVersion string
+}
+
+// VersionedModel preserves a concrete version in a model ID. Pass only an
+// observed session ID or the actual native request target, never a catalog
+// match or profile hint. Bare aliases do not identify a version.
+var versionedID = regexp.MustCompile(`^(?:[A-Za-z0-9_.-]+/)?(?:claude-(?:opus|sonnet|haiku|fable)-[0-9]+[.-][0-9]+|[A-Za-z][A-Za-z0-9_-]*-[0-9]+\.[0-9]+)(?:-[A-Za-z0-9_.-]+)?$`)
+
+func VersionedModel(id string) string {
+	if len(id) <= maxMetadataValue && versionedID.MatchString(id) {
+		return id
+	}
+	return ""
 }
 
 // values returns m's keys for Sharkfin, cleaned and shortened; "" = unknown.
@@ -54,6 +69,8 @@ func (m Metadata) values() map[string]string {
 		"harness":          m.Harness,
 		"harness_version":  m.HarnessVersion,
 		"model":            m.Model,
+		"requested_model":  m.RequestedModel,
+		"resolved_model":   m.ResolvedModel,
 		"provider":         m.Provider,
 		"adjutant_version": m.AdjutantVersion,
 		"label":            label,
@@ -73,8 +90,8 @@ func encodeMetadata(v any) string {
 }
 
 // trimmedKeys are dropped, in this order, while the JSON is too long. Only
-// reached by long values full of characters that JSON escapes.
-var trimmedKeys = []string{"label", "harness_version", "adjutant_version"}
+// reached with long values or characters that JSON escapes.
+var trimmedKeys = []string{"label", "harness_version", "adjutant_version", "requested_model", "resolved_model", "provider", "runtime"}
 
 // json returns the update for Sharkfin. It names every key, so that unknown
 // ones are removed there. Too long values are shortened: Sharkfin would refuse

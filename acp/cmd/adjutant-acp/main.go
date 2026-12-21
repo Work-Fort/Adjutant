@@ -457,7 +457,7 @@ func run() (exitCode int) {
 		applied = hive.NewAppliedReporter(cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, logf)
 	}
 
-	closeSession := func() {
+	stopSession := func() {
 		if client != nil {
 			liveClient.Store(nil)
 			_ = client.Close()
@@ -466,15 +466,26 @@ func run() (exitCode int) {
 			sentBootstrap = false
 		}
 	}
-	defer closeSession()
+	defer stopSession() // A stopped runner leaves its last presence.
 
-	// publishMetadata tells Sharkfin what the live session runs on. Without one,
-	// it removes what an earlier session or run left there.
-	publishMetadata := func() {
-		m := agentMetadata(cfg, client)
-		turnSession.Store(&sessionInfo{id: sessionID, model: m.Model, harnessVersion: m.HarnessVersion})
+	// Serialize the reader's mid-turn updates with pre-turn retries. Snapshot
+	// inside the lock so an old retry cannot overwrite a newer fallback.
+	var metadataMu sync.Mutex
+	publishSession := func(c *acpclient.Client, sid, harness, provider string) {
+		metadataMu.Lock()
+		defer metadataMu.Unlock()
+		m := agentMetadata(c, harness, provider)
+		turnSession.Store(&sessionInfo{id: sid, model: m.Model, harnessVersion: m.HarnessVersion})
 		metadata.Publish(ctx, m)
 		senderMetadata.Write(m)
+	}
+	publishMetadata := func() { publishSession(client, sessionID, cfg.Harness(), cfg.Provider) }
+
+	closeSession := func() {
+		if client != nil {
+			stopSession()
+			publishMetadata() // clear the old selection even if restarting fails
+		}
 	}
 
 	startSession := func() error {
@@ -589,6 +600,10 @@ func run() (exitCode int) {
 			log.Printf("adjutant-acp: hive provisioning: %s", provGot.LogLine())
 		}
 		client = c
+		// Close joins this reader before the next session starts. Capture only
+		// immutable session attributes; profile reload can mutate cfg.
+		harness, provider := cfg.Harness(), cfg.Provider
+		c.SetModelChangeFunc(func() { publishSession(c, sid, harness, provider) })
 		liveClient.Store(&taskReporter{client: c, reports: clientCapabilities(cfg) != nil})
 		sessionID = sid
 		sentBootstrap = false
@@ -1987,13 +2002,17 @@ func senderMetadataPath(cfg config.Config) string {
 
 // agentMetadata describes the live session of client, or only this runner if
 // client is nil.
-func agentMetadata(cfg config.Config, client *acpclient.Client) watch.Metadata {
+func agentMetadata(client *acpclient.Client, harness, provider string) watch.Metadata {
 	m := watch.Metadata{Runtime: config.RuntimeName, AdjutantVersion: adjutantVersion()}
 	if client != nil {
-		m.Harness = cfg.Harness()
+		m.Harness = harness
 		m.HarnessVersion = client.AgentVersion()
-		m.Model = client.Model()
-		m.Provider = cfg.Provider
+		var reported bool
+		m.RequestedModel, m.Model, reported = client.ModelIdentity()
+		if reported {
+			m.ResolvedModel = watch.VersionedModel(m.Model)
+		}
+		m.Provider = provider
 	}
 	return m
 }

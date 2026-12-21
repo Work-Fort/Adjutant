@@ -33,11 +33,11 @@ func decodeMetadata(t *testing.T, raw string) map[string]*string {
 
 func TestMetadataJSON(t *testing.T) {
 	full := Metadata{Runtime: "r", Harness: "h", HarnessVersion: "1", Model: "m<1>", Provider: "p", AdjutantVersion: "v1"}
-	if got, want := full.json(), `{"adjutant_version":"v1","harness":"h","harness_version":"1","label":"h · m<1>","model":"m<1>","provider":"p","runtime":"r"}`; got != want {
+	if got, want := full.json(), `{"adjutant_version":"v1","harness":"h","harness_version":"1","label":"h · m<1>","model":"m<1>","provider":"p","requested_model":null,"resolved_model":null,"runtime":"r"}`; got != want {
 		t.Errorf("got  %s\nwant %s", got, want)
 	}
 	// Unknown values are removed, not left as they were.
-	if got, want := (Metadata{Runtime: "r"}).json(), `{"adjutant_version":null,"harness":null,"harness_version":null,"label":null,"model":null,"provider":null,"runtime":"r"}`; got != want {
+	if got, want := (Metadata{Runtime: "r"}).json(), `{"adjutant_version":null,"harness":null,"harness_version":null,"label":null,"model":null,"provider":null,"requested_model":null,"resolved_model":null,"runtime":"r"}`; got != want {
 		t.Errorf("got  %s\nwant %s", got, want)
 	}
 	// A URL could name a host.
@@ -62,8 +62,8 @@ func TestMetadataLimits(t *testing.T) {
 	}
 	for _, char := range []string{`"`, "\x01", " ", "\xff", "é"} {
 		long := "a" + strings.Repeat(char, 300) + "a"
-		got := decodeMetadata(t, Metadata{Runtime: "adjutant-native", Provider: "openai-compatible", Harness: long, HarnessVersion: long, Model: long, AdjutantVersion: long}.json())
-		if got["model"] == nil || got["harness"] == nil || len(got) != 7 {
+		got := decodeMetadata(t, Metadata{Runtime: "adjutant-native", Provider: "openai-compatible", Harness: long, HarnessVersion: long, Model: long, RequestedModel: long, ResolvedModel: long, AdjutantVersion: long}.json())
+		if got["model"] == nil || got["harness"] == nil || len(got) != 9 {
 			t.Errorf("%q: %v", char, got)
 		}
 	}
@@ -167,4 +167,26 @@ func TestPublishIsBounded(t *testing.T) {
 		t.Fatalf("a shutdown waited %s", d)
 	}
 	h.require(2, 1)
+}
+
+func TestModelSnapshots(t *testing.T) {
+	const target = "claude-fable-5-2"
+	m := Metadata{RequestedModel: target}
+	for _, id := range []string{target, "claude-opus-5-5", "claude-sonnet-5-5", "gpt-5.5", "gemini-2.5-pro"} {
+		m.Model, m.ResolvedModel = id, VersionedModel(id)
+		before := m.SenderJSON()
+		for _, alias := range []string{"opus", "sonnet", "fable", "unknown", "claude-opus-latest"} {
+			m.Model, m.ResolvedModel = alias, VersionedModel(alias)
+			got := decodeSender(t, m.SenderJSON())
+			if got["model"] != alias || got["requested_model"] != target || got["resolved_model"] != "" {
+				t.Fatal(got)
+			}
+			if v, ok := decodeMetadata(t, m.json())["resolved_model"]; !ok || v != nil {
+				t.Fatal(m.json())
+			}
+		}
+		if got := decodeSender(t, before); got["resolved_model"] != id || got["requested_model"] != target {
+			t.Fatal(got)
+		}
+	}
 }

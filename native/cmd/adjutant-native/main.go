@@ -1048,6 +1048,7 @@ func runnerMetadata() watch.Metadata {
 func modelMetadata(cfg config.Config, model string) watch.Metadata {
 	m := runnerMetadata()
 	m.Harness, m.Provider, m.Model = cfg.Harness, cfg.Provider, model
+	m.RequestedModel, m.ResolvedModel = model, watch.VersionedModel(model)
 	return m
 }
 

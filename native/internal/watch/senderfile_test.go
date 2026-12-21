@@ -13,6 +13,7 @@ import (
 )
 
 var allowedSenderKeys = map[string]bool{
+	"requested_model": true, "resolved_model": true,
 	"runtime": true, "harness": true, "harness_version": true, "model": true,
 	"provider": true, "adjutant_version": true, "label": true,
 }
@@ -72,7 +73,7 @@ func TestSenderJSONLimits(t *testing.T) {
 	}
 	// Escaped quotes overflow the budget: label goes first, then the versions.
 	long := strings.Repeat(`"`, 200)
-	got = decodeSender(t, Metadata{Runtime: "r", Harness: long, HarnessVersion: long, Model: long, Provider: long, AdjutantVersion: long}.SenderJSON())
+	got = decodeSender(t, Metadata{Runtime: "r", Harness: long, HarnessVersion: long, Model: long, RequestedModel: long, ResolvedModel: long, Provider: long, AdjutantVersion: long}.SenderJSON())
 	if _, ok := got["label"]; ok {
 		t.Errorf("label kept: %v", got)
 	}
