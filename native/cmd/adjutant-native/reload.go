@@ -118,7 +118,7 @@ func newProfileReloader(ctx context.Context, base config.Config, cfg *config.Con
 		Logf:    logf,
 		Applied: func() int64 { return cfg.ProfileRevision },
 		Fetch: func(ctx context.Context) (*config.Profile, error) {
-			p, err := fetchProvisioning(ctx, base, 1)
+			p, err := fetchProvisioning(ctx, base, 1, hive.ProvisioningQuery{Model: *model})
 			return p.Profile, err
 		},
 		Apply: func(_ context.Context, p *config.Profile) error {

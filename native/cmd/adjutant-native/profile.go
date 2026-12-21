@@ -21,8 +21,11 @@ import (
 // ADJUTANT_EXPECTED_RUNTIME is set. A worker with a dispatch profile
 // (cfg.Dispatched) only takes prompts and memory from Hive, so the agent
 // record's runtime does not matter.
-func fetchProvisioning(ctx context.Context, cfg config.Config, attempts int) (hive.ProvisioningResponse, error) {
-	prov, err := hive.FetchProvisioning(ctx, cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, attempts, cfg.HiveRetryInterval, cfg.ExpectedRuntimes...)
+//
+// q is the model the agent really runs; the zero value (before it is known)
+// sends no parameter and Hive uses the profile's model.
+func fetchProvisioning(ctx context.Context, cfg config.Config, attempts int, q hive.ProvisioningQuery) (hive.ProvisioningResponse, error) {
+	prov, err := hive.FetchProvisioningFor(ctx, cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, attempts, cfg.HiveRetryInterval, q, cfg.ExpectedRuntimes...)
 	if errors.Is(err, hive.ErrRuntimeMismatch) && (cfg.Dispatched || prov.Profile != nil && !cfg.ExpectedRuntimeSet) {
 		err = nil
 	}
@@ -66,7 +69,7 @@ func applyProfileOrWait(ctx context.Context, base config.Config, prov hive.Provi
 		Interval: base.ProfileRetryInterval,
 		Logf:     logf,
 		Poll: func(ctx context.Context) (int64, error) {
-			p, err := fetchProvisioning(ctx, base, 1)
+			p, err := fetchProvisioning(ctx, base, 1, hive.ProvisioningQuery{})
 			if err != nil || p.Profile == nil {
 				return 0, err
 			}
@@ -96,7 +99,7 @@ func applyProfileOrWait(ctx context.Context, base config.Config, prov hive.Provi
 		if ctx.Err() != nil {
 			return cfg, prov, 0
 		}
-		latest, err := fetchProvisioning(ctx, base, 2)
+		latest, err := fetchProvisioning(ctx, base, 2, hive.ProvisioningQuery{})
 		switch {
 		case errors.Is(err, hive.ErrRuntimeMismatch):
 			log.Printf("adjutant-native: hive bootstrap failed: %v", err)
@@ -107,4 +110,18 @@ func applyProfileOrWait(ctx context.Context, base config.Config, prov hive.Provi
 			prov = latest
 		}
 	}
+}
+
+// needsModelRefetch reports whether the provisioning in prov was composed for a
+// model other than the one the agent runs. Without the echoed model (an older
+// Hive), the agent record's model is what was assumed.
+func needsModelRefetch(prov hive.ProvisioningResponse, model string) bool {
+	if model == "" {
+		return false
+	}
+	assumed := prov.Model
+	if assumed == "" {
+		assumed = prov.Agent.Model
+	}
+	return assumed != model
 }

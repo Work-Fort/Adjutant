@@ -116,7 +116,7 @@ func resolveCheck(ctx context.Context) (config.Config, error) {
 	}
 	var prov hive.ProvisioningResponse
 	if cfg.HiveURL != "" {
-		prov, err = fetchProvisioning(ctx, cfg, min(cfg.HiveRetryAttempts, checkHiveAttempts))
+		prov, err = fetchProvisioning(ctx, cfg, min(cfg.HiveRetryAttempts, checkHiveAttempts), hive.ProvisioningQuery{})
 		switch {
 		case errors.Is(err, hive.ErrRuntimeMismatch):
 			return cfg, &configError{fmt.Errorf("hive bootstrap failed: %w", err)}

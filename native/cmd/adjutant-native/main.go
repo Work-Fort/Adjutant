@@ -321,6 +321,21 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		return configCode(err)
 	}
 
+	// The first fetch had no model: Hive composed the memory for the profile's.
+	// When the agent runs another (a dispatch profile, say), fetch once more
+	// with the real one, before the system prompt is built.
+	if cfg.HiveURL != "" && needsModelRefetch(prov, model) {
+		if again, err := fetchProvisioning(ctx, cfg, 2, hive.ProvisioningQuery{Model: model}); err != nil {
+			log.Printf("adjutant-native: provisioning refetch for model %q failed (the memory stays composed for %q): %v", model, prov.Model, err)
+		} else {
+			again.Profile = prov.Profile // the dispatch profile, if any, stays
+			prov = again
+		}
+	}
+	if cfg.HiveURL != "" {
+		log.Printf("adjutant-native: hive provisioning: %s", prov.LogLine())
+	}
+
 	if err := workspace.Sync(ctx, cfg.Workspace, cfg.GitRepo, cfg.GitBranch, cfg.StateDir, cfg.GitSSHKeyFile, cfg.GitTokenFile); err != nil {
 		log.Printf("adjutant-native: workspace sync failed: %v", err)
 		return 1
@@ -387,7 +402,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 	runner.SetResponseFunc(usage.Append)
 	if cfg.HiveURL != "" {
 		runner.SetSystemPromptRefresher(func(refreshCtx context.Context) (string, error) {
-			refreshed, refErr := fetchProvisioning(refreshCtx, cfg, 2)
+			refreshed, refErr := fetchProvisioning(refreshCtx, cfg, 2, hive.ProvisioningQuery{Model: model})
 			if refErr != nil {
 				// Rebuild from the last known state, which drops a used handoff note.
 				log.Printf("adjutant-native: provisioning refresh failed during compaction: %v", refErr)
@@ -528,7 +543,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 			return
 		}
 		note.Save(ctx, answered, func(ctx context.Context) (string, error) {
-			p, err := fetchProvisioning(ctx, cfg, 2)
+			p, err := fetchProvisioning(ctx, cfg, 2, hive.ProvisioningQuery{Model: model})
 			return p.ShutdownHandoffPrompt, err
 		}, handoffTurn)
 	}
@@ -869,7 +884,7 @@ func bootstrapFromHiveOpts(ctx context.Context, cfg config.Config, allowNonAgent
 	if cfg.HiveURL == "" {
 		return hive.ProvisioningResponse{}, 0
 	}
-	prov, err := fetchProvisioning(ctx, cfg, cfg.HiveRetryAttempts)
+	prov, err := fetchProvisioning(ctx, cfg, cfg.HiveRetryAttempts, hive.ProvisioningQuery{})
 	if err != nil {
 		if allowNonAgent && hive.IsNotAgentError(err) && !errors.Is(err, hive.ErrRuntimeMismatch) {
 			log.Printf("adjutant-native: this Hive identity is not a registered agent (%v); using the env config without a Hive profile", err)
