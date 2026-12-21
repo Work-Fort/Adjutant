@@ -62,7 +62,8 @@ Minimal, container-native Go runtime (`CGO_ENABLED=0`) built on `registry.fedora
 | `ADJUTANT_DISPATCH_PROFILE_JSON` | no | — | Workers only: the [dispatch profile](#dispatch-profile-workers) Flow chose for this work item, which replaces the Hive profile. Persistent runners ignore it |
 | `ADJUTANT_WORKER_TIMEOUT` | no | `45m` | Hard cap on all turns of a Flow worker together |
 | `ADJUTANT_WORKER_TASK_WAIT` | no | `10m` | How long a Flow worker whose turn ended waits for background jobs before it reminds the agent to continue |
-| `ADJUTANT_WORKER_WRAPUP` | no | `5m` | Last turn after `ADJUTANT_WORKER_TIMEOUT`, after which the runner pushes what is left to `wip/<item>`; `0` turns both off (the warning at 80 % stays). See [Time limit](#time-limit-warning-last-turn-and-saved-work) |
+| `ADJUTANT_MAX_TURNS` | no | `50` | Maximum model/tool iterations per burst, independent of the worker timeout. See [Time limit](#time-limit-warning-last-turn-and-saved-work) |
+| `ADJUTANT_WORKER_WRAPUP` | no | `5m` | Last turn after the worker timeout or burst limit, after which the runner pushes what is left to `wip/<item>`; `0` turns both off (the warning at 80 % stays). See [Time limit](#time-limit-warning-last-turn-and-saved-work) |
 | `ADJUTANT_WORKER_RECORD` | no | on | `0` turns off the [record of the work](#record-of-the-work) that a Flow worker prints to its log |
 | `ADJUTANT_FLOW_BIN` | no | `flow` | Flow CLI used to read the work item (inherits `FLOW_*` mTLS/token env) |
 | `ADJUTANT_FLOW_RETRY_ATTEMPTS` / `ADJUTANT_FLOW_RETRY_INTERVAL` | no | `5` / `2s` | Bounded retry for reading the work item. Without `--prompt-file`, the first read retries only transport errors and `408`, `429` and `5xx` responses |
@@ -646,6 +647,8 @@ The last log line says which.
 A worker needs a git author to commit. If one is configured, the runner changes nothing: any of `GIT_AUTHOR_NAME`/`GIT_COMMITTER_NAME` in the environment (such as an instance's runtime env) or `user.name` that git reads in the workspace (any scope) counts for the name, and likewise `GIT_AUTHOR_EMAIL`/`GIT_COMMITTER_EMAIL` or `user.email` for the email. Whichever of the two is missing, the runner sets at worker start in the agent's environment, so its shell commands get it: `GIT_AUTHOR_NAME` and `GIT_COMMITTER_NAME` to the worker's agent name (`ADJUTANT_AGENT_NAME`, or the name from Hive; the Sharkfin identity it sends with, such as `combine-dev`), and `GIT_AUTHOR_EMAIL` and `GIT_COMMITTER_EMAIL` to `<name>@users.noreply.invalid`. The log then says `no git author configured; committing as <name> <<email>>`. The runner's own [save](#time-limit-warning-last-turn-and-saved-work) commits as the same author.
 
 ### Time limit: warning, last turn and saved work
+
+**Burst limit (native Flow workers):** Each prompt starts a fresh `ADJUTANT_MAX_TURNS` budget. After 80 % of the iterations (rounded down), the worker gets one checkpoint reminder with the number of model calls left, including the upcoming call. With a limit of 1 the reminder comes with the prompt. Finishing on the last call is allowed. If the burst exhausts its budget before hand-in, the worker records the turn limit and follows steps 2 and 3 below even if time remains. The last burst has the same iteration cap and cannot trigger another wrap-up. Even if it fails, the runner attempts the filtered save unless wrap-up is disabled, the template has no git, or the worker is shutting down. Check the record for the branch and commit; fetch `wip/<item>` from the indicated branch's remote and inspect the diff before resuming. A save is not a hand-in.
 
 `ADJUTANT_WORKER_TIMEOUT` (`45m`) is shared by all turns of a worker. Before and at the limit:
 
