@@ -219,3 +219,35 @@ func TestTurnBoundaryAllotReload(t *testing.T) {
 		t.Errorf("agent started %d times, want 1 (the session is kept)", d.starts())
 	}
 }
+
+func TestTurnBoundaryHarnessCleanup(t *testing.T) {
+	d := reloadDaemon(t)
+	const credentials = "state/claude/.credentials.json"
+	const marker = "state/claude/" + claudeMarker
+	const token = "state/gemini/antigravity-cli/antigravity-oauth-token"
+	const tokenMarker = "state/gemini/antigravity-cli/" + agyMarker
+	if d.file(marker) == "" {
+		t.Fatal("shared Claude credentials not marked")
+	}
+	d.write("auth/gemini/antigravity-oauth-token", "shared")
+	d.write("refuse-once", "")
+	d.hive.set(agyProfile("gemini", 5))
+	d.turn("failed")
+	d.waitReady(4)
+	if d.file(credentials) == "" || d.file(marker) == "" {
+		t.Fatal("failed reload removed Claude login")
+	}
+	d.hive.set(agyProfile("gemini", 6))
+	d.turn("switch")
+	d.waitReady(6)
+	if d.file(credentials) != "" || d.file(marker) != "" || d.file(token) != "shared" || d.file(tokenMarker) == "" {
+		t.Fatal("wrong sign-ins after switch to agy")
+	}
+	d.write(token, "refreshed")
+	d.hive.set(claudeProfile("opus-y", "claude", 7))
+	d.turn("back")
+	d.waitReady(7)
+	if d.file(token) != "" || d.file(tokenMarker) != "" || d.file(credentials) == "" {
+		t.Fatal("wrong sign-ins after switch to Claude")
+	}
+}

@@ -58,6 +58,23 @@ func TestSyncWorkerCredentialsKeepsLocalRewrite(t *testing.T) {
 			cfg, dst := tc.cfg(root, shared), tc.dst(root)
 			creds := auth.NewSyncTracker()
 
+			// A missing source must not mark an unrelated login for deletion.
+			if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(dst, []byte("own"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := syncWorkerCredentials(tc.cfg(root, shared+".missing"), creds); err == nil {
+				t.Fatal("missing source accepted")
+			}
+			inactive := cfg
+			inactive.ACPMode = config.HarnessCopilot
+			dropInactiveCopies(inactive, cfg)
+			if got, _ := os.ReadFile(dst); string(got) != "own" {
+				t.Fatal("failed sync claimed personal login")
+			}
+
 			if changed, err := syncWorkerCredentials(cfg, creds); err != nil || !changed {
 				t.Fatalf("first sync: got (%v, %v), want (true, nil)", changed, err)
 			}

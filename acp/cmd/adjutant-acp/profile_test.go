@@ -366,14 +366,22 @@ func TestMissingMountRecoversWhenMounted(t *testing.T) {
 }
 
 func TestRefusedModelRecovers(t *testing.T) {
+	const dir = "state/gemini/antigravity-cli/"
+	const token = dir + "antigravity-oauth-token"
 	d := newProfileDaemon(t, claudeProfile("bad-model", "claude", 5), nil)
+	d.write(token, "old")
+	d.write(dir+agyMarker, "marked")
 	d.start()
 	d.waitError("Model not found, key [redacted]")
+	if d.file(token) != "old" || d.file(dir+agyMarker) == "" {
+		t.Fatal("failed boot removed previous login")
+	}
 	if s := d.status(); s.Revision != 5 {
 		t.Errorf("status %+v", s)
 	}
 	d.hive.set(claudeProfile("opus-y", "claude", 6))
 	d.waitReady(6)
+	d.waitFor("inactive token cleanup", func() bool { return d.file(token) == "" && d.file(dir+agyMarker) == "" })
 }
 
 // Hive drains an agent before replacing it, also one that never started.
@@ -507,4 +515,55 @@ func TestNoProfileReportsFailedStart(t *testing.T) {
 	d.script("fake-acp", "#!/usr/bin/env bash\nexit 3\n")
 	d.start()
 	d.waitError("the agent did not start")
+}
+
+func TestInactiveUnmarkedCredentials(t *testing.T) {
+	for _, tc := range []struct {
+		name, source string
+		env, remove  bool
+	}{
+		{"unmounted", "", false, false},
+		{"own login", "different", false, false},
+		{"legacy mounted", "same", false, true},
+		{"legacy env", "same", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			cfg := config.Config{
+				ACPMode:         config.HarnessCopilot,
+				ClaudeConfigDir: filepath.Join(root, "claude"),
+				GeminiDir:       filepath.Join(root, "gemini"),
+				AuthShareDir:    filepath.Join(root, "auth"),
+			}
+			put := func(path, data string) {
+				t.Helper()
+				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			paths := map[string]*string{
+				filepath.Join(cfg.ClaudeConfigDir, ".credentials.json"): &cfg.ClaudeCredentialsFile,
+				cfg.AgyTokenPath(): &cfg.GeminiTokenFile,
+			}
+			for dst, env := range paths {
+				put(dst, "same")
+				if tc.env {
+					*env = dst + ".shared"
+					put(*env, tc.source)
+				} else if tc.source != "" {
+					put(filepath.Join(cfg.AuthShareDir, "old", filepath.Base(dst)), tc.source)
+				}
+			}
+			dropInactiveCopies(cfg, cfg)
+			for dst := range paths {
+				data, err := os.ReadFile(dst)
+				if tc.remove && !os.IsNotExist(err) || !tc.remove && string(data) != "same" {
+					t.Errorf("unexpected cleanup for %s: %v", dst, err)
+				}
+			}
+		})
+	}
 }
