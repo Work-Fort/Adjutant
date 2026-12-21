@@ -293,17 +293,20 @@ func TestAgyProfile(t *testing.T) {
 }
 
 // Without a credential_ref agy uses its own login, never a copied token.
-func TestAgyProfileWithoutRefDropsSharedToken(t *testing.T) {
+func TestAgyProfileWithoutRefRejectsSharedToken(t *testing.T) {
 	const token = "state/gemini/antigravity-cli/antigravity-oauth-token"
 	d := newProfileDaemon(t, agyProfile("", 3), nil)
 	d.write(token, "SHARED-TOKEN-other")
 	d.write("state/gemini/antigravity-cli/"+agyMarker, "x")
 	d.start()
 	d.waitError("no login of its own")
-	if got := d.file(token); got != "" {
-		t.Fatalf("token of another account kept: %q", got)
+	if got := d.file(token); got != "SHARED-TOKEN-other" {
+		t.Fatal("failed profile changed the old token")
 	}
 	d.write(token, "own-login") // agy acp --login
+	if err := os.Remove(filepath.Join(d.state, "gemini/antigravity-cli", agyMarker)); err != nil {
+		t.Fatal(err)
+	}
 	d.waitReady(3)
 	if got := d.file(token); got != "own-login" {
 		t.Fatalf("own login was changed: %q", got)

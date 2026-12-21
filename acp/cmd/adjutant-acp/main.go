@@ -633,6 +633,7 @@ func run() (exitCode int) {
 				return 0
 			}
 			if err = ensureSession(); err == nil {
+				dropInactiveCopies(cfg, base)
 				log.Printf("adjutant-acp: applied Hive profile (account=%s, harness=%s, model=%s, profile_revision=%d)",
 					cfg.Account, cfg.ACPMode, cfg.Model, cfg.ProfileRevision)
 				break
@@ -802,6 +803,7 @@ func run() (exitCode int) {
 			_, _ = syncWorkerCredentials(cfg, creds)
 			return fmt.Errorf("the agent did not start: %w", err)
 		}
+		dropInactiveCopies(cfg, base)
 		ctl.SetBoot(drain.Boot{ProfileRevision: cfg.ProfileRevision, Ready: true})
 		publishMetadata()
 		applied.Report(ctx, appliedProfile(cfg))
@@ -2117,31 +2119,25 @@ func syncWorkerCredentials(cfg config.Config, tracker *auth.SyncTracker) (bool, 
 	if tracker != nil {
 		syncFile = tracker.Sync
 	}
-	changed := false
 	claudeDst := filepath.Join(cfg.ClaudeConfigDir, ".credentials.json")
-	if (cfg.ACPMode == "claude" || cfg.ACPMode == "claude-agent-acp") && cfg.ClaudeCredentialsFile != "" && cfg.AnthropicAPIKey == "" {
-		updated, err := syncFile(cfg.ClaudeCredentialsFile, claudeDst, 0o600)
-		if err != nil {
-			return false, err
-		}
-		changed = changed || updated
-	} else {
-		tracker.Forget(claudeDst)
-	}
 	agyDst := cfg.AgyTokenPath()
-	if cfg.ACPMode == "agy" && cfg.GeminiTokenFile != "" {
-		if err := markSharedAgyToken(agyDst); err != nil {
-			return false, err
+	syncCopy := func(src, dst, marker string) (bool, error) {
+		updated, err := syncFile(src, dst, 0o600)
+		if err != nil || !updated {
+			return updated, err
 		}
-		updated, err := syncFile(cfg.GeminiTokenFile, agyDst, 0o600)
-		if err != nil {
-			return false, err
-		}
-		changed = changed || updated
-	} else {
-		tracker.Forget(agyDst)
+		return true, markSharedCopy(dst, marker)
 	}
-	return changed, nil
+	if cfg.Harness() == config.HarnessClaude && cfg.ClaudeCredentialsFile != "" && cfg.AnthropicAPIKey == "" {
+		tracker.Forget(agyDst)
+		return syncCopy(cfg.ClaudeCredentialsFile, claudeDst, claudeMarker)
+	}
+	tracker.Forget(claudeDst)
+	if cfg.ACPMode == config.HarnessAgy && cfg.GeminiTokenFile != "" {
+		return syncCopy(cfg.GeminiTokenFile, agyDst, agyMarker)
+	}
+	tracker.Forget(agyDst)
+	return false, nil
 }
 
 func composeBootstrapPrompt(path, agentName string, prov hive.ProvisioningResponse, budget hive.MemoryBudget) string {

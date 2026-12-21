@@ -71,8 +71,8 @@ func profileConfig(base config.Config, profile *config.Profile, creds *auth.Sync
 	}
 	if cfg.ACPMode == config.HarnessAgy && cfg.GeminiTokenFile == "" {
 		creds.Forget(cfg.AgyTokenPath())
-		if err := dropSharedAgyToken(cfg.AgyTokenPath(), base.GeminiTokenFile); err != nil {
-			return cfg, err
+		if sharedCopy(cfg.AgyTokenPath(), agyMarker, base.GeminiTokenFile, base.AuthShareDir) {
+			return cfg, fmt.Errorf("%w: the profile has no credential_ref and agy has no login of its own; replace the shared token with a personal login and clear %s", drain.ErrNoSignIn, agyMarker)
 		}
 		if info, err := os.Stat(cfg.AgyTokenPath()); err != nil || info.Size() == 0 {
 			return cfg, fmt.Errorf("%w: the profile has no credential_ref and agy has no login of its own in %s (run: %s acp --login --gemini-dir %s)", drain.ErrNoSignIn, cfg.GeminiDir, cfg.ACPBin, cfg.GeminiDir)
@@ -108,39 +108,70 @@ func checkClaudeSettingsAccount(cfg config.Config) error {
 	return nil
 }
 
-// agyMarker is next to an agy token that was copied from a shared folder, to
-// tell it from the agent's own login.
-const agyMarker = ".adjutant-shared-token"
+const (
+	agyMarker    = ".adjutant-shared-token"
+	claudeMarker = ".adjutant-shared-credentials"
+)
 
-func markSharedAgyToken(token string) error {
-	marker := filepath.Join(filepath.Dir(token), agyMarker)
-	if _, err := os.Stat(marker); err == nil {
-		return nil
-	}
-	return auth.WriteFileAtomic(marker, []byte("The token here is a copy of a shared one.\n"), 0o600)
+// Mark only after copying. A failed sync must not claim an existing login.
+func markSharedCopy(dst, name string) error {
+	return auth.WriteFileAtomic(filepath.Join(filepath.Dir(dst), name), []byte("Shared credential copy.\n"), 0o600)
 }
 
-// dropSharedAgyToken removes a token left by an earlier shared account.
-// envShared is the env-configured shared token, which older runners copied
-// without a marker.
-func dropSharedAgyToken(token, envShared string) error {
-	marker := filepath.Join(filepath.Dir(token), agyMarker)
-	_, err := os.Stat(marker)
-	shared := err == nil
-	if !shared && envShared != "" {
-		a, errA := os.ReadFile(token)
-		b, errB := os.ReadFile(envShared)
-		shared = errA == nil && errB == nil && bytes.Equal(a, b)
+// Older copies have no marker. Only an exact match with a still-mounted
+// source (environment or Hive credential_ref) identifies those safely.
+func sharedCopy(dst, marker, envShared, shareDir string) bool {
+	info, err := os.Lstat(dst)
+	if err != nil || !info.Mode().IsRegular() {
+		return false
 	}
-	if !shared {
-		return nil
+	if _, err := os.Stat(filepath.Join(filepath.Dir(dst), marker)); err == nil {
+		return true
 	}
-	for _, path := range []string{token, marker} {
-		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("remove the token of another account: %w", err)
+	local, err := os.ReadFile(dst)
+	if err != nil || len(local) == 0 {
+		return false
+	}
+	matches := func(src string) bool {
+		other, err := os.Stat(src)
+		if err != nil || !other.Mode().IsRegular() || os.SameFile(info, other) || other.Size() != info.Size() {
+			return false
+		}
+		data, err := os.ReadFile(src)
+		return err == nil && bytes.Equal(local, data)
+	}
+	if envShared != "" && matches(envShared) {
+		return true
+	}
+	refs, _ := os.ReadDir(shareDir)
+	for _, ref := range refs {
+		if matches(filepath.Join(shareDir, ref.Name(), filepath.Base(dst))) {
+			return true
 		}
 	}
-	return nil
+	return false
+}
+
+// Only after the new session accepts its model can we retire the old login.
+// Cleanup failures must not roll back a running session.
+func dropInactiveCopies(cfg, base config.Config) {
+	drop := func(dst, marker, envShared string) {
+		if !sharedCopy(dst, marker, envShared, base.AuthShareDir) {
+			return
+		}
+		for _, path := range []string{dst, filepath.Join(filepath.Dir(dst), marker)} {
+			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				log.Printf("adjutant-acp: remove inactive shared credential copy: %v", err)
+				return
+			}
+		}
+	}
+	if cfg.Harness() != config.HarnessAgy {
+		drop(cfg.AgyTokenPath(), agyMarker, base.GeminiTokenFile)
+	}
+	if cfg.Harness() != config.HarnessClaude {
+		drop(filepath.Join(cfg.ClaudeConfigDir, ".credentials.json"), claudeMarker, base.ClaudeCredentialsFile)
+	}
 }
 
 // waitForEnvAgent checks the env-configured agent and waits for its login, a
