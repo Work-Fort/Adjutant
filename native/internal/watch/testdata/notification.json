@@ -1,0 +1,1 @@
+{"id":"9007199254740993","channel":"general","channel_uuid":"ch-uuid","channel_type":"channel","from":"alice","from_type":"user","title":"#general","body":"hello","urgency":"active","route":"/chat/ch-uuid/17","sent_at":"2026-12-17T10:00:00.500Z","metadata":{"attachments":[{"content_type":"image/png","filename":"a.png","id":"att_1","size_bytes":2048}],"seq":17}}

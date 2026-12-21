@@ -3,62 +3,74 @@
 package watch
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"strconv"
+	"time"
+
+	commonv1 "github.com/Work-Fort/Proto/gen/go/workfort/common/v1"
+	"github.com/Work-Fort/Proto/wire"
 )
 
-// wireInt is an integer that Sharkfin sends as a JSON number or as a decimal
-// string.
-type wireInt int64
-
-func (i *wireInt) UnmarshalJSON(data []byte) error {
-	s := string(bytes.Trim(bytes.TrimSpace(data), `"`))
-	if s == "" || s == "null" {
-		*i = 0
-		return nil
-	}
-	if n, err := strconv.ParseInt(s, 10, 64); err == nil {
-		*i = wireInt(n)
-		return nil
-	}
-	// Numbers in metadata can be written as floats (7.0).
-	f, err := strconv.ParseFloat(s, 64)
-	if err != nil || f != float64(int64(f)) {
-		return errors.New("not an integer")
-	}
-	*i = wireInt(f)
-	return nil
-}
-
-// UnmarshalJSON reads a message as `sharkfin history` prints it, and both
-// formats of `sharkfin watch --format json`, which prints the server's frame
-// as it is: since Sharkfin v0.82.0 a workfort.common.v1.Notification, with a
-// string id and with seq in metadata.
+// UnmarshalJSON reads Sharkfin watch notifications and numeric-ID messages
+// from history and older watch versions.
 func (m *Message) UnmarshalJSON(data []byte) error {
-	var w struct {
-		ID          wireInt `json:"id"`
-		Seq         wireInt `json:"seq"`
-		Channel     string  `json:"channel"`
-		ChannelType string  `json:"channel_type"`
-		From        string  `json:"from"`
-		FromType    string  `json:"from_type"`
-		Body        string  `json:"body"`
-		SentAt      string  `json:"sent_at"`
-		Metadata    struct {
-			Seq wireInt `json:"seq"`
-		} `json:"metadata"`
+	var n commonv1.Notification
+	if err := wire.Unmarshal(data, &n); err != nil {
+		// The legacy shape matches Message, with seq at the top level. Its
+		// numeric ID prevents malformed string-ID notifications falling back.
+		type legacy Message
+		var old legacy
+		if json.Unmarshal(data, &old) == nil && old.ID != 0 {
+			*m = Message(old)
+			return nil
+		}
+		// The follower still delivers messages with a missing or unreadable
+		// timestamp. Retry without that field, keeping Proto validation elsewhere.
+		var fields map[string]json.RawMessage
+		var stamp string
+		if json.Unmarshal(data, &fields) != nil || json.Unmarshal(fields["sent_at"], &stamp) != nil {
+			return err
+		}
+		if _, parseErr := time.Parse(time.RFC3339Nano, stamp); parseErr == nil {
+			return err
+		}
+		delete(fields, "sent_at")
+		rest, err := json.Marshal(fields)
+		if err != nil {
+			return err
+		}
+		if err := wire.Unmarshal(rest, &n); err != nil {
+			return err
+		}
 	}
-	if err := json.Unmarshal(data, &w); err != nil {
+	id, err := strconv.ParseInt(n.GetId(), 10, 64)
+	if err != nil {
 		return err
 	}
-	if w.Seq == 0 {
-		w.Seq = w.Metadata.Seq
+	var seq int64
+	if v := n.GetMetadata().GetFields()["seq"]; v != nil {
+		switch s := v.AsInterface().(type) {
+		case float64:
+			seq = int64(s)
+			if float64(seq) != s {
+				return errors.New("invalid notification sequence")
+			}
+		case string:
+			seq, err = strconv.ParseInt(s, 10, 64)
+			if err != nil {
+				return err
+			}
+		default:
+			return errors.New("invalid notification sequence")
+		}
 	}
 	*m = Message{
-		ID: int64(w.ID), Seq: int64(w.Seq), Channel: w.Channel, ChannelType: w.ChannelType,
-		From: w.From, FromType: w.FromType, Body: w.Body, SentAt: w.SentAt,
+		ID: id, Seq: seq, Channel: n.GetChannel(), ChannelType: n.GetChannelType(),
+		From: n.GetFrom(), FromType: n.GetFromType(), Body: n.GetBody(),
+	}
+	if ts := n.GetSentAt(); ts != nil {
+		m.SentAt = ts.AsTime().Format(time.RFC3339Nano)
 	}
 	return nil
 }
