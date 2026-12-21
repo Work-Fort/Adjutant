@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Package usagelog records the token counts of every model response under
+// Package usagelog records token counts and plan limits separately under
 // ADJUTANT_STATE_DIR.
 package usagelog
 
@@ -36,19 +36,19 @@ type Entry struct {
 
 // Log appends to one file per UTC month.
 type Log struct {
-	dir  string
-	base Entry
-	logf func(format string, args ...any)
-	now  func() time.Time
+	stateDir string
+	base     Entry
+	logf     func(format string, args ...any)
+	now      func() time.Time
 }
 
 // New returns a Log with a new session ID.
 func New(stateDir, provider, account, model string, logf func(string, ...any)) *Log {
 	return &Log{
-		dir:  filepath.Join(stateDir, Dir),
-		base: Entry{SessionID: rand.Text(), Provider: provider, Account: account, Model: model},
-		logf: logf,
-		now:  time.Now,
+		stateDir: stateDir,
+		base:     Entry{SessionID: rand.Text(), Provider: provider, Account: account, Model: model},
+		logf:     logf,
+		now:      time.Now,
 	}
 }
 
@@ -65,25 +65,39 @@ func (l *Log) Retarget(provider, account, model string) {
 func (l *Log) Append(resp llm.ChatResponse) {
 	e := l.base
 	e.Time = l.now().UTC()
+	if resp.PlanLimit != nil {
+		// Keep limits out of token-only readers, even when a failed stream
+		// also reports billable usage.
+		event := struct {
+			Entry
+			llm.PlanLimit
+		}{e, *resp.PlanLimit}
+		if err := write(filepath.Join(l.stateDir, "limits"), e.Time, event); err != nil {
+			l.logf("plan limit not recorded: %v", err)
+		}
+		if !resp.Usage.Reported {
+			return
+		}
+	}
 	e.ResponseID = resp.ID
 	if u := resp.Usage; u.Reported {
 		e.InputTokens, e.OutputTokens = &u.PromptTokens, &u.CompletionTokens
 		e.CachedTokens, e.ReasoningTokens = u.CachedTokens, u.ReasoningTokens
 	}
-	if err := l.write(e); err != nil {
+	if err := write(filepath.Join(l.stateDir, Dir), e.Time, e); err != nil {
 		l.logf("token usage not recorded: %v", err)
 	}
 }
 
-func (l *Log) write(e Entry) error {
+func write(dir string, at time.Time, e any) error {
 	line, err := json.Marshal(e)
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(l.dir, 0o700); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	f, err := os.OpenFile(filepath.Join(l.dir, e.Time.Format("2006-01")+".jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	f, err := os.OpenFile(filepath.Join(dir, at.Format("2006-01")+".jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}

@@ -14,6 +14,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -303,12 +304,38 @@ func (c *ResponsesClient) post(ctx context.Context, payload []byte, limited bool
 		var pe *providerError
 		if errors.As(err, &pe) {
 			pe.api = "responses"
+			if c.opts.PlanUsage && pe.code == codePlanUsageLimit {
+				out.PlanLimit = &PlanLimit{ErrorCode: codePlanUsageLimit, RetryAfter: planRetryAfter(resp.Header)}
+			}
 		}
 		if id := resp.Header.Get("X-Request-Id"); id != "" {
 			err = fmt.Errorf("%w (request id %s)", err, id)
 		}
 	}
 	return out, err
+}
+
+// PlanLimit reports the plan or app limit, not a reset time. Never include
+// provider messages, arbitrary codes or unvalidated header values.
+type PlanLimit struct {
+	ErrorCode  string `json:"error_code"`
+	RetryAfter string `json:"retry_after,omitempty"`
+}
+
+// Preserve explicit zero and dates, unlike the duration used for scheduling retries.
+func planRetryAfter(h http.Header) string {
+	values := h.Values("Retry-After")
+	if len(values) != 1 {
+		return ""
+	}
+	v := strings.TrimSpace(values[0])
+	if _, err := strconv.ParseUint(v, 10, 64); err == nil {
+		return v
+	}
+	if t, err := http.ParseTime(v); err == nil {
+		return t.UTC().Format(http.TimeFormat)
+	}
+	return ""
 }
 
 func readResponse(resp *http.Response, limited bool) (ChatResponse, error) {
