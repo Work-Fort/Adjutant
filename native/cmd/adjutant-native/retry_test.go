@@ -94,32 +94,27 @@ func TestRetryByFailureKind(t *testing.T) {
 	})
 }
 
-func TestRetryWaitsWithNewerMessages(t *testing.T) {
-	retryEvery(t, 1500*time.Millisecond)
+func TestRetryAtOnceOnNewMessage(t *testing.T) {
+	retryEvery(t, 3*time.Second)
 	h := startDaemon(t, nil)
 	h.waitStates("idle")
 	h.interrupt(drain.ReasonSignIn, "first-task")
 	failed := time.Now()
 	h.deliver("2.msg", "[#x#2] a (agent): second-task")
-	h.waitSaved("second-task")
-	h.deliver("3.msg", "[#x#3] kazw (user): @tester third-task")
-	h.waitSaved("third-task")
-	h.waitFor("idle while waiting", func() bool { return strings.HasSuffix(h.states(), "idle") })
-	if n := len(h.prompts()); n != 1 {
-		t.Fatalf("%d prompts during the wait", n)
-	}
 	h.waitPrompts(2)
-	if d := time.Since(failed); d < time.Second {
-		t.Fatalf("newer messages cut the wait to %s", d)
+	if d := time.Since(failed); d > 2*time.Second {
+		t.Fatalf("the new message did not end the wait: %s", d)
 	}
-	h.requireOrder(1, retryMarker, "first-task", newerMarker, "second-task", "third-task")
+	h.requireOrder(1, retryMarker, "first-task", newerMarker, "second-task")
 
+	// That failed as well: both are kept, and it is back to the normal wait.
+	h.waitFor("all messages kept", func() bool { return strings.Contains(h.kept(), "second-task") && h.saved() == "" })
 	h.waitFor("failed retry", func() bool { return h.turnsDone() == 2 })
-
-	// That failed as well: now all three are kept, and still one prompt each time.
-	h.waitFor("all messages kept", func() bool { return strings.Contains(h.kept(), "third-task") && h.saved() == "" })
+	if n := len(h.prompts()); n != 2 {
+		t.Fatalf("%d prompts: no tight loop expected", n)
+	}
 	h.failFor("")
-	h.requireOrder(2, retryMarker, "first-task", "second-task", "third-task")
+	h.requireOrder(2, retryMarker, "first-task", "second-task")
 	h.requireNothingLeft()
 	h.sigterm(5 * time.Second)
 }
@@ -131,9 +126,9 @@ func TestRetrySurvivesRestart(t *testing.T) {
 		t.Fatalf("info=%v err=%v", info, err)
 	}
 	h.deliver("2.msg", "[#x#2] a (agent): second-task")
-	h.waitSaved("second-task")
+	h.waitFor("early retry", func() bool { return h.turnsDone() == 2 })
 	h.sigterm(2 * time.Second)
-	if !strings.Contains(h.kept(), "first-task") || !strings.Contains(h.saved(), "second-task") {
+	if !strings.Contains(h.kept(), "first-task") || !strings.Contains(h.kept(), "second-task") {
 		t.Fatalf("kept %q, saved %q", h.kept(), h.saved())
 	}
 
@@ -141,16 +136,16 @@ func TestRetrySurvivesRestart(t *testing.T) {
 	h.failFor("")
 	h.hold()
 	h.start()
-	h.requireOrder(1, retryMarker, "first-task", newerMarker, "second-task")
+	h.requireOrder(2, retryMarker, "first-task", "second-task")
 	h.sigterm(5 * time.Second)
 	h.release()
 	h.start()
-	h.requireOrder(2, retryMarker, "first-task", "second-task")
+	h.requireOrder(3, retryMarker, "first-task", "second-task")
 	h.requireNothingLeft()
 	h.sigterm(5 * time.Second)
 	h.start()
 	h.work()
-	h.requireNotSent(3, retryMarker, "first-task", "second-task")
+	h.requireNotSent(4, retryMarker, "first-task", "second-task")
 	h.sigterm(5 * time.Second)
 }
 

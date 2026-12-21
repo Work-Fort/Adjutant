@@ -59,6 +59,10 @@ type Keeper struct {
 	due    time.Time
 	wait   time.Duration // last wait; 0 = no failure since the last completed turn
 
+	early    bool // an early retry is under way
+	prevDue  time.Time
+	prevWait time.Duration
+
 	notified bool // the outage was announced
 	onDisk   bool
 	dirty    bool // the file does not match the items
@@ -232,9 +236,44 @@ func (k *Keeper) Fail(reason drain.Reason, retryAfter time.Duration) {
 func (k *Keeper) Postpone() { k.schedule(0) }
 
 // Hold makes the messages of an interrupted retry due at once.
-func (k *Keeper) Hold() { k.held, k.due = true, time.Time{} }
+func (k *Keeper) Hold() { k.held, k.due, k.early = true, time.Time{}, false }
+
+// Reason returns why the messages are held.
+func (k *Keeper) Reason() drain.Reason {
+	if k == nil {
+		return ""
+	}
+	return k.reason
+}
+
+// RetryNow makes held messages due at once, because why (for example "new
+// message") suggests the turn can work now. It reports whether it did: not
+// when nothing is held or it is due already. If that retry fails again,
+// the next schedule keeps the wait and due time the held messages had, so an
+// early retry never makes the backoff longer and cannot loop.
+func (k *Keeper) RetryNow(why string) bool {
+	if !k.Held() || !time.Now().Before(k.due) {
+		return false
+	}
+	if !k.early {
+		k.early, k.prevDue, k.prevWait = true, k.due, k.wait
+	}
+	k.due = time.Time{}
+	k.opts.Logf("retry: %s; trying the interrupted turn now", why)
+	return true
+}
 
 func (k *Keeper) schedule(retryAfter time.Duration) {
+	if k.early {
+		k.early = false
+		if left := time.Until(k.prevDue); left > 0 {
+			k.wait = k.prevWait
+			d := min(max(left, retryAfter), k.opts.MaxWait)
+			k.due = time.Now().Add(d)
+			k.opts.Logf("retry: the early retry failed (%s); trying again in %s", k.reason, d)
+			return
+		}
+	}
 	if k.wait == 0 {
 		k.wait = k.opts.FirstWait
 	} else {
@@ -253,7 +292,7 @@ func (k *Keeper) Done(completed bool) {
 		return
 	}
 	if completed {
-		k.wait, k.due, k.notified = 0, time.Time{}, false
+		k.wait, k.due, k.notified, k.early = 0, time.Time{}, false, false
 	}
 	if !k.held {
 		k.items = nil
