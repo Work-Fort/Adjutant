@@ -146,17 +146,11 @@ func StartWatchLoop(
 // in #human-needed or directly mentioning @agentName or @handle.
 func IsUrgentHumanMention(burst, agentName, handle string) bool {
 	for _, line := range strings.Split(burst, "\n") {
-		idx := strings.Index(line, " (user): ")
-		if idx < 0 {
-			// Only match the press in the sender header, not a quoted
-			// press inside another agent's message.
-			header, _, _ := strings.Cut(line, ": ")
-			idx = strings.Index(header, " (user) pressed ")
-		}
-		if idx < 0 {
+		sender := senderHeader.FindStringSubmatch(line)
+		if sender == nil || sender[3] != "user" {
 			continue
 		}
-		if strings.Contains(line[:idx], "#human-needed ") {
+		if sender[1] == "#human-needed" || sender[2] == "#human-needed" {
 			return true
 		}
 		if hasMention(line, agentName) || (handle != "" && hasMention(line, handle)) {

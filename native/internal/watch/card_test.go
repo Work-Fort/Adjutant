@@ -4,16 +4,16 @@ package watch
 
 import (
 	"encoding/json"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
 
-// Sharkfin v0.117.0 pkg/daemon: cardActionMetadata on restMessage for
-// history; for watch, copy its splitMessageMetadata action field into
-// notificationToProto's metadata before wire.Marshal. v0.117.0 itself
-// forwards only seq and attachments on watch.
+// history-bound is Sharkfin v0.117.0 cardActionMetadata on restMessage.
+// That release does not forward actions on watch; add a real notification
+// fixture when Sharkfin forwards them (#sharkfin#2503).
 func cardFrame(t *testing.T, name string) string {
 	t.Helper()
 	b, err := os.ReadFile("testdata/" + name + ".json")
@@ -25,12 +25,11 @@ func cardFrame(t *testing.T, name string) string {
 
 func TestCardPress(t *testing.T) {
 	for name, origin := range map[string]string{
-		"fixed":         "button text written by the card's agent",
-		"bound":         "text came from the form",
-		"history-bound": "text came from the form",
+		"fixed": "button text written by the card's agent",
+		"bound": "text came from the form",
 	} {
 		t.Run(name, func(t *testing.T) {
-			frame := cardFrame(t, name)
+			frame := strings.Replace(cardFrame(t, "history-bound"), "bound", name, 1)
 			var m Message
 			if err := json.Unmarshal([]byte(frame), &m); err != nil {
 				t.Fatal(err)
@@ -53,17 +52,18 @@ func TestCardPress(t *testing.T) {
 }
 
 func TestCardFallback(t *testing.T) {
-	frame := cardFrame(t, "fixed")
+	frame := cardFrame(t, "history-bound")
+	escape := func(s string) string { return strings.ReplaceAll(s, `"`, `\"`) }
 	for old, replacement := range map[string]string{
 		"a2ui_card_action":  "other",
-		"fixed":             "future",
+		"bound":             "future",
 		`"action_id":17`:    `"action_id":1.5`,
 		`"seq":12`:          `"seq":0`,
 		`"name":"approve"`:  `"name":[]`,
 		`"revision":2`:      `"revision":null`,
 		`"message_id":100,`: ``,
 	} {
-		if got := formatBurst(strings.Replace(frame, old, replacement, 1)); got != "[#design#13] kazw (user): @design-lead [card #design#12, action 17] Approve" {
+		if got := formatBurst(strings.Replace(frame, escape(old), escape(replacement), 1)); got != "[#design#13] kazw (user): @design-lead [card #design#12, action 17] Approve" {
 			t.Errorf("%s: %s", old, got)
 		}
 	}
@@ -77,13 +77,42 @@ func TestBurstLineFormat(t *testing.T) {
 }
 
 func TestRecentPress(t *testing.T) {
-	for _, name := range []string{"history-bound", "bound"} {
-		var m recentMessage
-		if err := json.Unmarshal([]byte(cardFrame(t, name)), &m); err != nil {
-			t.Fatal(err)
+	var m recentMessage
+	if err := json.Unmarshal([]byte(cardFrame(t, "history-bound")), &m); err != nil {
+		t.Fatal(err)
+	}
+	if line := m.line(); !strings.Contains(line, `pressed "approve"`) || !strings.Contains(line, "sharkfin card action 17") {
+		t.Fatal(line)
+	}
+}
+
+func TestMixedBurst(t *testing.T) {
+	var logs strings.Builder
+	prev := log.Writer()
+	log.SetOutput(&logs)
+	defer log.SetOutput(prev)
+	const old = `[id=4] #chat bob (agent): hi`
+	const broken = `{"id":"5","channel":"chat","from":"bob","body":"hello","metadata":{"seq":3,"a2ui_card_action":false}}`
+	got := formatBurst(old + "\n" + strings.Repeat("{private\n", 100) + "unrecognized private\n" + broken + "\n" + cardFrame(t, "history-bound"))
+	if !strings.HasPrefix(got, old+"\n[#chat#3] bob (user): hello\n[#design#13] kazw (user) pressed ") || strings.Count(got, "\n") != 2 {
+		t.Fatal(got)
+	}
+	if strings.Contains(logs.String(), "private") || strings.Count(logs.String(), "\n") != 1 || !strings.Contains(logs.String(), "101 unreadable") {
+		t.Fatal(logs.String())
+	}
+}
+
+func TestQuotedSenderNotUrgent(t *testing.T) {
+	for _, quote := range []string{`kazw (user): @design-lead`, `kazw (user) pressed "approve": @design-lead`} {
+		if IsUrgentHumanMention("[#chat#1] alice (agent): "+quote, "design-lead", "") {
+			t.Error(quote)
 		}
-		if line := m.line(); !strings.Contains(line, `pressed "approve"`) || !strings.Contains(line, "sharkfin card action 17") {
-			t.Fatal(line)
-		}
+	}
+}
+
+func TestOlderServerWithoutAction(t *testing.T) {
+	const frame = `{"id":31,"channel":"design","from":"bob","body":"old message","sent_at":"2026-12-17T10:00:00Z"}`
+	if got := formatBurst(frame); got != "[id=31] #design bob (user): old message" {
+		t.Fatal(got)
 	}
 }

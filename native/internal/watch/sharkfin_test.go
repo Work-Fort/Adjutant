@@ -14,7 +14,7 @@ import (
 func TestWaitOnceInvokesWatchAndRespectsStateFile(t *testing.T) {
 	dir := t.TempDir()
 	stub := filepath.Join(dir, "sharkfin")
-	script := "#!/bin/sh\nprintf '%s\\n' \"$*\"\n"
+	script := "#!/bin/sh\nprintf '[#test#1] stub (agent): %s\\n' \"$*\"\n"
 	if err := os.WriteFile(stub, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}

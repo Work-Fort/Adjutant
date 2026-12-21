@@ -5,18 +5,33 @@ package watch
 import (
 	"encoding/json"
 	"fmt"
+	"log"
+	"regexp"
 	"strings"
 )
+
+// Match the sender only at the start, never in quoted message text.
+// Groups: current channel, legacy channel, sender kind, separator.
+var senderHeader = regexp.MustCompile(`^(?:\[((?:#|dm:)[^\s#\]]+)#[0-9]+\]|\[id=[0-9]+\] ((?:#|dm:)[^\s#\]]+)) [^\s()]+ \((user|agent|bot)\)(: | pressed )`)
 
 // Request JSON so the press can be distinguished from typed text before
 // saving a burst. Keep Sharkfin's line layout for prompts and routing.
 func formatBurst(out string) string {
-	lines := strings.Split(out, "\n")
-	for i, line := range lines {
+	var lines []string
+	skipped := 0
+	for line := range strings.SplitSeq(out, "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
 		var m Message
 		if json.Unmarshal([]byte(line), &m) != nil {
+			if match := senderHeader.FindStringSubmatch(line); match != nil && match[4] == ": " {
+				lines = append(lines, line) // older line output, never a press
+			} else {
+				skipped++
+			}
 			continue
-		} // older line output
+		}
 		ref := "[" + m.Ref() + "]"
 		if m.Seq <= 0 {
 			ref = m.Ref()
@@ -29,7 +44,10 @@ func formatBurst(out string) string {
 			kind = "user"
 		}
 		body := strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ", "\t", " ").Replace(m.Body)
-		lines[i] = fmt.Sprintf("%s %s (%s)%s: %s", ref, m.From, kind, m.press(), withAttachments(body, []byte(line)))
+		lines = append(lines, fmt.Sprintf("%s %s (%s)%s: %s", ref, m.From, kind, m.press(), withAttachments(body, []byte(line))))
+	}
+	if skipped > 0 {
+		log.Printf("sharkfin watch: skipped %d unreadable frame(s)", skipped)
 	}
 	return strings.Join(lines, "\n")
 }

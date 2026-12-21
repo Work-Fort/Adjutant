@@ -14,7 +14,7 @@ import (
 func TestWaitOnceInvokesSharkfin(t *testing.T) {
 	dir := t.TempDir()
 	stub := filepath.Join(dir, "sharkfin")
-	if err := os.WriteFile(stub, []byte("#!/bin/sh\nprintf '%s\\n' \"$*\"\n"), 0o755); err != nil {
+	if err := os.WriteFile(stub, []byte("#!/bin/sh\nprintf '[#test#1] stub (agent): %s\\n' \"$*\"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
