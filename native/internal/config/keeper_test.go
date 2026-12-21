@@ -15,7 +15,7 @@ func TestLoadKeeperDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := KeeperSettings{
-		StateDir: "/data/chatgpt-keeper", Interval: 5 * time.Second, RefreshLead: 5 * time.Minute,
+		StateDir: "/data/chatgpt-keeper", Interval: 5 * time.Second, ProbeInterval: 5 * time.Minute, RefreshLead: 5 * time.Minute,
 		RefreshTimeout: 30 * time.Second, RequestTTL: 24 * time.Hour, OutputMode: 0o600,
 	}
 	if k != want {
@@ -30,6 +30,7 @@ func TestLoadKeeperSettings(t *testing.T) {
 		"ADJUTANT_AUTH_KEEPER_CHATGPT_OUT":     "/run/workfort-auth/chatgpt/access-token",
 		"ADJUTANT_AUTH_KEEPER_STATE_DIR":       "/keeper",
 		"ADJUTANT_AUTH_KEEPER_INTERVAL":        "10s",
+		"ADJUTANT_AUTH_KEEPER_PROBE_INTERVAL":  "0",
 		"ADJUTANT_AUTH_KEEPER_REFRESH_LEAD":    "10m",
 		"ADJUTANT_AUTH_KEEPER_REFRESH_TIMEOUT": "1m",
 		"ADJUTANT_AUTH_KEEPER_REQUEST_TTL":     "48h",
@@ -51,11 +52,12 @@ func TestLoadKeeperSettings(t *testing.T) {
 
 func TestLoadKeeperRefusesBadValues(t *testing.T) {
 	for key, value := range map[string]string{
-		"ADJUTANT_AUTH_KEEPER":              "maybe",
-		"ADJUTANT_AUTH_KEEPER_INTERVAL":     "often",
-		"ADJUTANT_AUTH_KEEPER_REFRESH_LEAD": "-1m",
-		"ADJUTANT_AUTH_KEEPER_REQUEST_TTL":  "49h",
-		"ADJUTANT_AUTH_KEEPER_OUTPUT_MODE":  "rw",
+		"ADJUTANT_AUTH_KEEPER":                "maybe",
+		"ADJUTANT_AUTH_KEEPER_INTERVAL":       "often",
+		"ADJUTANT_AUTH_KEEPER_PROBE_INTERVAL": "-1s",
+		"ADJUTANT_AUTH_KEEPER_REFRESH_LEAD":   "-1m",
+		"ADJUTANT_AUTH_KEEPER_REQUEST_TTL":    "49h",
+		"ADJUTANT_AUTH_KEEPER_OUTPUT_MODE":    "rw",
 	} {
 		if _, err := LoadKeeper(func(k string) string {
 			if k == key {

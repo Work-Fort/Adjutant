@@ -159,17 +159,26 @@ func ListOpenAI(ctx context.Context, httpClient *http.Client, baseURL, apiKey st
 	return models, err
 }
 
-// ListOpenAIWhole is ListOpenAI. It also reports whether the list is whole:
-// false if the server points to a further page (has_more, next_page_token,
-// nextPageToken or next) that is not followed.
-func ListOpenAIWhole(ctx context.Context, httpClient *http.Client, baseURL, apiKey string) ([]Model, bool, error) {
+// OpenAIModelsRequest builds the request shared by discovery and the keeper's access check.
+func OpenAIModelsRequest(ctx context.Context, baseURL, apiKey string) (*http.Request, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(baseURL, "/")+"/models", nil)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	req.Header.Set("Accept", "application/json")
 	if apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+apiKey)
+	}
+	return req, nil
+}
+
+// ListOpenAIWhole is ListOpenAI. It also reports whether the list is whole:
+// false if the server points to a further page (has_more, next_page_token,
+// nextPageToken or next) that is not followed.
+func ListOpenAIWhole(ctx context.Context, httpClient *http.Client, baseURL, apiKey string) ([]Model, bool, error) {
+	req, err := OpenAIModelsRequest(ctx, baseURL, apiKey)
+	if err != nil {
+		return nil, false, err
 	}
 	resp, err := httpClient.Do(req)
 	if err != nil {

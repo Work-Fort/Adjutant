@@ -862,3 +862,68 @@ func TestErrorCode(t *testing.T) {
 		}
 	}
 }
+
+type probeTransport func(*http.Request) (*http.Response, error)
+
+func (f probeTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestEarlyRenewalProbe(t *testing.T) {
+	for _, tc := range []struct {
+		status    int
+		terminal  bool
+		wantToken string
+	}{
+		{200, false, "access-a"},
+		{401, false, "access-1"},
+		{401, true, ""},
+		{429, false, "access-a"},
+		{503, false, "access-a"},
+	} {
+		t.Run(fmt.Sprintf("HTTP%d/terminal=%t", tc.status, tc.terminal), func(t *testing.T) {
+			h := newHarness(t)
+			k := h.keeper()
+			h.signIn(k, "user-1", "access-a")
+			k.signIn.EarliestRefreshAt = h.now.Add(58 * time.Minute)
+			if tc.terminal {
+				h.token.status, h.token.body = 400, `{"error":"invalid_grant"}`
+			}
+			probes := 0
+			transport := k.cfg.HTTPClient.Transport
+			k.cfg.HTTPClient.Transport = probeTransport(func(r *http.Request) (*http.Response, error) {
+				if r.URL.String() == h.token.URL {
+					return transport.RoundTrip(r)
+				}
+				probes++
+				if r.Method != "GET" || r.URL.String() != "https://api.openai.com/v1/models" || r.Header.Get("Authorization") != "Bearer access-a" {
+					t.Error("unexpected models probe")
+				}
+				return &http.Response{StatusCode: tc.status, Body: http.NoBody}, nil
+			})
+			k.Step(t.Context())
+			if probes != 0 {
+				t.Fatal("probed with interval zero")
+			}
+			k.cfg.ProbeInterval = 5 * time.Minute
+			k.Step(t.Context())
+			h.advance(4 * time.Minute)
+			k.Step(t.Context())
+			want := 0
+			if tc.status == 401 {
+				want = 1
+			}
+			if probes != 1 || len(h.token.forms) != want || h.published() != tc.wantToken || strings.Count(h.logs.String(), "renewing early") != want {
+				t.Fatalf("probes=%d renewals=%d; logs: %s", probes, len(h.token.forms), h.logs)
+			}
+			if tc.terminal && h.hive.lastState().State != "sign_in_required" {
+				t.Fatal("missing sign-in required report")
+			}
+			if want == 0 {
+				h.advance(time.Minute)
+				k.Step(t.Context())
+				if probes != 2 {
+					t.Fatal("missing next probe")
+				}
+			}
+		})
+	}
+}

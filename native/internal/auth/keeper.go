@@ -28,6 +28,8 @@ import (
 
 	"filippo.io/age"
 
+	"github.com/Work-Fort/Adjutant/native/internal/catalog"
+	"github.com/Work-Fort/Adjutant/native/internal/config"
 	"github.com/Work-Fort/Adjutant/native/internal/hive"
 )
 
@@ -93,6 +95,7 @@ type KeeperConfig struct {
 	StateDir string
 
 	Interval       time.Duration // Hive poll and renewal check (default 5s)
+	ProbeInterval  time.Duration // ChatGPT access token checks (0 disables)
 	RefreshLead    time.Duration // renew this long before expiry (default 5m)
 	RefreshTimeout time.Duration // per token or Hive request (default 30s)
 	RequestTTL     time.Duration // life of a request (default 24h, max 48h)
@@ -243,6 +246,7 @@ type Keeper struct {
 	refusalShown bool // Hive may show the account as failed because of its folder
 
 	backoff     time.Duration
+	nextProbe   time.Time // per account, even across token rotations
 	nextRefresh time.Time // earliest next renewal attempt after a failure
 
 	lastLog map[string]string
@@ -514,14 +518,48 @@ func (k *Keeper) refreshDue(now time.Time) bool {
 	return true
 }
 
+// probeRefused checks only the status of the models request. Neither a network
+// failure nor a provider outage is evidence that the token was revoked.
+func (k *Keeper) probeRefused(ctx context.Context, now time.Time) bool {
+	if k.cfg.ProbeInterval <= 0 || now.Before(k.nextProbe) {
+		return false
+	}
+	k.nextProbe = now.Add(k.cfg.ProbeInterval)
+	token := k.signIn.AccessToken
+	if token == "" || config.CheckPlanCredential(token) != nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, k.cfg.RefreshTimeout)
+	defer cancel()
+	req, err := catalog.OpenAIModelsRequest(ctx, config.OpenAIChatGPTBaseURL, token)
+	if err != nil {
+		return false
+	}
+	client := *k.cfg.HTTPClient
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	resp.Body.Close()
+	return resp.StatusCode == http.StatusUnauthorized
+}
+
 func (k *Keeper) renew(ctx context.Context) {
 	s := k.signIn
 	now := k.now()
-	if k.api() || !s.usable() || k.unsaved || !k.refreshDue(now) {
+	if k.api() || !s.usable() || k.unsaved {
 		return
 	}
 	if !k.nextRefresh.IsZero() && now.Before(k.nextRefresh) {
 		return
+	}
+	if !k.refreshDue(now) {
+		if !k.probeRefused(ctx, now) {
+			return
+		}
+		k.logf("OpenAI refused the access token (HTTP 401); renewing early")
+		now = k.now()
 	}
 	rctx, cancel := context.WithTimeout(ctx, k.cfg.RefreshTimeout)
 	answer, err := refreshTokens(rctx, k.cfg.HTTPClient, k.cfg.TokenURL, k.cfg.Resource, s, now)

@@ -43,6 +43,7 @@ type MultiConfig struct {
 
 	// As in KeeperConfig, for every account.
 	Interval       time.Duration
+	ProbeInterval  time.Duration // ChatGPT access token checks (0 disables)
 	RefreshLead    time.Duration
 	RefreshTimeout time.Duration
 	RequestTTL     time.Duration
@@ -139,7 +140,7 @@ func NewMulti(cfg MultiConfig) (*Multi, error) {
 		return nil, err
 	}
 	kc := KeeperConfig{
-		Interval: cfg.Interval, RefreshLead: cfg.RefreshLead, RefreshTimeout: cfg.RefreshTimeout,
+		Interval: cfg.Interval, ProbeInterval: cfg.ProbeInterval, RefreshLead: cfg.RefreshLead, RefreshTimeout: cfg.RefreshTimeout,
 		RequestTTL: cfg.RequestTTL, OutputMode: cfg.OutputMode, HTTPClient: cfg.HTTPClient,
 		TokenURL: cfg.TokenURL, Resource: cfg.Resource, Now: cfg.Now, Logf: cfg.Logf,
 		CheckKey: cfg.CheckKey,
