@@ -403,3 +403,20 @@ func TestRunPromptDoneACPModesAndFailOpen(t *testing.T) {
 		t.Fatal("disabled hook executed")
 	}
 }
+
+func TestUrgentRedirectNotices(t *testing.T) {
+	for name, notice := range map[string]string{"preserved": redirectedNotice, "fresh": interruptedTurnNotice} {
+		for _, want := range []string{
+			"address it promptly and report current status",
+			"The runner, not a person, ended that turn",
+			"Background subagents and tasks may have stopped",
+			"Check their status",
+			"restart only those that stopped and are still needed",
+			"unless the new message says otherwise",
+		} {
+			if !strings.Contains(notice, want) {
+				t.Errorf("%s session notice missing %q: %s", name, want, notice)
+			}
+		}
+	}
+}
