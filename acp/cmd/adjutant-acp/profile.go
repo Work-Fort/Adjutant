@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -71,8 +72,11 @@ func profileConfig(base config.Config, profile *config.Profile, creds *auth.Sync
 	}
 	if cfg.ACPMode == config.HarnessAgy && cfg.GeminiTokenFile == "" {
 		creds.Forget(cfg.AgyTokenPath())
-		if err := dropSharedAgyToken(cfg.AgyTokenPath(), base.GeminiTokenFile); err != nil {
-			return cfg, err
+		// Even a legacy marker or a refreshed token is suspect for login,
+		// though neither alone is sufficient evidence for deletion.
+		_, markerErr := os.Lstat(filepath.Join(filepath.Dir(cfg.AgyTokenPath()), agyMarker))
+		if !errors.Is(markerErr, os.ErrNotExist) || inspectCopy(cfg.AgyTokenPath(), agyMarker, base.GeminiTokenFile, base.AuthShareDir) != noEvidence {
+			return cfg, fmt.Errorf("%w: the profile has no credential_ref and agy has no login of its own; replace the shared token with a personal login and clear %s", drain.ErrNoSignIn, agyMarker)
 		}
 		if info, err := os.Stat(cfg.AgyTokenPath()); err != nil || info.Size() == 0 {
 			return cfg, fmt.Errorf("%w: the profile has no credential_ref and agy has no login of its own in %s (run: %s acp --login --gemini-dir %s)", drain.ErrNoSignIn, cfg.GeminiDir, cfg.ACPBin, cfg.GeminiDir)
@@ -108,39 +112,97 @@ func checkClaudeSettingsAccount(cfg config.Config) error {
 	return nil
 }
 
-// agyMarker is next to an agy token that was copied from a shared folder, to
-// tell it from the agent's own login.
-const agyMarker = ".adjutant-shared-token"
+const (
+	agyMarker    = ".adjutant-shared-token"
+	claudeMarker = ".adjutant-shared-credentials"
+)
 
-func markSharedAgyToken(token string) error {
-	marker := filepath.Join(filepath.Dir(token), agyMarker)
-	if _, err := os.Stat(marker); err == nil {
-		return nil
-	}
-	return auth.WriteFileAtomic(marker, []byte("The token here is a copy of a shared one.\n"), 0o600)
-}
+type copyEvidence int
 
-// dropSharedAgyToken removes a token left by an earlier shared account.
-// envShared is the env-configured shared token, which older runners copied
-// without a marker.
-func dropSharedAgyToken(token, envShared string) error {
-	marker := filepath.Join(filepath.Dir(token), agyMarker)
-	_, err := os.Stat(marker)
-	shared := err == nil
-	if !shared && envShared != "" {
-		a, errA := os.ReadFile(token)
-		b, errB := os.ReadFile(envShared)
-		shared = errA == nil && errB == nil && bytes.Equal(a, b)
+const (
+	noEvidence    copyEvidence = iota
+	ambiguousCopy              // refuse for personal login, but never delete
+	verifiedCopy
+)
+
+// inspectCopy checks every possible source before allowing deletion. A
+// matching marker must never authorize unlinking the mounted file itself.
+func inspectCopy(dst, marker, envShared, shareDir string) copyEvidence {
+	info, err := os.Lstat(dst)
+	if err != nil || !info.Mode().IsRegular() {
+		return noEvidence
 	}
-	if !shared {
-		return nil
+	local, err := os.ReadFile(dst)
+	if err != nil || len(local) == 0 {
+		return noEvidence
 	}
-	for _, path := range []string{token, marker} {
-		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("remove the token of another account: %w", err)
+	digest := sha256.Sum256(local)
+	markerPath := filepath.Join(filepath.Dir(dst), marker)
+	matched := false
+	if m, err := os.Lstat(markerPath); err == nil && m.Mode().IsRegular() && m.Size() == sha256.Size {
+		proof, err := os.ReadFile(markerPath)
+		matched = err == nil && bytes.Equal(proof, digest[:])
+	}
+	var sources []string
+	if envShared != "" {
+		sources = append(sources, envShared)
+	}
+	if shareDir != "" {
+		refs, err := os.ReadDir(shareDir)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return ambiguousCopy
+		}
+		for _, ref := range refs {
+			if !ref.IsDir() && ref.Type()&os.ModeSymlink == 0 {
+				continue
+			}
+			sources = append(sources, filepath.Join(shareDir, ref.Name(), filepath.Base(dst)))
 		}
 	}
-	return nil
+	for _, src := range sources {
+		other, err := os.Stat(src)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil || os.SameFile(info, other) {
+			return ambiguousCopy
+		}
+		if !matched && other.Mode().IsRegular() && other.Size() == info.Size() {
+			data, err := os.ReadFile(src)
+			matched = err == nil && bytes.Equal(local, data)
+		}
+	}
+	if !matched {
+		return noEvidence
+	}
+	// Do not act on a login replaced while inspecting the mounts.
+	current, err := os.Lstat(dst)
+	if err != nil || !os.SameFile(info, current) || current.Size() != info.Size() || !current.ModTime().Equal(info.ModTime()) {
+		return ambiguousCopy
+	}
+	return verifiedCopy
+}
+
+// Only after the new session accepts its model can we retire the old login.
+// Cleanup failures must not roll back a running session.
+func dropInactiveCopies(cfg, base config.Config) {
+	drop := func(dst, marker, envShared string) {
+		if inspectCopy(dst, marker, envShared, base.AuthShareDir) != verifiedCopy {
+			return
+		}
+		for _, path := range []string{dst, filepath.Join(filepath.Dir(dst), marker)} {
+			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				log.Printf("adjutant-acp: remove inactive shared credential copy: %v", err)
+				return
+			}
+		}
+	}
+	if cfg.Harness() != config.HarnessAgy {
+		drop(cfg.AgyTokenPath(), agyMarker, base.GeminiTokenFile)
+	}
+	if cfg.Harness() != config.HarnessClaude {
+		drop(filepath.Join(cfg.ClaudeConfigDir, ".credentials.json"), claudeMarker, base.ClaudeCredentialsFile)
+	}
 }
 
 // waitForEnvAgent checks the env-configured agent and waits for its login, a

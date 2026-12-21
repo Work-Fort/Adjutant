@@ -58,6 +58,23 @@ func TestSyncWorkerCredentialsKeepsLocalRewrite(t *testing.T) {
 			cfg, dst := tc.cfg(root, shared), tc.dst(root)
 			creds := auth.NewSyncTracker()
 
+			// A missing source must not mark an unrelated login for deletion.
+			if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(dst, []byte("own"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := syncWorkerCredentials(tc.cfg(root, shared+".missing"), creds); err == nil {
+				t.Fatal("missing source accepted")
+			}
+			inactive := cfg
+			inactive.ACPMode = config.HarnessCopilot
+			dropInactiveCopies(inactive, cfg)
+			if got, _ := os.ReadFile(dst); string(got) != "own" {
+				t.Fatal("failed sync claimed personal login")
+			}
+
 			if changed, err := syncWorkerCredentials(cfg, creds); err != nil || !changed {
 				t.Fatalf("first sync: got (%v, %v), want (true, nil)", changed, err)
 			}
@@ -401,6 +418,76 @@ func TestRunPromptDoneACPModesAndFailOpen(t *testing.T) {
 	}
 	if _, err := os.Stat(dump); err == nil {
 		t.Fatal("disabled hook executed")
+	}
+}
+
+func TestInactiveCopyOwnership(t *testing.T) {
+	for _, mode := range []string{config.HarnessClaude, config.HarnessAgy} {
+		for _, scenario := range []string{"unmounted", "replacement", "legacy", "same path", "hard link", "parent alias", "marker retry"} {
+			t.Run(mode+"/"+scenario, func(t *testing.T) {
+				root := t.TempDir()
+				cfg := config.Config{ACPMode: mode, ClaudeConfigDir: filepath.Join(root, "claude"), GeminiDir: filepath.Join(root, "gemini"), AuthShareDir: filepath.Join(root, "auth")}
+				dst, name, env := cfg.AgyTokenPath(), agyMarker, &cfg.GeminiTokenFile
+				if mode == config.HarnessClaude {
+					dst, name, env = filepath.Join(cfg.ClaudeConfigDir, ".credentials.json"), claudeMarker, &cfg.ClaudeCredentialsFile
+				}
+				check := func(err error) {
+					t.Helper()
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				marker := filepath.Join(filepath.Dir(dst), name)
+				*env = filepath.Join(root, "source")
+				check(os.WriteFile(*env, []byte("shared"), 0o600))
+				tracker := auth.NewSyncTracker()
+				if scenario == "marker retry" {
+					check(os.MkdirAll(marker, 0o700))
+					if _, err := syncWorkerCredentials(cfg, tracker); err == nil {
+						t.Fatal("marker failure ignored")
+					}
+					check(os.Remove(marker))
+				}
+				_, err := syncWorkerCredentials(cfg, tracker)
+				check(err)
+				want := "shared"
+				switch scenario {
+				case "unmounted", "marker retry":
+					check(os.Remove(*env))
+					want = ""
+				case "replacement":
+					want = "personal"
+					check(auth.WriteFileAtomic(dst, []byte(want), 0o600))
+					_, err = syncWorkerCredentials(cfg, tracker)
+					check(err)
+				case "legacy":
+					check(os.Remove(*env))
+					check(os.WriteFile(marker, []byte("Shared credential copy.\n"), 0o600))
+				case "same path":
+					*env = dst
+				case "hard link":
+					check(os.Remove(*env))
+					check(os.Link(dst, *env))
+				case "parent alias":
+					check(os.MkdirAll(cfg.AuthShareDir, 0o700))
+					check(os.Symlink(filepath.Dir(dst), filepath.Join(cfg.AuthShareDir, "old")))
+				}
+				inactive := cfg
+				inactive.ACPMode = config.HarnessCopilot
+				dropInactiveCopies(inactive, cfg)
+				got, err := os.ReadFile(dst)
+				if want == "" {
+					if !os.IsNotExist(err) {
+						t.Fatal("owned copy not removed")
+					}
+					if _, err := os.Stat(marker); !os.IsNotExist(err) {
+						t.Fatal("marker not removed")
+					}
+				} else if err != nil || string(got) != want {
+					t.Fatal("unowned login changed")
+				}
+			})
+		}
 	}
 }
 

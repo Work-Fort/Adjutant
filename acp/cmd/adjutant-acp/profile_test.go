@@ -3,6 +3,7 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -293,17 +294,20 @@ func TestAgyProfile(t *testing.T) {
 }
 
 // Without a credential_ref agy uses its own login, never a copied token.
-func TestAgyProfileWithoutRefDropsSharedToken(t *testing.T) {
+func TestAgyProfileWithoutRefRejectsSharedToken(t *testing.T) {
 	const token = "state/gemini/antigravity-cli/antigravity-oauth-token"
 	d := newProfileDaemon(t, agyProfile("", 3), nil)
 	d.write(token, "SHARED-TOKEN-other")
 	d.write("state/gemini/antigravity-cli/"+agyMarker, "x")
 	d.start()
 	d.waitError("no login of its own")
-	if got := d.file(token); got != "" {
-		t.Fatalf("token of another account kept: %q", got)
+	if got := d.file(token); got != "SHARED-TOKEN-other" {
+		t.Fatal("failed profile changed the old token")
 	}
 	d.write(token, "own-login") // agy acp --login
+	if err := os.Remove(filepath.Join(d.state, "gemini/antigravity-cli", agyMarker)); err != nil {
+		t.Fatal(err)
+	}
 	d.waitReady(3)
 	if got := d.file(token); got != "own-login" {
 		t.Fatalf("own login was changed: %q", got)
@@ -363,14 +367,23 @@ func TestMissingMountRecoversWhenMounted(t *testing.T) {
 }
 
 func TestRefusedModelRecovers(t *testing.T) {
+	const dir = "state/gemini/antigravity-cli/"
+	const token = dir + "antigravity-oauth-token"
 	d := newProfileDaemon(t, claudeProfile("bad-model", "claude", 5), nil)
+	d.write(token, "old")
+	digest := sha256.Sum256([]byte("old"))
+	d.write(dir+agyMarker, string(digest[:]))
 	d.start()
 	d.waitError("Model not found, key [redacted]")
+	if d.file(token) != "old" || d.file(dir+agyMarker) == "" {
+		t.Fatal("failed boot removed previous login")
+	}
 	if s := d.status(); s.Revision != 5 {
 		t.Errorf("status %+v", s)
 	}
 	d.hive.set(claudeProfile("opus-y", "claude", 6))
 	d.waitReady(6)
+	d.waitFor("inactive token cleanup", func() bool { return d.file(token) == "" && d.file(dir+agyMarker) == "" })
 }
 
 // Hive drains an agent before replacing it, also one that never started.
@@ -504,4 +517,55 @@ func TestNoProfileReportsFailedStart(t *testing.T) {
 	d.script("fake-acp", "#!/usr/bin/env bash\nexit 3\n")
 	d.start()
 	d.waitError("the agent did not start")
+}
+
+func TestInactiveUnmarkedCredentials(t *testing.T) {
+	for _, tc := range []struct {
+		name, source string
+		env, remove  bool
+	}{
+		{"unmounted", "", false, false},
+		{"own login", "different", false, false},
+		{"legacy mounted", "same", false, true},
+		{"legacy env", "same", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			cfg := config.Config{
+				ACPMode:         config.HarnessCopilot,
+				ClaudeConfigDir: filepath.Join(root, "claude"),
+				GeminiDir:       filepath.Join(root, "gemini"),
+				AuthShareDir:    filepath.Join(root, "auth"),
+			}
+			put := func(path, data string) {
+				t.Helper()
+				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			paths := map[string]*string{
+				filepath.Join(cfg.ClaudeConfigDir, ".credentials.json"): &cfg.ClaudeCredentialsFile,
+				cfg.AgyTokenPath(): &cfg.GeminiTokenFile,
+			}
+			for dst, env := range paths {
+				put(dst, "same")
+				if tc.env {
+					*env = dst + ".shared"
+					put(*env, tc.source)
+				} else if tc.source != "" {
+					put(filepath.Join(cfg.AuthShareDir, "old", filepath.Base(dst)), tc.source)
+				}
+			}
+			dropInactiveCopies(cfg, cfg)
+			for dst := range paths {
+				data, err := os.ReadFile(dst)
+				if tc.remove && !os.IsNotExist(err) || !tc.remove && string(data) != "same" {
+					t.Errorf("unexpected cleanup for %s: %v", dst, err)
+				}
+			}
+		})
+	}
 }
