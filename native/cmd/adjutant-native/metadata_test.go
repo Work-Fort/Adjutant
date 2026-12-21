@@ -127,3 +127,10 @@ func TestNoMetadataForOneShotRun(t *testing.T) {
 		t.Fatalf("metadata %s", got)
 	}
 }
+
+func TestSenderConfiguredTargetIsNotEvidence(t *testing.T) {
+	raw := modelMetadata(config.Config{}, "gpt-5.5").SenderJSON()
+	if !strings.Contains(raw, `"model":"gpt-5.5"`) || !strings.Contains(raw, `"requested_model":"gpt-5.5"`) || strings.Contains(raw, `"resolved_model"`) {
+		t.Fatal(raw)
+	}
+}

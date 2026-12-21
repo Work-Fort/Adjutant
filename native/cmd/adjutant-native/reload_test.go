@@ -145,7 +145,7 @@ func TestTurnBoundaryProfileReload(t *testing.T) {
 	h.waitPrompts(1)
 
 	snapshot := h.metadata()
-	if !strings.Contains(snapshot, `"requested_model":"gpt-5.5","resolved_model":"gpt-5.5"`) {
+	if !strings.Contains(snapshot, `"requested_model":"gpt-5.5","resolved_model":null`) {
 		t.Fatal(snapshot)
 	}
 	hive.setProfile(nativeProfile(6, "m2", "key2"))

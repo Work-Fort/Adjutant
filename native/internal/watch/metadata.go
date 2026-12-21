@@ -44,7 +44,7 @@ type Metadata struct {
 }
 
 // VersionedModel preserves a concrete version in a model ID. Pass only an
-// observed session ID or the actual native request target, never a catalog
+// observed session or provider model, never a request target, catalog
 // match or profile hint. Bare aliases do not identify a version.
 var versionedID = regexp.MustCompile(`^(?:[A-Za-z0-9_.-]+/)?(?:claude-(?:opus|sonnet|haiku|fable)-[0-9]+[.-][0-9]+|[A-Za-z][A-Za-z0-9_-]*-[0-9]+\.[0-9]+)(?:-[A-Za-z0-9_.-]+)?$`)
 

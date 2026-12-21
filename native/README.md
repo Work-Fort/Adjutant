@@ -305,7 +305,7 @@ The runner publishes what it really runs on with `sharkfin metadata set`, so tha
 | `harness_version` | Never set: the loop is part of the runner |
 | `model` | Model sent to the provider, from the Hive profile, `ADJUTANT_OPENAI_MODEL` or the Hive agent record |
 | `requested_model` | Model selected for the native request |
-| `resolved_model` | Full native request ID when explicitly versioned; absent for an alias |
+| `resolved_model` | Unset: the native request target is not confirmation from the provider |
 | `provider` | `openai-compatible`, `openai-chatgpt`, `google` or `anthropic` |
 | `adjutant_version` | Release of the image, or the commit of a local build |
 | `label` | `<harness> · <model>` |

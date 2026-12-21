@@ -35,7 +35,9 @@ while IFS= read -r line; do
     *'"method":"session/set_config_option"'*)
       value=$(printf '%s' "$line" | sed -n 's/.*"value":"\([^"]*\)".*/\1/p')
       echo "$value" >> "$log.models"
-      if [ "$value" = bad-model ] || rm "$FAKE_DIR/refuse-once" 2>/dev/null; then
+      if [ -e "$FAKE_DIR/empty-ack" ]; then
+        printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
+      elif [ "$value" = bad-model ] || rm "$FAKE_DIR/refuse-once" 2>/dev/null; then
         printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32603,"message":"Internal error","data":{"details":"Model not found, key sk-ant-api-LEAK"}}}\n' "$id"
       else
         printf '{"jsonrpc":"2.0","id":%s,"result":{"configOptions":[{"id":"model","currentValue":"%s"}]}}\n' "$id" "$value"

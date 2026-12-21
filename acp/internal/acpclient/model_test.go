@@ -49,6 +49,12 @@ func TestSelectionEvidence(t *testing.T) {
 	check(requested, requested, false)
 	selectModel("fable", `{"configOptions":[{"id":"model","currentValue":"fable"}]}`)
 	check(requested, "fable", true)
+	c.calls["2"] = &pendingCall{method: "session/set_model", selection: modelSelection{requested: requested, ModelID: requested}, done: make(chan struct{})}
+	c.dispatch(rpcEnvelope{ID: json.RawMessage(`2`), Result: json.RawMessage(`{}`)})
+	check(requested, requested, false)
+	if c.Model() != requested {
+		t.Fatal("legacy compatibility fallback lost")
+	}
 	c.session.observeResult("session/new", json.RawMessage(`{"sessionId":"next"}`))
 	check("", "", false)
 }

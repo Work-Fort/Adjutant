@@ -2007,9 +2007,10 @@ func agentMetadata(client *acpclient.Client, harness, provider string) watch.Met
 	if client != nil {
 		m.Harness = harness
 		m.HarnessVersion = client.AgentVersion()
-		var reported bool
-		m.RequestedModel, m.Model, reported = client.ModelIdentity()
+		requested, model, reported := client.ModelIdentity()
+		m.RequestedModel = requested
 		if reported {
+			m.Model = model
 			m.ResolvedModel = watch.VersionedModel(m.Model)
 		}
 		m.Provider = provider

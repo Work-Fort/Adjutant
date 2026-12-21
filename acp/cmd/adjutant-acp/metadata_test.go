@@ -141,3 +141,21 @@ func TestMetadataDowngradeAndReselection(t *testing.T) {
 		t.Fatal(after)
 	}
 }
+
+func TestMetadataEmptyAckThenReport(t *testing.T) {
+	d := newProfileDaemon(t, claudeProfile("claude-fable-5-2", "claude", 4), nil)
+	d.write("empty-ack", "")
+	d.start()
+	d.waitReady(4)
+	d.write("update", `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"config_option_update","configOptions":[{"id":"model","currentValue":"claude-sonnet-5-5"}]}}}`+"\n")
+	d.turn("first")
+	d.waitFor("report", func() bool { return d.turnsDone() == 1 })
+	raw := readFile(t, d.stateLog+".metadata")
+	first, second, _ := strings.Cut(raw, "\n")
+	if !strings.Contains(first, `"label":"claude-agent-acp","model":null`) || !strings.Contains(first, `"requested_model":"claude-fable-5-2","resolved_model":null`) {
+		t.Error(first)
+	}
+	if !strings.Contains(second, `"model":"claude-sonnet-5-5"`) || !strings.Contains(second, `"requested_model":"claude-fable-5-2","resolved_model":"claude-sonnet-5-5"`) {
+		t.Fatal(raw)
+	}
+}

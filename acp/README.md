@@ -315,7 +315,7 @@ The runner publishes what it really runs on with `sharkfin metadata set`, so tha
 | `runtime` | `adjutant-acp` |
 | `harness` | ACP agent: `claude-agent-acp`, `agy` or `generic` |
 | `harness_version` | Version the agent reports in its `initialize` response |
-| `model` | Model the agent confirmed for the session, under the agent's own name. Without a model in the Hive profile this can be an alias such as `default` |
+| `model` | Model the agent confirmed for the session, under the agent's own name. Omitted for an acknowledgement without a model. Without a model in the Hive profile this can be an alias such as `default` |
 | `requested_model` | Original selection at launch or last successful reselection, before alias matching; absent for an implicit default |
 | `resolved_model` | Versioned ID reported by the current session. An alias or an acknowledgement without a model is not version evidence |
 | `provider` | `provider` of the [Hive profile](#hive-profile), or `ADJUTANT_PROVIDER` without a profile; if unset, `anthropic` for Claude and `google` for `agy` |

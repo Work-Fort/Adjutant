@@ -81,3 +81,40 @@ func TestDaemonHasNoSenderMetadataFile(t *testing.T) {
 	d.waitMetadata("claude-agent-acp 1.2.3 opus-y anthropic")
 	d.requireNoEnv("fake-acp", watch.SenderMetadataEnv)
 }
+
+func TestSenderEmptyAckThenReport(t *testing.T) {
+	const request = "claude-fable-5-2"
+	h, _ := dispatchWorker(t, "meta", strings.Replace(dispatchB, "opus-b", request, 1), nil)
+	if code := runWithArgs(t, "--work-item", "wi_e2e"); code != 0 {
+		t.Fatal(code)
+	}
+	lines := strings.Split(strings.TrimSpace(readLog(t, h.promptLog+".meta")), "\n")
+	if len(lines) != 4 {
+		t.Fatal(lines)
+	}
+	snapshot := func(line string) map[string]string {
+		t.Helper()
+		fields := strings.SplitN(line, " ", 3)
+		if len(fields) != 3 {
+			t.Fatal(line)
+		}
+		var m map[string]string
+		if err := json.Unmarshal([]byte(fields[2]), &m); err != nil {
+			t.Fatal(err)
+		}
+		if m["requested_model"] != request {
+			t.Fatal(m)
+		}
+		return m
+	}
+	first := snapshot(lines[1])
+	_, model := first["model"]
+	_, resolved := first["resolved_model"]
+	if model || resolved || first["label"] != first["harness"] {
+		t.Error(first)
+	}
+	mid := snapshot(lines[2])
+	if mid["model"] != "claude-sonnet-5-5" || mid["resolved_model"] != mid["model"] {
+		t.Error(mid)
+	}
+}

@@ -1048,7 +1048,8 @@ func runnerMetadata() watch.Metadata {
 func modelMetadata(cfg config.Config, model string) watch.Metadata {
 	m := runnerMetadata()
 	m.Harness, m.Provider, m.Model = cfg.Harness, cfg.Provider, model
-	m.RequestedModel, m.ResolvedModel = model, watch.VersionedModel(model)
+	// The target is not a provider report, even when it includes a version.
+	m.RequestedModel = model
 	return m
 }
 
