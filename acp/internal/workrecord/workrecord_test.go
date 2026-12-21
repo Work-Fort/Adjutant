@@ -98,6 +98,16 @@ func TestFinalMessage(t *testing.T) {
 			r.ToolCalled()
 			r.ToolCalled()
 		}, []string{lastText, "| Handing in."}},
+		"report followed by short tool notes": {func(r *Recorder) {
+			r.TurnStarted()
+			r.Text("Fixed selection. ")
+			r.Text("Tests passed. Nothing open.")
+			r.ToolCalled()
+			r.Text("Pushed.")
+			r.ToolCalled()
+			r.Text("Done.")
+			r.ToolCalled()
+		}, []string{lastText, "| Done.", "longest recent text the agent wrote:", "| Fixed selection. Tests passed. Nothing open."}},
 		"cut off while writing": {func(r *Recorder) {
 			r.TurnStarted()
 			r.Text("old")
@@ -680,5 +690,31 @@ func TestHandInLineIsFiltered(t *testing.T) {
 	}
 	if strings.Contains(got[0], "export") {
 		t.Errorf("the line of the hand-in was not chosen: %s", got[0])
+	}
+}
+
+func TestRecentReportSharesLimit(t *testing.T) {
+	r, out := newTest(t, Options{})
+	r.TurnStarted()
+	r.Text("old" + strings.Repeat("old words ", 1200))
+	for range 4 {
+		r.ToolCalled()
+		r.Text("note")
+	}
+	r.ToolCalled()
+	r.Text("report start" + strings.Repeat(" more text ", 800) + "report end")
+	r.ToolCalled()
+	r.Text("latest" + strings.Repeat(" note ", 900))
+	r.ToolCalled()
+	r.Finish()
+	got := texts(t, out.String())
+	size := 0
+	for _, line := range got {
+		if text, ok := strings.CutPrefix(line, "| "); ok {
+			size += len(text) + 1
+		}
+	}
+	if size > maxMessageBytes || !has(got, "| latest") || !has(got, "| report start") || !has(got, "report end") {
+		t.Fatalf("unexpected record (%d bytes): %v", size, got)
 	}
 }

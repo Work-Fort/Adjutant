@@ -193,3 +193,14 @@ func TestFetchContextHardFailures(t *testing.T) {
 		t.Fatal("expected error for empty work item id")
 	}
 }
+
+func TestReportBeforeHandIn(t *testing.T) {
+	for _, tpl := range []Template{{}, {NoGit: true}} {
+		for _, prompt := range []string{FormatPrompt(Context{Template: tpl}), tpl.ContinuePrompt("wi_1", "step", 1, 3, nil)} {
+			before, _, found := strings.Cut(prompt, "flow items transition")
+			if !found || !strings.Contains(before, "BEFORE the hand-in command, as text of its own. Nothing written after the hand-in is kept.") {
+				t.Errorf("missing report instruction: %s", prompt)
+			}
+		}
+	}
+}

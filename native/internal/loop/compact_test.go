@@ -278,8 +278,13 @@ func TestCompactFailedRetryLeavesHistoryUnchanged(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			client := &scriptedCompleter{responses: []scriptedResponse{{msg: oversized}, retry}}
 			runner := newCompactRunner(t, client)
+			var events []string
+			runner.SetWorkerLog(func(format string, args ...any) { events = append(events, fmt.Sprintf(format, args...)) })
 			before := snapshotHistory(runner)
 			assertCompactFailedUnchanged(t, runner, before, runner.Compact(context.Background()))
+			if len(events) != 3 || events[1] != "worker_context shorter_retry=1" || strings.Contains(strings.Join(events, " "), "compaction=1") {
+				t.Errorf("events=%q", events)
+			}
 			if len(client.requests) != 2 {
 				t.Fatalf("expected a retry request, got %d requests", len(client.requests))
 			}

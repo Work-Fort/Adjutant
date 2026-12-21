@@ -62,7 +62,8 @@ Minimal, container-native Go runtime (`CGO_ENABLED=0`) built on `registry.fedora
 | `ADJUTANT_DISPATCH_PROFILE_JSON` | no | — | Workers only: the [dispatch profile](#dispatch-profile-workers) Flow chose for this work item, which replaces the Hive profile. Persistent runners ignore it |
 | `ADJUTANT_WORKER_TIMEOUT` | no | `45m` | Hard cap on all turns of a Flow worker together |
 | `ADJUTANT_WORKER_TASK_WAIT` | no | `10m` | How long a Flow worker whose turn ended waits for background jobs before it reminds the agent to continue |
-| `ADJUTANT_WORKER_WRAPUP` | no | `5m` | Last turn after `ADJUTANT_WORKER_TIMEOUT`, after which the runner pushes what is left to `wip/<item>`; `0` turns both off (the warning at 80 % stays). See [Time limit](#time-limit-warning-last-turn-and-saved-work) |
+| `ADJUTANT_MAX_TURNS` | no | `50` | Maximum model/tool iterations per burst, independent of the worker timeout. See [Time limit](#time-limit-warning-last-turn-and-saved-work) |
+| `ADJUTANT_WORKER_WRAPUP` | no | `5m` | Last turn after the worker timeout or burst limit, after which the runner pushes what is left to `wip/<item>`; `0` turns both off (the warning at 80 % stays). See [Time limit](#time-limit-warning-last-turn-and-saved-work) |
 | `ADJUTANT_WORKER_RECORD` | no | on | `0` turns off the [record of the work](#record-of-the-work) that a Flow worker prints to its log |
 | `ADJUTANT_FLOW_BIN` | no | `flow` | Flow CLI used to read the work item (inherits `FLOW_*` mTLS/token env) |
 | `ADJUTANT_FLOW_RETRY_ATTEMPTS` / `ADJUTANT_FLOW_RETRY_INTERVAL` | no | `5` / `2s` | Bounded retry for reading the work item. Without `--prompt-file`, the first read retries only transport errors and `408`, `429` and `5xx` responses |
@@ -361,6 +362,22 @@ Every model response adds one JSON line to `usage/<YYYY-MM>.jsonl` (UTC month, m
 - If a line cannot be written, the error is logged and the turn goes on.
 - The runner never deletes these files.
 
+### Saved Flow worker log
+
+Flow workers also emit `worker_context` lines before tool execution, so hand-in
+need not finish for the counts to survive. Each usage line covers one model
+call (`summary=1` for summaries, `summary=0` otherwise). Take the maximum
+`input_tokens` for peak input. Sum `input_tokens` and `output_tokens` across
+both kinds for total tokens; never add `cached_input_tokens` again. `-1` means
+unknown: exclude it and treat the corresponding total as incomplete.
+
+Event lines each count once: `compaction=1` after history replacement,
+`overflow_retry=1` for a turn or summary retried after context overflow,
+`provider_retry=1` for an additional send within a provider call, and
+`image_retry=1` or `shorter_retry=1` for retries without images or with a
+shorter summary requested. A failed provider attempt that reports usage
+before a retry also gets its own usage line.
+
 ### ChatGPT plan limits
 
 With `ADJUTANT_OPENAI_PLAN_USAGE=true`, a Responses API `subscription_sharing_usage_limit_exceeded` error (HTTP 429 or streamed failure) adds one line to `limits/<YYYY-MM>.jsonl` alongside `usage/`, with the same UTC rotation and permissions. Each line has `time`, `session_id`, `provider`, `account` (if configured), `model`, `error_code` and optionally `retry_after` (a string containing HTTP delay-seconds or an HTTP-date). Missing or invalid `Retry-After` values and provider messages are not recorded. Only failures that also report token counts add a token record.
@@ -647,6 +664,8 @@ A worker needs a git author to commit. If one is configured, the runner changes 
 
 ### Time limit: warning, last turn and saved work
 
+**Burst limit (native Flow workers):** Each prompt starts a fresh `ADJUTANT_MAX_TURNS` budget. After 80 % of the iterations (rounded down), the worker gets one checkpoint reminder with the number of model calls left, including the upcoming call. With a limit of 1 the reminder comes with the prompt. Finishing on the last call is allowed. If the burst exhausts its budget before hand-in, the worker records the turn limit and follows steps 2 and 3 below even if time remains. The last burst has the same iteration cap and cannot trigger another wrap-up. Even if it fails, the runner attempts the filtered save unless wrap-up is disabled, the template has no git, or the worker is shutting down. Check the record for the branch and commit; fetch `wip/<item>` from the indicated branch's remote and inspect the diff before resuming. A save is not a hand-in.
+
 `ADJUTANT_WORKER_TIMEOUT` (`45m`) is shared by all turns of a worker. Before and at the limit:
 
 1. **Warning at 80 %** of the limit (minute 36 by default), once per worker: "About N minutes left before this worker is stopped. Commit and push your work to the item's branch now. Hand in only if the work is done." During a turn it is added to the conversation before the next model call; a single model call or command that is still running is not interrupted. Otherwise it comes with the next prompt, also while the runner waits for background jobs (then it is not one of the 5 reminders).
@@ -674,7 +693,7 @@ record: ===== worker record: end =====
 ```
 
 - **While it works:** one entry for each `git push`, each hand-in and each failed command, when the command ends. An entry has the first line of the command (at most 200 characters) and its exit code, never its output. Only git's own result lines of a push are printed. These entries take at most 7 KiB and 60 lines, of which 2 KiB and 15 lines are kept for pushes, so many failed commands cannot hide the push before a hand-in. A hand-in is a `flow ... transition ... trn_df_review` command (or with the [configured transition](#other-flow-templates); also `--transition=trn_df_review`, after `&&`, on a later line, or in `sh -c`, `eval` and `$(...)`, but not in quotes, here-documents or comments). Its entry has the line of the command with `trn_df_review` and uses the room of pushes: `hand-in command: ...`, `hand-in command failed, exit code 1: ...` (for example when it was held), or `hand-in command, result unknown ...`. Further entries are left out, and the last 5 of them follow at the end.
-- **At the end:** the agent's final message (at most 4 KiB, without its middle if it is longer), and `No git push was run` if that is so (not with `FLOW_WORKER_OUTPUT=none`). If the worker was stopped in the middle of a turn, which is normal after a hand-in, it is the last text the agent wrote, under `last text the agent wrote:`. `no final message` is only printed when the agent wrote no text at all. Every line of it starts with `| `.
+- **At the end:** the agent's final message (at most 4 KiB, without its middle if it is longer), and `No git push was run` if that is so (not with `FLOW_WORKER_OUTPUT=none`). If the worker was stopped in the middle of a turn, which is normal after a hand-in, it is the last text the agent wrote, under `last text the agent wrote:`. If an earlier text among the five most recent nonblank texts is longer, the record also shows the longest under `longest recent text the agent wrote:`. Both share the 4 KiB limit. Write requested reports or uncertainties as a separate message **before** running the hand-in command; nothing written afterward is kept. `no final message` is only printed when the agent wrote no text at all. Every line of it starts with `| `.
 - **When:** on every exit once the worker has started to fetch its item, and if the sign-in is refused or missing. It comes before the last log line. On `SIGTERM` it is printed at once, before the runner stops the agent. A push or hand-in that is still running then has an unknown result (`it had not ended`). This is normal for the hand-in, because Flow stops the worker as soon as it succeeds.
 - **Limits:** at most 12 KiB and 120 lines in total.
 - **Exit codes:** a command that the guardrail refused or that was killed has the exit code `unknown`. A command or background job that timed out has the reason, too: `command failed, exit code 124 (timed out): ...` or `command failed, timed out: ...`. [Background jobs](#background-jobs-adjutant-bg) count too.

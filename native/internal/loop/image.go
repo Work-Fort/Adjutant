@@ -83,15 +83,16 @@ func readImage(workspace, path string) (llm.Image, error) {
 // complete sends req. If the provider rejects it and it has images,
 // it is sent once more without them. If that works, the images were the reason,
 // and they leave the history too: each later request would fail the same way.
-func (r *Runner) complete(ctx context.Context, req llm.ChatRequest) (llm.ChatResponse, error) {
-	resp, err := r.completeOnce(ctx, req)
+func (r *Runner) complete(ctx context.Context, summary bool, req llm.ChatRequest) (llm.ChatResponse, error) {
+	resp, err := r.completeOnce(ctx, summary, req)
 	if !errors.Is(err, llm.ErrRequestRejected) || !llm.HasImages(req.Messages) {
 		return resp, err
 	}
 	reason := truncateHeadTail(err.Error(), maxImageErrorBytes, " [...] ")
 	note := fmt.Sprintf(imageRejectedNote, reason)
 	req.Messages = llm.DropImages(req.Messages, note)
-	retried, retryErr := r.completeOnce(ctx, req)
+	r.workerEvent("image_retry")
+	retried, retryErr := r.completeOnce(ctx, summary, req)
 	if retryErr != nil {
 		if errors.Is(retryErr, llm.ErrRequestRejected) {
 			return resp, err // not because of the images

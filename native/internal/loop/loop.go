@@ -57,11 +57,12 @@ type Runner struct {
 	turnUsage             llm.Usage
 	SystemPromptRefresher func(ctx context.Context) (string, error)
 	steerFn               func() string
-	noticeFn              func() string
+	noticeFn              func(int) string
 	holdFn                func(command string) string
 	acceptedFn            func()
 	progressFn            func()
 	responseFn            func(llm.ChatResponse)
+	workerLog             func(string, ...any)
 	observer              Observer
 }
 
@@ -95,10 +96,10 @@ func (r *Runner) SetSteerFunc(fn func() string) {
 	r.steerFn = fn
 }
 
-// SetNoticeFunc registers a callback polled before every model request of a
-// turn but its first. A text it returns is added as it is, as a message of the
-// user, such as a worker's warning that its time is running out.
-func (r *Runner) SetNoticeFunc(fn func() string) {
+// SetNoticeFunc registers a callback polled with the number of completed
+// iterations before each iteration of a burst. Its text is appended to the
+// initial prompt or added as a new user message between iterations.
+func (r *Runner) SetNoticeFunc(fn func(int) string) {
 	r.noticeFn = fn
 }
 
@@ -109,14 +110,11 @@ func (r *Runner) SetHoldFunc(fn func(command string) string) {
 	r.holdFn = fn
 }
 
-func (r *Runner) appendNotice() {
+func (r *Runner) notice(completed int) string {
 	if r.noticeFn == nil {
-		return
+		return ""
 	}
-	if text := strings.TrimSpace(r.noticeFn()); text != "" {
-		r.history = append(r.history, llm.Message{Role: "user", Content: text})
-		r.unseen++
-	}
+	return strings.TrimSpace(r.noticeFn(completed))
 }
 
 // SetAcceptedFunc registers a callback run after every successful turn
@@ -143,9 +141,11 @@ func (r *Runner) SetResponseFunc(fn func(llm.ChatResponse)) {
 	r.responseFn = fn
 }
 
-func (r *Runner) completeOnce(ctx context.Context, req llm.ChatRequest) (llm.ChatResponse, error) {
+func (r *Runner) completeOnce(ctx context.Context, summary bool, req llm.ChatRequest) (llm.ChatResponse, error) {
 	r.progress()
+	ctx = r.observeAttempts(ctx, summary)
 	resp, err := r.client.Complete(ctx, req)
+	r.logUsage(summary, resp.Usage)
 	r.turnUsage.Add(resp.Usage)
 	if r.responseFn != nil && (err == nil || resp.Usage.Reported || resp.PlanLimit != nil) {
 		r.responseFn(resp)
@@ -217,11 +217,21 @@ func (r *Runner) History() []llm.Message {
 	return out
 }
 
+// TurnLimitError means the burst used its last iteration without finishing.
+type TurnLimitError struct{ Limit int }
+
+func (e *TurnLimitError) Error() string {
+	return fmt.Sprintf("exceeded max turns (%d) handling burst", e.Limit)
+}
+
 // HandleBurst appends an incoming message burst and runs tool turns until completion.
 func (r *Runner) HandleBurst(ctx context.Context, burstText string) (string, error) {
 	r.turnUsage = llm.Usage{}
 	if strings.TrimSpace(burstText) == "" {
 		return "", nil
+	}
+	if text := r.notice(0); text != "" {
+		burstText += "\n\n" + text
 	}
 	r.history = append(r.history, llm.Message{
 		Role:    "user",
@@ -232,7 +242,10 @@ func (r *Runner) HandleBurst(ctx context.Context, burstText string) (string, err
 	for turn := 0; turn < r.cfg.MaxTurns; turn++ {
 		if turn > 0 {
 			r.appendPendingSteer()
-			r.appendNotice()
+			if text := r.notice(turn); text != "" {
+				r.history = append(r.history, llm.Message{Role: "user", Content: text})
+				r.unseen++
+			}
 		}
 		if r.shouldCompact() {
 			if err := r.Compact(ctx); err != nil {
@@ -245,6 +258,7 @@ func (r *Runner) HandleBurst(ctx context.Context, burstText string) (string, err
 			if compErr := r.compact(ctx, true); compErr != nil {
 				return "", fmt.Errorf("overflow compaction: %w (original: %v)", compErr, err)
 			}
+			r.workerEvent("overflow_retry")
 			resp, err = r.completeTurn(ctx)
 		}
 		if err != nil {
@@ -289,11 +303,11 @@ func (r *Runner) HandleBurst(ctx context.Context, burstText string) (string, err
 		}
 	}
 
-	return "", fmt.Errorf("exceeded max turns (%d) handling burst", r.cfg.MaxTurns)
+	return "", &TurnLimitError{Limit: r.cfg.MaxTurns}
 }
 
 func (r *Runner) completeTurn(ctx context.Context) (llm.ChatResponse, error) {
-	return r.complete(ctx, llm.ChatRequest{
+	return r.complete(ctx, false, llm.ChatRequest{
 		Model:                 r.model,
 		Messages:              r.history,
 		Tools:                 r.tools,
@@ -414,6 +428,7 @@ func (r *Runner) compact(ctx context.Context, overflowed bool) error {
 	if trailingUser == nil {
 		r.unseen = 0
 	}
+	r.workerEvent("compaction")
 	r.unseen = min(r.unseen, 1) // older ones went into the summary
 	r.resetPromptUsage()
 	return nil
@@ -451,6 +466,7 @@ func (r *Runner) summarize(ctx context.Context, msgs []llm.Message, prompt strin
 	summary, err := r.summarizeInput(ctx, input, prompt, maxBytes)
 	if (keepSeen || llm.HasImages(input)) && errors.Is(err, llm.ErrContextOverflow) {
 		input = llm.DropImages(buildCompactInput(msgs, false), imageOmittedNote)
+		r.workerEvent("overflow_retry")
 		return r.summarizeInput(ctx, input, prompt, maxBytes)
 	}
 	return summary, err
@@ -462,7 +478,7 @@ func (r *Runner) summarizeInput(ctx context.Context, compactMsgs []llm.Message, 
 		Content: prompt,
 	})
 
-	resp, err := r.complete(ctx, llm.ChatRequest{
+	resp, err := r.complete(ctx, true, llm.ChatRequest{
 		Model:                 r.model,
 		Messages:              compactMsgs,
 		Tools:                 r.tools,
@@ -481,7 +497,8 @@ func (r *Runner) summarizeInput(ctx context.Context, compactMsgs []llm.Message, 
 	}
 	if maxBytes > 0 && len(summary) > maxBytes {
 		retryMsgs := buildCompactRetryMessages(compactMsgs, resp.Message, maxBytes)
-		retryResp, retryErr := r.complete(ctx, llm.ChatRequest{
+		r.workerEvent("shorter_retry")
+		retryResp, retryErr := r.complete(ctx, true, llm.ChatRequest{
 			Model:                 r.model,
 			Messages:              retryMsgs,
 			Tools:                 r.tools,
