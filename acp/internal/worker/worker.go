@@ -310,6 +310,7 @@ func FormatPrompt(c Context) string {
 	b.WriteString("\n## Ephemeral Worker Instructions\n\n")
 	b.WriteString("You are a one-shot ephemeral Flow worker. Execute this single work item directly; there is no chat loop.\n\n")
 	b.WriteString("- Do NOT run `sharkfin watch` or wait for chat input.\n")
+	b.WriteString(reportInstruction)
 	if tpl.NoGit {
 		b.WriteString("- There is no git repository for this item. Deliver the result the way the description and your role instructions say.\n")
 		b.WriteString("- Deliver it BEFORE the hand-in: the VM is torn down right after it, and everything left in the VM is lost.\n")

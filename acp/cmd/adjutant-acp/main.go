@@ -79,8 +79,9 @@ var (
 
 // Notices put before the next prompt of a session whose turn was cut short.
 const (
-	redirectedNotice      = "[Your previous turn was redirected mid-turn by an urgent user message (earlier session context preserved); address it promptly and report current status.]\n\n"
-	interruptedTurnNotice = "[Your previous turn was interrupted by an urgent user message; address it promptly and report current status.]\n\n"
+	redirectRecovery      = "The runner, not a person, ended that turn. Background subagents and tasks may have stopped too. Check their status and restart only those that stopped and are still needed, unless the new message says otherwise."
+	redirectedNotice      = "[Your previous turn was redirected mid-turn by an urgent user message (earlier session context preserved); address it promptly and report current status. " + redirectRecovery + "]\n\n"
+	interruptedTurnNotice = "[Your previous turn was interrupted by an urgent user message; address it promptly and report current status. " + redirectRecovery + "]\n\n"
 	stoppedSelfTurnNotice = "[A turn you started by yourself, for example because a background task ended, was stopped because of a restart that did not happen; check your background tasks and carry on.]\n\n"
 )
 

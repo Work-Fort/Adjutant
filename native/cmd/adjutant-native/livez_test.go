@@ -20,15 +20,18 @@ import (
 	"github.com/Work-Fort/Adjutant/native/internal/drain"
 )
 
-// livezAddr returns a free address for ADJUTANT_HEALTH_ADDR.
-func livezAddr(t *testing.T) string {
+// newLivezDaemon binds the mock provider first so it cannot reuse the
+// health port when we release it for the runner.
+func newLivezDaemon(t *testing.T, extraEnv map[string]string) *daemonHarness {
 	t.Helper()
+	h := newDaemon(t, extraEnv)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer ln.Close()
-	return ln.Addr().String()
+	t.Setenv("ADJUTANT_HEALTH_ADDR", ln.Addr().String())
+	return h
 }
 
 // getLivez returns the body of /livez on the runner's address, or "" without an
@@ -77,7 +80,8 @@ func burnCPU(t *testing.T) {
 }
 
 func TestLivezDuringLongTurnUnderLoad(t *testing.T) {
-	h := startDaemon(t, map[string]string{"ADJUTANT_HEALTH_ADDR": livezAddr(t)})
+	h := newLivezDaemon(t, nil)
+	h.start()
 	requireLivez(t, "ok")
 	h.hold()
 	h.deliver("1.msg", "[#x#1] a (agent): build")
@@ -94,7 +98,8 @@ func TestLivezDuringLongTurnUnderLoad(t *testing.T) {
 
 func TestLivezStuckLoop(t *testing.T) {
 	setStuckAfter(t, time.Second)
-	h := startDaemon(t, map[string]string{"ADJUTANT_HEALTH_ADDR": livezAddr(t)})
+	h := newLivezDaemon(t, nil)
+	h.start()
 	h.work()
 	h.waitFor("the end of the turn", func() bool { return getLivez(t) == "ok" })
 	time.Sleep(1500 * time.Millisecond)
@@ -122,8 +127,8 @@ func TestLivezWhileWaitingForHive(t *testing.T) {
 	}))
 	defer hive.Close()
 	defer close(answer)
-	h := newDaemon(t, map[string]string{
-		"HIVE_URL": hive.URL, "HIVE_TOKEN": "", "ADJUTANT_HIVE_RETRY_INTERVAL": "10ms", "ADJUTANT_HEALTH_ADDR": livezAddr(t),
+	h := newLivezDaemon(t, map[string]string{
+		"HIVE_URL": hive.URL, "HIVE_TOKEN": "", "ADJUTANT_HIVE_RETRY_INTERVAL": "10ms",
 	})
 	h.launch()
 	<-asked
@@ -153,7 +158,7 @@ func TestProfileWithoutSecretIsAwaitingSignIn(t *testing.T) {
 }
 
 func TestLivezNotServedByWorkersAndOneShotRuns(t *testing.T) {
-	h := newDaemon(t, map[string]string{"ADJUTANT_HEALTH_ADDR": livezAddr(t)})
+	h := newLivezDaemon(t, nil)
 	h.becomeWorker()
 	h.hold()
 	h.start()

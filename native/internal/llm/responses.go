@@ -293,6 +293,9 @@ func (c *ResponsesClient) post(ctx context.Context, payload []byte, limited bool
 	if apiKey != "" {
 		httpReq.Header.Set("Authorization", "Bearer "+apiKey)
 	}
+	if before := Attempts(ctx).BeforeSend; before != nil {
+		before()
+	}
 	resp, err := c.httpClient.Do(httpReq)
 	if err != nil {
 		return ChatResponse{}, fmt.Errorf("post responses: %w", err)
