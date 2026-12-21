@@ -4,7 +4,7 @@ go 1.26
 
 require (
 	filippo.io/age v1.4.0
-	github.com/Work-Fort/Proto v0.8.0
+	github.com/Work-Fort/Proto v0.13.0
 	github.com/anthropics/anthropic-sdk-go v1.84.0
 	google.golang.org/protobuf v1.36.12
 )
