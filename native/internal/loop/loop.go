@@ -138,7 +138,7 @@ func (r *Runner) progress() {
 }
 
 // SetResponseFunc registers a callback run for every model response, also for
-// compaction and handoff summaries, and for a failed one that reports usage.
+// compaction and handoff summaries, and for a failed one that reports usage or a plan limit.
 func (r *Runner) SetResponseFunc(fn func(llm.ChatResponse)) {
 	r.responseFn = fn
 }
@@ -147,7 +147,7 @@ func (r *Runner) completeOnce(ctx context.Context, req llm.ChatRequest) (llm.Cha
 	r.progress()
 	resp, err := r.client.Complete(ctx, req)
 	r.turnUsage.Add(resp.Usage)
-	if r.responseFn != nil && (err == nil || resp.Usage.Reported) {
+	if r.responseFn != nil && (err == nil || resp.Usage.Reported || resp.PlanLimit != nil) {
 		r.responseFn(resp)
 	}
 	return resp, err

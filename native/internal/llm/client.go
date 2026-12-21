@@ -132,6 +132,7 @@ type ChatResponse struct {
 	Message      Message
 	FinishReason string
 	Usage        Usage
+	PlanLimit    *PlanLimit
 }
 
 // Client talks to an OpenAI-compatible /chat/completions endpoint.

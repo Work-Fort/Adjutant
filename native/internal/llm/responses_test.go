@@ -441,3 +441,51 @@ func TestChatUsageDetails(t *testing.T) {
 		}
 	}
 }
+
+func TestPlanLimitResponse(t *testing.T) {
+	const code = "subscription_sharing_usage_limit_exceeded"
+	const date = "Sun, 06 Nov 1994 08:49:37 GMT"
+	for _, tc := range []struct {
+		name, header, want string
+		stream, plan       bool
+	}{
+		{"delay", "60", "60", false, true},
+		{"zero", "0", "0", false, true},
+		{"date", date, date, false, true},
+		{"invalid", "sensitive", "", false, true},
+		{"failed stream", "", "", true, true},
+		{"ordinary API", "60", "", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.stream {
+					w.Header().Set("Content-Type", "text/event-stream")
+					io.WriteString(w, events(`{"type":"response.failed","response":{"status":"failed","error":{"code":"`+code+`"},"usage":{"input_tokens":4,"output_tokens":1}}}`))
+					return
+				}
+				w.Header().Set("Retry-After", tc.header)
+				w.WriteHeader(http.StatusTooManyRequests)
+				io.WriteString(w, `{"error":{"code":"`+code+`","message":"private"}}`)
+			}))
+			defer srv.Close()
+			client := (&responsesServer{Server: srv}).client(t, func(o *llm.ResponsesOptions) { o.PlanUsage = tc.plan })
+			runner := loop.NewRunner(client, "m", "sys", responsesConfig(), nil, echoBash)
+			var seen []llm.ChatResponse
+			runner.SetResponseFunc(func(resp llm.ChatResponse) { seen = append(seen, resp) })
+			_, err := runner.HandleBurst(context.Background(), "go")
+			if !errors.Is(err, llm.ErrRateLimited) {
+				t.Fatalf("error = %v", err)
+			}
+			if !tc.plan {
+				if len(seen) != 0 {
+					t.Fatal("recorded a non-plan error")
+				}
+				return
+			}
+			want := &llm.PlanLimit{ErrorCode: code, RetryAfter: tc.want}
+			if len(seen) != 1 || !reflect.DeepEqual(seen[0].PlanLimit, want) || seen[0].Usage.Reported != tc.stream {
+				t.Fatalf("responses = %+v, want limit %+v", seen, want)
+			}
+		})
+	}
+}
