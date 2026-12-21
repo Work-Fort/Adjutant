@@ -125,3 +125,17 @@ func needsModelRefetch(prov hive.ProvisioningResponse, model string) bool {
 	}
 	return assumed != model
 }
+
+// memoryQuery leaves discovery to Hive unless the running configuration
+// explicitly selects a window. Recompute at refresh after any live reload.
+func memoryQuery(cfg config.Config, model string) hive.ProvisioningQuery {
+	q := hive.ProvisioningQuery{Model: model}
+	if cfg.ContextWindowSet {
+		q.ContextWindow = cfg.ContextWindow
+	}
+	return q
+}
+
+func logMemory(stage string, cfg config.Config, q hive.ProvisioningQuery, p hive.ProvisioningResponse) {
+	log.Printf("adjutant-native: hive provisioning: %s effective_context_window=%d query_context_window=%d %s", stage, cfg.ContextWindow, q.ContextWindow, p.LogLine())
+}

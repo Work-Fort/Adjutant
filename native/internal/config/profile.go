@@ -148,6 +148,7 @@ func (c *Config) ApplyProfile(p *Profile) error {
 	s := p.Settings
 	if s.ContextWindow > 0 {
 		c.ContextWindow = s.ContextWindow
+		c.ContextWindowSet = true
 	}
 	if s.CompactThreshold != nil {
 		v := *s.CompactThreshold

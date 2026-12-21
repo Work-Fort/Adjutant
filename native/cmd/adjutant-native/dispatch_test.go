@@ -160,3 +160,25 @@ func TestDispatchProfileIgnoredWithoutWorkItem(t *testing.T) {
 		t.Fatalf("code %d, account %q, model %q, dispatched %t", code, cfg.Account, cfg.OpenAIModel, cfg.Dispatched)
 	}
 }
+
+func TestDispatchMemoryWindow(t *testing.T) {
+	profile := strings.TrimSuffix(dispatchB, "}") + `,"settings":{"context_window":400000}}`
+	env, _ := dispatchEnv(t, profile)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/agents/me/provisioning" {
+			http.NotFound(w, r)
+			return
+		}
+		marker := "initial"
+		if r.URL.RawQuery == "context_window=400000&model=model-b" {
+			marker = "dispatch memory"
+		}
+		fmt.Fprintf(w, `{"agent":{"name":"widget-dev","runtime":"acp"},"model":"hive-model","context_window":272000,"base_prompts":[{"id":"bp_1","name":"rules","content":%q}]}`, marker)
+	}))
+	defer srv.Close()
+	env["HIVE_URL"] = srv.URL
+	w, code, _, _ := runItemWorker(t, env, handInOn(1))
+	if code != 0 || len(w.systems) != 1 || !strings.Contains(w.systems[0], "dispatch memory") {
+		t.Fatal("worker did not load memory for the dispatch model and window")
+	}
+}
