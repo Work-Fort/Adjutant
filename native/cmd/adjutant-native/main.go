@@ -324,19 +324,20 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		return configCode(err)
 	}
 
-	// The first fetch had no model: Hive composed the memory for the profile's.
-	// When the agent runs another (a dispatch profile, say), fetch once more
-	// with the real one, before the system prompt is built.
-	if cfg.HiveURL != "" && needsModelRefetch(prov, model) {
-		if again, err := fetchProvisioning(ctx, cfg, 2, hive.ProvisioningQuery{Model: model}); err != nil {
-			log.Printf("adjutant-native: provisioning refetch for model %q failed (the memory stays composed for %q): %v", model, prov.Model, err)
-		} else {
-			again.Profile = prov.Profile // the dispatch profile, if any, stays
-			prov = again
-		}
-	}
+	// Initial provisioning preceded profile resolution, including dispatch.
 	if cfg.HiveURL != "" {
-		log.Printf("adjutant-native: hive provisioning: %s", prov.LogLine())
+		q := memoryQuery(cfg, model)
+		var sent hive.ProvisioningQuery
+		if needsModelRefetch(prov, model) || (q.ContextWindow > 0 && q.ContextWindow != prov.ContextWindow) {
+			sent = q
+			if again, err := fetchProvisioning(ctx, cfg, 2, q); err != nil {
+				log.Printf("adjutant-native: provisioning refetch for model %q failed; keeping initial memory: %v", model, err)
+			} else {
+				again.Profile = prov.Profile // the dispatch profile, if any, stays
+				prov = again
+			}
+		}
+		logMemory("startup", cfg, sent, prov)
 	}
 
 	if err := workspace.Sync(ctx, cfg.Workspace, cfg.GitRepo, cfg.GitBranch, cfg.StateDir, cfg.GitSSHKeyFile, cfg.GitTokenFile); err != nil {
@@ -405,12 +406,14 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 	runner.SetResponseFunc(usage.Append)
 	if cfg.HiveURL != "" {
 		runner.SetSystemPromptRefresher(func(refreshCtx context.Context) (string, error) {
-			refreshed, refErr := fetchProvisioning(refreshCtx, cfg, 2, hive.ProvisioningQuery{Model: model})
+			q := memoryQuery(cfg, model)
+			refreshed, refErr := fetchProvisioning(refreshCtx, cfg, 2, q)
 			if refErr != nil {
 				// Rebuild from the last known state, which drops a used handoff note.
 				log.Printf("adjutant-native: provisioning refresh failed during compaction: %v", refErr)
 				return systemPrompt(), nil
 			}
+			logMemory("refresh", cfg, q, refreshed)
 			promptName, promptProv = cfg.AgentName, refreshed
 			if refreshed.Agent.Name != "" {
 				promptName = refreshed.Agent.Name

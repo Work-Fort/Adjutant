@@ -12,9 +12,11 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Work-Fort/Adjutant/native/internal/config"
 )
@@ -22,10 +24,12 @@ import (
 // profileHive serves a mutable profile and records applied-profile reports.
 type profileHive struct {
 	*httptest.Server
-	mu       sync.Mutex
-	profile  string
-	reports  []map[string]any
-	noReport bool // answer 404, like a Hive before the endpoint
+	mu              sync.Mutex
+	profile         string
+	memoryDiscovery bool
+	queries         []string
+	reports         []map[string]any
+	noReport        bool // answer 404, like a Hive before the endpoint
 }
 
 func newProfileHive(t *testing.T, profile string) *profileHive {
@@ -36,6 +40,15 @@ func newProfileHive(t *testing.T, profile string) *profileHive {
 		defer f.mu.Unlock()
 		switch r.URL.Path {
 		case "/v1/agents/me/provisioning":
+			if f.memoryDiscovery {
+				f.queries = append(f.queries, r.URL.RawQuery)
+				window := r.URL.Query().Get("context_window")
+				if window == "" {
+					window = "272000"
+				}
+				fmt.Fprintf(w, `{"agent":{"name":"tester","runtime":"adjutant-native"},"profile":%s,"model":"m1","context_window":%s,"memory_budget_tokens":1234,"memory_tokens":987}`, f.profile, window)
+				return
+			}
 			fmt.Fprintf(w, `{"agent":{"id":"widget-lead","name":"tester","runtime":"adjutant-native"},"profile":%s}`, f.profile)
 		case "/v1/agents/me/applied-profile":
 			if r.Method != http.MethodPut || f.noReport {
@@ -323,4 +336,55 @@ func TestTurnBoundaryAllotReload(t *testing.T) {
 		t.Fatalf("hook metadata %q", got)
 	}
 	h.waitFor("the reload report", func() bool { return hive.reported() == "5 6 7" })
+}
+
+func TestMemoryWindowStartupAndRefresh(t *testing.T) {
+	for _, override := range []bool{false, true} {
+		t.Run(fmt.Sprintf("override=%t", override), func(t *testing.T) {
+			profile := nativeProfile(5, "m1", "key")
+			window, queryWindow := "272000", "0"
+			want := []string{""}
+			if override {
+				profile = strings.TrimSuffix(profile, "}") + `,"settings":{"context_window":400000}}`
+				window, queryWindow = "400000", "400000"
+				want = append(want, "context_window=400000&model=m1")
+			}
+			h, f, logs := profileDaemon(t, profile)
+			f.mu.Lock()
+			f.memoryDiscovery = true
+			f.mu.Unlock()
+			t.Setenv("ADJUTANT_CONTEXT_WINDOW", "")
+			t.Setenv("ADJUTANT_COMPACT_THRESHOLD", "0.00001")
+			h.start()
+			h.waitFor("boot report", func() bool { return f.reported() == "5" })
+			f.mu.Lock()
+			got := append([]string(nil), f.queries...)
+			f.mu.Unlock()
+			if !slices.Equal(got, want) {
+				t.Errorf("startup queries %q want %q", got, want)
+			}
+			h.work()
+			h.forceRefresh()
+			for _, stage := range []string{"startup", "refresh"} {
+				found := false
+				for _, line := range strings.Split(logs.String(), "\n") {
+					if strings.Contains(line, "hive provisioning: "+stage) && strings.Contains(line, "query_context_window="+queryWindow+" ") && strings.Contains(line, " context_window="+window+" memory_budget_tokens=1234 memory_tokens=987") {
+						found = true
+					}
+				}
+				if !found {
+					t.Errorf("missing %s memory metrics", stage)
+				}
+			}
+			f.setProfile(strings.TrimSuffix(nativeProfile(6, "m2", "key"), "}") + `,"settings":{"context_window":320000}}`)
+			h.forceRefresh()
+			f.mu.Lock()
+			last := f.queries[len(f.queries)-1]
+			f.mu.Unlock()
+			if last != "context_window=320000&model=m2" {
+				t.Errorf("after reload query %q", last)
+			}
+			h.sigterm(5 * time.Second)
+		})
+	}
 }

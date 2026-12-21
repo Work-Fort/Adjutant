@@ -364,6 +364,7 @@ type Config struct {
 	GitTokenFile  string
 
 	ContextWindow                int
+	ContextWindowSet             bool // Explicit env or profile setting, not the runner fallback.
 	CompactThreshold             float64
 	ReasoningBudgetTokens        int
 	CompactReasoningBudgetTokens int
@@ -475,6 +476,10 @@ func parse(lookup func(string) (string, bool)) (Config, error) {
 	getenv := func(k string) string {
 		v, _ := lookup(k)
 		return v
+	}
+	window, windowErr := strconv.Atoi(strings.TrimSpace(getenv("ADJUTANT_CONTEXT_WINDOW")))
+	if windowErr != nil {
+		window = 102400
 	}
 	fallbackTLS := TLSConfig{
 		CertFile: strings.TrimSpace(getenv("ADJUTANT_TLS_CERT")),
@@ -646,7 +651,8 @@ func parse(lookup func(string) (string, bool)) (Config, error) {
 		GitSSHKeyFile: strings.TrimSpace(getenv("ADJUTANT_GIT_SSH_KEY_FILE")),
 		GitTokenFile:  strings.TrimSpace(getenv("ADJUTANT_GIT_TOKEN_FILE")),
 
-		ContextWindow:                envInt(getenv, "ADJUTANT_CONTEXT_WINDOW", 102400),
+		ContextWindow:                window,
+		ContextWindowSet:             windowErr == nil,
 		CompactThreshold:             envFloat(getenv, "ADJUTANT_COMPACT_THRESHOLD", 0.75),
 		ReasoningBudgetTokens:        envInt(getenv, "ADJUTANT_REASONING_BUDGET_TOKENS", 4096),
 		CompactReasoningBudgetTokens: envInt(getenv, "ADJUTANT_COMPACT_REASONING_BUDGET_TOKENS", 512),
