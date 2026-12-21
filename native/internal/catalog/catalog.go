@@ -27,6 +27,8 @@ import (
 	sdk "github.com/anthropics/anthropic-sdk-go"
 
 	"github.com/Work-Fort/Adjutant/native/internal/config"
+	hivev1 "github.com/Work-Fort/Proto/gen/go/workfort/hive/v1"
+	"google.golang.org/protobuf/types/known/structpb"
 )
 
 // DefaultMaxModels caps the number of models pushed per account.
@@ -41,9 +43,13 @@ const maxListBytes = 8 << 20
 type Model struct {
 	ID          string `json:"id"`
 	DisplayName string `json:"display_name,omitempty"`
-	// ContextWindow is the provider-reported context limit in tokens; 0 when
+	// ContextWindow is the provider-reported default window in tokens; 0 when
 	// the provider reports none (or an unusable value). It is never guessed.
 	ContextWindow int `json:"context_window,omitempty"`
+	// A reported ceiling or compaction hint never changes the default.
+	MaxContextWindow              int   `json:"max_context_window,omitempty"`
+	AutoCompactTokenLimit         int   `json:"auto_compact_token_limit,omitempty"`
+	EffectiveContextWindowPercent int32 `json:"effective_context_window_percent,omitempty"`
 	// DefaultSettings are the provider-recommended settings; nil when the
 	// provider reports none. The context window is never repeated here.
 	DefaultSettings *DefaultSettings `json:"default_settings,omitempty"`
@@ -205,12 +211,15 @@ func ListOpenAIWhole(ctx context.Context, httpClient *http.Client, baseURL, apiK
 		NextPageCamel json.RawMessage `json:"nextPageToken"`
 		Next          json.RawMessage `json:"next"`
 		Models        []struct {
-			Slug             string `json:"slug"`
-			Name             string `json:"name"`
-			Model            string `json:"model"`
-			DisplayName      string `json:"displayName"`
-			DisplayNameSnake string `json:"display_name"`
-			Visibility       string `json:"visibility"`
+			Slug                          string          `json:"slug"`
+			Name                          string          `json:"name"`
+			Model                         string          `json:"model"`
+			DisplayName                   string          `json:"displayName"`
+			DisplayNameSnake              string          `json:"display_name"`
+			Visibility                    string          `json:"visibility"`
+			MaxContextWindow              json.RawMessage `json:"max_context_window"`
+			AutoCompactTokenLimit         json.RawMessage `json:"auto_compact_token_limit"`
+			EffectiveContextWindowPercent json.RawMessage `json:"effective_context_window_percent"`
 			contextLimits
 			modelDefaults
 		} `json:"models"`
@@ -239,13 +248,20 @@ func ListOpenAIWhole(ctx context.Context, httpClient *http.Client, baseURL, apiK
 		if v := strings.TrimSpace(m.Visibility); v != "" && v != "list" {
 			continue
 		}
+		percent := parseTokens(string(m.EffectiveContextWindowPercent))
+		if percent > 100 {
+			percent = 0
+		}
 		id := firstSet(m.Slug, m.Model, m.Name)
 		out = append(out, Model{
-			ID:              strings.TrimPrefix(id, "models/"),
-			DisplayName:     firstSet(m.DisplayName, m.DisplayNameSnake),
-			ContextWindow:   m.tokens(),
-			DefaultSettings: m.settings(),
-			Features:        m.features(),
+			ID:                            strings.TrimPrefix(id, "models/"),
+			DisplayName:                   firstSet(m.DisplayName, m.DisplayNameSnake),
+			ContextWindow:                 m.tokens(),
+			MaxContextWindow:              parseTokens(string(m.MaxContextWindow)),
+			AutoCompactTokenLimit:         parseTokens(string(m.AutoCompactTokenLimit)),
+			EffectiveContextWindowPercent: int32(percent),
+			DefaultSettings:               m.settings(),
+			Features:                      m.features(),
 		})
 	}
 	whole := !parsed.HasMore
@@ -295,12 +311,37 @@ func ListAnthropicWhole(ctx context.Context, api *sdk.Client) ([]Model, bool, er
 	return out, whole, nil
 }
 
-// PushRequest is the body of PUT /v1/catalog/accounts/{account}/models.
-type PushRequest struct {
-	Models []Model `json:"models"`
-	// Complete says that Models is the whole current list of the account, so
-	// Hive may retire the models that are not in it. Sent only when true.
-	Complete bool `json:"complete,omitempty"`
+// Hive's REST endpoint expects numeric JSON, not ProtoJSON int64 strings.
+func marshalPush(models []Model, complete bool) ([]byte, error) {
+	req := &hivev1.PutCatalogModelsRequest{Complete: complete}
+	for _, m := range models {
+		d := &hivev1.DiscoveredModel{Id: m.ID, DisplayName: m.DisplayName, Features: m.Features}
+		if m.ContextWindow > 0 {
+			d.ContextWindow = new(int64(m.ContextWindow))
+		}
+		if m.MaxContextWindow > 0 {
+			d.MaxContextWindow = new(int64(m.MaxContextWindow))
+		}
+		if m.AutoCompactTokenLimit > 0 {
+			d.AutoCompactTokenLimit = new(int64(m.AutoCompactTokenLimit))
+		}
+		if m.EffectiveContextWindowPercent > 0 {
+			d.EffectiveContextWindowPercent = new(m.EffectiveContextWindowPercent)
+		}
+		if m.DefaultSettings != nil {
+			// Preserve the allowlisted settings' JSON tags and nested extra_body.
+			raw, err := json.Marshal(m.DefaultSettings)
+			if err != nil {
+				return nil, err
+			}
+			d.DefaultSettings = &structpb.Struct{}
+			if err := json.Unmarshal(raw, d.DefaultSettings); err != nil {
+				return nil, err
+			}
+		}
+		req.Models = append(req.Models, d)
+	}
+	return json.Marshal(req)
 }
 
 // Push sends discovered models to Hive for account (Hive adds them; it retires
@@ -321,7 +362,7 @@ func PushList(ctx context.Context, hiveURL, token string, tlsCfg config.TLSConfi
 	if len(models) > HardMaxModels {
 		return fmt.Errorf("refusing to push %d models (cap %d)", len(models), HardMaxModels)
 	}
-	body, err := json.Marshal(PushRequest{Models: models, Complete: complete})
+	body, err := marshalPush(models, complete)
 	if err != nil {
 		return err
 	}
