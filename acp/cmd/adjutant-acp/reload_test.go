@@ -243,10 +243,16 @@ func TestTurnBoundaryHarnessCleanup(t *testing.T) {
 	if d.file(credentials) != "" || d.file(marker) != "" || d.file(token) != "shared" || d.file(tokenMarker) == "" {
 		t.Fatal("wrong sign-ins after switch to agy")
 	}
-	d.write(token, "refreshed")
+	d.write("refuse-once", "")
 	d.hive.set(claudeProfile("opus-y", "claude", 7))
+	d.turn("failed return")
+	d.waitReady(6)
+	if d.file(token) != "shared" || d.file(tokenMarker) == "" {
+		t.Fatal("failed reload removed Antigravity login")
+	}
+	d.hive.set(claudeProfile("opus-y", "claude", 8))
 	d.turn("back")
-	d.waitReady(7)
+	d.waitReady(8)
 	if d.file(token) != "" || d.file(tokenMarker) != "" || d.file(credentials) == "" {
 		t.Fatal("wrong sign-ins after switch to Claude")
 	}

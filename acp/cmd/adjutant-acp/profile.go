@@ -75,7 +75,7 @@ func profileConfig(base config.Config, profile *config.Profile, creds *auth.Sync
 		// Even a legacy marker or a refreshed token is suspect for login,
 		// though neither alone is sufficient evidence for deletion.
 		_, markerErr := os.Lstat(filepath.Join(filepath.Dir(cfg.AgyTokenPath()), agyMarker))
-		if !errors.Is(markerErr, os.ErrNotExist) || sharedCopy(cfg.AgyTokenPath(), agyMarker, base.GeminiTokenFile, base.AuthShareDir, false) {
+		if !errors.Is(markerErr, os.ErrNotExist) || inspectCopy(cfg.AgyTokenPath(), agyMarker, base.GeminiTokenFile, base.AuthShareDir) != noEvidence {
 			return cfg, fmt.Errorf("%w: the profile has no credential_ref and agy has no login of its own; replace the shared token with a personal login and clear %s", drain.ErrNoSignIn, agyMarker)
 		}
 		if info, err := os.Stat(cfg.AgyTokenPath()); err != nil || info.Size() == 0 {
@@ -117,20 +117,32 @@ const (
 	claudeMarker = ".adjutant-shared-credentials"
 )
 
-// sharedCopy checks every possible source before allowing deletion. A
+type copyEvidence int
+
+const (
+	noEvidence    copyEvidence = iota
+	ambiguousCopy              // refuse for personal login, but never delete
+	verifiedCopy
+)
+
+// inspectCopy checks every possible source before allowing deletion. A
 // matching marker must never authorize unlinking the mounted file itself.
-func sharedCopy(dst, marker, envShared, shareDir string, forDeletion bool) bool {
+func inspectCopy(dst, marker, envShared, shareDir string) copyEvidence {
 	info, err := os.Lstat(dst)
 	if err != nil || !info.Mode().IsRegular() {
-		return false
+		return noEvidence
 	}
 	local, err := os.ReadFile(dst)
 	if err != nil || len(local) == 0 {
-		return false
+		return noEvidence
 	}
 	digest := sha256.Sum256(local)
-	proof, _ := os.ReadFile(filepath.Join(filepath.Dir(dst), marker))
-	matched := bytes.Equal(proof, digest[:])
+	markerPath := filepath.Join(filepath.Dir(dst), marker)
+	matched := false
+	if m, err := os.Lstat(markerPath); err == nil && m.Mode().IsRegular() && m.Size() == sha256.Size {
+		proof, err := os.ReadFile(markerPath)
+		matched = err == nil && bytes.Equal(proof, digest[:])
+	}
 	var sources []string
 	if envShared != "" {
 		sources = append(sources, envShared)
@@ -138,9 +150,12 @@ func sharedCopy(dst, marker, envShared, shareDir string, forDeletion bool) bool 
 	if shareDir != "" {
 		refs, err := os.ReadDir(shareDir)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return !forDeletion
+			return ambiguousCopy
 		}
 		for _, ref := range refs {
+			if !ref.IsDir() && ref.Type()&os.ModeSymlink == 0 {
+				continue
+			}
 			sources = append(sources, filepath.Join(shareDir, ref.Name(), filepath.Base(dst)))
 		}
 	}
@@ -150,21 +165,29 @@ func sharedCopy(dst, marker, envShared, shareDir string, forDeletion bool) bool 
 			continue
 		}
 		if err != nil || os.SameFile(info, other) {
-			return !forDeletion
+			return ambiguousCopy
 		}
 		if !matched && other.Mode().IsRegular() && other.Size() == info.Size() {
 			data, err := os.ReadFile(src)
 			matched = err == nil && bytes.Equal(local, data)
 		}
 	}
-	return matched
+	if !matched {
+		return noEvidence
+	}
+	// Do not act on a login replaced while inspecting the mounts.
+	current, err := os.Lstat(dst)
+	if err != nil || !os.SameFile(info, current) || current.Size() != info.Size() || !current.ModTime().Equal(info.ModTime()) {
+		return ambiguousCopy
+	}
+	return verifiedCopy
 }
 
 // Only after the new session accepts its model can we retire the old login.
 // Cleanup failures must not roll back a running session.
 func dropInactiveCopies(cfg, base config.Config) {
 	drop := func(dst, marker, envShared string) {
-		if !sharedCopy(dst, marker, envShared, base.AuthShareDir, true) {
+		if inspectCopy(dst, marker, envShared, base.AuthShareDir) != verifiedCopy {
 			return
 		}
 		for _, path := range []string{dst, filepath.Join(filepath.Dir(dst), marker)} {

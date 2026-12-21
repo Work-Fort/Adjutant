@@ -3,6 +3,7 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -370,7 +371,8 @@ func TestRefusedModelRecovers(t *testing.T) {
 	const token = dir + "antigravity-oauth-token"
 	d := newProfileDaemon(t, claudeProfile("bad-model", "claude", 5), nil)
 	d.write(token, "old")
-	d.write(dir+agyMarker, "marked")
+	digest := sha256.Sum256([]byte("old"))
+	d.write(dir+agyMarker, string(digest[:]))
 	d.start()
 	d.waitError("Model not found, key [redacted]")
 	if d.file(token) != "old" || d.file(dir+agyMarker) == "" {
