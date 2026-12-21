@@ -298,7 +298,7 @@ func run() (exitCode int) {
 	var prov hive.ProvisioningResponse
 	hookAgent := resolvePromptDoneAgent(cfg, prov)
 	if cfg.HiveURL != "" {
-		prov, err = fetchProvisioning(ctx, base, cfg.HiveRetryAttempts)
+		prov, err = fetchProvisioning(ctx, base, cfg.HiveRetryAttempts, hive.ProvisioningQuery{})
 		if err != nil {
 			log.Printf("adjutant-acp: hive bootstrap failed: %v", err)
 			if errors.Is(err, hive.ErrRuntimeMismatch) {
@@ -426,6 +426,20 @@ func run() (exitCode int) {
 		metadata = &watch.MetadataPublisher{SharkfinBin: cfg.SharkfinBin, Logf: logf}
 	}
 
+	// running is what Hive is told about the live session (see runningQuery);
+	// empty until a session has reported its model.
+	var running atomic.Pointer[hive.ProvisioningQuery]
+	runQuery := func() hive.ProvisioningQuery {
+		if q := running.Load(); q != nil {
+			return *q
+		}
+		return hive.ProvisioningQuery{}
+	}
+	// provSent is the query of the fetch that bootstrap is composed from, and
+	// provGot its answer.
+	var provSent hive.ProvisioningQuery
+	provGot := prov
+
 	var client *acpclient.Client
 	var sessionID string
 	sentBootstrap := false
@@ -462,10 +476,12 @@ func run() (exitCode int) {
 			return nil
 		}
 		if sessionStarts > 0 && cfg.HiveURL != "" {
-			refreshed, refErr := fetchProvisioning(ctx, base, 2)
+			sent := runQuery()
+			refreshed, refErr := fetchProvisioning(ctx, base, 2, sent)
 			if refErr != nil {
 				log.Printf("adjutant-acp: provisioning refresh failed on session restart: %v", refErr)
 			} else {
+				provSent, provGot = sent, refreshed
 				refName := cfg.AgentName
 				if refreshed.Agent.Name != "" {
 					refName = refreshed.Agent.Name
@@ -528,6 +544,31 @@ func run() (exitCode int) {
 		}
 		if cfg.Harness() == config.HarnessClaude {
 			log.Print(claudeContextWindowLog(cfg))
+		}
+		// The real model is known now: the one the agent selected, or else
+		// the account's default. If the memory was composed for another, fetch
+		// once more (at most once per session start) before the prompt is built.
+		realModel := c.Model()
+		if realModel == "" {
+			realModel = cfg.Model
+		}
+		if cfg.HiveURL != "" {
+			q := runningQuery(cfg, realModel)
+			running.Store(&q)
+			if needsRefetch(provGot, provSent, q) {
+				again, refErr := fetchProvisioning(ctx, base, 2, q)
+				if refErr != nil {
+					log.Printf("adjutant-acp: provisioning refetch for model %q failed (the memory stays composed for %q): %v", q.Model, provGot.Model, refErr)
+				} else {
+					provSent, provGot = q, again
+					refName := cfg.AgentName
+					if again.Agent.Name != "" {
+						refName = again.Agent.Name
+					}
+					bootstrap = compose(refName, again)
+				}
+			}
+			log.Printf("adjutant-acp: hive provisioning: %s", provGot.LogLine())
 		}
 		client = c
 		liveClient.Store(&taskReporter{client: c, reports: clientCapabilities(cfg) != nil})
@@ -642,7 +683,8 @@ func run() (exitCode int) {
 			log.Printf("adjutant-acp: shutting down")
 			return 0
 		}
-		latest, err := fetchProvisioning(ctx, base, 2)
+		sent := runQuery()
+		latest, err := fetchProvisioning(ctx, base, 2, sent)
 		switch {
 		case errors.Is(err, hive.ErrRuntimeMismatch):
 			log.Printf("adjutant-acp: hive bootstrap failed: %v", err)
@@ -651,6 +693,7 @@ func run() (exitCode int) {
 			log.Printf("adjutant-acp: provisioning refresh failed: %v", err)
 		default:
 			prov = latest
+			provSent, provGot = sent, latest
 			if prov.Agent.Name != "" {
 				agentName = prov.Agent.Name
 				setWebhookAgent(agentName)
@@ -768,7 +811,7 @@ func run() (exitCode int) {
 			Logf:    logf,
 			Applied: func() int64 { return cfg.ProfileRevision },
 			Fetch: func(ctx context.Context) (*config.Profile, error) {
-				p, err := fetchProvisioning(ctx, base, 1)
+				p, err := fetchProvisioning(ctx, base, 1, runQuery())
 				return p.Profile, err
 			},
 			Apply: func(_ context.Context, p *config.Profile) error { return reloadProfile(p) },
@@ -841,7 +884,7 @@ func run() (exitCode int) {
 		}
 		// sentBootstrap: the live session has completed a turn.
 		note.Save(drainCtx, client != nil && sentBootstrap, func(ctx context.Context) (string, error) {
-			p, err := fetchProvisioning(ctx, base, 2)
+			p, err := fetchProvisioning(ctx, base, 2, runQuery())
 			return p.ShutdownHandoffPrompt, err
 		}, handoffTurn)
 	}

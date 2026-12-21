@@ -10,6 +10,8 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -126,6 +128,61 @@ type ProvisioningResponse struct {
 	Handoff *HandoffNote `json:"handoff,omitempty"`
 	// ShutdownHandoffPrompt asks the agent to write that note.
 	ShutdownHandoffPrompt string `json:"shutdown_handoff_prompt,omitempty"`
+
+	// The fields below echo how Hive composed the memory for the model the
+	// agent runs. They are all empty or zero with Hive servers that predate
+	// them. They are logged, never put in the prompt.
+	Model              string       `json:"model,omitempty"`
+	Tier               string       `json:"tier,omitempty"`
+	ContextWindow      int          `json:"context_window,omitempty"`
+	MemoryBudgetTokens int          `json:"memory_budget_tokens,omitempty"`
+	MemoryTokens       int          `json:"memory_tokens,omitempty"`
+	ScaffoldDropped    DroppedCount `json:"scaffold_dropped,omitempty"`
+}
+
+// DroppedCount is how many scaffold parts Hive dropped. It reads either a
+// number or a list (its length).
+type DroppedCount int
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (d *DroppedCount) UnmarshalJSON(b []byte) error {
+	var n int
+	if json.Unmarshal(b, &n) == nil {
+		*d = DroppedCount(n)
+		return nil
+	}
+	var l []json.RawMessage
+	if err := json.Unmarshal(b, &l); err != nil {
+		return fmt.Errorf("scaffold_dropped: want a number or a list: %w", err)
+	}
+	*d = DroppedCount(len(l))
+	return nil
+}
+
+// ProvisioningQuery says which model the agent really runs, so that Hive
+// composes the memory for it. The zero value sends no parameter (Hive uses the
+// profile's model).
+type ProvisioningQuery struct {
+	Model         string
+	ContextWindow int // <= 0: not sent
+}
+
+// Values is the query string of q, "" when empty.
+func (q ProvisioningQuery) Values() string {
+	v := url.Values{}
+	if m := strings.TrimSpace(q.Model); m != "" {
+		v.Set("model", m)
+	}
+	if q.ContextWindow > 0 {
+		v.Set("context_window", strconv.Itoa(q.ContextWindow))
+	}
+	return v.Encode()
+}
+
+// LogLine is the one-line summary of how Hive composed the memory.
+func (p ProvisioningResponse) LogLine() string {
+	return fmt.Sprintf("model=%q tier=%q context_window=%d memory_budget_tokens=%d memory_tokens=%d scaffold_dropped=%d",
+		p.Model, p.Tier, p.ContextWindow, p.MemoryBudgetTokens, p.MemoryTokens, int(p.ScaffoldDropped))
 }
 
 // FetchMe queries Hive /v1/agents/me with bounded retry for cold-start DNS/daemon
@@ -156,12 +213,20 @@ func FetchMe(ctx context.Context, baseURL, token string, tlsCfg config.TLSConfig
 // falling back to /v1/agents/me on HTTP 403/404 when scoped tokens lack
 // role:read/memory:read or the server predates provisioning.
 func FetchProvisioning(ctx context.Context, baseURL, token string, tlsCfg config.TLSConfig, attempts int, interval time.Duration, expectedRuntimes ...string) (ProvisioningResponse, error) {
+	return FetchProvisioningFor(ctx, baseURL, token, tlsCfg, attempts, interval, ProvisioningQuery{}, expectedRuntimes...)
+}
+
+// FetchProvisioningFor is FetchProvisioning with the model the agent runs.
+func FetchProvisioningFor(ctx context.Context, baseURL, token string, tlsCfg config.TLSConfig, attempts int, interval time.Duration, q ProvisioningQuery, expectedRuntimes ...string) (ProvisioningResponse, error) {
 	httpClient, err := newHTTPClient(tlsCfg)
 	if err != nil {
 		return ProvisioningResponse{}, err
 	}
 
 	endpoint := strings.TrimRight(baseURL, "/") + "/v1/agents/me/provisioning"
+	if qs := q.Values(); qs != "" {
+		endpoint += "?" + qs
+	}
 	statusCode, body, err := fetchWithRetry(ctx, httpClient, endpoint, token, attempts, interval)
 	if err != nil {
 		if statusCode == http.StatusForbidden || statusCode == http.StatusNotFound {

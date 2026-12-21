@@ -27,8 +27,11 @@ import (
 // ADJUTANT_EXPECTED_RUNTIME is set. A worker with a dispatch profile
 // (cfg.Dispatched) only takes prompts and memory from Hive, so the agent
 // record's runtime does not matter.
-func fetchProvisioning(ctx context.Context, cfg config.Config, attempts int) (hive.ProvisioningResponse, error) {
-	prov, err := hive.FetchProvisioning(ctx, cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, attempts, cfg.HiveRetryInterval, cfg.ExpectedRuntimes...)
+//
+// q is the model and context window the agent really runs; the zero value
+// (before they are known) sends no parameter and Hive uses the profile's model.
+func fetchProvisioning(ctx context.Context, cfg config.Config, attempts int, q hive.ProvisioningQuery) (hive.ProvisioningResponse, error) {
+	prov, err := hive.FetchProvisioningFor(ctx, cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, attempts, cfg.HiveRetryInterval, q, cfg.ExpectedRuntimes...)
 	if errors.Is(err, hive.ErrRuntimeMismatch) && (cfg.Dispatched || prov.Profile != nil && !cfg.ExpectedRuntimeSet) {
 		err = nil
 	}
@@ -203,7 +206,7 @@ func newProfileWaiter(cfg config.Config, ctl *drain.Controller, prov *hive.Provi
 		Logf:     logf,
 		Reason:   startFailureReason,
 		Poll: func(ctx context.Context) (int64, error) {
-			p, err := fetchProvisioning(ctx, cfg, 1)
+			p, err := fetchProvisioning(ctx, cfg, 1, hive.ProvisioningQuery{})
 			if err != nil || p.Profile == nil {
 				return 0, err
 			}
@@ -219,4 +222,35 @@ func newProfileWaiter(cfg config.Config, ctl *drain.Controller, prov *hive.Provi
 		}
 	}
 	return w
+}
+
+// runningQuery is what Hive is told about the live session: the model it runs
+// and the context window Adjutant gives the harness (Claude: the profile's
+// settings.context_window after the minimum, as in the "claude context window"
+// log; not set when there is none).
+func runningQuery(cfg config.Config, model string) hive.ProvisioningQuery {
+	q := hive.ProvisioningQuery{Model: strings.TrimSpace(model)}
+	if cfg.Harness() == config.HarnessClaude && cfg.ClaudeContextWindow > 0 {
+		q.ContextWindow = cfg.ClaudeContextWindow
+	}
+	return q
+}
+
+// needsRefetch reports whether prov, got with query sent, was composed for
+// another model or context window than the ones in running. Without the echoed
+// fields (an older Hive), what was sent is taken, else the agent record's model.
+func needsRefetch(prov hive.ProvisioningResponse, sent, running hive.ProvisioningQuery) bool {
+	if running.Model != "" {
+		assumed := prov.Model
+		if assumed == "" {
+			assumed = sent.Model
+		}
+		if assumed == "" {
+			assumed = prov.Agent.Model
+		}
+		if assumed != running.Model {
+			return true
+		}
+	}
+	return running.ContextWindow > 0 && prov.ContextWindow > 0 && prov.ContextWindow != running.ContextWindow
 }

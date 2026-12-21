@@ -102,7 +102,7 @@ func resolveCheck(ctx context.Context, creds *auth.SyncTracker) (config.Config, 
 	if cfg.HiveURL == "" {
 		return cfg, noKey
 	}
-	prov, err := fetchProvisioning(ctx, cfg, min(cfg.HiveRetryAttempts, checkHiveAttempts))
+	prov, err := fetchProvisioning(ctx, cfg, min(cfg.HiveRetryAttempts, checkHiveAttempts), hive.ProvisioningQuery{})
 	switch {
 	case errors.Is(err, hive.ErrRuntimeMismatch):
 		return cfg, &configError{fmt.Errorf("hive bootstrap failed: %w", err)}
