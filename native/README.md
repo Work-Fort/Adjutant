@@ -508,6 +508,7 @@ The keeper's private state (`0700` directories, `0600` files) holds the host ID,
 | `ADJUTANT_AUTH_KEEPER_CHATGPT_OUT` | — | One account: file for the access token alone; must be outside the state directory |
 | `ADJUTANT_AUTH_KEEPER_STATE_DIR` | `<ADJUTANT_STATE_DIR>/chatgpt-keeper` | Private state directory |
 | `ADJUTANT_AUTH_KEEPER_INTERVAL` | `5s` | How often Hive is asked for accounts and deliveries and the renewal is checked |
+| `ADJUTANT_AUTH_KEEPER_PROBE_INTERVAL` | `5m` | Check each ChatGPT access token with a models request when renewal is not due (`0` disables). Only HTTP 401 triggers early renewal, even before `earliest_refresh_at`. |
 | `ADJUTANT_AUTH_KEEPER_REFRESH_LEAD` | `5m` | Renew this long before the access token expires |
 | `ADJUTANT_AUTH_KEEPER_REFRESH_TIMEOUT` | `30s` | Time limit of each OpenAI or Hive request |
 | `ADJUTANT_AUTH_KEEPER_REQUEST_TTL` | `24h` | Life of a sign-in request (at most `48h`); it is replaced shortly before it expires |

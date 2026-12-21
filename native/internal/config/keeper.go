@@ -27,6 +27,7 @@ type KeeperSettings struct {
 	// (ADJUTANT_AUTH_KEEPER_STATE_DIR, default <ADJUTANT_STATE_DIR>/chatgpt-keeper).
 	StateDir       string
 	Interval       time.Duration
+	ProbeInterval  time.Duration // ChatGPT access token checks (0 disables)
 	RefreshLead    time.Duration
 	RefreshTimeout time.Duration
 	RequestTTL     time.Duration
@@ -64,6 +65,14 @@ func LoadKeeper(getenv func(string) string) (KeeperSettings, error) {
 	}
 	if k.StateDir == "" {
 		k.StateDir = filepath.Join(envString(getenv, "ADJUTANT_STATE_DIR", "/state"), "chatgpt-keeper")
+	}
+	k.ProbeInterval = 5 * time.Minute
+	if v := strings.TrimSpace(getenv("ADJUTANT_AUTH_KEEPER_PROBE_INTERVAL")); v != "" {
+		interval, err := time.ParseDuration(v)
+		if err != nil || interval < 0 {
+			return KeeperSettings{}, fmt.Errorf("ADJUTANT_AUTH_KEEPER_PROBE_INTERVAL must be a non-negative duration, got %q", v)
+		}
+		k.ProbeInterval = interval
 	}
 	for _, d := range []struct {
 		key string
