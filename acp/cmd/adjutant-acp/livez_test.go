@@ -82,7 +82,7 @@ func TestLivezDuringLongTurnUnderLoad(t *testing.T) {
 	h := startDaemon(t, map[string]string{"ADJUTANT_HEALTH_ADDR": livezAddr(t), "ADJUTANT_IDLE_TURN_TIMEOUT": "5m"})
 	requireLivez(t, "ok")
 	h.hold()
-	h.deliver("1.msg", "[#x#1] a (agent): build")
+	h.deliver("1.msg", "build")
 	h.waitPrompts(1)
 	burnCPU(t)
 	for range 20 {
@@ -103,7 +103,7 @@ func TestLivezStuckLoop(t *testing.T) {
 	requireLivez(t, "ok") // waiting for a message
 
 	h.hold()
-	h.deliver("1.msg", "[#x#1] a (agent): hang")
+	h.deliver("1.msg", "hang")
 	h.waitFor("stuck", func() bool { return getLivez(t) == "stuck" })
 	h.release()
 	h.waitFor("ok", func() bool { return getLivez(t) == "ok" })

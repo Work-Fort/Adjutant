@@ -26,14 +26,14 @@ func TestStateAroundPromptedTurns(t *testing.T) {
 	h := startDaemon(t, map[string]string{"ADJUTANT_IDLE_TURN_TIMEOUT": "2500ms"})
 	h.waitStates("idle") // at boot
 	h.hold()
-	h.deliver("1.msg", "[#x#1] a (agent): first")
+	h.deliver("1.msg", "first")
 	h.waitStates("idle", "working")
 	// Sharkfin forgets the state when the watch restarts, so it is repeated.
 	h.waitFor("repeated working", func() bool { return strings.Count(readFile(t, h.stateLog), "working") == 2 })
 	h.waitFor("stalled turn", func() bool { return readFile(t, h.hookLog) == "prompt_done timeout\n" })
 	h.waitStates("idle", "working", "idle")
 
-	h.deliver("2.msg", "[#x#2] a (agent): second")
+	h.deliverFrom("2.msg", "x", 2, "a", "agent", "second")
 	h.waitStates("idle", "working", "idle", "working")
 	h.sigterm(5 * time.Second)
 	h.waitStates("idle", "working", "idle", "working", "idle")
@@ -43,9 +43,9 @@ func TestStateAroundPromptedTurns(t *testing.T) {
 func TestStateAcrossRedirectedTurn(t *testing.T) {
 	h := startDaemon(t, nil)
 	h.hold()
-	h.deliver("1.msg", "[#x#1] a (agent): first")
+	h.deliver("1.msg", "first")
 	h.waitStates("idle", "working")
-	h.deliver("2.msg", "[#x#2] kazw (user): @tester urgent-now")
+	h.deliverFrom("2.msg", "x", 2, "kazw", "user", "@tester urgent-now")
 	h.waitPrompts(2)
 	h.release()
 	h.requireHooks("cancelled", "ok")

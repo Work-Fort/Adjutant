@@ -51,7 +51,7 @@ func TestRetriesDoNotGrowTheConversation(t *testing.T) {
 	retryEvery(t, 20*time.Millisecond)
 	h := startDaemon(t, nil)
 	h.interrupt(drain.ReasonProviderLimit, "first-task")
-	h.deliver("2.msg", "[#x#2] a (agent): second-task")
+	h.deliverFrom("2.msg", "x", 2, "a", "agent", "second-task")
 	id := h.startJob("echo job-output")
 	h.waitFor("retries with everything", func() bool { return h.countPrompts("job-output") > 2 })
 	h.failFor("")
@@ -70,10 +70,10 @@ func TestRetryOfAPartlyDoneTurn(t *testing.T) {
 	retryEvery(t, 600*time.Millisecond)
 	h := startDaemon(t, nil)
 	h.failAfterTool(true)
-	h.deliver("1.msg", "[#x#1] a (agent): USE-TOOL first-task")
+	h.deliver("1.msg", "USE-TOOL first-task")
 	h.waitFor("kept message", func() bool { return strings.Contains(h.kept(), "first-task") })
 	h.failFor(drain.ReasonProviderLimit)
-	h.deliver("2.msg", "[#x#2] a (agent): second-task")
+	h.deliverFrom("2.msg", "x", 2, "a", "agent", "second-task")
 	h.waitPrompts(4) // the retry failed as well
 	h.requireNotSent(3, "first-task")
 	h.requireOrder(3, retryMarker, "messages above", newerMarker, "second-task")
@@ -93,10 +93,10 @@ func TestRetryOfAPartlyDoneTurn(t *testing.T) {
 func TestSteerIsKeptWithTheInterruptedTurn(t *testing.T) {
 	h := startDaemon(t, nil)
 	h.hold()
-	h.deliver("1.msg", "[#x#1] a (agent): first-task")
+	h.deliver("1.msg", "first-task")
 	h.waitPrompts(1)
 	h.failAfterTool(true)
-	h.deliver("2.msg", "[#x#2] kazw (user): @tester USE-TOOL steer-task")
+	h.deliverFrom("2.msg", "x", 2, "kazw", "user", "@tester USE-TOOL steer-task")
 	h.waitFor("saved steer", func() bool { return strings.Contains(readFile(t, h.state+"/pending-steers.json"), "steer-task") })
 	h.release()
 	h.waitFor("kept messages", func() bool { return strings.Contains(h.kept(), "steer-task") })
@@ -111,7 +111,7 @@ func TestOneQuotaNoticePerOutage(t *testing.T) {
 	h := startDaemon(t, nil)
 	sent := func() string { return readFile(t, h.stateLog+".sent") }
 	h.interrupt(drain.ReasonProviderLimit, "first-task")
-	h.deliver("2.msg", "[#y#1] a (agent): from-another-channel")
+	h.deliverFrom("2.msg", "y", 1, "a", "agent", "from-another-channel")
 	h.waitFor("retries", func() bool { return h.countPrompts("from-another-channel") > 2 })
 	// A restart does not end the outage.
 	h.sigterm(5 * time.Second)
@@ -124,7 +124,7 @@ func TestOneQuotaNoticePerOutage(t *testing.T) {
 	h.failFor("")
 	h.requireNothingLeft()
 	h.failFor(drain.ReasonProviderLimit)
-	h.deliver("3.msg", "[#z#1] a (agent): next-outage")
+	h.deliverFrom("3.msg", "z", 1, "a", "agent", "next-outage")
 	h.waitFor("notice of the next outage", func() bool { return strings.Contains(sent(), "\nz: ") })
 	h.sigterm(5 * time.Second)
 }

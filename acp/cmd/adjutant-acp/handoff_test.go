@@ -174,7 +174,7 @@ func handoffDaemon(t *testing.T, env map[string]string) (*daemonHarness, *handof
 func (h *daemonHarness) work() {
 	h.t.Helper()
 	n := h.turnsDone()
-	h.deliver(fmt.Sprintf("work%d.msg", n), "[#x#1] a (agent): some-work")
+	h.deliver(fmt.Sprintf("work%d.msg", n), "some-work")
 	h.waitFor("work turn", func() bool { return h.turnsDone() == n+1 })
 }
 
@@ -219,7 +219,7 @@ func TestHandoffAcrossRestart(t *testing.T) {
 	if hive.note() != noteContent || len(h.prompts()) != 2 {
 		t.Fatalf("note %q after %d prompts", hive.note(), len(h.prompts()))
 	}
-	h.deliver("q.msg", "[#x#2] a (agent): queued-message")
+	h.deliverFrom("q.msg", "x", 2, "a", "agent", "queued-message")
 	h.waitSaved("queued-message")
 	h.sigterm(5 * time.Second)
 	if hive.note() != noteContent {

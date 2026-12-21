@@ -13,6 +13,9 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Adjutant/acp/internal/drain"
+	commonv1 "github.com/Work-Fort/Proto/gen/go/workfort/common/v1"
+	"github.com/Work-Fort/Proto/wire"
+	"google.golang.org/protobuf/types/known/structpb"
 )
 
 // fakeSharkfin delivers each file dropped into $FAKE_SPOOL once, like the real
@@ -218,11 +221,27 @@ func (h *daemonHarness) requireDrain(want string, args ...string) {
 	}
 }
 
-// deliver hands msg to the fake sharkfin and returns once it was picked up.
-func (h *daemonHarness) deliver(name, msg string) {
+// deliver hands body to the fake sharkfin and returns once it was picked up.
+func (h *daemonHarness) deliver(name, body string) {
 	h.t.Helper()
+	h.deliverFrom(name, "x", 1, "a", "agent", body)
+}
+
+// Both .msg and .hold spool files are watch --format json notifications.
+func (h *daemonHarness) deliverFrom(name, channel string, seq int, from, kind, body string) {
+	h.t.Helper()
+	metadata, err := structpb.NewStruct(map[string]any{"seq": seq})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	frame, err := wire.Marshal(&commonv1.Notification{
+		Id: fmt.Sprint(seq), Channel: channel, ChannelType: "channel", From: from, FromType: kind, Body: body, Metadata: metadata,
+	})
+	if err != nil {
+		h.t.Fatal(err)
+	}
 	tmp := filepath.Join(h.spool, name+".tmp")
-	if err := os.WriteFile(tmp, []byte(msg+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(tmp, append(frame, '\n'), 0o600); err != nil {
 		h.t.Fatal(err)
 	}
 	if err := os.Rename(tmp, filepath.Join(h.spool, name)); err != nil {
@@ -275,7 +294,7 @@ func TestDrainIdle(t *testing.T) {
 	h.requireDrain("drained") // idempotent
 
 	// Messages arriving while drained are saved, not handled; the handle is kept.
-	h.deliver("1.msg", "[#x#1] a (agent): while-drained")
+	h.deliver("1.msg", "while-drained")
 	h.waitSaved("while-drained")
 	if n := len(h.prompts()); n != 0 {
 		t.Fatalf("%d turns started while drained", n)
@@ -299,7 +318,7 @@ func TestDrainIdle(t *testing.T) {
 	h.sigterm(5 * time.Second)
 	h.start()
 	h.waitStatus("running")
-	h.deliver("2.msg", "[#x#2] a (agent): later")
+	h.deliverFrom("2.msg", "x", 2, "a", "agent", "later")
 	h.waitFor("later message", func() bool { return h.countPrompts("later") > 0 })
 	if n := h.countPrompts("while-drained"); n != 1 {
 		t.Fatalf("saved message delivered %d times, want once", n)
@@ -313,12 +332,12 @@ func TestDrainIdle(t *testing.T) {
 func TestDrainMidTurn(t *testing.T) {
 	h := startDaemon(t, nil)
 	h.hold()
-	h.deliver("1.msg", "[#x#1] a (agent): first")
+	h.deliver("1.msg", "first")
 	h.waitPrompts(1)
 	h.requireDrain("draining")
 
 	// An urgent human mention must neither cancel, redirect nor follow the turn.
-	h.deliver("2.msg", "[#x#2] kazw (user): @tester urgent-now")
+	h.deliverFrom("2.msg", "x", 2, "kazw", "user", "@tester urgent-now")
 	h.waitSaved("urgent-now")
 	time.Sleep(200 * time.Millisecond)
 	h.requireDrain("draining", "--status")
@@ -350,7 +369,7 @@ func TestDrainAutoResume(t *testing.T) {
 	h := startDaemon(t, map[string]string{"ADJUTANT_DRAIN_IDLE_TIMEOUT": "1s"})
 	h.requireDrainStarted()
 	h.waitStatus("drained")
-	h.deliver("1.msg", "[#x#1] a (agent): resumed-work")
+	h.deliver("1.msg", "resumed-work")
 	h.waitSaved("resumed-work")
 	h.waitPrompts(1)
 	h.requireDrain("running", "--status")
@@ -370,12 +389,12 @@ func (h *daemonHarness) requireDrainStarted() {
 func TestSIGTERMSavesUnhandledMessages(t *testing.T) {
 	h := startDaemon(t, nil)
 	h.hold()
-	h.deliver("1.msg", "[#x#1] a (agent): in-flight")
+	h.deliver("1.msg", "in-flight")
 	h.waitPrompts(1)
-	h.deliver("2.msg", "[#x#2] a (agent): queued")
+	h.deliverFrom("2.msg", "x", 2, "a", "agent", "queued")
 	h.waitSaved("queued")
 	// Still inside sharkfin's burst window, with the cursor already past it.
-	h.deliver("3.hold", "[#x#3] a (agent): in-burst-window")
+	h.deliverFrom("3.hold", "x", 3, "a", "agent", "in-burst-window")
 	h.waitFor("held burst", func() bool {
 		_, err := os.Stat(filepath.Join(h.spool, "held"))
 		return err == nil
@@ -407,9 +426,9 @@ func readFile(t *testing.T, path string) string {
 func TestUrgentMentionStillPreemptsWithoutDrain(t *testing.T) {
 	h := startDaemon(t, nil)
 	h.hold()
-	h.deliver("1.msg", "[#x#1] a (agent): first")
+	h.deliver("1.msg", "first")
 	h.waitPrompts(1)
-	h.deliver("2.msg", "[#x#2] kazw (user): @tester urgent-now")
+	h.deliverFrom("2.msg", "x", 2, "kazw", "user", "@tester urgent-now")
 	h.waitFor("session/cancel", func() bool { return readFile(t, filepath.Join(h.root, "cancels")) != "" })
 	h.release()
 	h.waitFor("redirected turn", func() bool { return h.countPrompts("urgent-now") == 1 })
@@ -423,7 +442,7 @@ func TestSavedMessageSurvivesSessionStartFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.start()
-	h.deliver("1.msg", "[#x#1] a (agent): patient")
+	h.deliver("1.msg", "patient")
 	h.waitSaved("patient")
 	time.Sleep(300 * time.Millisecond)
 	// The failed hand-over must not block a drain either.

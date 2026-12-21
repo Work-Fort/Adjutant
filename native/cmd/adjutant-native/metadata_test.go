@@ -56,7 +56,7 @@ func TestMetadataIsPublishedOnceAtBoot(t *testing.T) {
 	h := startDaemon(t, nil)
 	want := metadataLine("openai-loop", "m", "openai-compatible")
 	h.waitFor("metadata", func() bool { return h.metadata() == want })
-	h.deliver("1.msg", "[#x#1] a (agent): hi")
+	h.deliver("1.msg", "hi")
 	h.waitFor("turn", func() bool { return readFile(t, h.hookLog) != "" })
 	h.sigterm(5 * time.Second)
 	if got := h.metadata(); got != want {
@@ -78,7 +78,7 @@ func TestMetadataFailureIsRetriedBeforeTheNextTurn(t *testing.T) {
 	if err := os.Remove(fail); err != nil {
 		t.Fatal(err)
 	}
-	h.deliver("1.msg", "[#x#1] a (agent): hi")
+	h.deliver("1.msg", "hi")
 	h.waitFor("turn", func() bool { return readFile(t, h.hookLog) != "" })
 	if got := h.metadata(); got != line+line {
 		t.Fatalf("metadata %s", got)

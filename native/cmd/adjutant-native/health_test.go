@@ -65,7 +65,7 @@ func TestHealthSignIn(t *testing.T) {
 	h.failWith(http.StatusUnauthorized)
 	h.work()
 	first := h.waitHealth(drain.ReasonSignIn)
-	h.deliver("held.msg", "[#x#1] a (agent): held")
+	h.deliver("held.msg", "held")
 	h.waitFor("a retry", func() bool { return h.countPrompts("held") > 0 })
 	h.hold()
 	h.failWith(0)
@@ -92,7 +92,7 @@ func TestHealthAfterThreeFailedPrompts(t *testing.T) {
 			h.work()
 			h.failWith(0)
 			h.hold()
-			h.deliver("held.msg", "[#x#1] a (agent): held")
+			h.deliver("held.msg", "held")
 			h.waitPrompts(3)
 			h.requireHealth("") // two failures are not enough
 			h.release()

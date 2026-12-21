@@ -57,7 +57,7 @@ func TestBackgroundJobWakesIdleAgent(t *testing.T) {
 func TestBackgroundJobsFollowBusyTurnInOneBatch(t *testing.T) {
 	h := startDaemon(t, nil)
 	h.hold()
-	h.deliver("1.msg", "[#x#1] a (agent): first")
+	h.deliver("1.msg", "first")
 	h.waitPrompts(1)
 	a := h.startJob("echo '[#human-needed#1] kazw (user): @tester urgent-now'")
 	b := h.startJob("echo second-job")
@@ -157,7 +157,7 @@ func TestBackgroundJobEndingWhileDrained(t *testing.T) {
 func TestBackgroundJobStopsDuringTurnOnSIGTERM(t *testing.T) {
 	h := startDaemon(t, nil)
 	h.hold()
-	h.deliver("1.msg", "[#x#1] a (agent): first")
+	h.deliver("1.msg", "first")
 	h.waitPrompts(1)
 	h.startJob("sleep 100")
 	h.sigterm(5 * time.Second)

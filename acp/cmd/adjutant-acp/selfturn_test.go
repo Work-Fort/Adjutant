@@ -73,7 +73,7 @@ func TestDrainWaitsForSelfStartedTurn(t *testing.T) {
 	h.work()
 	h.selfTurn()
 	h.requireDrain("draining")
-	h.deliver("m.msg", "[#x#2] kazw (user): @tester urgent-now")
+	h.deliverFrom("m.msg", "x", 2, "kazw", "user", "@tester urgent-now")
 	h.waitSaved("urgent-now")
 	time.Sleep(300 * time.Millisecond)
 	h.requireDrain("draining", "--status")
@@ -94,7 +94,7 @@ func TestMessageWaitsForSelfStartedTurn(t *testing.T) {
 	h.waitFor("permission reply", func() bool {
 		return strings.Contains(readFile(t, filepath.Join(h.root, "replies")), `"optionId":"yes"`)
 	})
-	h.deliver("m.msg", "[#x#2] a (agent): patient")
+	h.deliverFrom("m.msg", "x", 2, "a", "agent", "patient")
 	h.waitSaved("patient")
 	time.Sleep(300 * time.Millisecond)
 	if len(h.prompts()) != 1 {
@@ -114,7 +114,7 @@ func TestUrgentMentionRedirectsSelfStartedTurn(t *testing.T) {
 	h.work()
 	h.selfTurn()
 	time.Sleep(200 * time.Millisecond) // let the runner follow the turn
-	h.deliver("m.msg", "[#x#2] kazw (user): @tester urgent-now")
+	h.deliverFrom("m.msg", "x", 2, "kazw", "user", "@tester urgent-now")
 	h.waitPrompts(2)
 	h.requireHooks("ok", "cancelled", "ok")
 	h.requireSent(1, "redirected mid-turn", "urgent-now")
