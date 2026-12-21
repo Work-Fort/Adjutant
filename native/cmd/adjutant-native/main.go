@@ -403,6 +403,9 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 	usage := usagelog.New(cfg.StateDir, cfg.Provider, cfg.Account, model, logf)
 	turnSession.Store(&sessionInfo{id: usage.SessionID()})
 	runner.SetResponseFunc(usage.Append)
+	if flowWorker {
+		runner.SetWorkerLog(logf)
+	}
 	if cfg.HiveURL != "" {
 		runner.SetSystemPromptRefresher(func(refreshCtx context.Context) (string, error) {
 			refreshed, refErr := fetchProvisioning(refreshCtx, cfg, 2, hive.ProvisioningQuery{Model: model})
