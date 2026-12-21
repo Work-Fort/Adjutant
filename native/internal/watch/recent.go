@@ -69,16 +69,7 @@ type Recent struct {
 	msgs []recentMessage // oldest first; valid once done is closed
 }
 
-type recentMessage struct {
-	ID          int64  `json:"id"`
-	Seq         int64  `json:"seq"`
-	Channel     string `json:"channel"`
-	ChannelType string `json:"channel_type"`
-	From        string `json:"from"`
-	FromType    string `json:"from_type"`
-	Body        string `json:"body"`
-	SentAt      string `json:"sent_at"`
-}
+type recentMessage Message
 
 // UnmarshalJSON reads the same formats as Message.
 func (m *recentMessage) UnmarshalJSON(data []byte) error {
