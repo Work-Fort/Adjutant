@@ -39,6 +39,7 @@ func TestScanRefsFilters(t *testing.T) {
 	// Auth: dotfile-only dir, symlink to it, empty dir, dir with only an empty
 	// file, dir with only a subdir, invalid names, a plain file.
 	writeFile(t, filepath.Join(authDir, "claude", ".credentials.json"), "x", 0o600)
+	writeFile(t, filepath.Join(authDir, "copilot", "github-token"), "x", 0o600)
 	writeFile(t, filepath.Join(authDir, "codex", "auth.json"), "x", 0o600)
 	if err := os.Symlink("claude", filepath.Join(authDir, "claude-personal")); err != nil {
 		t.Fatal(err)
@@ -74,7 +75,7 @@ func TestScanRefsFilters(t *testing.T) {
 	}
 
 	auth, secrets := scanRefs(authDir, secretsDir)
-	if want := []string{"claude", "claude-personal", "codex"}; !reflect.DeepEqual(auth, want) {
+	if want := []string{"claude", "claude-personal", "codex", "copilot"}; !reflect.DeepEqual(auth, want) {
 		t.Errorf("auth_refs %v, want %v", auth, want)
 	}
 	if want := []string{"openai-key", "openai.alias"}; !reflect.DeepEqual(secrets, want) {

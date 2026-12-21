@@ -203,10 +203,14 @@ func copilotProfile(ref string, revision int) string {
 func TestCopilotProfileDaemon(t *testing.T) {
 	d := newProfileDaemon(t, copilotProfile("copilot-token", 2), map[string]string{"GH_TOKEN": "SHARED-TOKEN-env", "COPILOT_MODEL": "env-model"})
 	t.Setenv("ADJUTANT_SECRETS_DIR", filepath.Join(d.root, "secrets"))
-	d.write("secrets/copilot-token", "SHARED-TOKEN-gh\n")
+	d.write("secrets/copilot-token", "SHARED-TOKEN-fallback\n")
+	d.write("auth/copilot-token/github-token", "SHARED-TOKEN-gh\n")
 	d.script("tools/bin/copilot", fakeProfileACP)
 	d.start()
 	d.waitReady(2)
+	if !strings.Contains(d.logs.String(), "Copilot sign-in from account folder") {
+		t.Error("missing account source log")
+	}
 	if got := d.file("copilot.args"); got != "--acp --stdio\n" {
 		t.Errorf("copilot args %q", got)
 	}

@@ -496,6 +496,10 @@ func run() (exitCode int) {
 		if err != nil {
 			return err
 		}
+		for _, entry := range secretEnv {
+			_, value, _ := strings.Cut(entry, "=")
+			record.AddSecrets([]string{value}, nil)
+		}
 		env := append(slices.Clip(procEnv), secretEnv...)
 		dropEnv := append(cfg.AccountEnv(), cfg.ModelEnv()...)
 		var c *acpclient.Client
@@ -1243,7 +1247,7 @@ func run() (exitCode int) {
 				break
 			}
 
-			if attempt == 0 && hasSharedCredentials(cfg) {
+			if attempt == 0 && retrySharedPrompt(cfg, err) {
 				log.Printf("adjutant-acp: prompt error with shared credentials (re-syncing and retrying once): %v", err)
 				reSynced, retrySyncErr := syncWorkerCredentials(cfg, creds)
 				if retrySyncErr != nil {
@@ -1719,6 +1723,16 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 			if ctx.Err() != nil {
 				return shutdown()
 			}
+			if errors.Is(err, drain.ErrNoSignIn) {
+				// Copilot reads its token directly at session start, not via sync.
+				if s.signIn.next(ctx) {
+					continue
+				}
+				if ctx.Err() != nil {
+					return shutdown()
+				}
+				return exitNoSignIn(record, cfg)
+			}
 			if errors.Is(err, auth.ErrNoCredentials) {
 				log.Printf("adjutant-acp: worker: session start failed (waiting at most %s for the sign-in): %v", s.signIn.left, err)
 				err = s.signIn.sync(ctx, cfg, s.creds)
@@ -1849,7 +1863,7 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 			continue
 		}
 
-		if errors.Is(err, acpclient.ErrIdleTimeout) || credRetried || !hasSharedCredentials(cfg) {
+		if errors.Is(err, acpclient.ErrIdleTimeout) || credRetried || !retrySharedPrompt(cfg, err) {
 			record.Finish() // this is the end, and closing the session can take a while
 		}
 		s.close()
@@ -1857,7 +1871,7 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 		if errors.Is(err, acpclient.ErrIdleTimeout) {
 			return exit(1, "turn idle timeout (%s); work item %s was NOT handed in: %s", cfg.IdleTurnTimeout, itemID, record.Filter(err.Error()))
 		}
-		if credRetried || !hasSharedCredentials(cfg) {
+		if credRetried || !retrySharedPrompt(cfg, err) {
 			if failureReason(err, drain.ReasonPromptFailed) == drain.ReasonSignIn {
 				return exitSignInRefused(record, cfg, err)
 			}
@@ -2039,7 +2053,14 @@ func runPromptDone(ctx context.Context, cfg config.Config, agentName string, age
 	})
 }
 
+func retrySharedPrompt(cfg config.Config, err error) bool {
+	return hasSharedCredentials(cfg) && (cfg.Harness() != config.HarnessCopilot || failureReason(err, "") == drain.ReasonSignIn)
+}
+
 func hasSharedCredentials(cfg config.Config) bool {
+	if cfg.Harness() == config.HarnessCopilot {
+		return cfg.FromProfile && cfg.CopilotGitHubTokenFile != ""
+	}
 	if (cfg.ACPMode == "claude" || cfg.ACPMode == "claude-agent-acp") && cfg.ClaudeCredentialsFile != "" && cfg.AnthropicAPIKey == "" {
 		return true
 	}

@@ -139,7 +139,7 @@ func (c *Config) ApplyProfile(p *Profile) error {
 
 	ref := strings.TrimSpace(p.CredentialRef)
 	c.AnthropicAPIKey, c.ClaudeCredentialsFile, c.GeminiTokenFile = "", "", ""
-	c.CopilotGitHubTokenFile, c.CopilotGitHubToken = "", ""
+	c.CopilotGitHubTokenFile, c.CopilotGitHubToken, c.copilotRef = "", "", ""
 	switch harness {
 	case HarnessClaude:
 		if ref == "" {
@@ -156,7 +156,11 @@ func (c *Config) ApplyProfile(p *Profile) error {
 		}
 	case HarnessCopilot:
 		if ref != "" {
-			if c.CopilotGitHubTokenFile, err = c.secretCredential(ref); err != nil {
+			if !credentialRefPattern.MatchString(ref) {
+				return fmt.Errorf("%w: credential_ref %q must match %s", ErrProfile, ref, credentialRefPattern)
+			}
+			c.copilotRef = ref
+			if c.CopilotGitHubTokenFile, _, _, err = c.copilotCredential(); err != nil {
 				return err
 			}
 		}
@@ -234,26 +238,23 @@ func (c *Config) sharedCredential(ref, name string) (string, error) {
 	return path, nil
 }
 
-// secretCredential returns <SecretsDir>/<ref> if it is a readable, non-empty
-// regular file (Hive secret_refs, as in adjutant-native).
-func (c *Config) secretCredential(ref string) (string, error) {
-	if !credentialRefPattern.MatchString(ref) {
-		return "", fmt.Errorf("%w: credential_ref %q must match %s", ErrProfile, ref, credentialRefPattern)
+// copilotCredential resolves the validated profile ref on each session start.
+// An empty or unreadable account file must not select a different sign-in.
+func (c Config) copilotCredential() (path, kind, token string, err error) {
+	path, kind = filepath.Join(c.AuthShareDir, c.copilotRef, "github-token"), "account folder"
+	info, err := os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		path, kind = filepath.Join(c.SecretsDir, c.copilotRef), "secret file"
+		info, err = os.Stat(path)
 	}
-	path := filepath.Join(c.SecretsDir, ref)
-	f, err := os.Open(path)
-	if err != nil {
-		return "", fmt.Errorf("credential_ref %q: %w: %w", ref, drain.ErrNoSignIn, err)
-	}
-	info, err := f.Stat()
-	f.Close()
 	if err != nil || !info.Mode().IsRegular() {
-		return "", fmt.Errorf("credential_ref %q: %w: %s is not a file", ref, drain.ErrNoSignIn, path)
+		return "", "", "", fmt.Errorf("copilot %s: %w", kind, drain.ErrNoSignIn)
 	}
-	if _, err := ReadSecretFile(path); err != nil {
-		return "", fmt.Errorf("credential_ref %q: %w: %w", ref, drain.ErrNoSignIn, err)
+	token, err = ReadSecretFile(path)
+	if err != nil || strings.ContainsAny(token, "\r\n") {
+		return "", "", "", fmt.Errorf("copilot %s: %w: expected one non-empty line", kind, drain.ErrNoSignIn)
 	}
-	return path, nil
+	return path, kind, token, nil
 }
 
 // AccountEnv lists the environment variables that would make the agent use

@@ -203,7 +203,37 @@ func TestCopilotProfile(t *testing.T) {
 		t.Errorf("copilot credentials kept: %q %q", cfg.CopilotGitHubToken, cfg.CopilotGitHubTokenFile)
 	}
 
-	// The credential_ref names a secret file; bad, missing or empty refs fail.
+	// The next session can switch from a legacy secret to an account folder
+	// without reapplying the profile. Invalid contents never fall back.
+	share := t.TempDir()
+	cfg = loadCopilot(t, map[string]string{"ADJUTANT_TOOLS_DIR": tools, "ADJUTANT_AUTH_SHARE_DIR": share, "ADJUTANT_SECRETS_DIR": secrets})
+	p := &Profile{Harness: "copilot", CredentialRef: "copilot-token"}
+	if err := cfg.ApplyProfile(p); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := cfg.CopilotToken(); err != nil || got != "ghp-shared" {
+		t.Fatal("legacy secret not used")
+	}
+	folder := filepath.Join(share, p.CredentialRef)
+	if err := os.Mkdir(folder, 0700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(folder, "github-token")
+	for _, value := range []string{"first", "second", " ", "bad\nline"} {
+		if err := os.WriteFile(file, []byte(value+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		got, err := cfg.CopilotToken()
+		if value == "first" || value == "second" {
+			if err != nil || got != value {
+				t.Error("account token not refreshed")
+			}
+		} else if !errors.Is(err, drain.ErrNoSignIn) {
+			t.Error("invalid account token did not block fallback")
+		}
+	}
+
+	// Bad, missing or empty refs fail.
 	if err := os.WriteFile(filepath.Join(secrets, "empty"), []byte(" \n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
