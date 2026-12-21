@@ -134,6 +134,12 @@ func (c *Client) Complete(ctx context.Context, req llm.ChatRequest) (llm.ChatRes
 		if err != nil {
 			return llm.ChatResponse{}, err
 		}
+		if before := llm.Attempts(ctx).BeforeSend; before != nil {
+			keyOpts = append(keyOpts, option.WithMiddleware(func(req *http.Request, next option.MiddlewareNext) (*http.Response, error) {
+				before()
+				return next(req)
+			}))
+		}
 		resp, err := c.stream(ctx, params, keyOpts)
 		if err == nil {
 			return resp, nil

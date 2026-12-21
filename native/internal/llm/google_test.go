@@ -278,7 +278,12 @@ func TestGoogleRetryBoundedThenErrRateLimited(t *testing.T) {
 	}))
 	defer srv.Close()
 	sleeps := &recordedSleeps{}
-	_, err := newGoogleClient(t, srv.URL, sleeps).Complete(context.Background(), ChatRequest{Model: "m"})
+	attempts := 0
+	ctx := WithAttemptObserver(context.Background(), AttemptObserver{BeforeSend: func() { attempts++ }})
+	_, err := newGoogleClient(t, srv.URL, sleeps).Complete(ctx, ChatRequest{Model: "m"})
+	if attempts != 5 {
+		t.Fatalf("observed %d attempts, want 5", attempts)
+	}
 	if !errors.Is(err, ErrRateLimited) {
 		t.Fatalf("expected ErrRateLimited, got %v", err)
 	}

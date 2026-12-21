@@ -2,7 +2,11 @@
 
 package loop
 
-import "github.com/Work-Fort/Adjutant/native/internal/llm"
+import (
+	"context"
+
+	"github.com/Work-Fort/Adjutant/native/internal/llm"
+)
 
 // SetWorkerLog enables incremental measurements before any hand-in tool can
 // tear down the worker. Each line is a delta, never a turn or session total.
@@ -30,4 +34,21 @@ func (r *Runner) logUsage(summary bool, u llm.Usage) {
 		sum = 1
 	}
 	r.workerLog("worker_context summary=%d input_tokens=%d output_tokens=%d cached_input_tokens=%d", sum, in, out, cached)
+}
+
+// Count actual resends, not scheduled backoffs that can be canceled.
+func (r *Runner) observeAttempts(ctx context.Context, summary bool) context.Context {
+	if r.workerLog == nil {
+		return ctx
+	}
+	sent := false
+	return llm.WithAttemptObserver(ctx, llm.AttemptObserver{
+		BeforeSend: func() {
+			if sent {
+				r.workerEvent("provider_retry")
+			}
+			sent = true
+		},
+		DiscardedUsage: func(u llm.Usage) { r.logUsage(summary, u) },
+	})
 }

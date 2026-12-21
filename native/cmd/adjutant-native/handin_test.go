@@ -306,3 +306,34 @@ func TestOneShotWorkerRemindsAboutLongBackgroundJob(t *testing.T) {
 		t.Errorf("last log line %q", last)
 	}
 }
+
+func TestContextLogOnlyForFlowWorkers(t *testing.T) {
+	for _, item := range []string{"wi_1", ""} {
+		_, code, _, logs := runOneShotWorker(t, map[string]string{"FLOW_WORK_ITEM_ID": item, "ADJUTANT_LLM_MAX_RETRIES": "1", "ADJUTANT_LLM_RETRY_MAX_DELAY": "1ms"}, func(n int, setStep func(string), w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set(answeredHeader, "1")
+			if n == 1 {
+				w.WriteHeader(http.StatusTooManyRequests)
+				fmt.Fprint(w, `{"error":{"message":"private-error"}}`)
+				return
+			}
+			setStep("stp_df_local_review")
+			fmt.Fprint(w, `{"id":"private-id","choices":[{"message":{"role":"assistant","content":"private-answer"}}],"usage":{"prompt_tokens":52,"completion_tokens":0,"prompt_tokens_details":{"cached_tokens":20}}}`)
+		})
+		if code != 0 {
+			t.Fatalf("exit %d", code)
+		}
+		var events []string
+		for _, line := range strings.Split(logs, "\n") {
+			if _, event, ok := strings.Cut(line, "worker_context "); ok {
+				events = append(events, event)
+			}
+		}
+		want := ""
+		if item != "" {
+			want = "provider_retry=1\nsummary=0 input_tokens=52 output_tokens=0 cached_input_tokens=20"
+		}
+		if strings.Join(events, "\n") != want {
+			t.Errorf("events = %q, want %q", events, want)
+		}
+	}
+}

@@ -334,6 +334,10 @@ func (p RetryPolicy) run(ctx context.Context, once func() (ChatResponse, error))
 		if delay < 0 {
 			return resp, WithRetryAfter(fmt.Errorf("%w (server asked to retry after %s, above the %s cap): %v", ErrRateLimited, pe.retryAfter, p.MaxDelay, err), pe.retryAfter)
 		}
+		// This response will not reach the runner, even if sleep is canceled.
+		if report := Attempts(ctx).DiscardedUsage; report != nil && resp.Usage.Reported {
+			report(resp.Usage)
+		}
 		if err := p.sleep(ctx, delay); err != nil {
 			return ChatResponse{}, err
 		}

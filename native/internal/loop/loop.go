@@ -146,6 +146,7 @@ func (r *Runner) SetResponseFunc(fn func(llm.ChatResponse)) {
 
 func (r *Runner) completeOnce(ctx context.Context, summary bool, req llm.ChatRequest) (llm.ChatResponse, error) {
 	r.progress()
+	ctx = r.observeAttempts(ctx, summary)
 	resp, err := r.client.Complete(ctx, req)
 	r.logUsage(summary, resp.Usage)
 	r.turnUsage.Add(resp.Usage)
