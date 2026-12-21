@@ -14,6 +14,7 @@ import (
 
 	"github.com/Work-Fort/Adjutant/native/internal/config"
 	"github.com/Work-Fort/Adjutant/native/internal/drain"
+	"github.com/Work-Fort/Adjutant/native/internal/flowclient"
 	"github.com/Work-Fort/Adjutant/native/internal/gitauthor"
 	"github.com/Work-Fort/Adjutant/native/internal/guard"
 	"github.com/Work-Fort/Adjutant/native/internal/jobs"
@@ -111,7 +112,7 @@ const maxWorkerReprompts = 5
 // setNotice registers what the agent is told before its next model call.
 // setHold registers what refuses a bash command (a hand-in held for Sharkfin
 // messages). author is the git author the runner saves the workspace as.
-func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt string, author gitauthor.Author, background *workerJobs, record *workrecord.Recorder, turn func(context.Context, string) (string, error), setNotice func(func(int) string), setHold func(func(string) string)) int {
+func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt string, author gitauthor.Author, background *workerJobs, record *workrecord.Recorder, trace *flowclient.Trace, turn func(context.Context, string) (string, error), setNotice func(func(int) string), setHold func(func(string) string)) int {
 	logf := func(format string, args ...any) { log.Printf("adjutant-native: worker: "+format, args...) }
 	tpl := cfg.FlowTemplate
 	flowOpts := worker.Options{
@@ -221,6 +222,9 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt string
 	if prompt == "" {
 		var wc worker.Context
 		wc, err = worker.FetchContext(ctx, flowOpts)
+		if err == nil {
+			trace.Start("native", wc.Item.Title+"\n"+wc.Item.Description)
+		}
 		wc.Template = tpl
 		startStep, prompt = wc.Item.CurrentStepID, worker.FormatPrompt(wc)
 		itemBranch, _ = wc.Item.Fields["combine_branch"].(string)
@@ -297,7 +301,7 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt string
 		prompt = warner.Add(strings.TrimSpace(takeMessages(false) + "\n\n" + prompt))
 		messages = "" // a failed turn ends the worker
 		record.TurnStarted()
-		_, err := turn(workCtx, prompt)
+		answer, err := turn(workCtx, prompt)
 		record.TurnEnded(err == nil)
 		if ctx.Err() != nil {
 			return shutdown()
@@ -309,6 +313,7 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt string
 			return shutdown()
 		case stepErr == nil && tpl.HandedIn(startStep, step):
 			if err == nil {
+				trace.Finish(answer)
 				answerMessages()
 				if ctx.Err() != nil {
 					return shutdown()

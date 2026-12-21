@@ -323,10 +323,15 @@ func run() (exitCode int) {
 	// agent's own rewrite of its copy (agy refreshes its token on every run) is
 	// not taken for a new shared sign-in.
 	creds := auth.NewSyncTracker()
+	var trace *sessionTrace
 	var record *workrecord.Recorder // nil (does nothing) unless this is a worker
 	if cfg.WorkerMode() {
 		signIn = &signInWait{left: workerSignInWait}
 		record = newWorkRecord(cfg)
+		if sink := flowclient.WorkerTrace(ctx, cfg.FlowWorkItemID, record.Secret); sink != nil {
+			trace = &sessionTrace{sink: sink, handIn: cfg.FlowTemplate.HandIn}
+			defer sink.Close()
+		}
 	}
 	var procEnv []string
 	var procBase []string       // procEnv without the agent's own variables
@@ -515,11 +520,19 @@ func run() (exitCode int) {
 		c.SetSelfTurnQuiet(cfg.SelfTurnQuiet)
 		if cfg.WorkerMode() {
 			c.SetHoldCommand(func(command string) bool {
-				return guard.RunsTransition(command, cfg.FlowTemplate.HandIn) && handIn.Load().HoldQueued()
+				if !guard.RunsTransition(command, cfg.FlowTemplate.HandIn) {
+					return false
+				}
+				if trace != nil {
+					trace.sink.Flush()
+				}
+				return handIn.Load().HoldQueued()
 			})
 		}
 		if record != nil {
-			c.SetUpdateFunc(newUpdateReader(ctx, record).read)
+			reader := newUpdateReader(ctx, record)
+			reader.trace = trace
+			c.SetUpdateFunc(reader.read)
 		}
 		initCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
@@ -734,6 +747,7 @@ func run() (exitCode int) {
 			signIn:    signIn,
 			creds:     creds,
 			record:    record,
+			trace:     trace,
 			author:    author,
 			handIn:    &handIn,
 			bootstrap: func() string { return bootstrap },
@@ -1495,6 +1509,7 @@ func workerAuthor(ctx context.Context, cfg config.Config, gitEnv []string) gitau
 
 // workerSession abstracts the ACP session closures used by runWorker.
 type workerSession struct {
+	trace     *sessionTrace
 	hookAgent promptDoneAgent // the prompt_done hook's agent slug and display name
 	bootstrap func() string
 	signIn    *signInWait
@@ -1587,6 +1602,9 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 			return exit(0, "shutdown signal received before start; exiting")
 		}
 		return exit(1, "fetch work item %s failed: %v", cfg.FlowWorkItemID, err)
+	}
+	if s.trace != nil {
+		s.trace.sink.Start("acp", wc.Item.Title+"\n"+wc.Item.Description)
 	}
 	itemID, startStep := wc.Item.ID, wc.Item.CurrentStepID
 	flowOpts.WorkItemID = itemID
@@ -1793,6 +1811,9 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 				return shutdown()
 			}
 			if stepErr == nil && tpl.HandedIn(startStep, step) {
+				if err == nil {
+					s.trace.finish()
+				}
 				if sessionKept(err) {
 					answerMessages()
 					if ctx.Err() != nil {

@@ -124,6 +124,7 @@ const maxReadTools = 256
 //
 // It is used by one goroutine only.
 type updateReader struct {
+	trace  *sessionTrace
 	ctx    context.Context
 	record *workrecord.Recorder
 	client int64
@@ -198,6 +199,7 @@ func (u *updateReader) read(params json.RawMessage) {
 	}
 	var meta updateMeta
 	_ = json.Unmarshal(p.Update.Meta, &meta)
+	u.trace.update(&p, meta)
 	key := p.SessionID + "/" + p.Update.ToolCallID
 
 	switch p.Update.Kind {

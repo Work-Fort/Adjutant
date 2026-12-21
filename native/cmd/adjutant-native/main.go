@@ -442,10 +442,12 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		if flowWorker {
 			booting = false
 			record := newWorkRecord(cfg)
-			runner.SetObserver(&recordObserver{ctx: ctx, record: record})
+			trace := flowclient.WorkerTrace(ctx, workItem, record.Secret)
+			defer trace.Close()
+			runner.SetObserver(&recordObserver{ctx: ctx, record: record, trace: trace, handIn: cfg.FlowTemplate.HandIn})
 			background := openWorkerJobs(cfg, bashEnv, record, logf)
 			defer background.Close()
-			return runFlowWorker(ctx, cfg, workItem, oneShotPrompt, author, background, record, turn, runner.SetNoticeFunc, runner.SetHoldFunc)
+			return runFlowWorker(ctx, cfg, workItem, oneShotPrompt, author, background, record, trace, turn, runner.SetNoticeFunc, runner.SetHoldFunc)
 		}
 		reply, err := turn(ctx, oneShotPrompt)
 		if err != nil {

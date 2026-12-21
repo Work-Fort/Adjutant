@@ -297,7 +297,17 @@ func (r *Runner) HandleBurst(ctx context.Context, burstText string) (string, err
 			if r.observer != nil {
 				r.observer.ToolCalled()
 			}
+			trace, tracing := r.observer.(interface {
+				ToolStart(name, arguments string)
+				ToolEnd(output string)
+			})
+			if tracing {
+				trace.ToolStart(tc.Function.Name, tc.Function.Arguments)
+			}
 			result := r.runToolCall(ctx, tc)
+			if tracing {
+				trace.ToolEnd(result.Content)
+			}
 			result.Role, result.ToolCallID = "tool", tc.ID
 			r.history = append(r.history, result)
 		}
