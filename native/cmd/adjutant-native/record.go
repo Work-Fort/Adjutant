@@ -6,8 +6,11 @@ import (
 	"context"
 	"regexp"
 	"strconv"
+	"strings"
 
 	"github.com/Work-Fort/Adjutant/native/internal/config"
+	"github.com/Work-Fort/Adjutant/native/internal/flowclient"
+	"github.com/Work-Fort/Adjutant/native/internal/guard"
 	"github.com/Work-Fort/Adjutant/native/internal/jobs"
 	"github.com/Work-Fort/Adjutant/native/internal/network"
 	"github.com/Work-Fort/Adjutant/native/internal/workrecord"
@@ -40,6 +43,8 @@ type recordObserver struct {
 	ctx      context.Context
 	record   *workrecord.Recorder
 	commands int
+	trace    *flowclient.Trace
+	handIn   string
 }
 
 func (o *recordObserver) Text(text string) { o.record.Text(text) }
@@ -48,6 +53,9 @@ func (o *recordObserver) ToolCalled()      { o.record.ToolCalled() }
 func (o *recordObserver) id() string { return "bash-" + strconv.Itoa(o.commands) }
 
 func (o *recordObserver) CommandStarted(command string) {
+	if o.trace != nil && guard.RunsTransition(command, o.handIn) {
+		o.trace.Flush()
+	}
 	o.commands++
 	o.record.Command(o.id(), command)
 }
@@ -98,4 +106,22 @@ var cut = regexp.MustCompile(`[^\n]*\n(?:\.\.\. \[truncated \d+ bytes\] \.\.\.|\
 // which the filter could miss a part of a secret.
 func wholeLines(output string) string {
 	return workrecord.Tail(cut.ReplaceAllString(output, ""))
+}
+
+func (o *recordObserver) ToolStart(name, args string) {
+	if o.trace != nil {
+		o.trace.Call(name, []byte(args))
+	}
+}
+func (o *recordObserver) ToolEnd(output string) {
+	if o.trace == nil || o.ctx.Err() != nil {
+		return
+	}
+	var exit *int
+	if m := exitCodeLine.FindStringSubmatch(output); m != nil {
+		if n, err := strconv.Atoi(m[1]); err == nil {
+			exit = &n
+		}
+	}
+	o.trace.Result(output, strings.HasPrefix(output, "error:"), exit)
 }
