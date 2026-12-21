@@ -23,7 +23,7 @@ func (h *daemonHarness) metadata() []string {
 		if err := json.Unmarshal([]byte(line), &m); err != nil {
 			h.t.Fatalf("%v in %q", err, line)
 		}
-		if len(m) != 7 || m["runtime"] == nil || *m["runtime"] != "adjutant-acp" {
+		if len(m) != 9 || m["runtime"] == nil || *m["runtime"] != "adjutant-acp" {
 			h.t.Fatalf("metadata %s", line)
 		}
 		var values []string
@@ -68,8 +68,8 @@ func TestMetadataWithoutProfile(t *testing.T) {
 	d.waitMetadata("claude-agent-acp 1.2.3 default anthropic")
 }
 
-// A model that the agent changed during a turn is published before the next
-// turn starts. Turns without a change publish nothing.
+// A model that the agent changed during a turn is published without waiting for
+// another turn. Turns without a change publish nothing.
 func TestMetadataFollowsModelChange(t *testing.T) {
 	d := newProfileDaemon(t, claudeProfile("opus-y", "claude", 4), nil)
 	d.start()
@@ -81,8 +81,10 @@ func TestMetadataFollowsModelChange(t *testing.T) {
 	turn("1.msg", 1)
 	d.write("update", `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"config_option_update","configOptions":[{"id":"model","currentValue":"fallback"}]}}}`+"\n")
 	turn("2.msg", 2)
-	turn("3.msg", 3)
-	turn("4.msg", 4)
+	raw := readFile(t, d.stateLog+".metadata")
+	if !strings.Contains(raw, `"requested_model":"opus-y","resolved_model":null`) {
+		t.Fatal(raw)
+	}
 	d.waitMetadata("claude-agent-acp 1.2.3 opus-y anthropic", "claude-agent-acp 1.2.3 fallback anthropic")
 }
 
@@ -118,4 +120,42 @@ func TestMetadataFailureIsRetriedBeforeTheNextTurn(t *testing.T) {
 	d.deliver("1.msg", "hello")
 	d.waitPrompts(1)
 	d.waitMetadata(want, want)
+}
+
+func TestMetadataDowngradeAndReselection(t *testing.T) {
+	d := newProfileDaemon(t, claudeProfile("claude-fable-5-2", "claude", 4), nil)
+	d.start()
+	d.waitReady(4)
+	d.write("update", `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"config_option_update","configOptions":[{"id":"model","currentValue":"claude-sonnet-5-5"}]}}}`+"\n")
+	d.turn("first")
+	d.waitFor("fallback", func() bool { return d.turnsDone() == 1 })
+	snapshot := readFile(t, d.stateLog+".metadata")
+	if !strings.Contains(snapshot, `"requested_model":"claude-fable-5-2","resolved_model":"claude-sonnet-5-5"`) {
+		t.Fatal(snapshot)
+	}
+	d.write("update", "")
+	d.hive.set(claudeProfile("opus", "claude", 5))
+	d.turn("second")
+	after := readFile(t, d.stateLog+".metadata")
+	if !strings.HasPrefix(after, snapshot) || !strings.Contains(strings.TrimPrefix(after, snapshot), `"requested_model":"opus","resolved_model":null`) {
+		t.Fatal(after)
+	}
+}
+
+func TestMetadataEmptyAckThenReport(t *testing.T) {
+	d := newProfileDaemon(t, claudeProfile("claude-fable-5-2", "claude", 4), nil)
+	d.write("empty-ack", "")
+	d.start()
+	d.waitReady(4)
+	d.write("update", `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"config_option_update","configOptions":[{"id":"model","currentValue":"claude-sonnet-5-5"}]}}}`+"\n")
+	d.turn("first")
+	d.waitFor("report", func() bool { return d.turnsDone() == 1 })
+	raw := readFile(t, d.stateLog+".metadata")
+	first, second, _ := strings.Cut(raw, "\n")
+	if !strings.Contains(first, `"label":"claude-agent-acp","model":null`) || !strings.Contains(first, `"requested_model":"claude-fable-5-2","resolved_model":null`) {
+		t.Error(first)
+	}
+	if !strings.Contains(second, `"model":"claude-sonnet-5-5"`) || !strings.Contains(second, `"requested_model":"claude-fable-5-2","resolved_model":"claude-sonnet-5-5"`) {
+		t.Fatal(raw)
+	}
 }

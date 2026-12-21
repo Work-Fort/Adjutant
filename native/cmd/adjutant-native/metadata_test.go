@@ -20,11 +20,11 @@ import (
 func (h *daemonHarness) metadata() string { return readFile(h.t, h.stateLog+".metadata") }
 
 func metadataLine(harness, model, provider string) string {
-	return fmt.Sprintf(`{"adjutant_version":"v-test","harness":%q,"harness_version":null,"label":%q,"model":%q,"provider":%q,"runtime":"adjutant-native"}`+"\n",
-		harness, harness+" · "+model, model, provider)
+	return fmt.Sprintf(`{"adjutant_version":"v-test","harness":%q,"harness_version":null,"label":%q,"model":%q,"provider":%q,"requested_model":%q,"resolved_model":null,"runtime":"adjutant-native"}`+"\n",
+		harness, harness+" · "+model, model, provider, model)
 }
 
-const metadataWithoutModel = `{"adjutant_version":"v-test","harness":null,"harness_version":null,"label":null,"model":null,"provider":null,"runtime":"adjutant-native"}` + "\n"
+const metadataWithoutModel = `{"adjutant_version":"v-test","harness":null,"harness_version":null,"label":null,"model":null,"provider":null,"requested_model":null,"resolved_model":null,"runtime":"adjutant-native"}` + "\n"
 
 func setVersion(t *testing.T) {
 	saved := version
@@ -44,7 +44,7 @@ func TestModelMetadataHasNothingPrivate(t *testing.T) {
 			Harness: tc.harness, Provider: tc.provider, OpenAIBaseURL: "https://llm.example.invalid/v1",
 			OpenAIAPIKey: "secret", Account: "account", CredentialRef: "ref",
 		}, "m")
-		want := watch.Metadata{Runtime: "adjutant-native", Harness: tc.harness, Model: "m", Provider: tc.provider, AdjutantVersion: "v-test"}
+		want := watch.Metadata{Runtime: "adjutant-native", Harness: tc.harness, Model: "m", RequestedModel: "m", Provider: tc.provider, AdjutantVersion: "v-test"}
 		if got != want {
 			t.Errorf("got %+v, want %+v", got, want)
 		}
@@ -125,5 +125,12 @@ func TestNoMetadataForOneShotRun(t *testing.T) {
 	}
 	if got := h.metadata(); got != "" {
 		t.Fatalf("metadata %s", got)
+	}
+}
+
+func TestSenderConfiguredTargetIsNotEvidence(t *testing.T) {
+	raw := modelMetadata(config.Config{}, "gpt-5.5").SenderJSON()
+	if !strings.Contains(raw, `"model":"gpt-5.5"`) || !strings.Contains(raw, `"requested_model":"gpt-5.5"`) || strings.Contains(raw, `"resolved_model"`) {
+		t.Fatal(raw)
 	}
 }

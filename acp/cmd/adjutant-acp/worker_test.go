@@ -108,6 +108,12 @@ while IFS= read -r line; do
         meta)
           meta_log "prompt$count"
           if [ "$count" -eq 1 ]; then
+            update '{"sessionUpdate":"config_option_update","configOptions":[{"id":"model","currentValue":"claude-sonnet-5-5"}]}'
+            update '{"sessionUpdate":"config_option_update","configOptions":[{"id":"model","currentValue":"child"}],"_meta":{"claudeCode":{"parentToolUseId":"t"}}}'
+            # A server request is a barrier: simulate a send before end_turn.
+            echo '{"jsonrpc":"2.0","id":"barrier","method":"test/barrier"}'
+            IFS= read -r reply
+            meta_log midturn
             update '{"sessionUpdate":"config_option_update","configOptions":[{"id":"model","currentValue":"fallback"}]}'
           else hand_in; fi
           end_turn ;;

@@ -134,20 +134,24 @@ func profileDaemon(t *testing.T, profile string) (*daemonHarness, *profileHive, 
 // conversation and is reported to Hive; one that needs a replacement is
 // skipped and logged once.
 func TestTurnBoundaryProfileReload(t *testing.T) {
-	h, hive, logs := profileDaemon(t, nativeProfile(5, "m1", "key"))
+	h, hive, logs := profileDaemon(t, nativeProfile(5, "gpt-5.5", "key"))
 	h.start()
 	h.waitFor("the boot report", func() bool { return hive.reported() == "5" })
-	if r := hive.lastReport(); r["runtime"] != "adjutant-native" || r["harness"] != "openai-loop" || r["model"] != "m1" {
+	if r := hive.lastReport(); r["runtime"] != "adjutant-native" || r["harness"] != "openai-loop" || r["model"] != "gpt-5.5" {
 		t.Fatalf("boot report %v", r)
 	}
 
 	h.deliver("1.msg", "first message")
 	h.waitPrompts(1)
 
+	snapshot := h.metadata()
+	if !strings.Contains(snapshot, `"requested_model":"gpt-5.5","resolved_model":null`) {
+		t.Fatal(snapshot)
+	}
 	hive.setProfile(nativeProfile(6, "m2", "key2"))
 	h.deliver("2.msg", "second message")
 	h.waitPrompts(2)
-	if models := h.requestModels(); models[0] != "m1" || models[1] != "m2" {
+	if models := h.requestModels(); models[0] != "gpt-5.5" || models[1] != "m2" {
 		t.Fatalf("models %v", models)
 	}
 	if conv := h.conversation(1); !strings.Contains(conv, "first message") {
@@ -157,7 +161,9 @@ func TestTurnBoundaryProfileReload(t *testing.T) {
 	if s := h.status(); s.Revision != 6 || !s.Ready {
 		t.Fatalf("status %+v", s)
 	}
-	h.waitFor("published metadata", func() bool { return strings.Contains(h.metadata(), `"model":"m2"`) })
+	h.waitFor("published metadata", func() bool {
+		return strings.HasPrefix(h.metadata(), snapshot) && strings.Contains(h.metadata(), `"requested_model":"m2","resolved_model":null`)
+	})
 
 	for i, profile := range []string{
 		`{"runtime":"adjutant-acp","harness":"agy","provider":"google","model":"m3","profile_revision":7}`,

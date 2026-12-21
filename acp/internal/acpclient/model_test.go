@@ -31,3 +31,30 @@ func TestSessionModel(t *testing.T) {
 	step("legacy", "d", result("session/new", `{"sessionId":"s2","models":{"currentModelId":"d"}}`))
 	step("none reported", "", result("session/new", `{"sessionId":"s3"}`))
 }
+
+func TestSelectionEvidence(t *testing.T) {
+	const requested = "claude-fable-5-2"
+	c := &Client{calls: map[string]*pendingCall{}, session: sessionModel{id: "s"}}
+	selectModel := func(value, reply string) {
+		c.calls["1"] = &pendingCall{method: "session/set_config_option", selection: modelSelection{requested: requested, Value: value}, done: make(chan struct{})}
+		c.dispatch(rpcEnvelope{ID: json.RawMessage(`1`), Result: json.RawMessage(reply)})
+	}
+	check := func(wantRequest, wantModel string, wantReport bool) {
+		t.Helper()
+		if req, model, reported := c.ModelIdentity(); req != wantRequest || model != wantModel || reported != wantReport {
+			t.Fatalf("got (%q,%q,%v), want (%q,%q,%v)", req, model, reported, wantRequest, wantModel, wantReport)
+		}
+	}
+	selectModel(requested, `{}`)
+	check(requested, requested, false)
+	selectModel("fable", `{"configOptions":[{"id":"model","currentValue":"fable"}]}`)
+	check(requested, "fable", true)
+	c.calls["2"] = &pendingCall{method: "session/set_model", selection: modelSelection{requested: requested, ModelID: requested}, done: make(chan struct{})}
+	c.dispatch(rpcEnvelope{ID: json.RawMessage(`2`), Result: json.RawMessage(`{}`)})
+	check(requested, requested, false)
+	if c.Model() != requested {
+		t.Fatal("legacy compatibility fallback lost")
+	}
+	c.session.observeResult("session/new", json.RawMessage(`{"sessionId":"next"}`))
+	check("", "", false)
+}

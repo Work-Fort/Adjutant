@@ -59,8 +59,10 @@ func currentModel(options []configOption) string {
 // reports it. It is updated on the reader goroutine, so in the agent's order.
 // All methods need Client.stateMu.
 type sessionModel struct {
-	id    string // of the session
-	model string // "" if the agent did not report one
+	id        string // of the session
+	model     string
+	requested string // last successful selection, before alias matching
+	inferred  bool   // compatibility fallback when the selection reply omitted its model
 }
 
 func (s *sessionModel) observeResult(method string, result json.RawMessage) {
@@ -85,7 +87,7 @@ func (s *sessionModel) observeResult(method string, result json.RawMessage) {
 		}
 		*s = sessionModel{id: r.SessionID, model: model}
 	} else if model != "" {
-		s.model = model
+		s.model, s.inferred = model, false
 	}
 }
 
@@ -112,8 +114,8 @@ func (s *sessionModel) observeUpdate(params json.RawMessage) {
 		p.SessionID != s.id || p.Update.Meta.ClaudeCode.ParentToolUseID != "" {
 		return
 	}
-	if model := currentModel(p.Update.ConfigOptions); model != "" {
-		s.model = model
+	if findModelOption(p.Update.ConfigOptions) != nil {
+		s.model, s.inferred = currentModel(p.Update.ConfigOptions), false
 	}
 }
 
@@ -125,10 +127,23 @@ func (c *Client) Model() string {
 	return c.session.model
 }
 
-func (c *Client) setModel(model string) {
+// ModelIdentity snapshots the selection and session together. Model retains
+// its historical fallback for empty acknowledgements, not version evidence.
+func (c *Client) ModelIdentity() (requested, model string, reported bool) {
 	c.stateMu.Lock()
 	defer c.stateMu.Unlock()
-	c.session.model = model
+	s := c.session
+	return s.requested, s.model, !s.inferred && s.model != ""
+}
+
+// modelSelection keeps the original selection local. Only the matched value
+// is sent to the agent, using its modern or legacy field name.
+type modelSelection struct {
+	SessionID string `json:"sessionId"`
+	ConfigID  string `json:"configId,omitempty"`
+	Value     string `json:"value,omitempty"`
+	ModelID   string `json:"modelId,omitempty"`
+	requested string
 }
 
 func parseModelSetting(session json.RawMessage) modelSetting {
@@ -175,8 +190,8 @@ func (c *Client) SetModel(ctx context.Context, sessionID, model string) (string,
 	value := c.model.match(model)
 	switch {
 	case c.model.configID != "":
-		raw, err := c.call(ctx, "session/set_config_option", map[string]any{
-			"sessionId": sessionID, "configId": c.model.configID, "value": value,
+		raw, err := c.call(ctx, "session/set_config_option", modelSelection{
+			SessionID: sessionID, ConfigID: c.model.configID, Value: value, requested: model,
 		}, "", 0)
 		if err != nil {
 			return "", fmt.Errorf("set model %q: %w", model, err)
@@ -188,14 +203,12 @@ func (c *Client) SetModel(ctx context.Context, sessionID, model string) (string,
 		current := currentModel(out.ConfigOptions)
 		if current == "" {
 			current = value
-			c.setModel(current)
 		}
 		return current, nil
 	case c.model.legacy:
-		if _, err := c.call(ctx, "session/set_model", map[string]any{"sessionId": sessionID, "modelId": value}, "", 0); err != nil {
+		if _, err := c.call(ctx, "session/set_model", modelSelection{SessionID: sessionID, ModelID: value, requested: model}, "", 0); err != nil {
 			return "", fmt.Errorf("set model %q: %w", model, err)
 		}
-		c.setModel(value)
 		return value, nil
 	}
 	return "", fmt.Errorf("set model %q: %w", model, errors.New("the agent offers no model setting"))

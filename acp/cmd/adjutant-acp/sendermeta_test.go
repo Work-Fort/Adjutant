@@ -31,13 +31,13 @@ func TestWorkerWritesSenderMetadataFile(t *testing.T) {
 	h.assertNoSharkfin(t) // no "sharkfin metadata set"
 
 	lines := strings.Split(strings.TrimSpace(readLog(t, h.promptLog+".meta")), "\n")
-	if len(lines) != 3 {
+	if len(lines) != 4 {
 		t.Fatalf("meta log %q", lines)
 	}
 	if want := "init " + path + " missing"; lines[0] != want {
 		t.Errorf("at initialize %q, want %q", lines[0], want)
 	}
-	for i, model := range []string{"opus-y", "fallback"} {
+	for i, model := range []string{"opus-y", "claude-sonnet-5-5", "fallback"} {
 		fields := strings.SplitN(lines[i+1], " ", 3)
 		if len(fields) != 3 || fields[1] != path {
 			t.Fatalf("prompt %d: %q", i+1, lines[i+1])
@@ -54,6 +54,9 @@ func TestWorkerWritesSenderMetadataFile(t *testing.T) {
 			"provider":         "anthropic",
 			"adjutant_version": m["adjutant_version"],
 			"label":            "claude-agent-acp · " + model,
+		}
+		if i == 1 {
+			want["resolved_model"] = model
 		}
 		if m["adjutant_version"] == "" {
 			delete(want, "adjutant_version")
@@ -77,4 +80,41 @@ func TestDaemonHasNoSenderMetadataFile(t *testing.T) {
 	d.start()
 	d.waitMetadata("claude-agent-acp 1.2.3 opus-y anthropic")
 	d.requireNoEnv("fake-acp", watch.SenderMetadataEnv)
+}
+
+func TestSenderEmptyAckThenReport(t *testing.T) {
+	const request = "claude-fable-5-2"
+	h, _ := dispatchWorker(t, "meta", strings.Replace(dispatchB, "opus-b", request, 1), nil)
+	if code := runWithArgs(t, "--work-item", "wi_e2e"); code != 0 {
+		t.Fatal(code)
+	}
+	lines := strings.Split(strings.TrimSpace(readLog(t, h.promptLog+".meta")), "\n")
+	if len(lines) != 4 {
+		t.Fatal(lines)
+	}
+	snapshot := func(line string) map[string]string {
+		t.Helper()
+		fields := strings.SplitN(line, " ", 3)
+		if len(fields) != 3 {
+			t.Fatal(line)
+		}
+		var m map[string]string
+		if err := json.Unmarshal([]byte(fields[2]), &m); err != nil {
+			t.Fatal(err)
+		}
+		if m["requested_model"] != request {
+			t.Fatal(m)
+		}
+		return m
+	}
+	first := snapshot(lines[1])
+	_, model := first["model"]
+	_, resolved := first["resolved_model"]
+	if model || resolved || first["label"] != first["harness"] {
+		t.Error(first)
+	}
+	mid := snapshot(lines[2])
+	if mid["model"] != "claude-sonnet-5-5" || mid["resolved_model"] != mid["model"] {
+		t.Error(mid)
+	}
 }
