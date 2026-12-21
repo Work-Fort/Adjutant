@@ -39,6 +39,7 @@ func WaitOnce(ctx context.Context, sharkfinBin string, burst time.Duration, stat
 		args = append(args, "--state-file", filepath.Join(stateDir, "sharkfin-watch.state"))
 	}
 
+	args = append(args, "--format", "json")
 	cmd := exec.CommandContext(ctx, sharkfinBin, args...)
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = watchStopGrace
@@ -46,7 +47,7 @@ func WaitOnce(ctx context.Context, sharkfinBin string, burst time.Duration, stat
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	err := cmd.Run()
-	out := strings.TrimSpace(stdout.String())
+	out := formatBurst(strings.TrimSpace(stdout.String()))
 	if err != nil {
 		if ctx.Err() != nil {
 			return out, ctx.Err()

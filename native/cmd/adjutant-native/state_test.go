@@ -26,7 +26,7 @@ func TestStateAroundTurns(t *testing.T) {
 	h := startDaemon(t, nil)
 	h.waitStates("idle") // at boot
 	h.hold()
-	h.deliver("1.msg", "[#x#1] a (agent): first")
+	h.deliver("1.msg", "first")
 	h.waitStates("idle", "working")
 	// Sharkfin forgets the state when the watch restarts, so it is repeated.
 	h.waitFor("repeated working", func() bool { return strings.Count(readFile(t, h.stateLog), "working") == 2 })
@@ -46,10 +46,13 @@ func TestStateAfterQuotaStop(t *testing.T) {
 	h.mu.Lock()
 	h.failCode = http.StatusTooManyRequests
 	h.mu.Unlock()
-	h.deliver("1.msg", "a (agent): no channel to notify")
+	h.deliverFrom("1.msg", "", 1, "a", "agent", "no channel to notify")
 	h.waitFor("failed turn", func() bool { return readFile(t, h.hookLog) == "prompt_done error\n" })
 	h.waitStates("idle", "working", "idle")
 	h.sigterm(5 * time.Second)
+	if sent := readFile(t, h.stateLog+".sent"); sent != "" {
+		t.Errorf("unexpected notification: %s", sent)
+	}
 }
 
 func TestStateAroundHandoffTurn(t *testing.T) {

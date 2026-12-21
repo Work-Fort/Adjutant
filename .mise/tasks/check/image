@@ -13,6 +13,7 @@ script='
   for tool in sharkfin hive combine flow; do
     "$tool" --version
   done
+  sharkfin card action --help >/dev/null
   for dir in /state/claude /state/gemini /state/copilot; do
     got="$(stat -c "%u:%g %a" "$dir")"
     if [ "$got" != "1000:1000 700" ]; then

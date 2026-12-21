@@ -140,15 +140,15 @@ func StartWatchLoop(
 	}
 }
 
-// IsUrgentHumanMention reports whether burst contains a human ("(user):") line
+// IsUrgentHumanMention reports whether burst contains a human message or card press
 // in #human-needed or directly mentioning @agentName or @handle.
 func IsUrgentHumanMention(burst, agentName, handle string) bool {
 	for _, line := range strings.Split(burst, "\n") {
-		idx := strings.Index(line, " (user): ")
-		if idx < 0 {
+		sender := senderHeader.FindStringSubmatch(line)
+		if sender == nil || sender[3] != "user" {
 			continue
 		}
-		if strings.Contains(line[:idx], "#human-needed ") {
+		if sender[1] == "#human-needed" || sender[2] == "#human-needed" {
 			return true
 		}
 		if hasMention(line, agentName) || (handle != "" && hasMention(line, handle)) {

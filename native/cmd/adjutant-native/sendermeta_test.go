@@ -70,7 +70,7 @@ func TestDaemonHasNoSenderMetadataFile(t *testing.T) {
 	t.Setenv(watch.SenderMetadataEnv, "")
 	_ = os.Unsetenv(watch.SenderMetadataEnv)
 	h := startDaemon(t, nil)
-	h.deliver("1.msg", "[#x#1] kazw (user): @tester ENV-TOOL")
+	h.deliverFrom("1.msg", "x", 1, "kazw", "user", "@tester ENV-TOOL")
 	h.waitFor("bash env", func() bool {
 		_, err := os.Stat(filepath.Join(h.state, "bash.env"))
 		return err == nil

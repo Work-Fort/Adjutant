@@ -120,16 +120,16 @@ func TestHealthAfterThreeFailedPrompts(t *testing.T) {
 			// prompt is sent after the first was dealt with.
 			h.setFake("fail", "")
 			h.hold()
-			h.deliver("held.msg", "[#x#1] a (agent): held")
+			h.deliver("held.msg", "held")
 			h.waitPrompts(3)
-			h.deliver("urgent.msg", "[#x#2] kazw (user): @tester urgent-now")
+			h.deliverFrom("urgent.msg", "x", 2, "kazw", "user", "@tester urgent-now")
 			h.waitPrompts(4)
 			h.requireHealth("")
 
 			// Nor does it reset: the turn after it is cut off as well, then a
 			// third one fails.
 			h.setFake("fail", rpcErr)
-			h.deliver("urgent2.msg", "[#x#3] kazw (user): @tester urgent-again")
+			h.deliverFrom("urgent2.msg", "x", 3, "kazw", "user", "@tester urgent-again")
 			h.waitHealth(reason)
 
 			h.release()
@@ -160,12 +160,12 @@ func TestHealthLaterSessionStartFails(t *testing.T) {
 	h.work() // ends the session
 	h.setFake("fail", "")
 	h.setFake("broken", promptError)
-	h.deliver("1.msg", "[#x#1] a (agent): patient")
+	h.deliver("1.msg", "patient")
 	h.waitHealth(drain.ReasonStartFailed)
 
 	h.setFake("broken", "")
 	h.hold()
-	h.deliver("2.msg", "[#x#1] a (agent): next") // ends the wait for a retry
+	h.deliver("2.msg", "next") // ends the wait for a retry
 	h.waitPrompts(2)
 	h.requireHealth(drain.ReasonStartFailed)
 	h.release()
@@ -188,7 +188,7 @@ func TestHealthFirstStart(t *testing.T) {
 			}
 			h.setFake("broken", "")
 			h.hold()
-			h.deliver("1.msg", "[#x#1] a (agent): hello")
+			h.deliver("1.msg", "hello")
 			h.waitPrompts(1) // the agent is ready, no turn has completed yet
 			h.requireHealth("")
 		})
@@ -204,12 +204,12 @@ func TestHealthCountsARetriedPromptOnce(t *testing.T) {
 	h := startDaemon(t, map[string]string{"ADJUTANT_CLAUDE_CREDENTIALS_FILE": creds, "ANTHROPIC_API_KEY": ""})
 	h.waitHealth("")
 	h.setFake("fail", promptError)
-	h.deliver("1.msg", "[#x#1] a (agent): one")
-	h.deliver("2.msg", "[#x#2] a (agent): two")
+	h.deliver("1.msg", "one")
+	h.deliverFrom("2.msg", "x", 2, "a", "agent", "two")
 	h.waitFor("two messages, each tried twice", func() bool { return h.turnsDone() >= 4 })
 	h.setFake("fail", "")
 	h.hold()
-	h.deliver("3.msg", "[#x#3] a (agent): three")
+	h.deliverFrom("3.msg", "x", 3, "a", "agent", "three")
 	h.waitPrompts(5)
 	h.requireHealth("")
 }
@@ -225,7 +225,7 @@ func TestHealthTurnCancelledByTheAgent(t *testing.T) {
 	h.setFake("fail", "")
 	h.waitFor("the cancelled retry", func() bool { return strings.Contains(readFile(t, h.hookLog), "ok") })
 	h.hold()
-	h.deliver("held.msg", "[#x#1] a (agent): held")
+	h.deliver("held.msg", "held")
 	h.waitFor("held prompt", func() bool { return h.countPrompts("held") > 0 }) // the cancelled turn was dealt with
 	h.requireHealth(drain.ReasonSignIn)
 	h.setFake("stop-reason", "")

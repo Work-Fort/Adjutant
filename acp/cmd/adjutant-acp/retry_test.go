@@ -35,7 +35,7 @@ func (h *daemonHarness) interrupt(reason drain.Reason, msg string) {
 	h.t.Helper()
 	h.failFor(reason)
 	n := h.turnsDone()
-	h.deliver("interrupt.msg", "[#x#1] a (agent): "+msg)
+	h.deliver("interrupt.msg", ""+msg)
 	h.waitFor("failed turn", func() bool { return h.turnsDone() > n })
 	h.waitFor("kept message", func() bool { return strings.Contains(h.kept(), msg) })
 }
@@ -100,7 +100,7 @@ func TestRetryAtOnceOnNewMessage(t *testing.T) {
 	h.waitStates("idle")
 	h.interrupt(drain.ReasonSignIn, "first-task")
 	failed := time.Now()
-	h.deliver("2.msg", "[#x#2] a (agent): second-task")
+	h.deliverFrom("2.msg", "x", 2, "a", "agent", "second-task")
 	h.waitPrompts(2)
 	if d := time.Since(failed); d > 2*time.Second {
 		t.Fatalf("the new message did not end the wait: %s", d)
@@ -125,7 +125,7 @@ func TestRetrySurvivesRestart(t *testing.T) {
 	if info, err := os.Stat(filepath.Join(h.state, retry.File)); err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("info=%v err=%v", info, err)
 	}
-	h.deliver("2.msg", "[#x#2] a (agent): second-task")
+	h.deliverFrom("2.msg", "x", 2, "a", "agent", "second-task")
 	h.waitFor("early retry", func() bool { return h.turnsDone() == 2 })
 	h.sigterm(2 * time.Second)
 	if !strings.Contains(h.kept(), "first-task") || !strings.Contains(h.kept(), "second-task") {

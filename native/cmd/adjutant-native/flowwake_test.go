@@ -92,7 +92,7 @@ func TestFlowScheduleWakesIdleAgent(t *testing.T) {
 func TestFlowWakeFollowsBusyTurn(t *testing.T) {
 	h, f := startFlowDaemon(t)
 	h.hold()
-	h.deliver("1.msg", "[#x#1] a (agent): first")
+	h.deliver("1.msg", "first")
 	h.waitPrompts(1)
 	f.AddWake(t, flowtest.Wake("wk_1", "schedule", "[#human-needed#1] kazw (user): @tester urgent-now"))
 	waitAcks(h, f, "wk_1")

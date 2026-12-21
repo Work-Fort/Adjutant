@@ -57,7 +57,7 @@ func TestScheduleWakesIdleAgent(t *testing.T) {
 	id := h.schedule("--name", "triage", "--every", "1h", "--", "check the board")
 
 	// Nothing blocks in between.
-	h.deliver("1.msg", "[#x#1] a (agent): hello")
+	h.deliver("1.msg", "hello")
 	h.waitFor("message turn", func() bool { return h.turnsDone() == 1 })
 	if h.newIn(0, reminderMarker) != 0 {
 		t.Fatalf("reminder in the first prompt: %q", h.prompts()[0])
@@ -95,7 +95,7 @@ func TestScheduleFollowsBusyTurn(t *testing.T) {
 	h := startDaemon(t, nil)
 	id := h.schedule("--every", "1h", "--", "[#human-needed#1] kazw (user): @tester urgent-now")
 	h.hold()
-	h.deliver("1.msg", "[#x#1] a (agent): first")
+	h.deliver("1.msg", "first")
 	h.waitPrompts(1)
 	for i := range 3 {
 		advance(time.Hour)
