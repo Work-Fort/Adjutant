@@ -197,8 +197,7 @@ func (r *Runner) Reconfigure(client Completer, model string, cfg config.Config, 
 	r.client = client
 	r.model = model
 	r.cfg = cfg
-	r.lastPromptTokens = 0
-	r.measured = measuredPrompt{}
+	r.resetPromptUsage()
 	if r.defaultBash && bashEnv != nil {
 		r.execBash = defaultBashExecutor(cfg.Workspace, cfg.BashTimeout, cfg.BashMaxOutputBytes, bashEnv)
 	}
@@ -416,8 +415,7 @@ func (r *Runner) compact(ctx context.Context, overflowed bool) error {
 		r.unseen = 0
 	}
 	r.unseen = min(r.unseen, 1) // older ones went into the summary
-	r.lastPromptTokens = 0
-	r.measured = measuredPrompt{}
+	r.resetPromptUsage()
 	return nil
 }
 
@@ -435,6 +433,7 @@ func (r *Runner) SummarizeForHandoff(ctx context.Context, maxBytes int) (string,
 // SetSystemPrompt replaces the system prompt for subsequent requests.
 func (r *Runner) SetSystemPrompt(prompt string) {
 	r.history[0] = llm.Message{Role: "system", Content: prompt}
+	r.resetPromptUsage()
 }
 
 // summarize asks the model for a summary of msgs of at most maxBytes (if > 0).
@@ -647,6 +646,9 @@ func (r *Runner) shouldCompact() bool {
 	}
 	limit := int(float64(r.cfg.ContextWindow) * r.cfg.CompactThreshold)
 	if r.lastPromptTokens >= limit {
+		return true
+	}
+	if prompt, ok := r.measuredWithTail(); ok && prompt >= limit {
 		return true
 	}
 	return r.estimateTokens() >= limit
