@@ -55,6 +55,9 @@ var (
 // Waits between retries of kept messages, replaced by tests.
 var retryFirstWait, retryMaxWait = retry.FirstWait, retry.MaxWait
 
+// credentialPoll is how often a held turn checks its sign-in file.
+const credentialPoll = 5 * time.Second
+
 // The time limit of a worker, replaced by tests.
 var startLimits = wrapup.StartLimits
 
@@ -477,6 +480,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		MaxWait:   retryMaxWait,
 		Logf:      logf,
 	})
+	keyWatch := retry.NewFileWatch(cfg.OpenAIAPIKeyFile)
 	// Given to the active turn, but not yet seen by the model.
 	newSteers, newNotices := "", ""
 	runner.SetSteerFunc(func() string {
@@ -694,14 +698,21 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		resumeOnly := note.Due()
 		if wait := kept.Wait(); !resumeOnly && wait > 0 {
 			// Newer messages and notices stay in their inboxes until the retry.
+			// A sign-in file that changed, or a new message, ends the wait.
+			if keyWatch.Changed() && kept.Reason() == drain.ReasonSignIn && kept.RetryNow("the sign-in file changed") {
+				continue
+			}
 			live.Idle()
 			select {
 			case <-ctx.Done():
 			case <-drainChanged:
-			case <-time.After(wait):
+			case <-inbox.Notify():
+				kept.RetryNow("new message")
+			case <-time.After(min(wait, credentialPoll)):
 			}
 			continue
 		}
+		keyWatch.Changed() // a change while nothing is held is not news
 		burst := ""
 		if !resumeOnly {
 			burst = inbox.Next()

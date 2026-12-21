@@ -1085,6 +1085,10 @@ func run() (exitCode int) {
 			case <-client.SelfTurnStarted():
 			case <-startAgain:
 			case <-retryDue:
+			case <-inbox.Notify():
+				if startAgain == nil {
+					kept.RetryNow("new message")
+				}
 			}
 			continue
 		}
