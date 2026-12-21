@@ -101,10 +101,15 @@ func TestUnsupportedThinkingAndEffortFallBack(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		attempts := 0
+		ctx := llm.WithAttemptObserver(context.Background(), llm.AttemptObserver{BeforeSend: func() { attempts++ }})
 		for i := 0; i < 2; i++ {
-			if _, err := c.Complete(context.Background(), req); err != nil {
+			if _, err := c.Complete(ctx, req); err != nil {
 				t.Fatalf("request %d: %v", i, err)
 			}
+		}
+		if attempts != 4 {
+			t.Errorf("observed %d attempts, want 4", attempts)
 		}
 		if len(cap.bodies) != 4 {
 			t.Fatalf("requests: %d", len(cap.bodies))
