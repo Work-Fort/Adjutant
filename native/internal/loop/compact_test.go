@@ -450,3 +450,50 @@ func TestCompactIncludesAllHistoryWithoutTrailingUser(t *testing.T) {
 		t.Fatalf("expected [system, summary], got %#v", runner.history)
 	}
 }
+
+func TestShouldCompactMeasuredWithTail(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		measured measuredPrompt
+		tail     int
+		want     bool
+	}{
+		{"crosses", measuredPrompt{tokens: 190000, messages: 3}, 20000, true},
+		{"at threshold", measuredPrompt{tokens: 190000, messages: 3}, 14000, true},
+		{"below", measuredPrompt{tokens: 190000, messages: 3}, 13999, false},
+		{"missing", measuredPrompt{}, 20000, false},
+		{"stale", measuredPrompt{tokens: 190000, messages: 5}, 20000, false},
+		{"whole history fallback", measuredPrompt{}, 40000, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newCompactRunner(t, nil)
+			r.cfg.ContextWindow, r.cfg.CompactThreshold, r.cfg.MaxOutputTokens = 240000, .85, 0
+			// The prefix alone exceeds the threshold at three bytes/token, not four.
+			r.history[1].Content = strings.Repeat("x", 720000)
+			r.history = append(r.history, llm.Message{Role: "tool", Content: strings.Repeat("y", tc.tail*3)})
+			r.measured = tc.measured
+			if got := r.shouldCompact(); got != tc.want {
+				t.Fatalf("shouldCompact = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestMeasuredPrefixInvalidation(t *testing.T) {
+	for _, change := range []string{"compact", "system prompt"} {
+		t.Run(change, func(t *testing.T) {
+			r := newCompactRunner(t, &scriptedCompleter{responses: []scriptedResponse{{msg: summaryCall("sum", `{"summary":"short"}`)}}})
+			r.measured = measuredPrompt{tokens: 190000, messages: len(r.history)}
+			if change == "compact" {
+				if err := r.Compact(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				r.SetSystemPrompt("new")
+			}
+			if r.measured != (measuredPrompt{}) || r.lastPromptTokens != 0 {
+				t.Fatal("retained usage for replaced prefix")
+			}
+		})
+	}
+}

@@ -31,10 +31,25 @@ type measuredPrompt struct {
 	messages int
 }
 
+func (r *Runner) resetPromptUsage() {
+	r.lastPromptTokens = 0
+	r.measured = measuredPrompt{}
+}
+
+// measuredWithTail counts the provider-measured prefix once, estimating only
+// messages added since then (notably tool results awaiting their first turn).
+func (r *Runner) measuredWithTail() (int, bool) {
+	m := r.measured
+	if m.tokens <= 0 || m.messages <= 0 || m.messages > len(r.history) {
+		return 0, false
+	}
+	return m.tokens + promptTokensUpper(r.history[m.messages:]), true
+}
+
 // turnOutputLimit is the output limit for the next normal turn (0 = unset).
 func (r *Runner) turnOutputLimit() int {
-	if r.measured.messages > 0 && r.measured.messages <= len(r.history) {
-		return r.outputLimit(r.measured.tokens + promptTokensUpper(r.history[r.measured.messages:]))
+	if prompt, ok := r.measuredWithTail(); ok {
+		return r.outputLimit(prompt)
 	}
 	return r.outputLimit(promptTokensUpper(r.history))
 }
@@ -42,9 +57,9 @@ func (r *Runner) turnOutputLimit() int {
 // compactOutputLimit is the output limit for a compaction request (0 = unset).
 func (r *Runner) compactOutputLimit(msgs []llm.Message) int {
 	prompt := promptTokensUpper(msgs)
-	if r.measured.messages > 0 {
+	if measured, ok := r.measuredWithTail(); ok {
 		// msgs is a trimmed copy of the measured history plus a short prompt.
-		prompt = min(prompt, r.measured.tokens+promptTokensUpper(r.history[min(r.measured.messages, len(r.history)):]))
+		prompt = min(prompt, measured)
 	}
 	return min(r.outputLimit(prompt), compactMaxOutputTokens+r.compactReasoningReserve())
 }
@@ -78,8 +93,8 @@ func (r *Runner) outputLimit(promptTokens int) int {
 	return min(limit, max(room, floor))
 }
 
-// promptTokensUpper estimates msgs at 3 bytes per token. shouldCompact uses 4;
-// overestimating here only costs output room, underestimating an overflow.
+// promptTokensUpper estimates msgs at 3 bytes per token. For proactive compaction,
+// use this only on the unmeasured tail, never the full history.
 func promptTokensUpper(msgs []llm.Message) int {
 	n, images := 0, 0
 	for _, m := range msgs {

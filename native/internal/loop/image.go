@@ -99,6 +99,9 @@ func (r *Runner) complete(ctx context.Context, req llm.ChatRequest) (llm.ChatRes
 		return retried, retryErr
 	}
 	log.Printf("adjutant-native: removed images from the conversation, the provider refused them: %s", reason)
+	if n := r.measured.messages; n > 0 && (n > len(r.history) || llm.HasImages(r.history[:n])) {
+		r.resetPromptUsage()
+	}
 	r.history = llm.DropImages(r.history, note)
 	return retried, nil
 }
