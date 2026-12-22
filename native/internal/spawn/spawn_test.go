@@ -259,11 +259,16 @@ func TestToolEnvVMRegression(t *testing.T) {
 		"XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
 		"COREPACK_HOME", "COREPACK_ENABLE_AUTO_PIN", "EDITOR", "CHROME_BIN",
 		"MISE_TRUSTED_CONFIG_PATHS", "SSL_CERT_FILE", "HTTPS_PROXY", "NO_PROXY",
+		// same as the acp list (acp/internal/spawn, wi_6dbcf297)
+		"LANGUAGE", "VISUAL", "GONOPROXY", "GOTOOLCHAIN", "ALL_PROXY", "all_proxy",
+		"NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE",
 	}
 	drop := []string{
 		"XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "ADJUTANT_WORKER_TRACE_JSON",
 		"ADJUTANT_TLS_KEY", "ADJUTANT_NATIVE_API_KEY", "LD_PRELOAD", "LD_LIBRARY_PATH",
 		"GIT_CONFIG_GLOBAL", "GIT_DIR", "GIT_EXEC_PATH", "RUNNER_ONLY_MARKER", "SSH_AUTH_SOCK",
+		// Allot settings are for the prompt_done hook only (hook.hookOnlyEnv)
+		"ALLOT_ACCOUNT", "ALLOT_PROVIDER", "ALLOT_HUB_URL", "ALLOT_TOKEN_FILE",
 	}
 	var environ []string
 	for _, k := range append(append([]string{}, reach...), drop...) {
@@ -279,6 +284,20 @@ func TestToolEnvVMRegression(t *testing.T) {
 	for _, k := range drop {
 		if _, ok := env[k]; ok {
 			t.Errorf("tool sees %s", k)
+		}
+	}
+}
+
+// TestToolEnvNoAllot: ALLOT_* set on the runner never reaches a plain tool;
+// only the prompt_done hook passes it explicitly.
+func TestToolEnvNoAllot(t *testing.T) {
+	withPrivileged(t, false)
+	t.Setenv("ALLOT_ACCOUNT", "acct")
+	t.Setenv("ALLOT_HUB_URL", "https://hub.example.invalid")
+	t.Setenv("ALLOT_SOMETHING_NEW", "x")
+	for _, kv := range ToolEnv() {
+		if strings.HasPrefix(kv, "ALLOT_") {
+			t.Errorf("tool sees %s", kv)
 		}
 	}
 }

@@ -224,7 +224,7 @@ func RunPromptDone(ctx context.Context, cfg Config, meta Meta, logf func(string,
 // the effective profile overrides a stale inherited value (appearing once)
 // while env-only runners keep passing theirs through.
 func inheritedEnv(meta Meta) []string {
-	src := spawn.ToolEnv(hookClientEnv()...)
+	src := spawn.ToolEnv(hookOnlyEnv()...)
 	out := make([]string, 0, len(src))
 	for _, kv := range src {
 		k, _, _ := strings.Cut(kv, "=")
@@ -242,12 +242,14 @@ func inheritedEnv(meta Meta) []string {
 	return out
 }
 
-// hookClientEnv is the worker client certificate (file paths) that
-// prompt_done hooks use to report usage; the spawn.Tool allowlist keeps it from
-// every other tool.
-func hookClientEnv() []string {
+// hookOnlyEnv is what only prompt_done hooks get on top of the spawn.Tool
+// allowlist: the worker client certificate (file paths) and the Allot
+// account, provider, hub and token file the hook reports usage with. Plain
+// tools never see these (cmt_b089a2a5: don't widen the general allowlist).
+func hookOnlyEnv() []string {
 	var out []string
-	for _, k := range []string{"ADJUTANT_TLS_CERT", "ADJUTANT_TLS_KEY", "ADJUTANT_TLS_CA"} {
+	for _, k := range []string{"ADJUTANT_TLS_CERT", "ADJUTANT_TLS_KEY", "ADJUTANT_TLS_CA",
+		"ALLOT_ACCOUNT", "ALLOT_PROVIDER", "ALLOT_HUB_URL", "ALLOT_TOKEN_FILE"} {
 		if v, ok := os.LookupEnv(k); ok {
 			out = append(out, k+"="+v)
 		}

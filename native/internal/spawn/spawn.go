@@ -98,20 +98,20 @@ func detectPrivileged(status string) bool {
 // (section 4 allowlist plus the tool-class values: tool-owned client config for
 // Sharkfin, Flow and Combine, the device lease, and the outbound proxy).
 var (
-	toolKeys = set("PATH", "HOME", "USER", "LOGNAME", "LANG", "TERM", "SHELL", "TZ",
+	toolKeys = set("PATH", "HOME", "USER", "LOGNAME", "LANG", "LANGUAGE", "TERM", "SHELL", "TZ",
 		"GIT_TERMINAL_PROMPT", "GIT_CONFIG_NOSYSTEM", "GIT_EDITOR", "GIT_PAGER",
 		// git client config for the checkout (tool credentials, design §1);
 		// GIT_SSL_* is a prefix below
 		"GIT_CONFIG_COUNT",
 		// Go, XDG, corepack and editor settings agents' tools rely on (same list
 		// as the acp module, wi_6dbcf297); XDG_RUNTIME_DIR stays denied
-		"GOCACHE", "GOPATH", "GOFLAGS", "GOMODCACHE", "GOPROXY", "GOPRIVATE", "GONOSUMDB", "GOMEMLIMIT",
+		"GOCACHE", "GOPATH", "GOFLAGS", "GOMODCACHE", "GOPROXY", "GOPRIVATE", "GONOSUMDB", "GONOPROXY", "GOMEMLIMIT", "GOTOOLCHAIN",
 		"XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
-		"COREPACK_HOME", "COREPACK_ENABLE_AUTO_PIN", "EDITOR", "CHROME_BIN",
+		"COREPACK_HOME", "COREPACK_ENABLE_AUTO_PIN", "EDITOR", "VISUAL", "CHROME_BIN",
 		"NEXUS_DEVICE_ADB", "ANDROID_SERIAL", "ADB_VENDOR_KEYS",
-		"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
-		"SSL_CERT_FILE", "SSL_CERT_DIR", "ADJUTANT_TOOLS_DIR")
-	toolPrefixes = []string{"MISE_", "LC_", "SHARKFIN_", "FLOW_", "COMBINE_", "HIVE_", "NEXUS_", "ALLOT_",
+		"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "no_proxy", "all_proxy",
+		"SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE", "ADJUTANT_TOOLS_DIR")
+	toolPrefixes = []string{"MISE_", "LC_", "SHARKFIN_", "FLOW_", "COMBINE_", "HIVE_", "NEXUS_",
 		"GIT_SSL_", "GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_", "GIT_AUTHOR_", "GIT_COMMITTER_"}
 
 	runnerKeys     = set("ADB_VENDOR_KEYS", "LANG", "TZ", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR")
