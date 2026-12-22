@@ -143,6 +143,17 @@ func (f *fakeFlow) write(w http.ResponseWriter, m proto.Message) {
 	_, _ = w.Write(b)
 }
 
+// unreachable fails a long-poll that was already waiting when Flow went
+// down: an outage drops requests in flight too.
+func (f *fakeFlow) unreachable(w http.ResponseWriter) bool {
+	if !f.down.Load() {
+		return false
+	}
+	f.failed.Add(1)
+	w.WriteHeader(http.StatusServiceUnavailable)
+	return true
+}
+
 func (f *fakeFlow) serve(w http.ResponseWriter, r *http.Request) {
 	if f.down.Load() {
 		f.failed.Add(1)
@@ -177,6 +188,9 @@ func (f *fakeFlow) serve(w http.ResponseWriter, r *http.Request) {
 		f.mu.Unlock()
 		if h == nil {
 			f.wait(r)
+			if f.unreachable(w) {
+				return
+			}
 			f.write(w, &flowv1.ActiveHoldResponse{Active: proto.Bool(false)})
 			return
 		}
@@ -192,6 +206,9 @@ func (f *fakeFlow) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		if h.GetState() != "released" {
 			f.wait(r)
+			if f.unreachable(w) {
+				return
+			}
 			f.mu.Lock()
 			h = cloneHold(f.holds[id])
 			f.mu.Unlock()
