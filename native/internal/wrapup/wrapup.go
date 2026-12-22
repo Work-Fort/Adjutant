@@ -135,6 +135,7 @@ const maxDiffBytes = 8 << 20
 // Options configures Save.
 type Options struct {
 	TurnLimit bool   // saving after burst exhaustion rather than timeout
+	Stop      bool   // saving after a stop signal (SIGTERM/SIGINT) rather than timeout
 	Dir       string // the workspace
 	ItemID    string
 	// Branch is the item's branch; its remote is the one that is pushed to. If
@@ -156,7 +157,7 @@ type Result struct {
 	Clean  bool // nothing to save
 	Pushed bool
 	Branch string // pushed to
-	Commit string
+	Commit string // pushed, or, if Pushed is false, only committed in the workspace
 	Reason string // why nothing was pushed
 }
 
@@ -168,12 +169,50 @@ func (r Result) RecordLine() string {
 	case r.Pushed:
 		return fmt.Sprintf("wip pushed: branch %s, commit %s", r.Branch, r.Commit)
 	}
+	if r.Commit != "" {
+		return fmt.Sprintf("wip not pushed: %s (committed in the workspace as %s)", r.Reason, r.Commit)
+	}
 	return "wip not pushed: " + r.Reason
 }
+
+// StopTimeoutEnv is the variable with the time limit of the runner's save when
+// a worker is stopped before its hand-in; 0 turns that save off.
+const StopTimeoutEnv = "ADJUTANT_STOP_SAVE_TIMEOUT"
+
+// StopTimeout is the default of StopTimeoutEnv. It fits in the time Flow
+// waits between SIGTERM and the end of the VM (90 s by default).
+const StopTimeout = 45 * time.Second
 
 // CommitMessage is the message of the commit Save makes.
 func CommitMessage(itemID string) string {
 	return fmt.Sprintf("wip(%s): auto-save before worker timeout", itemID)
+}
+
+// Pending tells quickly whether Save would have anything to save: whether dir
+// is a git repository with changes, or with commits that are not on the
+// remote of branch. It is false if git fails or takes longer than a few
+// seconds. env is that of git, os.Environ() if nil.
+func Pending(ctx context.Context, dir, branch string, env []string) bool {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	g := &git{ctx: ctx, dir: dir, env: env}
+	if g.env == nil {
+		g.env = os.Environ()
+	}
+	g.env = append(g.env, "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0", "LC_ALL=C")
+	status, err := g.run("status", "--porcelain", "--untracked-files=all")
+	if err != nil {
+		return false
+	}
+	if strings.TrimSpace(status) != "" {
+		return true
+	}
+	remote := g.remote(branch)
+	if remote == "" {
+		return false
+	}
+	n, err := g.run("rev-list", "--count", "HEAD", "--not", "--remotes="+remote)
+	return err == nil && strings.TrimSpace(n) != "0"
 }
 
 var itemName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
@@ -193,11 +232,12 @@ func Save(ctx context.Context, opts Options) Result {
 		g.env = os.Environ()
 	}
 	g.env = append(g.env, "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0", "LC_ALL=C")
+	commit := "" // once committed, a partial result names it
 	fail := func(format string, args ...any) Result {
 		if ctx.Err() != nil {
-			return Result{Reason: fmt.Sprintf("git took longer than %s", opts.Timeout)}
+			return Result{Commit: shortCommit(commit), Reason: fmt.Sprintf("git took longer than %s", opts.Timeout)}
 		}
-		return Result{Reason: fmt.Sprintf(format, args...)}
+		return Result{Commit: shortCommit(commit), Reason: fmt.Sprintf(format, args...)}
 	}
 
 	if _, err := g.run("rev-parse", "--show-toplevel"); err != nil {
@@ -273,17 +313,19 @@ func Save(ctx context.Context, opts Options) Result {
 		message := CommitMessage(opts.ItemID)
 		if opts.TurnLimit {
 			message = fmt.Sprintf("wip(%s): auto-save after worker turn limit", opts.ItemID)
+		} else if opts.Stop {
+			message = fmt.Sprintf("wip(%s): auto-save after worker stop signal", opts.ItemID)
 		}
 		args = append(args, "commit", "-q", "--no-verify", "-m", message)
 		if _, err := g.run(args...); err != nil {
 			return fail("git commit failed: %v", err)
 		}
 	}
-	commit, err := g.run("rev-parse", "HEAD")
+	head, err := g.run("rev-parse", "HEAD")
 	if err != nil {
 		return fail("git rev-parse failed: %v", err)
 	}
-	commit = strings.TrimSpace(commit)
+	commit = strings.TrimSpace(head)
 	if _, err := g.run("push", "--porcelain", remote, "HEAD:refs/heads/"+branch); err != nil {
 		return fail("git push to %s %s failed: %v", remote, branch, err)
 	}

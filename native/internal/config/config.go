@@ -415,7 +415,11 @@ type Config struct {
 	// WorkerWrapup is the last turn after WorkerTimeout, to save the work;
 	// 0 turns it and the runner's own save off.
 	WorkerWrapup time.Duration
-	WorkerRecord bool // print a record of the agent's work (default true)
+	// StopSaveTimeout limits the runner's save of the work left in the
+	// workspace when a worker is stopped (SIGTERM/SIGINT) before its hand-in
+	// (ADJUTANT_STOP_SAVE_TIMEOUT, default 45s); 0 turns that save off.
+	StopSaveTimeout time.Duration
+	WorkerRecord    bool // print a record of the agent's work (default true)
 
 	// Schedules (`adjutant cron`): how many may exist (<= 0 disables them),
 	// shortest time between two firings of one, and prompt size.
@@ -677,6 +681,7 @@ func parse(lookup func(string) (string, bool)) (Config, error) {
 		WorkerTimeout:     envDuration(getenv, "ADJUTANT_WORKER_TIMEOUT", 45*time.Minute),
 		WorkerTaskWait:    envDuration(getenv, "ADJUTANT_WORKER_TASK_WAIT", 10*time.Minute),
 		WorkerWrapup:      max(0, envDuration(getenv, "ADJUTANT_WORKER_WRAPUP", 5*time.Minute)),
+		StopSaveTimeout:   max(0, envDuration(getenv, "ADJUTANT_STOP_SAVE_TIMEOUT", 45*time.Second)),
 		WorkerRecord:      workrecord.Enabled(getenv(workrecord.EnvName)),
 
 		CronMaxSchedules:   envInt(getenv, "ADJUTANT_CRON_MAX_SCHEDULES", 10),

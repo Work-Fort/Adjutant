@@ -204,6 +204,29 @@ func TestSaveIsBounded(t *testing.T) {
 	if d := time.Since(start); d > 10*time.Second {
 		t.Errorf("took %s", d)
 	}
+	// The partial result: the commit was made, only the push was cut off.
+	head := gitT(t, work, "rev-parse", "HEAD")
+	if res.Commit == "" || !strings.HasPrefix(head, res.Commit) {
+		t.Fatalf("commit %q, HEAD %s", res.Commit, head)
+	}
+	if want := "wip not pushed: git took longer than 1s (committed in the workspace as " + res.Commit + ")"; res.RecordLine() != want {
+		t.Errorf("%q", res.RecordLine())
+	}
+}
+
+func TestSaveAfterStopSignal(t *testing.T) {
+	work, bare := clone(t)
+	write(t, work, "a.txt", "two\n")
+	res := Save(context.Background(), Options{
+		Stop: true, Dir: work, ItemID: "wi_1", Branch: "feat/x", Secret: noSecret,
+		Env: append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"),
+	})
+	if !res.Pushed {
+		t.Fatalf("%+v", res)
+	}
+	if got := gitT(t, bare, "log", "-1", "--format=%s", "wip/wi_1"); got != "wip(wi_1): auto-save after worker stop signal" {
+		t.Errorf("commit message %q", got)
+	}
 }
 
 func TestSaveCommitsAsWorkerWithoutAuthor(t *testing.T) {
@@ -238,5 +261,29 @@ func TestNoreplyEmail(t *testing.T) {
 		if got := noreplyEmail(name); got != want {
 			t.Errorf("noreplyEmail(%q) = %q, want %q", name, got, want)
 		}
+	}
+}
+
+func TestPending(t *testing.T) {
+	work, _ := clone(t)
+	env := append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+	pending := func() bool { return Pending(context.Background(), work, "feat/x", env) }
+	if pending() {
+		t.Fatal("pending in a clean clone")
+	}
+	write(t, work, "debug.log", "ignored\n")
+	if pending() {
+		t.Fatal("pending with an ignored file")
+	}
+	write(t, work, "a.txt", "two\n")
+	if !pending() {
+		t.Fatal("not pending with a changed file")
+	}
+	gitT(t, work, "commit", "-q", "-am", "work")
+	if !pending() {
+		t.Fatal("not pending with an unpushed commit")
+	}
+	if Pending(context.Background(), t.TempDir(), "", env) {
+		t.Fatal("pending without a repository")
 	}
 }

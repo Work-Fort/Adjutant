@@ -1633,10 +1633,21 @@ func handInSocket(cfg config.Config) string {
 func runWorker(ctx context.Context, cfg config.Config, agentName string, s workerSession) int {
 	record := s.record
 	hookAgent := s.hookAgent
+	// A stop signal before the hand-in saves the work that is left, once the
+	// turn has ended, on a context of its own (shutdown). The rest of it is set
+	// once the item is known.
+	saver := &stopSaver{Timeout: cfg.StopSaveTimeout, NoGit: cfg.FlowTemplate.NoGit}
+	saver.Pending = func() bool { return wrapup.Pending(context.Background(), cfg.Workspace, "", nil) }
 	// Flow stops the worker right after the hand-in, usually in the middle of a
 	// turn. Everything after the signal can take longer than the time that is
-	// left, so the record does not wait for it.
-	defer context.AfterFunc(ctx, record.Finish)()
+	// left, so the record waits only for the stop save, and at most its grace.
+	defer context.AfterFunc(ctx, func() {
+		if grace := saver.Grace(); grace > 0 {
+			time.AfterFunc(grace, record.Finish)
+			return
+		}
+		record.Finish()
+	})()
 	// exit prints the record first, so that the reason is the last log line.
 	exit := func(code int, format string, args ...any) int {
 		record.Finish()
@@ -1723,10 +1734,26 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 		itemPrompt = watch.FollowerNote(follower.Identity()) + "\n\n" + itemPrompt
 	}
 
+	itemBranch, _ := wc.Item.Fields["combine_branch"].(string)
+	saver.HandedIn = func(ctx context.Context) (bool, error) {
+		step, err := worker.CurrentStep(ctx, flowOpts)
+		return err == nil && tpl.HandedIn(startStep, step), err
+	}
+	saver.Prepare = s.close // the agent must not change the workspace while it is saved
+	saver.Save = func(ctx context.Context, timeout time.Duration) wrapup.Result {
+		return wrapup.Save(ctx, wrapup.Options{Stop: true, Timeout: timeout, Dir: cfg.Workspace, ItemID: itemID, Branch: itemBranch, Secret: record.Secret, Name: s.author.Name, Email: s.author.Email})
+	}
+	saver.Note = func(line string) {
+		log.Printf("adjutant-acp: worker: %s", record.Filter(line))
+		record.Note(line)
+	}
+	saver.Logf = func(format string, args ...any) {
+		log.Printf("adjutant-acp: worker: "+format, args...)
+	}
 	shutdown := func() int {
+		saver.Run()
 		return exit(0, "stopped by a shutdown signal (normal after a hand-in); work item %s", itemID)
 	}
-	itemBranch, _ := wc.Item.Fields["combine_branch"].(string)
 
 	// timeUp ends a worker at its time limit. Unless ADJUTANT_WORKER_WRAPUP is
 	// 0, the agent first has one more turn to save its work, if its session is

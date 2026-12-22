@@ -243,7 +243,11 @@ type Config struct {
 	WorkerTaskWait  time.Duration
 	// WorkerWrapup is the last turn after WorkerTimeout, to save the work;
 	// 0 turns it and the runner's own save off.
-	WorkerWrapup      time.Duration
+	WorkerWrapup time.Duration
+	// StopSaveTimeout limits the runner's save of the work left in the
+	// workspace when a worker is stopped (SIGTERM/SIGINT) before its hand-in
+	// (ADJUTANT_STOP_SAVE_TIMEOUT, default 45s); 0 turns that save off.
+	StopSaveTimeout   time.Duration
 	WorkerRecord      bool // print a record of the agent's work (default true)
 	FlowRetryAttempts int
 	FlowRetryInterval time.Duration
@@ -446,6 +450,7 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		WorkerTimeout:     workerTimeout(getenv),
 		WorkerTaskWait:    envDuration(getenv, "ADJUTANT_WORKER_TASK_WAIT", 10*time.Minute),
 		WorkerWrapup:      max(0, envDuration(getenv, "ADJUTANT_WORKER_WRAPUP", 5*time.Minute)),
+		StopSaveTimeout:   max(0, envDuration(getenv, "ADJUTANT_STOP_SAVE_TIMEOUT", 45*time.Second)),
 		WorkerRecord:      workrecord.Enabled(getenv(workrecord.EnvName)),
 		FlowRetryAttempts: envInt(getenv, "ADJUTANT_FLOW_RETRY_ATTEMPTS", 5),
 		FlowRetryInterval: envDuration(getenv, "ADJUTANT_FLOW_RETRY_INTERVAL", 2*time.Second),
