@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -31,8 +32,11 @@ const (
 )
 
 // Metadata describes what the agent runs on. Empty fields are unknown. It has
-// no field for an endpoint, account or credential, which must stay private.
+// no field for an endpoint or credential, which must stay private.
 type Metadata struct {
+	// Account is the Hive account name in use (such as claude-work), never a
+	// credential, token or email: anything but a plain name is left out.
+	Account         string
 	Runtime         string
 	Harness         string
 	HarnessVersion  string
@@ -41,6 +45,9 @@ type Metadata struct {
 	ResolvedModel   string
 	Provider        string
 	AdjutantVersion string
+	// ProfileRevision is the revision of the applied Hive profile, sent as a
+	// decimal string; 0 is unknown (always for a dispatch profile).
+	ProfileRevision int64
 }
 
 // VersionedModel preserves a concrete version in a model ID. Pass only an
@@ -73,11 +80,34 @@ func (m Metadata) values() map[string]string {
 		"resolved_model":   m.ResolvedModel,
 		"provider":         m.Provider,
 		"adjutant_version": m.AdjutantVersion,
+		"account":          accountName(m.Account),
+		"profile_revision": revisionText(m.ProfileRevision),
 		"label":            label,
 	} {
 		out[key] = shorten(metadataText(value), maxMetadataValue)
 	}
 	return out
+}
+
+// accountNames are plain Hive account names. Anything else, such as an email,
+// a URL or a token with spaces, is not published.
+var accountNames = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
+
+// accountName returns account if it is a plain account name, else "".
+func accountName(account string) string {
+	account = strings.TrimSpace(account)
+	if len(account) <= maxMetadataValue && accountNames.MatchString(account) {
+		return account
+	}
+	return ""
+}
+
+// revisionText returns revision as a decimal string, or "" unless positive.
+func revisionText(revision int64) string {
+	if revision <= 0 {
+		return ""
+	}
+	return strconv.FormatInt(revision, 10)
 }
 
 // encodeMetadata returns v as compact JSON without HTML escaping.
@@ -91,7 +121,7 @@ func encodeMetadata(v any) string {
 
 // trimmedKeys are dropped, in this order, while the JSON is too long. Only
 // reached with long values or characters that JSON escapes.
-var trimmedKeys = []string{"label", "harness_version", "adjutant_version", "requested_model", "resolved_model", "provider", "runtime"}
+var trimmedKeys = []string{"label", "harness_version", "adjutant_version", "requested_model", "resolved_model", "provider", "profile_revision", "account", "runtime"}
 
 // json returns the update for Sharkfin. It names every key, so that unknown
 // ones are removed there. Too long values are shortened: Sharkfin would refuse

@@ -18,6 +18,10 @@ func TestMain(m *testing.M) {
 	if len(os.Args) == 2 && os.Args[1] == "--guard-bash" {
 		os.Exit(run())
 	}
+	// What the worker running these tests has: the tests set their own.
+	for _, k := range []string{"ALLOT_ACCOUNT", "ALLOT_PROVIDER", "ADJUTANT_DISPATCH_PROFILE_JSON", "CLAUDE_CODE_AUTO_COMPACT_WINDOW", "SHARKFIN_SENDER_METADATA_FILE"} {
+		_ = os.Unsetenv(k)
+	}
 	os.Exit(m.Run())
 }
 

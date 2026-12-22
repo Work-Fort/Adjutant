@@ -20,11 +20,20 @@ import (
 func (h *daemonHarness) metadata() string { return readFile(h.t, h.stateLog+".metadata") }
 
 func metadataLine(harness, model, provider string) string {
-	return fmt.Sprintf(`{"adjutant_version":"v-test","harness":%q,"harness_version":null,"label":%q,"model":%q,"provider":%q,"requested_model":%q,"resolved_model":null,"runtime":"adjutant-native"}`+"\n",
-		harness, harness+" · "+model, model, provider, model)
+	return accountMetadataLine("", harness, model, provider)
 }
 
-const metadataWithoutModel = `{"adjutant_version":"v-test","harness":null,"harness_version":null,"label":null,"model":null,"provider":null,"requested_model":null,"resolved_model":null,"runtime":"adjutant-native"}` + "\n"
+// accountMetadataLine is metadataLine with the account in use ("" = unknown).
+func accountMetadataLine(account, harness, model, provider string) string {
+	acct := "null"
+	if account != "" {
+		acct = fmt.Sprintf("%q", account)
+	}
+	return fmt.Sprintf(`{"account":%s,"adjutant_version":"v-test","harness":%q,"harness_version":null,"label":%q,"model":%q,"profile_revision":null,"provider":%q,"requested_model":%q,"resolved_model":null,"runtime":"adjutant-native"}`+"\n",
+		acct, harness, harness+" · "+model, model, provider, model)
+}
+
+const metadataWithoutModel = `{"account":null,"adjutant_version":"v-test","harness":null,"harness_version":null,"label":null,"model":null,"profile_revision":null,"provider":null,"requested_model":null,"resolved_model":null,"runtime":"adjutant-native"}` + "\n"
 
 func setVersion(t *testing.T) {
 	saved := version
@@ -32,6 +41,7 @@ func setVersion(t *testing.T) {
 	t.Cleanup(func() { version = saved })
 }
 
+// The Hive account name is published; keys, endpoints and credential refs are not.
 func TestModelMetadataHasNothingPrivate(t *testing.T) {
 	setVersion(t)
 	for _, tc := range []struct{ harness, provider string }{
@@ -42,9 +52,9 @@ func TestModelMetadataHasNothingPrivate(t *testing.T) {
 	} {
 		got := modelMetadata(config.Config{
 			Harness: tc.harness, Provider: tc.provider, OpenAIBaseURL: "https://llm.example.invalid/v1",
-			OpenAIAPIKey: "secret", Account: "account", CredentialRef: "ref",
+			OpenAIAPIKey: "secret", Account: "claude-work", CredentialRef: "ref",
 		}, "m")
-		want := watch.Metadata{Runtime: "adjutant-native", Harness: tc.harness, Model: "m", RequestedModel: "m", Provider: tc.provider, AdjutantVersion: "v-test"}
+		want := watch.Metadata{Account: "claude-work", Runtime: "adjutant-native", Harness: tc.harness, Model: "m", RequestedModel: "m", Provider: tc.provider, AdjutantVersion: "v-test"}
 		if got != want {
 			t.Errorf("got %+v, want %+v", got, want)
 		}
@@ -113,7 +123,8 @@ func TestMetadataWithUnusableProfile(t *testing.T) {
 	})
 	h.waitFor("removed metadata", func() bool { return h.metadata() == metadataWithoutModel })
 	fixed.Store(true)
-	want := metadataWithoutModel + metadataLine("openai-loop", "m6", "openai-compatible")
+	// The revision of the applied Hive profile, as a string.
+	want := metadataWithoutModel + strings.Replace(accountMetadataLine("private", "openai-loop", "m6", "openai-compatible"), `"profile_revision":null`, `"profile_revision":"6"`, 1)
 	h.waitFor("metadata", func() bool { return h.metadata() == want })
 	h.sigterm(5 * time.Second)
 }
@@ -131,6 +142,17 @@ func TestNoMetadataForOneShotRun(t *testing.T) {
 func TestSenderConfiguredTargetIsNotEvidence(t *testing.T) {
 	raw := modelMetadata(config.Config{}, "gpt-5.5").SenderJSON()
 	if !strings.Contains(raw, `"model":"gpt-5.5"`) || !strings.Contains(raw, `"requested_model":"gpt-5.5"`) || strings.Contains(raw, `"resolved_model"`) {
+		t.Fatal(raw)
+	}
+}
+
+func TestSenderAccountFromProfile(t *testing.T) {
+	raw := modelMetadata(config.Config{Account: "claude-work"}, "m").SenderJSON()
+	if !strings.Contains(raw, `"account":"claude-work"`) {
+		t.Fatal(raw)
+	}
+	// Unknown: left out of messages, never an empty value.
+	if raw := modelMetadata(config.Config{}, "m").SenderJSON(); strings.Contains(raw, "account") {
 		t.Fatal(raw)
 	}
 }

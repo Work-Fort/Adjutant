@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Work-Fort/Adjutant/acp/internal/config"
 )
 
 // metadata returns the metadata published to Sharkfin, as
@@ -23,7 +25,7 @@ func (h *daemonHarness) metadata() []string {
 		if err := json.Unmarshal([]byte(line), &m); err != nil {
 			h.t.Fatalf("%v in %q", err, line)
 		}
-		if len(m) != 9 || m["runtime"] == nil || *m["runtime"] != "adjutant-acp" {
+		if len(m) != 11 || m["runtime"] == nil || *m["runtime"] != "adjutant-acp" {
 			h.t.Fatalf("metadata %s", line)
 		}
 		var values []string
@@ -35,6 +37,31 @@ func (h *daemonHarness) metadata() []string {
 			}
 		}
 		out = append(out, strings.Join(values, " "))
+	}
+	return out
+}
+
+// metadataAccounts returns the account of each published update, "-" for null.
+func (h *daemonHarness) metadataAccounts() []string {
+	h.t.Helper()
+	var out []string
+	for _, line := range strings.Split(strings.TrimSpace(readFile(h.t, h.stateLog+".metadata")), "\n") {
+		if line == "" {
+			continue
+		}
+		var m map[string]*string
+		if err := json.Unmarshal([]byte(line), &m); err != nil {
+			h.t.Fatalf("%v in %q", err, line)
+		}
+		v, ok := m["account"]
+		switch {
+		case !ok:
+			h.t.Fatalf("no account key in %s", line) // null clears a stale one
+		case v == nil:
+			out = append(out, "-")
+		default:
+			out = append(out, *v)
+		}
 	}
 	return out
 }
@@ -54,8 +81,12 @@ func TestMetadataIsWhatTheAgentConfirmed(t *testing.T) {
 	d.write("auth/gemini/antigravity-oauth-token", "SHARED-TOKEN-gemini")
 	d.start()
 	d.waitMetadata("agy 1.2.3 gemini-x google")
+	if got := strings.Join(d.metadataAccounts(), ","); got != "google-work" {
+		t.Errorf("accounts %s", got)
+	}
+	// The account name is published; its credential ref and token are not.
 	raw := readFile(t, d.stateLog+".metadata")
-	for _, private := range []string{"google-work", `"gemini"`, "SHARED"} {
+	for _, private := range []string{`"gemini"`, "SHARED"} {
 		if strings.Contains(raw, private) {
 			t.Errorf("published %s: %s", private, raw)
 		}
@@ -66,6 +97,39 @@ func TestMetadataWithoutProfile(t *testing.T) {
 	d := newProfileDaemon(t, "null", map[string]string{"ADJUTANT_ACP_MODE": "claude"})
 	d.start()
 	d.waitMetadata("claude-agent-acp 1.2.3 default anthropic")
+	if got := strings.Join(d.metadataAccounts(), ","); got != "-" {
+		t.Errorf("unknown account published as %s", got)
+	}
+}
+
+// An account switch (Hive auto_switch or a profile edit) restarts the session;
+// the account is updated before the next turn, and older updates keep theirs.
+func TestMetadataFollowsAccountSwitch(t *testing.T) {
+	d := newProfileDaemon(t, claudeProfile("opus-y", "claude", 4), nil)
+	d.start()
+	d.waitReady(4)
+	d.turn("first")
+	d.waitFor("turn", func() bool { return d.turnsDone() == 1 })
+	snapshot := readFile(t, d.stateLog+".metadata")
+	if got := strings.Join(d.metadataAccounts(), ","); got != "claude-personal" {
+		t.Fatalf("accounts %s", got)
+	}
+	d.hive.set(strings.Replace(claudeProfile("opus-y", "claude", 5), `"claude-personal"`, `"claude-work"`, 1))
+	d.turn("second")
+	d.waitFor("turn", func() bool { return d.turnsDone() == 2 })
+	after := readFile(t, d.stateLog+".metadata")
+	if !strings.HasPrefix(after, snapshot) {
+		t.Fatalf("older updates changed:\n%s\n%s", snapshot, after)
+	}
+	accounts := d.metadataAccounts()
+	if got := accounts[len(accounts)-1]; got != "claude-work" {
+		t.Fatalf("accounts %v", accounts)
+	}
+	for _, a := range accounts[1:] {
+		if a == "claude-personal" {
+			t.Fatalf("stale account after the switch: %v", accounts)
+		}
+	}
 }
 
 // A model that the agent changed during a turn is published without waiting for
@@ -157,5 +221,37 @@ func TestMetadataEmptyAckThenReport(t *testing.T) {
 	}
 	if !strings.Contains(second, `"model":"claude-sonnet-5-5"`) || !strings.Contains(second, `"requested_model":"claude-fable-5-2","resolved_model":"claude-sonnet-5-5"`) {
 		t.Fatal(raw)
+	}
+}
+
+// The account in use: the applied profile's (for a worker the dispatch
+// profile, which replaces the Hive one), then its Allot account, then
+// ALLOT_ACCOUNT. The revision only of a Hive profile, never "0".
+func TestSessionIdentity(t *testing.T) {
+	env := func(allot string) func(string) string {
+		return func(k string) string {
+			if k == "ALLOT_ACCOUNT" {
+				return allot
+			}
+			return ""
+		}
+	}
+	hiveProfile := config.Config{FromProfile: true, Account: "claude-work", ProfileRevision: 13}
+	for _, c := range []struct {
+		name  string
+		cfg   config.Config
+		allot string
+		want  profileIdentity
+	}{
+		{"hive profile", hiveProfile, "allot-x", profileIdentity{"claude-work", 13}},
+		{"dispatch account wins, no revision", config.Config{FromProfile: true, Dispatched: true, Account: "claude-personal", ProfileRevision: 13}, "allot-x", profileIdentity{"claude-personal", 0}},
+		{"dispatch without account: Allot slug", config.Config{FromProfile: true, Dispatched: true, AllotAccount: "allot-y"}, "allot-x", profileIdentity{"allot-y", 0}},
+		{"dispatch without account: ALLOT_ACCOUNT", config.Config{FromProfile: true, Dispatched: true}, "allot-x", profileIdentity{"allot-x", 0}},
+		{"unknown", config.Config{}, "", profileIdentity{}},
+		{"env config has no revision", config.Config{ProfileRevision: 7}, "", profileIdentity{}},
+	} {
+		if got := sessionIdentity(c.cfg, env(c.allot)); got != c.want {
+			t.Errorf("%s: %+v, want %+v", c.name, got, c.want)
+		}
 	}
 }

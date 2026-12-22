@@ -97,7 +97,11 @@ func (f *profileHive) lastReport() map[string]any {
 }
 
 func nativeProfile(revision int, model, ref string) string {
-	return fmt.Sprintf(`{"account":"a","runtime":"adjutant-native","harness":"openai-loop","provider":"openai-compatible","model":%q,"credential_ref":%q,"profile_revision":%d}`, model, ref, revision)
+	return nativeAccountProfile(revision, "a", model, ref)
+}
+
+func nativeAccountProfile(revision int, account, model, ref string) string {
+	return fmt.Sprintf(`{"account":%q,"runtime":"adjutant-native","harness":"openai-loop","provider":"openai-compatible","model":%q,"credential_ref":%q,"profile_revision":%d}`, account, model, ref, revision)
 }
 
 func (h *daemonHarness) requestModels() []string {
@@ -145,10 +149,12 @@ func TestTurnBoundaryProfileReload(t *testing.T) {
 	h.waitPrompts(1)
 
 	snapshot := h.metadata()
-	if !strings.Contains(snapshot, `"requested_model":"gpt-5.5","resolved_model":null`) {
+	if !strings.Contains(snapshot, `"requested_model":"gpt-5.5","resolved_model":null`) || !strings.Contains(snapshot, `"account":"a"`) {
 		t.Fatal(snapshot)
 	}
-	hive.setProfile(nativeProfile(6, "m2", "key2"))
+	// The reload switches the account too (auto_switch); the next turn's
+	// metadata names the new one.
+	hive.setProfile(nativeAccountProfile(6, "b", "m2", "key2"))
 	h.deliver("2.msg", "second message")
 	h.waitPrompts(2)
 	if models := h.requestModels(); models[0] != "gpt-5.5" || models[1] != "m2" {
@@ -162,7 +168,8 @@ func TestTurnBoundaryProfileReload(t *testing.T) {
 		t.Fatalf("status %+v", s)
 	}
 	h.waitFor("published metadata", func() bool {
-		return strings.HasPrefix(h.metadata(), snapshot) && strings.Contains(h.metadata(), `"requested_model":"m2","resolved_model":null`)
+		next := strings.TrimPrefix(h.metadata(), snapshot)
+		return strings.HasPrefix(h.metadata(), snapshot) && strings.Contains(next, `"requested_model":"m2","resolved_model":null`) && strings.Contains(next, `"account":"b"`)
 	})
 
 	for i, profile := range []string{

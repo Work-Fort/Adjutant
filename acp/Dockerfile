@@ -5,7 +5,7 @@
 # layered into a private derived image rather than baked into the public image.
 
 # Keep these four lines the same in all Dockerfiles (checked by: mise run check:bundled-tools).
-ARG SHARKFIN_IMAGE=ghcr.io/work-fort/sharkfin:v0.119.1
+ARG SHARKFIN_IMAGE=ghcr.io/work-fort/sharkfin:v0.132.1
 ARG HIVE_IMAGE=ghcr.io/work-fort/hive:v0.74.0
 ARG COMBINE_IMAGE=ghcr.io/work-fort/combine:v0.31.2
 ARG FLOW_IMAGE=ghcr.io/work-fort/flow:v0.98.2

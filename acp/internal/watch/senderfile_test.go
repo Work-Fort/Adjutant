@@ -15,7 +15,7 @@ import (
 var allowedSenderKeys = map[string]bool{
 	"requested_model": true, "resolved_model": true,
 	"runtime": true, "harness": true, "harness_version": true, "model": true,
-	"provider": true, "adjutant_version": true, "label": true,
+	"provider": true, "adjutant_version": true, "label": true, "account": true, "profile_revision": true,
 }
 
 func decodeSender(t *testing.T, raw string) map[string]string {
@@ -28,7 +28,7 @@ func decodeSender(t *testing.T, raw string) map[string]string {
 		t.Errorf("%d bytes", len(raw))
 	}
 	for key, value := range out {
-		if !allowedSenderKeys[key] || value == "" || len(value) > maxMetadataValue || !utf8.ValidString(value) {
+		if !allowedSenderKeys[key] || value == "" || (key == "profile_revision" && value == "0") || len(value) > maxMetadataValue || !utf8.ValidString(value) {
 			t.Errorf("%s = %q", key, value)
 		}
 	}
