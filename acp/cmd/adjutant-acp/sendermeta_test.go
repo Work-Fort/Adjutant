@@ -183,3 +183,51 @@ func TestWorkerSenderMetadataNamesDispatchAccount(t *testing.T) {
 		}
 	}
 }
+
+// FLOW_HOLD_TARGET is read once at startup and put on every snapshot as
+// hold_target; an invalid one is left out.
+func TestWorkerSenderMetadataHoldTarget(t *testing.T) {
+	for target, want := range map[string]string{"worker:wkr_wi_e2e": "worker:wkr_wi_e2e", "worker:*": "", "": ""} {
+		h := newWorkerHarness(t, "meta", map[string]string{"ADJUTANT_PROVIDER": "anthropic", "FLOW_HOLD_TARGET": target})
+		path := filepath.Join(h.root, "state", watch.SenderMetadataFile)
+		if code := runWithArgs(t, "--work-item", "wi_e2e"); code != 0 {
+			t.Fatalf("%q: exit code %d, want 0", target, code)
+		}
+		lines := strings.Split(strings.TrimSpace(readLog(t, h.promptLog+".meta")), "\n")
+		if len(lines) < 2 {
+			t.Fatalf("%q: meta log %q", target, lines)
+		}
+		for _, line := range lines[1:] {
+			fields := strings.SplitN(line, " ", 3)
+			if len(fields) != 3 || fields[1] != path {
+				t.Fatalf("%q: %q", target, line)
+			}
+			var m map[string]string
+			if err := json.Unmarshal([]byte(fields[2]), &m); err != nil {
+				t.Fatalf("%q: %v in %q", target, err, fields[2])
+			}
+			if got, ok := m["hold_target"]; got != want || ok != (want != "") {
+				t.Errorf("%q: hold_target %q (present %v), want %q", target, got, ok, want)
+			}
+		}
+	}
+}
+
+func TestReadHoldTarget(t *testing.T) {
+	for in, want := range map[string]string{"worker:wkr_wi_1": "worker:wkr_wi_1", "agent:adjutant-lead": "agent:adjutant-lead", "": "", "worker:a:b": "", "vm:x": ""} {
+		if got := readHoldTarget(func(k string) string {
+			if k == "FLOW_HOLD_TARGET" {
+				return in
+			}
+			return ""
+		}); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+	old := holdTarget
+	t.Cleanup(func() { holdTarget = old })
+	holdTarget = "agent:adjutant-lead"
+	if got := agentMetadata(nil, "", "", profileIdentity{}).HoldTarget; got != "agent:adjutant-lead" {
+		t.Errorf("without a session: %q", got)
+	}
+}

@@ -30,6 +30,7 @@ import (
 	"github.com/Work-Fort/Adjutant/native/internal/handinreport"
 	"github.com/Work-Fort/Adjutant/native/internal/handoff"
 	"github.com/Work-Fort/Adjutant/native/internal/hive"
+	"github.com/Work-Fort/Adjutant/native/internal/holdclient"
 	"github.com/Work-Fort/Adjutant/native/internal/hook"
 	"github.com/Work-Fort/Adjutant/native/internal/jobs"
 	"github.com/Work-Fort/Adjutant/native/internal/livez"
@@ -108,6 +109,7 @@ func main() {
 
 func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 	log.SetFlags(log.LstdFlags | log.LUTC)
+	holdTarget = readHoldTarget(os.Getenv)
 
 	if len(args) > 0 && args[0] == "models" {
 		return runModels(args[1:], stdout)
@@ -1048,9 +1050,21 @@ func truncate(s string, n int) string {
 	return s[:n] + "…"
 }
 
+// holdTarget is this run's Flow hold target, read once at startup by
+// readHoldTarget; "" leaves it out of the metadata. It never changes during a
+// run and is a runner input only, never passed on to the agent.
+var holdTarget string
+
+// readHoldTarget returns FLOW_HOLD_TARGET if it is a valid hold target, else
+// "". The runner never builds a target (or puts an attempt, VM or spawn ID)
+// of its own.
+func readHoldTarget(getenv func(string) string) string {
+	return watch.HoldTarget(getenv(holdclient.EnvTarget))
+}
+
 // runnerMetadata describes this runner without a usable configuration.
 func runnerMetadata() watch.Metadata {
-	return watch.Metadata{Runtime: config.RuntimeName, AdjutantVersion: adjutantVersion()}
+	return watch.Metadata{Runtime: config.RuntimeName, AdjutantVersion: adjutantVersion(), HoldTarget: holdTarget}
 }
 
 // modelMetadata describes this runner on the resolved cfg and model. The

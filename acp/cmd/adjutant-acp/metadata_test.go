@@ -25,7 +25,7 @@ func (h *daemonHarness) metadata() []string {
 		if err := json.Unmarshal([]byte(line), &m); err != nil {
 			h.t.Fatalf("%v in %q", err, line)
 		}
-		if len(m) != 11 || m["runtime"] == nil || *m["runtime"] != "adjutant-acp" {
+		if len(m) != 12 || m["runtime"] == nil || *m["runtime"] != "adjutant-acp" {
 			h.t.Fatalf("metadata %s", line)
 		}
 		var values []string
@@ -253,5 +253,27 @@ func TestSessionIdentity(t *testing.T) {
 		if got := sessionIdentity(c.cfg, env(c.allot)); got != c.want {
 			t.Errorf("%s: %+v, want %+v", c.name, got, c.want)
 		}
+	}
+}
+
+// A persistent agent publishes its hold target in presence next to the
+// account; an invalid one is cleared with null.
+func TestMetadataHoldTargetInPresence(t *testing.T) {
+	for target, want := range map[string]string{"agent:adjutant-lead": "agent:adjutant-lead", "agent:a:b": "", "": ""} {
+		t.Run(target, func(t *testing.T) {
+			d := newProfileDaemon(t, "null", map[string]string{"ADJUTANT_ACP_MODE": "claude", "FLOW_HOLD_TARGET": target})
+			d.start()
+			d.waitMetadata("claude-agent-acp 1.2.3 default anthropic")
+			for _, line := range strings.Split(strings.TrimSpace(readFile(t, d.stateLog+".metadata")), "\n") {
+				var m map[string]*string
+				if err := json.Unmarshal([]byte(line), &m); err != nil {
+					t.Fatalf("%v in %q", err, line)
+				}
+				v, ok := m["hold_target"]
+				if !ok || (want == "" && v != nil) || (want != "" && (v == nil || *v != want)) {
+					t.Errorf("%q: %s", target, line)
+				}
+			}
+		})
 	}
 }
