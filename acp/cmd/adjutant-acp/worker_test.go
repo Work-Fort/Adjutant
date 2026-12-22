@@ -15,7 +15,7 @@ import (
 // FAKE_ACP_MODE: ok (hand the item in), error ($FAKE_ACP_ERROR, or a refused
 // sign-in), errfirst (error then ok on the
 // next process), idle (silent until session/cancel), sigterm (SIGTERM the
-// runner mid-turn), never (end the turn without handing in), slow (the same
+// runner mid-turn), handinsigterm (hand in, then the same), never (end the turn without handing in), slow (the same
 // after 400ms), second (hand in on the second prompt), mention (Sharkfin
 // messages $FAKE_SF_SEND arrive mid-turn, then hand in; $FAKE_SF_SEND2 arrive
 // in the next turn), mentionlate (the same without handing in, which the second
@@ -183,6 +183,7 @@ while IFS= read -r line; do
           while :; do sleep 0.2; done ;;
         idle) pending="$id" ;;
         sigterm) pending="$id"; kill -TERM "$PPID" ;;
+        handinsigterm) hand_in; pending="$id"; kill -TERM "$PPID" ;;
       esac
       ;;
   esac

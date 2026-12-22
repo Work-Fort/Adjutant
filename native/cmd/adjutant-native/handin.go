@@ -133,10 +133,37 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt, model
 		Interval:   cfg.FlowRetryInterval,
 		Logf:       logf,
 	}
+	var startStep, itemBranch string
+	// A stop signal before the hand-in saves the work that is left, once the
+	// turn has ended, on a context of its own (shutdown).
+	saver := &stopSaver{
+		Timeout: cfg.StopSaveTimeout,
+		NoGit:   tpl.NoGit,
+		HandedIn: func(ctx context.Context) (bool, error) {
+			step, err := worker.CurrentStep(ctx, flowOpts)
+			return err == nil && tpl.HandedIn(startStep, step), err
+		},
+		Prepare: background.Close, // no job may change the workspace while it is saved
+		Save: func(ctx context.Context, timeout time.Duration) wrapup.Result {
+			return wrapup.Save(ctx, wrapup.Options{Stop: true, Timeout: timeout, Dir: cfg.Workspace, ItemID: itemID, Branch: itemBranch, Secret: record.Secret, Name: author.Name, Email: author.Email})
+		},
+		Note: func(line string) {
+			logf("%s", record.Filter(line))
+			record.Note(line)
+		},
+		Pending: func() bool { return wrapup.Pending(context.Background(), cfg.Workspace, itemBranch, nil) },
+		Logf:    logf,
+	}
 	// Flow stops the worker right after the hand-in, usually in the middle of a
 	// turn. Everything after the signal can take longer than the time that is
-	// left, so the record does not wait for it.
-	defer context.AfterFunc(ctx, record.Finish)()
+	// left, so the record waits only for the stop save, and at most its grace.
+	defer context.AfterFunc(ctx, func() {
+		if grace := saver.Grace(); grace > 0 {
+			time.AfterFunc(grace, record.Finish)
+			return
+		}
+		record.Finish()
+	})()
 	// Mentions of the worker's Sharkfin identity and its direct messages wait
 	// for the end of each turn. The follower ends with the worker.
 	follower := startWorkerFollower(ctx, cfg, itemID)
@@ -184,9 +211,11 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt, model
 		return code
 	}
 	shutdown := func() int {
+		if startStep != "" { // the agent has started
+			saver.Run()
+		}
 		return exit(0, "stopped by a shutdown signal (normal after a hand-in); work item %s", itemID)
 	}
-	itemBranch := ""
 	// Both limits end normal work. The last burst runs directly, never
 	// through the recovery path, even if it also exhausts its iterations.
 	finishLimit := func(limit *loop.TurnLimitError) int {
@@ -241,7 +270,6 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt, model
 		return exit(1, "%s exceeded; work item %s was NOT handed in", cause, itemID)
 	}
 
-	var startStep string
 	var err error
 	if prompt == "" {
 		var wc worker.Context
