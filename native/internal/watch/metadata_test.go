@@ -24,7 +24,7 @@ func decodeMetadata(t *testing.T, raw string) map[string]*string {
 		t.Errorf("%d bytes", len(raw))
 	}
 	for key, value := range out {
-		if value != nil && (len(*value) > maxMetadataValue || !utf8.ValidString(*value) || *value == "") {
+		if value != nil && ((len(*value) > maxMetadataValue && key != "hold_target") || !utf8.ValidString(*value) || *value == "") {
 			t.Errorf("%s = %q", key, *value)
 		}
 	}
@@ -33,11 +33,11 @@ func decodeMetadata(t *testing.T, raw string) map[string]*string {
 
 func TestMetadataJSON(t *testing.T) {
 	full := Metadata{Runtime: "r", Harness: "h", HarnessVersion: "1", Model: "m<1>", Provider: "p", AdjutantVersion: "v1"}
-	if got, want := full.json(), `{"account":null,"adjutant_version":"v1","harness":"h","harness_version":"1","label":"h · m<1>","model":"m<1>","profile_revision":null,"provider":"p","requested_model":null,"resolved_model":null,"runtime":"r"}`; got != want {
+	if got, want := full.json(), `{"account":null,"adjutant_version":"v1","harness":"h","harness_version":"1","hold_target":null,"label":"h · m<1>","model":"m<1>","profile_revision":null,"provider":"p","requested_model":null,"resolved_model":null,"runtime":"r"}`; got != want {
 		t.Errorf("got  %s\nwant %s", got, want)
 	}
 	// Unknown values are removed, not left as they were.
-	if got, want := (Metadata{Runtime: "r"}).json(), `{"account":null,"adjutant_version":null,"harness":null,"harness_version":null,"label":null,"model":null,"profile_revision":null,"provider":null,"requested_model":null,"resolved_model":null,"runtime":"r"}`; got != want {
+	if got, want := (Metadata{Runtime: "r"}).json(), `{"account":null,"adjutant_version":null,"harness":null,"harness_version":null,"hold_target":null,"label":null,"model":null,"profile_revision":null,"provider":null,"requested_model":null,"resolved_model":null,"runtime":"r"}`; got != want {
 		t.Errorf("got  %s\nwant %s", got, want)
 	}
 	// A URL could name a host.
@@ -63,7 +63,7 @@ func TestMetadataLimits(t *testing.T) {
 	for _, char := range []string{`"`, "\x01", " ", "\xff", "é"} {
 		long := "a" + strings.Repeat(char, 300) + "a"
 		got := decodeMetadata(t, Metadata{Runtime: "adjutant-native", Provider: "openai-compatible", Harness: long, HarnessVersion: long, Model: long, RequestedModel: long, ResolvedModel: long, AdjutantVersion: long}.json())
-		if got["model"] == nil || got["harness"] == nil || len(got) != 11 {
+		if got["model"] == nil || got["harness"] == nil || len(got) != 12 {
 			t.Errorf("%q: %v", char, got)
 		}
 	}
@@ -282,5 +282,53 @@ func TestSenderFilesPerWorker(t *testing.T) {
 	}
 	if got := read(b); got["account"] != "claude-personal" {
 		t.Fatalf("b changed with a: %v", got)
+	}
+}
+
+// hold_target is Flow's hold target of the run, taken as given only when it
+// is <agent|worker>:<id>; anything else is cleared in presence and left out of
+// messages, never repaired.
+func TestHoldTargetMetadata(t *testing.T) {
+	for _, target := range []string{"worker:wkr_wi_1", "agent:adjutant-lead", "agent:a.b_c-D9", "worker:" + strings.Repeat("x", 128)} {
+		m := Metadata{Runtime: "r", Account: "claude-work", HoldTarget: target}
+		if got := decodeMetadata(t, m.json())["hold_target"]; got == nil || *got != target {
+			t.Errorf("%q: presence %s", target, m.json())
+		}
+		sender := decodeSender(t, m.SenderJSON())
+		if sender["hold_target"] != target || sender["account"] != "claude-work" {
+			t.Errorf("%q: sender %s", target, m.SenderJSON())
+		}
+	}
+	for _, target := range []string{"", "worker:", "worker:*", "agent:*", "worker:a:b", "agent:x:y", "worker:" + strings.Repeat("x", 129),
+		"vm:abc", "attempt:att_1", "spawn:sp_1", "Worker:a", "worker :a", " worker:a", "worker:a ", "worker:a b", "worker:a/b", "worker:é", "worker:a\n", "wkr_wi_1"} {
+		m := Metadata{Runtime: "r", HoldTarget: target}
+		if v, ok := decodeMetadata(t, m.json())["hold_target"]; !ok || v != nil {
+			t.Errorf("%q: presence %s", target, m.json())
+		}
+		if _, ok := decodeSender(t, m.SenderJSON())["hold_target"]; ok {
+			t.Errorf("%q: sender %s", target, m.SenderJSON())
+		}
+	}
+	// Snapshots without a hold target are as before.
+	if got, want := (Metadata{Runtime: "r", Account: "claude-work"}).SenderJSON(), `{"account":"claude-work","runtime":"r"}`; got != want {
+		t.Errorf("got %s, want %s", got, want)
+	}
+}
+
+// Each worker's file names its own hold target.
+func TestSenderFileHoldTarget(t *testing.T) {
+	dir := t.TempDir()
+	a := &MetadataFile{Path: dir + "/a/" + SenderMetadataFile}
+	b := &MetadataFile{Path: dir + "/b/" + SenderMetadataFile}
+	a.Write(Metadata{Runtime: "r", HoldTarget: "worker:wkr_wi_a"})
+	b.Write(Metadata{Runtime: "r"})
+	for f, want := range map[*MetadataFile]string{a: `{"hold_target":"worker:wkr_wi_a","runtime":"r"}`, b: `{"runtime":"r"}`} {
+		data, err := os.ReadFile(f.Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.TrimSpace(string(data)); got != want {
+			t.Errorf("%s: %s, want %s", f.Path, got, want)
+		}
 	}
 }

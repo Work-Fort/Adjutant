@@ -128,3 +128,52 @@ func TestMetadataIdentity(t *testing.T) {
 		}
 	}
 }
+
+// FLOW_HOLD_TARGET is read once at startup and put on the snapshot as
+// hold_target; an invalid one is left out.
+func TestWorkerSenderMetadataHoldTarget(t *testing.T) {
+	for target, want := range map[string]string{"worker:wkr_wi_1": "worker:wkr_wi_1", "worker:a:b": "", "": ""} {
+		var out string
+		w, code, _, logs := runItemWorker(t, map[string]string{"FLOW_HOLD_TARGET": target}, func(n int, setStep func(string), rw http.ResponseWriter, _ *http.Request) {
+			switch n {
+			case 1:
+				out = filepath.Join(filepath.Dir(os.Getenv("ADJUTANT_STATE_DIR")), "meta.out")
+				bashToolCall(rw, `cat "$SHARKFIN_SENDER_METADATA_FILE" > `+shellQuote(out))
+			case 2:
+				setStep("stp_df_local_review")
+			}
+		})
+		if code != 0 || !strings.Contains(lastLine(logs), handedIn) {
+			t.Fatalf("%q: exit code %d after %d turns; log:\n%s", target, code, len(w.prompts), logs)
+		}
+		var m map[string]string
+		if err := json.Unmarshal([]byte(readFile(t, out)), &m); err != nil {
+			t.Fatal(err)
+		}
+		if got, ok := m["hold_target"]; got != want || ok != (want != "") || m["runtime"] != "adjutant-native" {
+			t.Errorf("%q: metadata %v, want hold_target %q", target, m, want)
+		}
+	}
+}
+
+func TestReadHoldTarget(t *testing.T) {
+	for in, want := range map[string]string{"worker:wkr_wi_1": "worker:wkr_wi_1", "agent:adjutant-lead": "agent:adjutant-lead", "": "", "agent:*": "", "spawn:x": ""} {
+		if got := readHoldTarget(func(k string) string {
+			if k == "FLOW_HOLD_TARGET" {
+				return in
+			}
+			return ""
+		}); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+	old := holdTarget
+	t.Cleanup(func() { holdTarget = old })
+	holdTarget = "agent:adjutant-lead"
+	if got := runnerMetadata().HoldTarget; got != "agent:adjutant-lead" {
+		t.Errorf("runner: %q", got)
+	}
+	if got := modelMetadata(config.Config{}, "m").HoldTarget; got != "agent:adjutant-lead" {
+		t.Errorf("model: %q", got)
+	}
+}

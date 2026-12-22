@@ -36,7 +36,11 @@ const (
 type Metadata struct {
 	// Account is the Hive account name in use (such as claude-work), never a
 	// credential, token or email: anything but a plain name is left out.
-	Account         string
+	Account string
+	// HoldTarget is Flow's hold target of this run (FLOW_HOLD_TARGET, such
+	// as worker:wkr_wi_1), read once at startup. Anything but
+	// <agent|worker>:<id> is left out; it is never built by the runner.
+	HoldTarget      string
 	Runtime         string
 	Harness         string
 	HarnessVersion  string
@@ -86,6 +90,9 @@ func (m Metadata) values() map[string]string {
 	} {
 		out[key] = shorten(metadataText(value), maxMetadataValue)
 	}
+	// Never shortened: a cut target would name another one. The contract
+	// allows up to 135 bytes (kind, colon, 128 ID characters).
+	out["hold_target"] = HoldTarget(m.HoldTarget)
 	return out
 }
 
@@ -98,6 +105,18 @@ func accountName(account string) string {
 	account = strings.TrimSpace(account)
 	if len(account) <= maxMetadataValue && accountNames.MatchString(account) {
 		return account
+	}
+	return ""
+}
+
+// holdTargets are the hold targets Sharkfin accepts (the agreed contract).
+var holdTargets = regexp.MustCompile(`^(agent|worker):[A-Za-z0-9._-]{1,128}$`)
+
+// HoldTarget returns target if it is a valid hold target, else "". It does
+// not trim or otherwise repair the value.
+func HoldTarget(target string) string {
+	if holdTargets.MatchString(target) {
+		return target
 	}
 	return ""
 }
@@ -121,7 +140,7 @@ func encodeMetadata(v any) string {
 
 // trimmedKeys are dropped, in this order, while the JSON is too long. Only
 // reached with long values or characters that JSON escapes.
-var trimmedKeys = []string{"label", "harness_version", "adjutant_version", "requested_model", "resolved_model", "provider", "profile_revision", "account", "runtime"}
+var trimmedKeys = []string{"label", "harness_version", "adjutant_version", "requested_model", "resolved_model", "provider", "profile_revision", "hold_target", "account", "runtime"}
 
 // json returns the update for Sharkfin. It names every key, so that unknown
 // ones are removed there. Too long values are shortened: Sharkfin would refuse

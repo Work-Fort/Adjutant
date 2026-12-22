@@ -310,6 +310,7 @@ The runner publishes what it really runs on with `sharkfin metadata set`, so tha
 | `adjutant_version` | Release of the image, or the commit of a local build |
 | `account` | Hive account name in use (such as `claude-work`): the account of the [Hive profile](#hive-profile), or of a worker's dispatch profile, which replaces the Hive one; without one the profile's `allot_account`, then an inherited `ALLOT_ACCOUNT`. A profile reload updates it before the next turn. Only a plain name is published, never a credential, token or email; removed while unknown |
 | `profile_revision` | Revision of the applied Hive profile, as a decimal string (`"13"`); left out for a dispatch profile, which has none, and while unknown (never `""` or `"0"`) |
+| `hold_target` | Flow hold target of this run, copied from `FLOW_HOLD_TARGET` (read once at startup; Flow sets `worker:wkr_<item>` for workers, the launcher `agent:<Hive agent ID>` for persistent agents). Only `^(agent\|worker):[A-Za-z0-9._-]{1,128}$` is published, unchanged and never shortened; the runner never builds one and never sends an attempt, VM or spawn ID. Removed (null in presence, left out of the snapshot) when missing or invalid. Sharkfin must accept the key |
 | `label` | `<harness> · <model>` |
 
 - **When:** at boot and after an applied profile change.

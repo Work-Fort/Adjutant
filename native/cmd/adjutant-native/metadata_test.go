@@ -29,11 +29,11 @@ func accountMetadataLine(account, harness, model, provider string) string {
 	if account != "" {
 		acct = fmt.Sprintf("%q", account)
 	}
-	return fmt.Sprintf(`{"account":%s,"adjutant_version":"v-test","harness":%q,"harness_version":null,"label":%q,"model":%q,"profile_revision":null,"provider":%q,"requested_model":%q,"resolved_model":null,"runtime":"adjutant-native"}`+"\n",
+	return fmt.Sprintf(`{"account":%s,"adjutant_version":"v-test","harness":%q,"harness_version":null,"hold_target":null,"label":%q,"model":%q,"profile_revision":null,"provider":%q,"requested_model":%q,"resolved_model":null,"runtime":"adjutant-native"}`+"\n",
 		acct, harness, harness+" · "+model, model, provider, model)
 }
 
-const metadataWithoutModel = `{"account":null,"adjutant_version":"v-test","harness":null,"harness_version":null,"label":null,"model":null,"profile_revision":null,"provider":null,"requested_model":null,"resolved_model":null,"runtime":"adjutant-native"}` + "\n"
+const metadataWithoutModel = `{"account":null,"adjutant_version":"v-test","harness":null,"harness_version":null,"hold_target":null,"label":null,"model":null,"profile_revision":null,"provider":null,"requested_model":null,"resolved_model":null,"runtime":"adjutant-native"}` + "\n"
 
 func setVersion(t *testing.T) {
 	saved := version
@@ -154,5 +154,19 @@ func TestSenderAccountFromProfile(t *testing.T) {
 	// Unknown: left out of messages, never an empty value.
 	if raw := modelMetadata(config.Config{}, "m").SenderJSON(); strings.Contains(raw, "account") {
 		t.Fatal(raw)
+	}
+}
+
+// A persistent agent publishes its hold target in presence next to the
+// account; an invalid one is cleared with null.
+func TestMetadataHoldTargetInPresence(t *testing.T) {
+	setVersion(t)
+	for target, want := range map[string]string{"agent:adjutant-lead": `"hold_target":"agent:adjutant-lead"`, "worker:*": `"hold_target":null`, "": `"hold_target":null`} {
+		h := startDaemon(t, map[string]string{"FLOW_HOLD_TARGET": target})
+		h.waitFor("metadata", func() bool { return strings.Contains(h.metadata(), `"runtime"`) })
+		h.sigterm(5 * time.Second)
+		if got := h.metadata(); !strings.Contains(got, want) || strings.Count(got, "\n") != 1 {
+			t.Errorf("%q: %s", target, got)
+		}
 	}
 }

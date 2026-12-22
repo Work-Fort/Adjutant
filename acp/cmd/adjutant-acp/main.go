@@ -33,6 +33,7 @@ import (
 	"github.com/Work-Fort/Adjutant/acp/internal/handinreport"
 	"github.com/Work-Fort/Adjutant/acp/internal/handoff"
 	"github.com/Work-Fort/Adjutant/acp/internal/hive"
+	"github.com/Work-Fort/Adjutant/acp/internal/holdclient"
 	"github.com/Work-Fort/Adjutant/acp/internal/hook"
 	"github.com/Work-Fort/Adjutant/acp/internal/livez"
 	"github.com/Work-Fort/Adjutant/acp/internal/network"
@@ -159,6 +160,7 @@ func (g *turnGuard) takePreempted() bool {
 
 func run() (exitCode int) {
 	log.SetFlags(log.LstdFlags | log.LUTC)
+	holdTarget = readHoldTarget(os.Getenv)
 
 	fs := flag.NewFlagSet("adjutant-acp", flag.ContinueOnError)
 	authKeeperFlag := fs.Bool("auth-keeper", false, "run single-writer OAuth credential keeper instead of ACP worker")
@@ -2065,11 +2067,23 @@ func sessionIdentity(cfg config.Config, getenv func(string) string) profileIdent
 	return who
 }
 
+// holdTarget is this run's Flow hold target, read once at startup by
+// readHoldTarget; "" leaves it out of the metadata. It never changes during a
+// run and is a runner input only, never passed on to the agent.
+var holdTarget string
+
+// readHoldTarget returns FLOW_HOLD_TARGET if it is a valid hold target, else
+// "". The runner never builds a target (or puts an attempt, VM or spawn ID)
+// of its own.
+func readHoldTarget(getenv func(string) string) string {
+	return watch.HoldTarget(getenv(holdclient.EnvTarget))
+}
+
 // agentMetadata describes the live session of client, or only this runner if
 // client is nil. who is the account and revision of the profile (applied or
 // dispatch) that started the session.
 func agentMetadata(client *acpclient.Client, harness, provider string, who profileIdentity) watch.Metadata {
-	m := watch.Metadata{Runtime: config.RuntimeName, AdjutantVersion: adjutantVersion()}
+	m := watch.Metadata{Runtime: config.RuntimeName, AdjutantVersion: adjutantVersion(), HoldTarget: holdTarget}
 	if client != nil {
 		m.Harness = harness
 		m.HarnessVersion = client.AgentVersion()
