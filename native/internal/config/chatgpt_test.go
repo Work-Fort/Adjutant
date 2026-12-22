@@ -89,7 +89,7 @@ func TestHiveChatGPTProfileContract(t *testing.T) {
 		t.Fatalf("credential: file=%q ref=%q", cfg.OpenAIAPIKeyFile, cfg.CredentialRef)
 	}
 	if cfg.ContextWindow != 272000 || cfg.CompactThreshold != 0.8 || cfg.ReasoningEffort != "high" || cfg.CompactReasoningEffort != "low" || cfg.OpenAIModel != "gpt-5.5" || cfg.Account != "chatgpt-plan" {
-		t.Fatalf("settings: %+v", cfg)
+		t.Fatalf("settings: window=%d threshold=%g effort=%q compact_effort=%q model=%q account=%q", cfg.ContextWindow, cfg.CompactThreshold, cfg.ReasoningEffort, cfg.CompactReasoningEffort, cfg.OpenAIModel, cfg.Account)
 	}
 	if cfg.ExtraBody != nil || cfg.EchoReasoningContent || cfg.Temperature != nil || cfg.TopP != nil || cfg.MaxOutputTokens != 0 {
 		t.Fatalf("env settings leaked: extra=%v echo=%v temp=%v top_p=%v max=%d", cfg.ExtraBody, cfg.EchoReasoningContent, cfg.Temperature, cfg.TopP, cfg.MaxOutputTokens)
@@ -143,7 +143,7 @@ func TestChatGPTEnvConfig(t *testing.T) {
 	for _, file := range []string{"token", "right-scope", "no-scope"} {
 		cfg, err := envLoader(with("ADJUTANT_OPENAI_API_KEY_FILE", filepath.Join(dir, file)))
 		if err != nil || cfg.OpenAIBaseURL != OpenAIChatGPTBaseURL || cfg.Harness != HarnessResponsesLoop || !cfg.PlanUsage {
-			t.Fatalf("%s: err=%v cfg=%+v", file, err, cfg)
+			t.Fatalf("%s: err=%v base=%q harness=%q plan=%v", file, err, cfg.OpenAIBaseURL, cfg.Harness, cfg.PlanUsage)
 		}
 	}
 	cfg, err := envLoader(with("ADJUTANT_CREDENTIAL_REF", "token", "ADJUTANT_OPENAI_BASE_URL", OpenAIChatGPTBaseURL+"/", "ADJUTANT_HARNESS", "responses-loop"))

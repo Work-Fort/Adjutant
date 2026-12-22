@@ -136,7 +136,7 @@ func TestNativeEnvPrecedence(t *testing.T) {
 			}
 			got := want{cfg.OpenAIBaseURL, cfg.OpenAIModel, cfg.OpenAIAPIKey, cfg.OpenAITLS.CAFile}
 			if got != tc.want {
-				t.Fatalf("got %+v, want %+v", got, tc.want)
+				t.Fatalf("got base=%q model=%q ca=%q key_ok=%v, want base=%q model=%q ca=%q", got.base, got.model, got.ca, got.key == tc.want.key, tc.want.base, tc.want.model, tc.want.ca)
 			}
 		})
 	}
