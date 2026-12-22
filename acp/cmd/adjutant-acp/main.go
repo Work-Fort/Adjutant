@@ -471,15 +471,15 @@ func run() (exitCode int) {
 	// Serialize the reader's mid-turn updates with pre-turn retries. Snapshot
 	// inside the lock so an old retry cannot overwrite a newer fallback.
 	var metadataMu sync.Mutex
-	publishSession := func(c *acpclient.Client, sid, harness, provider string) {
+	publishSession := func(c *acpclient.Client, sid, harness, provider, account string) {
 		metadataMu.Lock()
 		defer metadataMu.Unlock()
-		m := agentMetadata(c, harness, provider)
+		m := agentMetadata(c, harness, provider, account)
 		turnSession.Store(&sessionInfo{id: sid, model: m.Model, harnessVersion: m.HarnessVersion})
 		metadata.Publish(ctx, m)
 		senderMetadata.Write(m)
 	}
-	publishMetadata := func() { publishSession(client, sessionID, cfg.Harness(), cfg.Provider) }
+	publishMetadata := func() { publishSession(client, sessionID, cfg.Harness(), cfg.Provider, cfg.Account) }
 
 	closeSession := func() {
 		if client != nil {
@@ -602,8 +602,8 @@ func run() (exitCode int) {
 		client = c
 		// Close joins this reader before the next session starts. Capture only
 		// immutable session attributes; profile reload can mutate cfg.
-		harness, provider := cfg.Harness(), cfg.Provider
-		c.SetModelChangeFunc(func() { publishSession(c, sid, harness, provider) })
+		harness, provider, account := cfg.Harness(), cfg.Provider, cfg.Account
+		c.SetModelChangeFunc(func() { publishSession(c, sid, harness, provider, account) })
 		liveClient.Store(&taskReporter{client: c, reports: clientCapabilities(cfg) != nil})
 		sessionID = sid
 		sentBootstrap = false
@@ -2001,8 +2001,9 @@ func senderMetadataPath(cfg config.Config) string {
 }
 
 // agentMetadata describes the live session of client, or only this runner if
-// client is nil.
-func agentMetadata(client *acpclient.Client, harness, provider string) watch.Metadata {
+// client is nil. account is the Hive account name of the profile (applied or
+// dispatch) that started the session, never a credential; "" is unknown.
+func agentMetadata(client *acpclient.Client, harness, provider, account string) watch.Metadata {
 	m := watch.Metadata{Runtime: config.RuntimeName, AdjutantVersion: adjutantVersion()}
 	if client != nil {
 		m.Harness = harness
@@ -2014,6 +2015,7 @@ func agentMetadata(client *acpclient.Client, harness, provider string) watch.Met
 			m.ResolvedModel = watch.VersionedModel(m.Model)
 		}
 		m.Provider = provider
+		m.Account = account
 	}
 	return m
 }

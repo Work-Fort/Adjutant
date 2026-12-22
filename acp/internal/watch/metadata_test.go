@@ -33,11 +33,11 @@ func decodeMetadata(t *testing.T, raw string) map[string]*string {
 
 func TestMetadataJSON(t *testing.T) {
 	full := Metadata{Runtime: "r", Harness: "h", HarnessVersion: "1", Model: "m<1>", Provider: "p", AdjutantVersion: "v1"}
-	if got, want := full.json(), `{"adjutant_version":"v1","harness":"h","harness_version":"1","label":"h · m<1>","model":"m<1>","provider":"p","requested_model":null,"resolved_model":null,"runtime":"r"}`; got != want {
+	if got, want := full.json(), `{"account":null,"adjutant_version":"v1","harness":"h","harness_version":"1","label":"h · m<1>","model":"m<1>","provider":"p","requested_model":null,"resolved_model":null,"runtime":"r"}`; got != want {
 		t.Errorf("got  %s\nwant %s", got, want)
 	}
 	// Unknown values are removed, not left as they were.
-	if got, want := (Metadata{Runtime: "r"}).json(), `{"adjutant_version":null,"harness":null,"harness_version":null,"label":null,"model":null,"provider":null,"requested_model":null,"resolved_model":null,"runtime":"r"}`; got != want {
+	if got, want := (Metadata{Runtime: "r"}).json(), `{"account":null,"adjutant_version":null,"harness":null,"harness_version":null,"label":null,"model":null,"provider":null,"requested_model":null,"resolved_model":null,"runtime":"r"}`; got != want {
 		t.Errorf("got  %s\nwant %s", got, want)
 	}
 	// A URL could name a host.
@@ -63,7 +63,7 @@ func TestMetadataLimits(t *testing.T) {
 	for _, char := range []string{`"`, "\x01", " ", "\xff", "é"} {
 		long := "a" + strings.Repeat(char, 300) + "a"
 		got := decodeMetadata(t, Metadata{Runtime: "adjutant-native", Provider: "openai-compatible", Harness: long, HarnessVersion: long, Model: long, RequestedModel: long, ResolvedModel: long, AdjutantVersion: long}.json())
-		if got["model"] == nil || got["harness"] == nil || len(got) != 9 {
+		if got["model"] == nil || got["harness"] == nil || len(got) != 10 {
 			t.Errorf("%q: %v", char, got)
 		}
 	}
@@ -187,6 +187,39 @@ func TestModelSnapshots(t *testing.T) {
 		}
 		if got := decodeSender(t, before); got["resolved_model"] != id || got["requested_model"] != target {
 			t.Fatal(got)
+		}
+	}
+}
+
+func TestAccountMetadata(t *testing.T) {
+	m := Metadata{Runtime: "r", Harness: "h", Model: "claude-opus-5-5", Provider: "anthropic", Account: "claude-work"}
+	if got := decodeMetadata(t, m.json())["account"]; got == nil || *got != "claude-work" {
+		t.Fatalf("account = %v", got)
+	}
+	// A switch is published before the next send; the old snapshot is unchanged.
+	before := m.SenderJSON()
+	m.Account = "claude-personal"
+	if got := decodeSender(t, m.SenderJSON())["account"]; got != "claude-personal" {
+		t.Fatalf("after switch: %q", got)
+	}
+	if got := decodeSender(t, before)["account"]; got != "claude-work" {
+		t.Fatalf("old snapshot changed: %q", got)
+	}
+	// Unknown, or anything that is not a plain account name (an email, a
+	// token, a URL), is cleared in presence and left out of messages.
+	for _, account := range []string{"", "  ", "kaz@example.com", "http://host/x", "sk-ant xyz", "a/b", strings.Repeat("a", maxMetadataValue+1), "-x"} {
+		m.Account = account
+		if v, ok := decodeMetadata(t, m.json())["account"]; !ok || v != nil {
+			t.Errorf("%q: presence %s", account, m.json())
+		}
+		if _, ok := decodeSender(t, m.SenderJSON())["account"]; ok {
+			t.Errorf("%q: sender %s", account, m.SenderJSON())
+		}
+	}
+	for _, account := range []string{"claude-work", "chatgpt_work", "acct.2", " claude-work "} {
+		m.Account = account
+		if got := decodeSender(t, m.SenderJSON())["account"]; got != strings.TrimSpace(account) {
+			t.Errorf("%q: got %q", account, got)
 		}
 	}
 }

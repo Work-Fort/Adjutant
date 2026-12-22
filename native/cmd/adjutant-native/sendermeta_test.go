@@ -51,7 +51,7 @@ func TestWorkerExportsSenderMetadataFile(t *testing.T) {
 	if m["runtime"] != "adjutant-native" || m["model"] != "m" || m["requested_model"] != "m" || m["provider"] == "" || m["harness"] == "" || m["label"] != m["harness"]+" · m" {
 		t.Errorf("metadata %v", m)
 	}
-	allowed := map[string]bool{"runtime": true, "harness": true, "harness_version": true, "model": true, "requested_model": true, "provider": true, "adjutant_version": true, "label": true}
+	allowed := map[string]bool{"runtime": true, "harness": true, "harness_version": true, "model": true, "requested_model": true, "provider": true, "adjutant_version": true, "label": true, "account": true}
 	for key, value := range m {
 		if value == "" || !allowed[key] {
 			t.Errorf("empty %s", key)

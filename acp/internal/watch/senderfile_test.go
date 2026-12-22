@@ -15,7 +15,7 @@ import (
 var allowedSenderKeys = map[string]bool{
 	"requested_model": true, "resolved_model": true,
 	"runtime": true, "harness": true, "harness_version": true, "model": true,
-	"provider": true, "adjutant_version": true, "label": true,
+	"provider": true, "adjutant_version": true, "label": true, "account": true,
 }
 
 func decodeSender(t *testing.T, raw string) map[string]string {

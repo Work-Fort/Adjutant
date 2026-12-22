@@ -320,13 +320,14 @@ The runner publishes what it really runs on with `sharkfin metadata set`, so tha
 | `resolved_model` | Versioned ID reported by the current session. An alias or an acknowledgement without a model is not version evidence |
 | `provider` | `provider` of the [Hive profile](#hive-profile), or `ADJUTANT_PROVIDER` without a profile; if unset, `anthropic` for Claude and `google` for `agy` |
 | `adjutant_version` | Release of the image, or the commit of a local build |
+| `account` | Hive account name in use (such as `claude-work`), from the [Hive profile](#hive-profile) or a worker's dispatch profile that started the session; an account change (profile edit or Hive `auto_switch`) restarts the session and updates it before the next turn. Only a plain name is published, never a credential, token or email; removed while unknown |
 | `label` | `<harness> · <model>` |
 
 - **When:** once a session has started, on a main-session model update (even during a turn), and on reselection, for example because the agent fell back to another model. Models of subagents do not count. Nothing is sent if Sharkfin already has the values.
 - **Unknown values are removed,** so an old model is never shown as current. While no session can be started, for example on an unusable profile, only `runtime` and `adjutant_version` are set. A stopped runner leaves its last values.
 - **Best effort:** a call can hold up the start or a turn for about 2 seconds at most, because Sharkfin copies the values onto each message as it is sent. A failure is logged once and tried again before the next turn. A CLI or server without this feature (older than v0.63.0) is logged once and not called again until the next start.
 - **Limits:** Sharkfin allows 128 bytes per value and 1 KB in total. Longer values are shortened and end in `…`.
-- **Private:** endpoints, host names, account names and `credential_ref` are never published. A value that contains a URL is left out.
+- **Private:** endpoints, host names, credentials and `credential_ref` are never published; only the Hive account name is. Sharkfin must accept the `account` key (older servers refuse unknown keys). A value that contains a URL is left out.
 - **Workers** do not publish shared presence. The Sharkfin CLI reads their own `SHARKFIN_SENDER_METADATA_FILE` on each send. Unknown keys are omitted from the message snapshot.
 
 ## Post-turn `prompt_done` hook
