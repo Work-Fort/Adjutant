@@ -16,7 +16,18 @@ var credentialEnvPrefixes = []string{"ADJUTANT_", "ALLOT_", "CLAUDE_", "COPILOT_
 
 var credentialEnvNames = []string{"GH_TOKEN", "GITHUB_TOKEN"}
 
+// testHarnessEnvPrefixes are test-harness markers that look like runner
+// variables but carry no credential. ADJUTANT_TLSTEST_CHILD tells a re-executed
+// test binary that it is the child (internal/tlstest); clearing it makes every
+// child spawn another one, without end.
+var testHarnessEnvPrefixes = []string{"ADJUTANT_TLSTEST_"}
+
 func isCredentialEnv(name string) bool {
+	for _, p := range testHarnessEnvPrefixes {
+		if strings.HasPrefix(name, p) {
+			return false
+		}
+	}
 	for _, p := range credentialEnvPrefixes {
 		if strings.HasPrefix(name, p) {
 			return true
