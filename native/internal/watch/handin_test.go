@@ -150,3 +150,35 @@ func TestReportingHandInGateWithoutFollower(t *testing.T) {
 		t.Errorf("report called %d times, want 2", calls)
 	}
 }
+
+func TestHandInGateLatchedRefusesEveryHandIn(t *testing.T) {
+	latched := ""
+	refuse := func() string { return latched }
+	for _, f := range []*Follower{nil, queuedFollower("worker-1")} {
+		latched = ""
+		reports := 0
+		g := NewLatchedHandInGate(f, refuse, nil, func() { reports++ })
+		if g == nil {
+			t.Fatal("nil gate with a refusal")
+		}
+		if g.Hold() != "" || g.HoldQueued() {
+			t.Fatal("held while open")
+		}
+		opened := reports
+		latched = "a Flow hold closed admission"
+		for range MaxHandInHolds + 2 {
+			if text := g.Hold(); !strings.Contains(text, "a Flow hold closed admission") {
+				t.Fatalf("Hold = %q, want the latch refusal", text)
+			}
+			if !g.HoldQueued() {
+				t.Fatal("HoldQueued let the hand-in go while latched")
+			}
+		}
+		if g.holds != 0 {
+			t.Errorf("latch counted %d holds", g.holds)
+		}
+		if reports != opened {
+			t.Errorf("the hand-in report went out %d times while latched", reports-opened)
+		}
+	}
+}

@@ -31,6 +31,7 @@ import (
 	"github.com/Work-Fort/Adjutant/native/internal/handoff"
 	"github.com/Work-Fort/Adjutant/native/internal/hive"
 	"github.com/Work-Fort/Adjutant/native/internal/holdclient"
+	"github.com/Work-Fort/Adjutant/native/internal/hold"
 	"github.com/Work-Fort/Adjutant/native/internal/hook"
 	"github.com/Work-Fort/Adjutant/native/internal/jobs"
 	"github.com/Work-Fort/Adjutant/native/internal/livez"
@@ -39,6 +40,7 @@ import (
 	"github.com/Work-Fort/Adjutant/native/internal/network"
 	"github.com/Work-Fort/Adjutant/native/internal/profileboot"
 	"github.com/Work-Fort/Adjutant/native/internal/retry"
+	"github.com/Work-Fort/Adjutant/native/internal/shell"
 	"github.com/Work-Fort/Adjutant/native/internal/skills"
 	"github.com/Work-Fort/Adjutant/native/internal/usagelog"
 	"github.com/Work-Fort/Adjutant/native/internal/watch"
@@ -168,6 +170,12 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 	defer stop()
 
 	logf := func(format string, args ...any) { log.Printf("adjutant-native: "+format, args...) }
+	// A Flow hold on this runner's own attempt latches admission shut and
+	// cancels the stream, the turn and every tool process; the control loop
+	// stays up.
+	holdGate = hold.New(hold.Options{Logf: logf})
+	shell.SetGate(holdGate)
+	hold.Follow(ctx, holdGate, os.Getenv, logf, nil)
 	workItem := strings.TrimSpace(os.Getenv("FLOW_WORK_ITEM_ID"))
 	flowWorker := workItem != ""
 	fetchItem := flowWorker && *promptFile == "" // the work item is the prompt
@@ -438,9 +446,13 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		log.Printf("adjutant-native: running one-shot prompt as %s (provider=%s, harness=%s, model=%s, workspace=%s, bytes=%d)", agentName, cfg.Provider, cfg.Harness, model, cfg.Workspace, len(oneShotPrompt))
 		turn := func(turnCtx context.Context, prompt string) (string, error) {
 			started := time.Now()
-			state.Begin()
-			reply, err := runner.HandleBurst(turnCtx, prompt)
-			state.End()
+			var reply string
+			err := holdTurn(turnCtx, "worker turn", func(turnCtx context.Context) (err error) {
+				state.Begin()
+				defer state.End()
+				reply, err = runner.HandleBurst(turnCtx, prompt)
+				return err
+			})
 			if err != nil && ctx.Err() == nil && turnCtx.Err() != nil && !errors.Is(err, turnCtx.Err()) {
 				err = fmt.Errorf("%w: %v", turnCtx.Err(), err) // reported as a timeout
 			}
@@ -566,6 +578,10 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 			log.Printf("adjutant-native: waiting to retry an interrupted turn; skipping the handoff turn, which would fail too")
 			return
 		}
+		if holdGate.Closed() {
+			log.Printf("adjutant-native: a Flow hold closed admission; skipping the handoff turn")
+			return
+		}
 		note.Save(ctx, answered, func(ctx context.Context) (string, error) {
 			p, err := fetchProvisioning(ctx, cfg, 2, hive.ProvisioningQuery{Model: model})
 			return p.ShutdownHandoffPrompt, err
@@ -581,6 +597,9 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		LogMaxBytes: int64(cfg.BgLogMaxBytes),
 		Notify:      noticeInbox.Push,
 		Refuse: func() string {
+			if why := holdGate.Refusal(); why != "" {
+				return why
+			}
 			if ctl.Active() {
 				return "the runner is about to be restarted, which would stop the job; start it after the restart"
 			}
@@ -698,6 +717,11 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 			log.Printf("adjutant-native: shutting down")
 			return 0
 		}
+		// A Flow hold latched admission: the inbox, cron notices, retries and
+		// profile reloads all wait; health stays up.
+		if holdIdle(ctx, &live) {
+			continue
+		}
 		if ctl.Active() {
 			ctl.Hold(ctx, func() error {
 				live.Progress()
@@ -785,7 +809,10 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		publishMetadata()
 		started := time.Now()
 		state.Begin()
-		_, err := runner.HandleBurst(ctx, turnText)
+		err := holdTurn(ctx, "turn", func(ctx context.Context) error {
+			_, err := runner.HandleBurst(ctx, turnText)
+			return err
+		})
 		live.Progress()
 		state.End()
 		runPromptDone(ctx, cfg, agentName, hookAgent, model, runner.LastTurnUsage(), time.Since(started), err)

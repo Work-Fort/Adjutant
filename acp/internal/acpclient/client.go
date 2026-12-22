@@ -499,6 +499,34 @@ func (c *Client) CancelSession(sessionID string) error {
 // Close terminates the ACP subprocess group gracefully, escalating to SIGKILL after 5s.
 func (c *Client) Close() error { return c.terminate(5 * time.Second) }
 
+// CloseWithin is Close with the grace before SIGKILL bounded by ctx: it
+// returns ctx's error if the agent has not exited by then.
+func (c *Client) CloseWithin(ctx context.Context) error {
+	grace := 5 * time.Second
+	if d, ok := ctx.Deadline(); ok {
+		grace = max(time.Until(d)/2, 0)
+	}
+	done := make(chan struct{})
+	go func() { _ = c.terminate(grace); close(done) }()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// PID is the agent's process ID, which leads its process group.
+func (c *Client) PID() int {
+	if c.cmd.Process == nil {
+		return 0
+	}
+	return c.cmd.Process.Pid
+}
+
+// Exited is closed once the agent process has exited and was waited for.
+func (c *Client) Exited() <-chan struct{} { return c.exited }
+
 func (c *Client) terminate(grace time.Duration) error {
 	var closeErr error
 	c.once.Do(func() {

@@ -34,6 +34,7 @@ import (
 	"github.com/Work-Fort/Adjutant/acp/internal/handoff"
 	"github.com/Work-Fort/Adjutant/acp/internal/hive"
 	"github.com/Work-Fort/Adjutant/acp/internal/holdclient"
+	"github.com/Work-Fort/Adjutant/acp/internal/hold"
 	"github.com/Work-Fort/Adjutant/acp/internal/hook"
 	"github.com/Work-Fort/Adjutant/acp/internal/livez"
 	"github.com/Work-Fort/Adjutant/acp/internal/network"
@@ -225,6 +226,10 @@ func run() (exitCode int) {
 	}
 
 	logf := func(format string, args ...any) { log.Printf("adjutant-acp: "+format, args...) }
+	// A Flow hold on this runner's own attempt latches admission shut and
+	// cancels the turn, the agent and its tools; the control loop stays up.
+	holdGate = hold.New(hold.Options{Logf: logf})
+	hold.Follow(ctx, holdGate, os.Getenv, logf, nil)
 	var live livez.Monitor
 	if !cfg.WorkerMode() {
 		defer livez.Serve(cfg.HealthAddr, &live, logf).Close()
@@ -533,6 +538,9 @@ func run() (exitCode int) {
 		}
 		env := append(slices.Clip(procEnv), secretEnv...)
 		dropEnv := append(cfg.AccountEnv(), cfg.ModelEnv()...)
+		if err := holdGate.Admit("agent session start"); err != nil {
+			return err
+		}
 		var c *acpclient.Client
 		if record != nil {
 			c, err = acpclient.StartWithLog(&agentLog{w: os.Stderr, record: record}, cfg.ACPBin, cfg.ACPArgs, cfg.Workspace, env, dropEnv...)
@@ -542,11 +550,19 @@ func run() (exitCode int) {
 		if err != nil {
 			return err
 		}
+		setHeldSession, err := holdSession(c)
+		if err != nil {
+			_ = c.Close()
+			return err
+		}
 		c.SetSelfTurnQuiet(cfg.SelfTurnQuiet)
 		if cfg.WorkerMode() {
 			c.SetHoldCommand(func(command string) bool {
 				if !guard.RunsTransition(command, cfg.FlowTemplate.HandIn) {
 					return false
+				}
+				if holdGate.Admit("worker hand-in") != nil {
+					return true
 				}
 				if trace != nil {
 					trace.sink.Flush()
@@ -570,6 +586,7 @@ func run() (exitCode int) {
 			_ = c.Close()
 			return err
 		}
+		setHeldSession(sid)
 		if cfg.Model != "" && !cfg.SetsModel() {
 			log.Printf("adjutant-acp: model %q on Antigravity: no model set; the agent uses the account's default (%q)", cfg.Model, c.Model())
 		}
@@ -781,18 +798,29 @@ func run() (exitCode int) {
 			handIn:    &handIn,
 			reporter:  func() *handinreport.Sender { return reporter },
 			bootstrap: func() string { return bootstrap },
-			ensure:    ensureSession,
-			close:     closeSession,
+			ensure: func() error {
+				if err := holdWait(ctx, "worker session start"); err != nil {
+					return err
+				}
+				return ensureSession()
+			},
+			close: closeSession,
 			prompt: func(turnCtx context.Context, text string, idle time.Duration) error {
-				state.Begin()
-				defer state.End()
-				return client.PromptWithIdle(turnCtx, sessionID, text, idle)
+				return holdTurn(turnCtx, "worker turn", func(turnCtx context.Context) error {
+					state.Begin()
+					defer state.End()
+					return client.PromptWithIdle(turnCtx, sessionID, text, idle)
+				})
 			},
 			client: func() *acpclient.Client { return client },
-			follow: func(turnCtx context.Context, idle time.Duration) (acpclient.SelfTurn, error) {
-				state.Begin()
-				defer state.End()
-				return client.FollowSelfTurn(turnCtx, sessionID, idle)
+			follow: func(turnCtx context.Context, idle time.Duration) (st acpclient.SelfTurn, err error) {
+				err = holdTurn(turnCtx, "worker self turn", func(turnCtx context.Context) error {
+					state.Begin()
+					defer state.End()
+					st, err = client.FollowSelfTurn(turnCtx, sessionID, idle)
+					return err
+				})
+				return st, err
 			},
 		})
 	}
@@ -931,6 +959,10 @@ func run() (exitCode int) {
 		}
 		if kept.Blocked() {
 			log.Printf("adjutant-acp: waiting to retry an interrupted turn; skipping the handoff turn, which would fail too")
+			return
+		}
+		if holdGate.Closed() {
+			log.Printf("adjutant-acp: a Flow hold closed admission; skipping the handoff turn")
 			return
 		}
 		// sentBootstrap: the live session has completed a turn.
@@ -1076,6 +1108,11 @@ func run() (exitCode int) {
 		if ctx.Err() != nil {
 			log.Printf("adjutant-acp: shutting down")
 			return 0
+		}
+		// A Flow hold latched admission: the inbox, cron notices, retries,
+		// profile reloads and session starts all wait; health stays up.
+		if holdIdle(ctx, &live) {
+			continue
 		}
 		if client.SelfTurnPending() {
 			followSelfTurn()
@@ -1230,6 +1267,12 @@ func run() (exitCode int) {
 			turnCtx, cancel := context.WithTimeout(ctx, cfg.PromptTimeout)
 			activeClient := client
 			activeSessionID := sessionID
+			removeHold, holdErr := holdGate.OnCancel("turn", func(context.Context) error { cancel(); return nil })
+			if holdErr != nil {
+				cancel()
+				removeHold()
+				break // latched: the burst stays for after the release
+			}
 			guard.begin(cancel)
 			turnStarted := time.Now()
 			inbox.SetTurnActive(true)
@@ -1240,6 +1283,7 @@ func run() (exitCode int) {
 			state.End()
 			inbox.SetTurnActive(false)
 			guard.end()
+			removeHold()
 			cancel()
 			// Fail-open, bounded, and detached from ctx so usage still flushes
 			// when a SIGTERM (ephemeral worker shutdown) interrupted the turn.
@@ -1613,7 +1657,7 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 	if reporter != nil {
 		allowed = func() { report(handInLabel.Load().(string)) }
 	}
-	gate := watch.NewReportingHandInGate(follower, func(format string, args ...any) {
+	gate := watch.NewLatchedHandInGate(follower, holdGate.Refusal, func(format string, args ...any) {
 		log.Printf("adjutant-acp: worker: "+format, args...)
 	}, allowed)
 	if s.handIn != nil {
