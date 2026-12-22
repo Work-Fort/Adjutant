@@ -23,6 +23,10 @@ func writeSecret(t *testing.T, dir, name, val string) {
 }
 
 func TestAnthropicProviderConfig(t *testing.T) {
+	// As on a Lead or worker VM: the default sign-in share holds a different
+	// key for the ref. The test sets its own share and must never read it.
+	simulateHostSignIn(t, map[string]string{"anthropic-api-key": "sk-ant-api-host-share"})
+	share := t.TempDir()
 	dir := t.TempDir()
 	writeSecret(t, dir, "anthropic-api-key", "sk-ant-api-test")
 	writeSecret(t, dir, "oat", "sk-ant-oat01-test")
@@ -39,13 +43,13 @@ func TestAnthropicProviderConfig(t *testing.T) {
 		t.Fatalf("unexpected anthropic config: harness=%q base=%q model=%q", cfg.Harness, cfg.OpenAIBaseURL, cfg.OpenAIModel)
 	}
 	if cfg.AnthropicMaxTokens != 64000 || cfg.AnthropicThinking != "adaptive" || !cfg.AnthropicPromptCache || cfg.AnthropicAuthScheme != "x-api-key" {
-		t.Fatalf("unexpected anthropic defaults: %+v", cfg)
+		t.Fatalf("unexpected anthropic defaults: max=%d thinking=%q cache=%v scheme=%q", cfg.AnthropicMaxTokens, cfg.AnthropicThinking, cfg.AnthropicPromptCache, cfg.AnthropicAuthScheme)
 	}
 
 	// credential_ref resolves under ADJUTANT_SECRETS_DIR.
 	cfg, err = envLoader(map[string]string{
 		"ADJUTANT_PROVIDER": "anthropic", "ADJUTANT_OPENAI_MODEL": "m",
-		"ADJUTANT_SECRETS_DIR": dir, "ADJUTANT_CREDENTIAL_REF": "anthropic-api-key",
+		"ADJUTANT_SECRETS_DIR": dir, "ADJUTANT_AUTH_SHARE_DIR": share, "ADJUTANT_CREDENTIAL_REF": "anthropic-api-key",
 	})
 	if err != nil || cfg.OpenAIAPIKey != "sk-ant-api-test" || cfg.CredentialRef != "anthropic-api-key" {
 		t.Fatalf("credential_ref: err=%v ref=%q", err, cfg.CredentialRef)
@@ -149,6 +153,8 @@ func TestLocalModeLoopbackRewrite(t *testing.T) {
 }
 
 func TestApplyProfile(t *testing.T) {
+	simulateHostSignIn(t, map[string]string{"anthropic-api-key": "sk-ant-api-host-share", "novita-api-key": "nv-host-share"})
+	share := t.TempDir()
 	dir := t.TempDir()
 	writeSecret(t, dir, "anthropic-api-key", "sk-ant-api-test")
 	writeSecret(t, dir, "novita-api-key", "nv-test")
@@ -156,6 +162,7 @@ func TestApplyProfile(t *testing.T) {
 	unresolved := func(env map[string]string) Config {
 		t.Helper()
 		env["ADJUTANT_SECRETS_DIR"] = dir
+		env["ADJUTANT_AUTH_SHARE_DIR"] = share
 		env["HIVE_URL"] = "http://hive.example.invalid"
 		cfg, err := parse(func(k string) (string, bool) { v, ok := env[k]; return v, ok })
 		if err != nil {
@@ -179,7 +186,8 @@ func TestApplyProfile(t *testing.T) {
 	if cfg.Provider != ProviderAnthropic || cfg.Harness != HarnessAnthropicLoop || cfg.OpenAIBaseURL != AnthropicBaseURL ||
 		cfg.OpenAIAPIKey != "sk-ant-api-test" || cfg.OpenAIModel != "claude-opus-5-5" || cfg.ContextWindow != 200000 ||
 		cfg.Temperature == nil || *cfg.Temperature != 0.5 || len(cfg.ExtraBody) != 1 || cfg.ProfileRevision != 7 || cfg.Account != "anthropic-main" {
-		t.Fatalf("profile not applied: %+v", cfg)
+		t.Fatalf("profile not applied: provider=%q harness=%q base=%q key_ok=%v model=%q window=%d temp=%v extra=%d revision=%d account=%q",
+			cfg.Provider, cfg.Harness, cfg.OpenAIBaseURL, cfg.OpenAIAPIKey == "sk-ant-api-test", cfg.OpenAIModel, cfg.ContextWindow, cfg.Temperature, len(cfg.ExtraBody), cfg.ProfileRevision, cfg.Account)
 	}
 
 	// openai-compatible profile without credential_ref is keyless even if env had a key.

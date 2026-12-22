@@ -87,17 +87,41 @@ func isolateHostPaths(t *testing.T) string {
 	return root
 }
 
-// simulateHostSignIn creates <default auth share>/<ref>/api-key inside the
-// test's temp root, as on a Lead or worker VM where the sign-in share exists.
-func simulateHostSignIn(t *testing.T, ref, key string) {
+// simulateHostSignIn isolates the test's host paths and creates
+// <default auth share>/<ref>/api-key for each ref inside the test's temp root,
+// as on a Lead or worker VM where the sign-in share exists.
+func simulateHostSignIn(t *testing.T, keys map[string]string) {
 	t.Helper()
 	isolateHostPaths(t)
-	dir := filepath.Join(defaultAuthShareDir, ref)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
+	for ref, key := range keys {
+		dir := filepath.Join(defaultAuthShareDir, ref)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "api-key"), []byte(key+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := os.WriteFile(filepath.Join(dir, "api-key"), []byte(key+"\n"), 0o600); err != nil {
-		t.Fatal(err)
+}
+
+// TestSimulatedHostSignInIsSeen proves the simulation is real: a config that
+// keeps the default sign-in share reads the simulated key, so tests that set
+// their own share are shown not to depend on the host.
+func TestSimulatedHostSignInIsSeen(t *testing.T) {
+	simulateHostSignIn(t, map[string]string{"anthropic-api-key": "sk-ant-api-host-share"})
+	cfg, err := LoadFromEnv(func(k string) string {
+		return map[string]string{
+			"ADJUTANT_PROVIDER":        "anthropic",
+			"ADJUTANT_ANTHROPIC_MODEL": "claude-opus-5-5",
+			"ADJUTANT_SECRETS_DIR":     t.TempDir(),
+			"ADJUTANT_CREDENTIAL_REF":  "anthropic-api-key",
+		}[k]
+	})
+	if err != nil {
+		t.Fatalf("load with the default share: %v", err)
+	}
+	if cfg.AuthShareDir != defaultAuthShareDir || cfg.OpenAIAPIKey != "sk-ant-api-host-share" {
+		t.Fatalf("default share not used: share=%q key_from_share=%v", cfg.AuthShareDir, cfg.OpenAIAPIKey == "sk-ant-api-host-share")
 	}
 }
 
