@@ -76,6 +76,8 @@ func TestPlanLimitLog(t *testing.T) {
 	}
 	limit.RetryAfter = ""
 	l.Append(llm.ChatResponse{PlanLimit: limit, Usage: llm.Usage{Reported: true, PromptTokens: 4, CompletionTokens: 1}})
+	resetsIn := int64(3600)
+	l.Append(llm.ChatResponse{PlanLimit: &llm.PlanLimit{ErrorCode: limit.ErrorCode, RetryAfter: "60", ResetsInSeconds: &resetsIn, ResetsAt: "2027-01-01T01:30:00Z"}})
 	path := filepath.Join(state, "limits", "2027-01.jsonl")
 	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0600 {
 		t.Fatalf("mode %v err %v", info, err)
@@ -83,7 +85,8 @@ func TestPlanLimitLog(t *testing.T) {
 	const base = `{"time":"2027-01-01T00:30:00Z","session_id":"s","provider":"openai-chatgpt","account":"acct","model":"m"`
 	const event = base + `,"error_code":"subscription_sharing_usage_limit_exceeded"`
 	for file, want := range map[string]string{
-		path:  event + `,"retry_after":"0"}` + "\n" + event + "}\n",
+		path: event + `,"retry_after":"0"}` + "\n" + event + "}\n" +
+			event + `,"retry_after":"60","resets_in_seconds":3600,"resets_at":"2027-01-01T01:30:00Z"}` + "\n",
 		usage: base + `,"input_tokens":4,"output_tokens":1}` + "\n",
 	} {
 		if got, err := os.ReadFile(file); err != nil || string(got) != want {

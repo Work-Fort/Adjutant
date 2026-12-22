@@ -301,6 +301,7 @@ func (c *ResponsesClient) post(ctx context.Context, payload []byte, limited bool
 		return ChatResponse{}, fmt.Errorf("post responses: %w", err)
 	}
 	defer resp.Body.Close()
+	answered := time.Now()
 
 	out, err := readResponse(resp, limited)
 	if err != nil {
@@ -309,6 +310,7 @@ func (c *ResponsesClient) post(ctx context.Context, payload []byte, limited bool
 			pe.api = "responses"
 			if c.opts.PlanUsage && pe.code == codePlanUsageLimit {
 				out.PlanLimit = &PlanLimit{ErrorCode: codePlanUsageLimit, RetryAfter: planRetryAfter(resp.Header)}
+				out.PlanLimit.ResetsInSeconds, out.PlanLimit.ResetsAt = planResets(pe.resetsIn, pe.resetsAt, answered)
 			}
 		}
 		if id := resp.Header.Get("X-Request-Id"); id != "" {
@@ -318,11 +320,43 @@ func (c *ResponsesClient) post(ctx context.Context, payload []byte, limited bool
 	return out, err
 }
 
-// PlanLimit reports the plan or app limit, not a reset time. Never include
-// provider messages, arbitrary codes or unvalidated header values.
+// PlanLimit reports the plan or app limit and the provider's reset hints, if
+// it sent valid ones. Never include provider messages, arbitrary codes or
+// unvalidated header or body values.
 type PlanLimit struct {
 	ErrorCode  string `json:"error_code"`
 	RetryAfter string `json:"retry_after,omitempty"`
+	// ResetsInSeconds is the error object's resets_in_seconds as received.
+	ResetsInSeconds *int64 `json:"resets_in_seconds,omitempty"`
+	// ResetsAt is RFC 3339 UTC: the error object's resets_at (unix seconds),
+	// else the response time plus ResetsInSeconds.
+	ResetsAt string `json:"resets_at,omitempty"`
+}
+
+// maxPlanReset is the longest reset hint that is believed.
+const maxPlanReset = 31 * 24 * time.Hour
+
+// planResets validates the reset hints of an error object: integers only, not
+// negative, and at most maxPlanReset after the answer.
+func planResets(rawIn, rawAt json.RawMessage, answered time.Time) (*int64, string) {
+	var in *int64
+	if n, ok := planInt(rawIn); ok && n <= int64(maxPlanReset/time.Second) {
+		in = &n
+	}
+	if at, ok := planInt(rawAt); ok && at <= answered.Add(maxPlanReset).Unix() {
+		return in, time.Unix(at, 0).UTC().Format(time.RFC3339)
+	}
+	if in != nil {
+		return in, answered.Add(time.Duration(*in) * time.Second).UTC().Format(time.RFC3339)
+	}
+	return nil, ""
+}
+
+// planInt parses a non-negative JSON integer; strings, fractions and null are
+// refused.
+func planInt(raw json.RawMessage) (int64, bool) {
+	n, err := strconv.ParseInt(strings.TrimSpace(string(raw)), 10, 64)
+	return n, err == nil && n >= 0
 }
 
 // Preserve explicit zero and dates, unlike the duration used for scheduling retries.
@@ -440,9 +474,11 @@ type responseEvent struct {
 	Arguments   string          `json:"arguments"`
 	Response    responseObject  `json:"response"`
 	// Type "error"; some endpoints nest these in an error object instead.
-	Code    any       `json:"code"`
-	Message string    `json:"message"`
-	Error   *apiError `json:"error"`
+	Code            any             `json:"code"`
+	Message         string          `json:"message"`
+	ResetsAt        json.RawMessage `json:"resets_at"`
+	ResetsInSeconds json.RawMessage `json:"resets_in_seconds"`
+	Error           *apiError       `json:"error"`
 }
 
 // streamedItem is an output item while it is streamed.
@@ -504,7 +540,7 @@ func readResponseStream(r io.Reader, limited bool) (ChatResponse, error) {
 		case "error":
 			apiErr := ev.Error
 			if apiErr == nil {
-				apiErr = &apiError{Code: ev.Code, Message: ev.Message}
+				apiErr = &apiError{Code: ev.Code, Message: ev.Message, ResetsAt: ev.ResetsAt, ResetsInSeconds: ev.ResetsInSeconds}
 			}
 			return ChatResponse{}, classifyAPIError(0, apiErr, 0)
 		}
