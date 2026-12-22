@@ -183,6 +183,10 @@ type Config struct {
 	// HandoffTimeout bounds the turn that saves a handoff note during a drain
 	// (<= 0 disables the turn).
 	HandoffTimeout time.Duration
+	// SessionStartTimeout bounds each step of an agent session start
+	// (initialize, session/new, the model setting) on its own. A value <= 0
+	// falls back to DefaultSessionStartTimeout.
+	SessionStartTimeout time.Duration
 
 	// Schedules (`adjutant cron`): how many may exist (<= 0 disables them),
 	// shortest time between two firings of one, and prompt size.
@@ -403,6 +407,8 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		SelfTurnQuiet:    envDuration(getenv, "ADJUTANT_SELF_TURN_QUIET", acpclient.DefaultSelfTurnQuiet),
 		DrainIdleTimeout: envDuration(getenv, "ADJUTANT_DRAIN_IDLE_TIMEOUT", drain.DefaultIdleTimeout),
 		HandoffTimeout:   envDuration(getenv, "ADJUTANT_HANDOFF_TIMEOUT", 2*time.Minute),
+
+		SessionStartTimeout: envPositiveDuration(getenv, "ADJUTANT_SESSION_START_TIMEOUT", DefaultSessionStartTimeout),
 
 		CronMaxSchedules:   envInt(getenv, "ADJUTANT_CRON_MAX_SCHEDULES", 10),
 		CronMinInterval:    envPositiveDuration(getenv, "ADJUTANT_CRON_MIN_INTERVAL", 5*time.Minute),
@@ -740,6 +746,11 @@ func envPositiveDuration(getenv func(string) string, key string, def time.Durati
 	}
 	return def
 }
+
+// DefaultSessionStartTimeout bounds each step of an agent session start when
+// ADJUTANT_SESSION_START_TIMEOUT is unset, unparsable or not positive. A cold
+// claude-agent-acp on a slow VM can take well over 30 s for session/new.
+const DefaultSessionStartTimeout = 90 * time.Second
 
 // DefaultWorkerTimeout bounds a one-shot worker when ADJUTANT_WORKER_TIMEOUT
 // is unset, unparsable or not positive.

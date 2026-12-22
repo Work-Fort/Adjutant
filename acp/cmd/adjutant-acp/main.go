@@ -578,13 +578,16 @@ func run() (exitCode int) {
 			reader.trace = trace
 			c.SetUpdateFunc(reader.read)
 		}
-		initCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		defer cancel()
-		if err := c.Initialize(initCtx, clientCapabilities(cfg)); err != nil {
+		startLimit := cfg.SessionStartTimeout
+		if _, err := callWithin(ctx, "initialize", startLimit, func(ctx context.Context) (struct{}, error) {
+			return struct{}{}, c.Initialize(ctx, clientCapabilities(cfg))
+		}); err != nil {
 			_ = c.Close()
 			return err
 		}
-		sid, err := c.NewSession(initCtx, cfg.Workspace)
+		sid, err := callWithin(ctx, "session/new", startLimit, func(ctx context.Context) (string, error) {
+			return c.NewSession(ctx, cfg.Workspace)
+		})
 		if err != nil {
 			_ = c.Close()
 			return err
@@ -594,9 +597,9 @@ func run() (exitCode int) {
 			log.Printf("adjutant-acp: model %q on Antigravity: no model set; the agent uses the account's default (%q)", cfg.Model, c.Model())
 		}
 		if cfg.SetsModel() {
-			modelCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-			selected, err := c.SetModel(modelCtx, sid, cfg.Model)
-			cancel()
+			selected, err := callWithin(ctx, "the model setting", startLimit, func(ctx context.Context) (string, error) {
+				return c.SetModel(ctx, sid, cfg.Model)
+			})
 			if err != nil {
 				_ = c.Close()
 				return err
@@ -863,9 +866,9 @@ func run() (exitCode int) {
 			log.Printf("adjutant-acp: Hive profile_revision %d changes the model to %q (no model set); restarting the ACP session", next.ProfileRevision, next.Model)
 			closeSession()
 		case next.SetsModel() && next.Model != old.Model:
-			modelCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-			selected, err := client.SetModel(modelCtx, sessionID, next.Model)
-			cancel()
+			selected, err := callWithin(ctx, "the model setting", next.SessionStartTimeout, func(ctx context.Context) (string, error) {
+				return client.SetModel(ctx, sessionID, next.Model)
+			})
 			if err != nil {
 				log.Printf("adjutant-acp: the live session did not take model %q (%s); restarting the ACP session", next.Model, profileboot.Sanitize(err))
 				closeSession()
