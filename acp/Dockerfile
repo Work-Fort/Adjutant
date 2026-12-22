@@ -105,7 +105,7 @@ RUN set -eu; \
       echo 'agent:x:1000:1000:Adjutant agent:/home/agent:/bin/bash' >> /etc/passwd; \
     fi; \
     mkdir -p /etc/adjutant /home/agent /state/claude /state/gemini /state/copilot /workspace /opt/workfort/tools/bin; \
-    chown 1000:1000 /home/agent /state /state/claude /state/gemini /state/copilot /workspace; \
+    chown 1000:1000 /home/agent /state /state/claude /state/gemini /state/copilot /workspace /opt/workfort/tools /opt/workfort/tools/bin; \
     chmod 0755 /home/agent /state /workspace /etc/adjutant; \
     chmod 0700 /state/claude /state/gemini /state/copilot
 COPY bootstrap.md /etc/adjutant/bootstrap.md

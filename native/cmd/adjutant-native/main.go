@@ -27,6 +27,7 @@ import (
 	"github.com/Work-Fort/Adjutant/native/internal/drain"
 	"github.com/Work-Fort/Adjutant/native/internal/flowclient"
 	"github.com/Work-Fort/Adjutant/native/internal/gitauthor"
+	"github.com/Work-Fort/Adjutant/native/internal/handinreport"
 	"github.com/Work-Fort/Adjutant/native/internal/handoff"
 	"github.com/Work-Fort/Adjutant/native/internal/hive"
 	"github.com/Work-Fort/Adjutant/native/internal/hook"
@@ -357,10 +358,13 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 	// Export the canonical provider (Sharkfin agent metadata `provider`, see
 	// wi_85318dd0) to the bash tool; the prompt_done hook receives it too.
 	bashEnv = append(bashEnv, "ADJUTANT_PROVIDER="+cfg.Provider)
-	var author gitauthor.Author // of a worker
+	var author gitauthor.Author       // of a worker
+	var reporter *handinreport.Sender // posts a worker's hand-in report
 	if flowWorker {
 		author = workerAuthor(ctx, cfg, bashEnv)
 		bashEnv = append(bashEnv, author.Env...)
+		reporter = newHandInReporter(ctx, cfg, workItem)
+		bashEnv = append(bashEnv, reporter.Environ()...)
 	}
 	var senderMetadata *watch.MetadataFile // nil (does nothing) without a state directory
 	if cfg.StateDir != "" {
@@ -449,7 +453,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 			runner.SetObserver(&recordObserver{ctx: ctx, record: record, trace: trace, handIn: cfg.FlowTemplate.HandIn})
 			background := openWorkerJobs(cfg, bashEnv, record, logf)
 			defer background.Close()
-			return runFlowWorker(ctx, cfg, workItem, oneShotPrompt, model, author, background, record, trace, turn, runner.SetNoticeFunc, runner.SetHoldFunc)
+			return runFlowWorker(ctx, cfg, workItem, oneShotPrompt, model, author, background, record, trace, reporter, turn, runner.SetNoticeFunc, runner.SetHoldFunc)
 		}
 		reply, err := turn(ctx, oneShotPrompt)
 		if err != nil {

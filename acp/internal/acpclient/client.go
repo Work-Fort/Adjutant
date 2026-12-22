@@ -57,9 +57,10 @@ type Client struct {
 	exited   chan struct{} // closed when the process was reaped
 	exitErr  error         // valid after exited
 
-	model        modelSetting // of the session opened last
-	agentVersion string       // from initialize; "" if not reported
-	stopReason   string       // of the last successful PromptWithSent
+	model         modelSetting // of the session opened last
+	sessionModels []KnownModel // offered in the session opened last
+	agentVersion  string       // from initialize; "" if not reported
+	stopReason    string       // of the last successful PromptWithSent
 
 	stateMu       sync.Mutex
 	onModelChange func()
@@ -388,6 +389,7 @@ func (c *Client) NewSessionWithMeta(ctx context.Context, cwd string, meta map[st
 		return "", errors.New("session/new returned empty sessionId")
 	}
 	c.model = parseModelSetting(raw)
+	c.sessionModels = parseSessionModels(raw)
 	return out.SessionID, nil
 }
 

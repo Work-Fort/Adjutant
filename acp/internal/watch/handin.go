@@ -31,7 +31,8 @@ const HandInSocketFile = "handin.sock"
 // Timeouts of a question to the socket of a HandInGate.
 const (
 	handInDialTimeout = 2 * time.Second
-	handInTimeout     = 5 * time.Second
+	// The runner can post the hand-in report (at most 10 s) before it answers.
+	handInTimeout = 15 * time.Second
 )
 
 // HandInGate holds a worker's hand-in while Sharkfin messages wait for it, so
@@ -40,8 +41,11 @@ const (
 type HandInGate struct {
 	follower *Follower
 	logf     func(string, ...any)
-	mu       sync.Mutex
-	holds    int
+	// allowed, if set, runs before a hand-in is let through (it posts the
+	// hand-in report). It must be bounded.
+	allowed func()
+	mu      sync.Mutex
+	holds   int
 }
 
 // NewHandInGate returns the gate of follower's messages, nil without a
@@ -56,6 +60,25 @@ func NewHandInGate(follower *Follower, logf func(string, ...any)) *HandInGate {
 	return &HandInGate{follower: follower, logf: logf}
 }
 
+// NewReportingHandInGate is NewHandInGate that also calls allowed before it
+// lets a hand-in through. It works without a follower too.
+func NewReportingHandInGate(follower *Follower, logf func(string, ...any), allowed func()) *HandInGate {
+	if follower == nil && allowed == nil {
+		return nil
+	}
+	if logf == nil {
+		logf = func(string, ...any) {}
+	}
+	return &HandInGate{follower: follower, logf: logf, allowed: allowed}
+}
+
+// allow runs allowed for a hand-in that goes ahead. Called with g.mu held.
+func (g *HandInGate) allow() {
+	if g.allowed != nil {
+		g.allowed()
+	}
+}
+
 // Hold is called for a command that hands the work item in. With messages
 // waiting, it takes them and returns why the command is refused, with the
 // messages; it returns "" to let the hand-in go ahead.
@@ -66,6 +89,7 @@ func (g *HandInGate) Hold() string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if !g.hold() {
+		g.allow()
 		return ""
 	}
 	msgs, dropped := g.follower.Take()
@@ -81,11 +105,18 @@ func (g *HandInGate) HoldQueued() bool {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return g.hold()
+	if g.hold() {
+		return true
+	}
+	g.allow()
+	return false
 }
 
 // hold counts and logs a hold, if messages wait and holds are left.
 func (g *HandInGate) hold() bool {
+	if g.follower == nil {
+		return false
+	}
 	n := g.follower.Pending()
 	if n == 0 {
 		g.logf("checked the hand-in: no Sharkfin messages wait")
