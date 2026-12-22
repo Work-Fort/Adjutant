@@ -577,3 +577,33 @@ func TestWorkerTimeoutNonPositiveFallsBack(t *testing.T) {
 		t.Fatalf("positive timeout: got %s, log %q", cfg.WorkerTimeout, buf.String())
 	}
 }
+
+func TestSessionStartTimeout(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		want  time.Duration
+	}{
+		{"", DefaultSessionStartTimeout},
+		{"2m", 2 * time.Minute},
+		{"45s", 45 * time.Second},
+		{"0", DefaultSessionStartTimeout},
+		{"-10s", DefaultSessionStartTimeout},
+		{"soon", DefaultSessionStartTimeout},
+	} {
+		cfg, err := LoadFromEnv(func(k string) string {
+			if k == "ADJUTANT_SESSION_START_TIMEOUT" {
+				return tc.value
+			}
+			return ""
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.SessionStartTimeout != tc.want {
+			t.Errorf("ADJUTANT_SESSION_START_TIMEOUT=%q: SessionStartTimeout = %s, want %s", tc.value, cfg.SessionStartTimeout, tc.want)
+		}
+	}
+	if DefaultSessionStartTimeout != 90*time.Second {
+		t.Fatalf("DefaultSessionStartTimeout = %s, want 1m30s", DefaultSessionStartTimeout)
+	}
+}
