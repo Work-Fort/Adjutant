@@ -34,6 +34,7 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	for k, dir := range map[string]string{"ADJUTANT_AUTH_SHARE_DIR": "auth", "ADJUTANT_SECRETS_DIR": "secrets", "ADJUTANT_STATE_DIR": "state"} {
+		_ = os.MkdirAll(filepath.Join(root, dir), 0o700)
 		_ = os.Setenv(k, filepath.Join(root, dir))
 	}
 	code := m.Run()
