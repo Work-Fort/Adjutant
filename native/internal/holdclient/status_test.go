@@ -318,6 +318,27 @@ func TestConflictStopsHold(t *testing.T) {
 	}
 }
 
+func TestConflictStopsOnlyThatGeneration(t *testing.T) {
+	conflict, _ := wire.Marshal(&flowv1.HoldConflict{Code: "stale_generation"})
+	f := &fakeFlow{ack: raw(http.StatusConflict, string(conflict))}
+	r, c := reporter(t, f)
+	r.Interrupt(interrupt(c, "hld_1", 1))
+	flush(t, r)
+	r.Holding("hld_1", 1)
+	// A newer generation of the same hold is reported again.
+	if _, latch := r.Interrupt(interrupt(c, "hld_1", 2)); !latch {
+		t.Fatal("newer generation not latched")
+	}
+	flush(t, r)
+	acks := f.acks(t)
+	if got := statuses(acks); got != "accepted,accepted" {
+		t.Fatalf("statuses %s", got)
+	}
+	if acks[1].GetGeneration() != 2 {
+		t.Fatalf("generation %d", acks[1].GetGeneration())
+	}
+}
+
 func TestDetailRedacted(t *testing.T) {
 	f := &fakeFlow{}
 	r, c := reporter(t, f)

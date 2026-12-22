@@ -92,9 +92,9 @@ type Reporter struct {
 	// empty and nothing is in flight.
 	busy bool
 	idle chan struct{}
-	// stopped names the holds Flow answered 409 for; nothing more is sent
-	// for them.
-	stopped map[string]bool
+	// stopped maps a hold to the newest generation Flow answered 409 for;
+	// nothing more is sent for that generation or older ones.
+	stopped map[string]uint32
 	closed  bool
 
 	wake chan struct{}
@@ -140,7 +140,7 @@ func NewReporter(cfg ReporterConfig) (*Reporter, error) {
 	close(idle)
 	r := &Reporter{
 		cfg: cfg, ctx: ctx, end: end,
-		holds: map[string]*holdState{}, stopped: map[string]bool{}, idle: idle,
+		holds: map[string]*holdState{}, stopped: map[string]uint32{}, idle: idle,
 		wake: make(chan struct{}, 1), done: make(chan struct{}),
 	}
 	go r.drain()
@@ -355,7 +355,7 @@ func ackKey(st *adjutantv1.RunnerControlStatus) string {
 // newest ack of each hold (a status never moves back), then drops the oldest
 // if still full. Caller holds mu; it never blocks.
 func (r *Reporter) enqueue(st *adjutantv1.RunnerControlStatus) {
-	if r.closed || r.stopped[st.GetHoldId()] {
+	if r.closed || r.isStopped(st) {
 		return
 	}
 	if len(r.queue) >= r.cfg.AckQueue {
@@ -415,7 +415,7 @@ func (r *Reporter) drain() {
 		}
 		st := r.queue[0]
 		r.queue = r.queue[1:]
-		skip := r.stopped[st.GetHoldId()]
+		skip := r.isStopped(st)
 		r.busy = true
 		r.mu.Unlock()
 		if skip {
@@ -424,7 +424,7 @@ func (r *Reporter) drain() {
 		if err := r.ack(r.ctx, st); err != nil {
 			var ce *ConflictError
 			if errors.As(err, &ce) {
-				r.stop(st.GetHoldId())
+				r.stop(st.GetHoldId(), st.GetGeneration())
 			}
 		}
 		if r.ctx.Err() != nil {
@@ -442,21 +442,32 @@ func (r *Reporter) drain() {
 	}
 }
 
-// stop marks a hold Flow answered 409 for and drops its queued acks. Only
-// remembered holds are marked, so the set stays bounded.
-func (r *Reporter) stop(id string) {
+// stop marks a hold generation Flow answered 409 for and drops the queued
+// acks of that generation and older ones; a newer generation of the hold is
+// still reported. Only remembered holds are marked, so the set stays bounded.
+func (r *Reporter) stop(id string, gen uint32) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.holds[id] != nil {
-		r.stopped[id] = true
+	if r.holds[id] == nil {
+		return
+	}
+	if old, ok := r.stopped[id]; !ok || gen > old {
+		r.stopped[id] = gen
 	}
 	out := r.queue[:0:0]
 	for _, st := range r.queue {
-		if st.GetHoldId() != id {
+		if !r.isStopped(st) {
 			out = append(out, st)
 		}
 	}
 	r.queue = out
+}
+
+// isStopped reports whether Flow answered 409 for st's hold generation or a
+// newer one. Caller holds mu.
+func (r *Reporter) isStopped(st *adjutantv1.RunnerControlStatus) bool {
+	gen, ok := r.stopped[st.GetHoldId()]
+	return ok && st.GetGeneration() <= gen
 }
 
 // ack sends st with bounded tries. A 409 or the end of ctx stops at once.
