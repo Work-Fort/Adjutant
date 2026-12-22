@@ -34,7 +34,24 @@ func TestMain(m *testing.M) {
 		_ = os.Unsetenv(k)
 	}
 	_ = os.Setenv("ADJUTANT_SHARKFIN_BIN", "true")
-	os.Exit(m.Run())
+	// Every `adjutant drain --status` scans the credential mounts. Without
+	// this the tests scan the worker's real ones (/run/workfort-auth,
+	// /run/secrets): shares of the host that the status polls of the tests
+	// load until the answers miss the control socket's deadline.
+	creds, err := os.MkdirTemp("", "adjutant-native-creds-")
+	if err != nil {
+		log.Fatal(err)
+	}
+	for k, dir := range map[string]string{"ADJUTANT_AUTH_SHARE_DIR": "auth", "ADJUTANT_SECRETS_DIR": "secrets"} {
+		dir = filepath.Join(creds, dir)
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			log.Fatal(err)
+		}
+		_ = os.Setenv(k, dir)
+	}
+	code := m.Run()
+	_ = os.RemoveAll(creds)
+	os.Exit(code)
 }
 
 // The first $FAKE_FLOW_FAILS calls fail. $FAKE_FLOW_ERROR fails every call and
