@@ -5,12 +5,13 @@ package gitauthor
 import (
 	"context"
 	"os/exec"
+
+	"github.com/Work-Fort/Adjutant/native/internal/spawn"
 )
 
-// gitCommand runs git in dir. This file differs per module (the acp module
-// starts git through spawn.Tool); the rest of the package is shared.
+// gitCommand runs git in dir as a spawn.Tool: repo hooks and config never run
+// as the runner (design wi_b3fc4cb1 §4). This file differs per module; the
+// rest of the package is shared with the acp module.
 func gitCommand(ctx context.Context, dir string, env []string, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, "git", args...)
-	cmd.Dir, cmd.Env = dir, env
-	return cmd
+	return spawn.Tool(ctx, dir, env, "git", args...)
 }

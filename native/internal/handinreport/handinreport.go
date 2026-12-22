@@ -14,10 +14,11 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Work-Fort/Adjutant/native/internal/spawn"
 )
 
 // DefaultTimeout bounds one delivery, all attempts together.
@@ -116,7 +117,7 @@ func (s *Sender) Deliver(ctx context.Context, report string) string {
 }
 
 func (s *Sender) comment(ctx context.Context, report string) error {
-	cmd := exec.CommandContext(ctx, s.opts.FlowBin, "-l", "disabled", "items", "comment", s.opts.ItemID, "--body-file", "-")
+	cmd := spawn.Runner(ctx, s.opts.FlowBin, nil, "-l", "disabled", "items", "comment", s.opts.ItemID, "--body-file", "-")
 	cmd.Stdin = strings.NewReader(report)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr

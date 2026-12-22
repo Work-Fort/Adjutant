@@ -9,11 +9,12 @@ import (
 	"context"
 	"errors"
 	"os"
-	"os/exec"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/Work-Fort/Adjutant/native/internal/spawn"
 )
 
 // Turn status values exported to hooks via ADJUTANT_TURN_STATUS.
@@ -194,16 +195,7 @@ func RunPromptDone(ctx context.Context, cfg Config, meta Meta, logf func(string,
 	hookCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(hookCtx, cfg.Hook, cfg.Args...)
-	cmd.Dir = cfg.Workspace
-	cmd.Env = append(inheritedEnv(meta), Env(meta)...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error {
-		if cmd.Process == nil {
-			return nil
-		}
-		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-	}
+	cmd := spawn.Tool(hookCtx, cfg.Workspace, append(inheritedEnv(meta), Env(meta)...), cfg.Hook, cfg.Args...)
 	cmd.WaitDelay = waitDelay
 	out := &limitedBuffer{max: maxOutputBytes}
 	cmd.Stdout = out
@@ -232,7 +224,7 @@ func RunPromptDone(ctx context.Context, cfg Config, meta Meta, logf func(string,
 // the effective profile overrides a stale inherited value (appearing once)
 // while env-only runners keep passing theirs through.
 func inheritedEnv(meta Meta) []string {
-	src := os.Environ()
+	src := spawn.ToolEnv(hookOnlyEnv()...)
 	out := make([]string, 0, len(src))
 	for _, kv := range src {
 		k, _, _ := strings.Cut(kv, "=")
@@ -246,6 +238,21 @@ func inheritedEnv(meta Meta) []string {
 			continue
 		}
 		out = append(out, kv)
+	}
+	return out
+}
+
+// hookOnlyEnv is what only prompt_done hooks get on top of the spawn.Tool
+// allowlist: the worker client certificate (file paths) and the Allot
+// account, provider, hub and token file the hook reports usage with. Plain
+// tools never see these (cmt_b089a2a5: don't widen the general allowlist).
+func hookOnlyEnv() []string {
+	var out []string
+	for _, k := range []string{"ADJUTANT_TLS_CERT", "ADJUTANT_TLS_KEY", "ADJUTANT_TLS_CA",
+		"ALLOT_ACCOUNT", "ALLOT_PROVIDER", "ALLOT_HUB_URL", "ALLOT_TOKEN_FILE"} {
+		if v, ok := os.LookupEnv(k); ok {
+			out = append(out, k+"="+v)
+		}
 	}
 	return out
 }

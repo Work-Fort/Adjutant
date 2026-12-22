@@ -283,7 +283,8 @@ func TestSameEnvironmentAsBashTool(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := f.waitNotices(1)[0]
-	requireContains(t, got, "| "+dir+"\n| inherited google\n")
+	// Runner-only variables stay out (spawn.ToolEnv allowlist); explicit ones pass.
+	requireContains(t, got, "| "+dir+"\n|  google\n")
 	if strings.Contains(got, "| stdin") {
 		t.Error("stdin is not empty")
 	}

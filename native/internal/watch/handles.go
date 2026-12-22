@@ -7,9 +7,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os/exec"
 	"strings"
 	"time"
+
+	"github.com/Work-Fort/Adjutant/native/internal/spawn"
 )
 
 const handleClaimTimeout = 10 * time.Second
@@ -104,7 +105,7 @@ func ClaimHandle(ctx context.Context, sharkfinBin, handle string, logf func(stri
 }
 
 func runHandleCLI(ctx context.Context, sharkfinBin, action, handle string) (handleActionResponse, string, error) {
-	cmd := exec.CommandContext(ctx, sharkfinBin, "handle", action, handle, "--format", "json")
+	cmd := spawn.Runner(ctx, sharkfinBin, nil, "handle", action, handle, "--format", "json")
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

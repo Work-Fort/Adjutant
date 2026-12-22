@@ -288,6 +288,8 @@ func TestViewImageErrors(t *testing.T) {
 		"notes.png":   "not a PNG, JPEG, WebP or GIF image",
 		"big.png":     "shrink it first",
 		"pipe.png":    "not a regular file",
+		"dir.png":     "not a regular file",
+		"link.png":    "symlink",
 		"":            "path must not be empty",
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -305,6 +307,12 @@ func TestViewImageErrors(t *testing.T) {
 				if err := syscall.Mkfifo(path, 0o600); err != nil {
 					t.Skip(err)
 				}
+			case "dir.png":
+				_ = os.Mkdir(path, 0o700)
+			case "link.png": // read by the spawn.Tool helper, which never follows it
+				target := filepath.Join(dir, "real.png")
+				_ = os.WriteFile(target, pngData(t), 0o600)
+				_ = os.Symlink(target, path)
 			}
 			args, _ := json.Marshal(map[string]string{"path": path})
 			r, _ := startRunner(t, a, answer{body: a.call("view_image", string(args))}, answer{body: a.text("ok")})

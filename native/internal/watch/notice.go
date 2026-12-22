@@ -5,11 +5,12 @@ package watch
 import (
 	"context"
 	"fmt"
-	"os/exec"
 	"regexp"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Work-Fort/Adjutant/native/internal/spawn"
 )
 
 var (
@@ -44,7 +45,7 @@ func SendMessage(ctx context.Context, sharkfinBin, channel, text string) error {
 	}
 	sendCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(sendCtx, sharkfinBin, "send", channel)
+	cmd := spawn.Runner(sendCtx, sharkfinBin, nil, "send", channel)
 	cmd.Stdin = strings.NewReader(text)
 	out, err := cmd.CombinedOutput()
 	if err != nil {

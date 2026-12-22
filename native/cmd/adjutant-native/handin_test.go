@@ -15,11 +15,16 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+
+	"github.com/Work-Fort/Adjutant/native/internal/spawn"
 )
 
 // TestMain keeps the tests independent of a Flow worker they may run in, and
 // its real Sharkfin identity out of them.
 func TestMain(m *testing.M) {
+	spawn.RunHelper(os.Args)
+	// The fake flow and sharkfin CLIs read FAKE_* variables.
+	spawn.AllowEnvPrefixForTest("FAKE_")
 	if os.Getenv(runMainEnv) != "" { // see runAsAdjutant
 		main()
 	}

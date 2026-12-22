@@ -16,6 +16,8 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+
+	"github.com/Work-Fort/Adjutant/native/internal/spawn"
 )
 
 const (
@@ -134,7 +136,7 @@ func Connect(ctx context.Context, o Options) bool {
 func connectOnce(ctx context.Context, adb, addr string, timeout time.Duration) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, adb, "connect", addr)
+	cmd := spawn.Runner(ctx, adb, nil, "connect", addr)
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out

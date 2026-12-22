@@ -6,13 +6,12 @@ package shell
 
 import (
 	"context"
-	"os"
 	"os/exec"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/Work-Fort/Adjutant/native/internal/hold"
+	"github.com/Work-Fort/Adjutant/native/internal/spawn"
 )
 
 var gate atomic.Pointer[hold.Gate]
@@ -28,29 +27,14 @@ func Start(cmd *exec.Cmd, name string) (done func(), err error) {
 	return gate.Load().Start(cmd, name)
 }
 
-// Command returns `bash -lc command` in workspace with the runner's environment
-// plus extraEnv. It runs in its own process group, which is killed when ctx ends.
+// Command returns `bash -lc command` in workspace as a spawn.Tool, with the
+// allowlisted tool environment plus extraEnv. It runs in its own process
+// group, which is killed when ctx ends.
 func Command(ctx context.Context, workspace string, extraEnv []string, command string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, "bash", "-lc", command)
-	if workspace != "" {
-		cmd.Dir = workspace
-	}
-	cmd.Env = append(os.Environ(), extraEnv...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd := spawn.Tool(ctx, workspace, spawn.ToolEnv(extraEnv...), "bash", "-lc", command)
 	cmd.WaitDelay = 3 * time.Second
-	cmd.Cancel = func() error {
-		if err := KillGroup(cmd); err == nil {
-			return nil
-		}
-		return cmd.Process.Kill()
-	}
 	return cmd
 }
 
 // KillGroup kills what is left of the process group of a started cmd.
-func KillGroup(cmd *exec.Cmd) error {
-	if cmd.Process == nil || cmd.Process.Pid <= 0 {
-		return nil
-	}
-	return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-}
+func KillGroup(cmd *exec.Cmd) error { return spawn.KillGroup(cmd) }

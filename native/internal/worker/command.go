@@ -5,10 +5,12 @@ package worker
 import (
 	"context"
 	"os/exec"
+
+	"github.com/Work-Fort/Adjutant/native/internal/spawn"
 )
 
-// flowCommand runs the flow CLI. This file differs per module (the acp
-// module uses spawn.Runner); the rest of the package is shared.
+// flowCommand runs the flow CLI as a spawn.Runner helper (design wi_b3fc4cb1
+// §4). This file differs per module; the rest of the package is shared.
 func flowCommand(ctx context.Context, bin string, args ...string) *exec.Cmd {
-	return exec.CommandContext(ctx, bin, args...)
+	return spawn.Runner(ctx, bin, nil, args...)
 }

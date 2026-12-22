@@ -20,6 +20,7 @@ import (
 	"github.com/Work-Fort/Adjutant/native/internal/handinreport"
 	"github.com/Work-Fort/Adjutant/native/internal/jobs"
 	"github.com/Work-Fort/Adjutant/native/internal/loop"
+	"github.com/Work-Fort/Adjutant/native/internal/spawn"
 	"github.com/Work-Fort/Adjutant/native/internal/watch"
 	"github.com/Work-Fort/Adjutant/native/internal/worker"
 	"github.com/Work-Fort/Adjutant/native/internal/workrecord"
@@ -32,7 +33,7 @@ import (
 // (ADJUTANT_AGENT_NAME, such as "pylon-dev"), never as the Hive display name
 // (such as "Pylon Dev"), so that the first commit does not fail.
 func workerAuthor(ctx context.Context, cfg config.Config, bashEnv []string) gitauthor.Author {
-	a := gitauthor.Resolve(ctx, cfg.Workspace, cfg.AgentName, append(os.Environ(), bashEnv...))
+	a := gitauthor.Resolve(ctx, cfg.Workspace, cfg.AgentName, spawn.ToolEnv(bashEnv...))
 	if len(a.Env) > 0 {
 		log.Printf("adjutant-native: worker: no git author configured; committing as %s <%s>", a.Name, a.Email)
 	}
