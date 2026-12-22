@@ -52,12 +52,12 @@ func TestToolEnvAllowlist(t *testing.T) {
 		Drop: []string{"ANTHROPIC_MODEL"},
 		Env:  []string{"ADJUTANT_HANDIN_SOCKET=/x", "ADJUTANT_WORKER_TRACE_JSON=again"},
 	})
-	for _, want := range []string{"PATH", "LANG", "MISE_DATA_DIR", "SHARKFIN_IDENTITY", "GIT_TERMINAL_PROMPT", "ADJUTANT_HANDIN_SOCKET"} {
+	for _, want := range []string{"PATH", "LANG", "MISE_DATA_DIR", "SHARKFIN_IDENTITY", "GIT_TERMINAL_PROMPT", "ADJUTANT_HANDIN_SOCKET", "XDG_CONFIG_HOME"} {
 		if _, ok := get(env, want); !ok {
 			t.Errorf("tool env lacks %s: %q", want, env)
 		}
 	}
-	for _, bad := range []string{"ANTHROPIC_MODEL", "ADJUTANT_WORKER_TRACE_JSON", "ADJUTANT_STATE_DIR", "LD_PRELOAD", "GIT_DIR", "SECRET_TOKEN", "XDG_CONFIG_HOME"} {
+	for _, bad := range []string{"ANTHROPIC_MODEL", "ADJUTANT_WORKER_TRACE_JSON", "ADJUTANT_STATE_DIR", "LD_PRELOAD", "GIT_DIR", "SECRET_TOKEN"} {
 		if v, ok := get(env, bad); ok {
 			t.Errorf("tool env has %s=%s", bad, v)
 		}
@@ -242,5 +242,91 @@ func must(cmd *exec.Cmd, err error) *exec.Cmd {
 func TestHasCaps(t *testing.T) {
 	if !hasCaps(1<<capSetuid|1<<capSetgid, capSetuid, capSetgid) || hasCaps(1<<capSetuid, capSetuid, capSetgid) {
 		t.Fatal("hasCaps")
+	}
+}
+
+// leadVM is the environment an ACP Lead VM's spec sets today, with whether each
+// variable must reach the agent and the tools it runs (wi_6dbcf297).
+var leadVM = []struct {
+	name  string
+	agent bool
+}{
+	// Git mTLS to Combine.
+	{"GIT_SSL_CAINFO", true}, {"GIT_SSL_CERT", true}, {"GIT_SSL_KEY", true},
+	{"GIT_CONFIG_COUNT", true}, {"GIT_CONFIG_KEY_0", true}, {"GIT_CONFIG_VALUE_0", true},
+	{"GIT_CONFIG_KEY_12", true}, {"GIT_CONFIG_VALUE_12", true},
+	{"GIT_TERMINAL_PROMPT", true}, {"GIT_CONFIG_NOSYSTEM", true},
+	{"GIT_AUTHOR_NAME", true}, {"GIT_AUTHOR_EMAIL", true},
+	{"GIT_COMMITTER_NAME", true}, {"GIT_COMMITTER_EMAIL", true},
+	{"GIT_EDITOR", true}, {"EDITOR", true},
+	// Nexus CLI.
+	{"NEXUS_URL", true}, {"NEXUS_CA_CERT", true}, {"NEXUS_CLIENT_CERT", true},
+	{"NEXUS_CLIENT_KEY", true}, {"NEXUS_VM_ID", true}, {"NEXUS_DEVICE_ADB", true},
+	// Tool caches and settings.
+	{"GOCACHE", true}, {"GOPATH", true}, {"GOFLAGS", true}, {"GOMODCACHE", true},
+	{"GOPROXY", true}, {"GOPRIVATE", true}, {"GONOSUMDB", true}, {"GOMEMLIMIT", true},
+	{"XDG_CACHE_HOME", true}, {"XDG_CONFIG_HOME", true}, {"XDG_DATA_HOME", true},
+	{"XDG_STATE_HOME", true},
+	{"COREPACK_HOME", true}, {"COREPACK_ENABLE_AUTO_PIN", true}, {"CHROME_BIN", true},
+	// Already allowed before.
+	{"PATH", true}, {"LANG", true}, {"LC_ALL", true}, {"TZ", true}, {"TERM", true},
+	{"MISE_DATA_DIR", true}, {"SHARKFIN_IDENTITY", true}, {"FLOW_URL", true},
+	{"COMBINE_URL", true}, {"HIVE_URL", true}, {"ANTHROPIC_API_KEY", true},
+	{"CLAUDE_CONFIG_DIR", true}, {"HTTPS_PROXY", true}, {"SSL_CERT_FILE", true},
+	{"NODE_EXTRA_CA_CERTS", true}, {"GH_TOKEN", true},
+	// Runner-only: never reaches the agent.
+	{"ADJUTANT_WORKER_TRACE_JSON", false}, {"ADJUTANT_TLS_KEY", false},
+	{"ADJUTANT_TLS_CERT", false}, {"ADJUTANT_STATE_DIR", false},
+	{"DBUS_SESSION_BUS_ADDRESS", false}, {"XDG_RUNTIME_DIR", false},
+	{"LD_PRELOAD", false}, {"LD_LIBRARY_PATH", false},
+	{"GIT_DIR", false}, {"GIT_WORK_TREE", false}, {"GIT_SSH_COMMAND", false},
+	{"GOROOT_FINAL", false}, {"SECRET_TOKEN", false},
+}
+
+// The agent keeps exactly the Lead VM variables it depends on: git's mTLS to
+// Combine, the Nexus CLI and tool caches; runner-only secrets stay behind.
+func TestToolEnvLeadVM(t *testing.T) {
+	for _, split := range []bool{false, true} {
+		withSplit(t, split)
+		var parent []string
+		for _, v := range leadVM {
+			parent = append(parent, v.name+"=lead-vm-"+v.name)
+		}
+		env := ToolEnv(parent, Options{})
+		for _, v := range leadVM {
+			got, ok := get(env, v.name)
+			if v.name == "DBUS_SESSION_BUS_ADDRESS" {
+				ok = got == "lead-vm-"+v.name
+			}
+			if ok != v.agent {
+				t.Errorf("split=%v: %s reaches the agent: %v, want %v", split, v.name, ok, v.agent)
+			}
+			if ok && got != "lead-vm-"+v.name {
+				t.Errorf("split=%v: %s=%q, want the VM's value", split, v.name, got)
+			}
+		}
+	}
+}
+
+// An explicit XDG_RUNTIME_DIR (a sign-in's own) still passes; only the runner's
+// inherited one is dropped.
+func TestToolEnvExplicitRuntimeDir(t *testing.T) {
+	withSplit(t, true)
+	env := ToolEnv([]string{"XDG_RUNTIME_DIR=/run/user/999"}, Options{Env: []string{"XDG_RUNTIME_DIR=/tmp/login/run"}})
+	if v, _ := get(env, "XDG_RUNTIME_DIR"); v != "/tmp/login/run" {
+		t.Errorf("XDG_RUNTIME_DIR=%q", v)
+	}
+}
+
+// A caller that removes an allowlisted variable from its Base keeps it out.
+func TestToolEnvBaseRemoves(t *testing.T) {
+	withSplit(t, false)
+	parent := []string{"PATH=/bin", "GIT_AUTHOR_NAME=vm", "GIT_SSL_CERT=/c"}
+	env := ToolEnv(parent, Options{Base: []string{"PATH=/bin", "GIT_SSL_CERT=/c"}})
+	if v, ok := get(env, "GIT_AUTHOR_NAME"); ok {
+		t.Errorf("GIT_AUTHOR_NAME=%q passed though Base removed it", v)
+	}
+	if v, _ := get(env, "GIT_SSL_CERT"); v != "/c" {
+		t.Errorf("GIT_SSL_CERT=%q", v)
 	}
 }

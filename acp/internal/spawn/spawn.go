@@ -104,7 +104,8 @@ type Options struct {
 	// Base, when not nil, is a caller-built environment that started from
 	// os.Environ() (for example git's environment with credential settings).
 	// A value that is the same as an inherited one passes only if allowlisted;
-	// a value the caller added or changed passes like Env.
+	// a value the caller added or changed passes like Env. An inherited
+	// variable missing from Base is left out.
 	Base []string
 	// Environ, when not nil, is the child's whole environment; the caller
 	// built it from its own allowlist. Env, Base and Drop are ignored.
@@ -114,29 +115,52 @@ type Options struct {
 // toolAllow are inherited variables a tool keeps by exact name.
 var toolAllow = []string{
 	"PATH", "USER", "LOGNAME", "LANG", "LANGUAGE", "TERM", "SHELL", "TZ",
-	"GIT_TERMINAL_PROMPT", "GIT_CONFIG_NOSYSTEM",
+	"GIT_TERMINAL_PROMPT", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_COUNT",
+	"GIT_EDITOR", "GIT_PAGER", "EDITOR", "VISUAL",
+	// Go toolchain caches and settings the VM spec points at the agent's disk.
+	"GOCACHE", "GOPATH", "GOFLAGS", "GOMODCACHE", "GOPROXY", "GOPRIVATE",
+	"GONOSUMDB", "GONOPROXY", "GOMEMLIMIT", "GOTOOLCHAIN",
+	// Node and browser tooling.
+	"COREPACK_HOME", "COREPACK_ENABLE_AUTO_PIN", "CHROME_BIN",
 	// Network settings the provider and tools need to reach their services.
 	"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY",
 	"http_proxy", "https_proxy", "no_proxy", "all_proxy",
 	"SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE",
-	// Devices a tool may drive.
-	"NEXUS_DEVICE_ADB", "ANDROID_SERIAL", "ADB_VENDOR_KEYS",
+	// Devices a tool may drive (NEXUS_DEVICE_ADB is covered by NEXUS_).
+	"ANDROID_SERIAL", "ADB_VENDOR_KEYS",
 	// Provider sign-ins that are tool-owned (out of scope of the threat model).
 	"GH_TOKEN", "GITHUB_TOKEN",
 }
 
 // toolAllowPrefix are inherited variable prefixes a tool keeps: mise, locale,
-// provider variables for the ACP agent and tool-owned CLI config.
+// XDG base directories, provider variables for the ACP agent and tool-owned
+// CLI config.
+//
+// GIT_SSL_*, GIT_CONFIG_KEY_/VALUE_* (with GIT_CONFIG_COUNT above) and NEXUS_*
+// carry client certificates and keys: git's mTLS to Combine and the Nexus CLI's
+// client cert on Lead VMs. They are tool-usable credentials, the same class as
+// git credentials and the Sharkfin identity the design already hands to tools
+// (wi_b3fc4cb1 §1), so the agent and its tools keep them. Runner-only secrets
+// (ADJUTANT_*, such as ADJUTANT_TLS_KEY) never match a prefix here.
 var toolAllowPrefix = []string{
-	"MISE_", "LC_",
+	"MISE_", "LC_", "XDG_",
 	"ANTHROPIC_", "CLAUDE_", "GEMINI_", "GOOGLE_", "AGY_", "COPILOT_", "OPENAI_", "CODEX_",
-	"SHARKFIN_", "FLOW_", "COMBINE_", "HIVE_",
+	"SHARKFIN_", "FLOW_", "COMBINE_", "HIVE_", "NEXUS_",
+	"GIT_SSL_", "GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_", "GIT_AUTHOR_", "GIT_COMMITTER_",
 }
 
 // toolDeny are never passed to a tool, inherited or explicit.
 var toolDeny = []string{
 	"DBUS_SESSION_BUS_ADDRESS",
 	"ADJUTANT_WORKER_TRACE_JSON",
+}
+
+// toolNoInherit are inherited variables a tool never keeps even though a
+// prefix matches; an explicit value (for example a sign-in's own runtime
+// directory) still passes. XDG_RUNTIME_DIR is the runner's session directory,
+// next to its bus.
+var toolNoInherit = []string{
+	"XDG_RUNTIME_DIR",
 }
 
 // noBus points every tool away from a session bus, so headless tools never
@@ -157,7 +181,7 @@ func AllowPrefixForTesting(prefixes ...string) (restore func()) {
 
 // ToolAllowed reports whether an inherited variable reaches a tool.
 func ToolAllowed(name string) bool {
-	if slices.Contains(toolDeny, name) {
+	if slices.Contains(toolDeny, name) || slices.Contains(toolNoInherit, name) {
 		return false
 	}
 	if slices.Contains(toolAllow, name) {
@@ -189,7 +213,13 @@ func ToolEnv(parent []string, opts Options) []string {
 	if opts.Environ != nil {
 		return append(withoutNames(opts.Environ, toolDeny), noBus)
 	}
-	env := ToolInherited(parent, opts.Drop...)
+	// With a Base, the inherited part comes from Base alone (below), so a name
+	// the caller removed from its copy of os.Environ() stays out even when it
+	// is allowlisted (for example GIT_AUTHOR_* for the runner's own save).
+	var env []string
+	if opts.Base == nil {
+		env = ToolInherited(parent, opts.Drop...)
+	}
 	env = slices.DeleteFunc(env, func(kv string) bool { return strings.HasPrefix(kv, "HOME=") })
 	env = append(env, "HOME="+toolHome(parent))
 	if opts.Base != nil {
