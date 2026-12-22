@@ -18,17 +18,7 @@ var holdGate *hold.Gate
 // waits for ctx (Flow stops or releases the runner), so the control loop
 // never spins.
 func holdTurn(ctx context.Context, what string, fn func(context.Context) error) error {
-	if err := holdWait(ctx, what); err != nil {
-		return err
-	}
-	turnCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	remove, err := holdGate.OnCancel(what, func(context.Context) error { cancel(); return nil })
-	defer remove()
-	if err != nil {
-		return holdWait(ctx, what)
-	}
-	return fn(turnCtx)
+	return holdGate.Turn(ctx, what, fn)
 }
 
 // holdWait returns nil while admission is open. Latched, it waits for ctx

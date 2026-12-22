@@ -148,41 +148,51 @@ func FromEnv(getenv func(string) string, deliver func(context.Context, Event), l
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}
-	off := func(why string) *Client {
-		logf("holds: off: %s", why)
+	cfg, err := ConfigFromEnv(getenv)
+	if err != nil {
+		logf("holds: off: %s", err.Error())
 		return nil
 	}
+	cfg.Deliver, cfg.Logf = deliver, logf
+	c, err := New(cfg)
+	if err != nil {
+		logf("holds: off: %s", err.Error())
+		return nil
+	}
+	return c
+}
+
+// ConfigFromEnv reads the Flow connection, the target and the attempt from
+// the runner's environment, as FromEnv does; Deliver and Logf are left unset.
+// The error says why holds are off.
+func ConfigFromEnv(getenv func(string) string) (Config, error) {
 	env := func(k string) string { return strings.TrimSpace(getenv(k)) }
 	if env(EnvTarget) == "" {
-		return off(EnvTarget + " is not set")
+		return Config{}, errors.New(EnvTarget + " is not set")
 	}
 	target, err := ParseTarget(env(EnvTarget))
 	if err != nil {
-		return off(err.Error())
+		return Config{}, err
 	}
 	flow, err := flowclient.ConfigFromEnv(getenv)
 	if err != nil {
-		return off("flow credential: " + err.Error())
+		return Config{}, errors.New("flow credential: " + err.Error())
 	}
 	if !flow.Enabled() {
-		return off("FLOW_URL is not set")
+		return Config{}, errors.New("FLOW_URL is not set")
 	}
 	var attempt *commonv1.AgentAttempt
 	switch target.Kind {
 	case "worker":
 		spawn, vm := env(EnvSpawnAttemptID), env(EnvVMID)
 		if spawn == "" || vm == "" {
-			return off(EnvSpawnAttemptID + " or " + EnvVMID + " is not set")
+			return Config{}, errors.New(EnvSpawnAttemptID + " or " + EnvVMID + " is not set")
 		}
 		attempt = WorkerAttempt(spawn, vm)
 	default:
 		attempt = AgentAttempt(NewIncarnationID())
 	}
-	c, err := New(Config{Flow: flow, Target: target, Attempt: attempt, Deliver: deliver, Logf: logf})
-	if err != nil {
-		return off(err.Error())
-	}
-	return c
+	return Config{Flow: flow, Target: target, Attempt: attempt}, nil
 }
 
 // WorkerAttempt is a worker's attempt.
