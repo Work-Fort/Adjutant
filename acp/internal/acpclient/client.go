@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"slices"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/Work-Fort/Adjutant/acp/internal/guard"
 	"github.com/Work-Fort/Adjutant/acp/internal/network"
+	"github.com/Work-Fort/Adjutant/acp/internal/spawn"
 )
 
 const defaultCancelGrace = 10 * time.Second
@@ -137,9 +139,10 @@ type rpcEnvelope struct {
 	Error   *rpcError       `json:"error,omitempty"`
 }
 
-// Start spawns bin with args in workDir, forcing DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent
-// and GIT_TERMINAL_PROMPT=0 so headless ACP agents never block on keyring or terminal prompts. Variables
-// named in dropEnv are not inherited.
+// Start spawns bin with args in workDir through spawn.Tool: the agent inherits
+// only the allowlisted environment (no DBUS_SESSION_BUS_ADDRESS, so headless
+// agents never block on a keyring) and gets GIT_TERMINAL_PROMPT=0. Variables
+// named in dropEnv are not inherited even when allowlisted.
 func Start(bin string, args []string, workDir string, extraEnv []string, dropEnv ...string) (*Client, error) {
 	return start(bin, args, workDir, extraEnv, dropEnv, os.Stderr)
 }
@@ -165,23 +168,15 @@ func StartForCheck(bin string, args []string, workDir string, extraEnv []string,
 	return c, err
 }
 
-func start(bin string, args []string, workDir string, extraEnv, dropEnv []string, stderr io.Writer) (*Client, error) {
-	cmd := exec.Command(bin, args...)
-	if workDir != "" {
-		cmd.Dir = workDir
-	}
-	// Only inherited variables are dropped: extraEnv may set one of them.
-	env := slices.DeleteFunc(os.Environ(), func(kv string) bool {
-		name, _, _ := strings.Cut(kv, "=")
-		return slices.Contains(dropEnv, name)
-	})
-	env = append(env, extraEnv...)
-	env = append(env,
-		"DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent",
+func start(bin string, args []string, workDir string, extraEnv, drop []string, stderr io.Writer) (*Client, error) {
+	// The agent is a tool (wi_b3fc4cb1 §4): it gets the allowlisted
+	// environment, not os.Environ(). drop narrows the allowlist further (for
+	// example account variables a profile replaces); extraEnv may set them.
+	env := append(slices.Clip(extraEnv),
 		"GIT_TERMINAL_PROMPT=0",
 		"GIT_CONFIG_NOSYSTEM=1",
 	)
-	cmd.Env = env
+	cmd := spawn.Tool(context.Background(), bin, args, spawn.Options{Dir: workDir, Env: env, Drop: drop})
 	if _, ok := stderr.(Flusher); !ok && stderr != nil && network.Active() {
 		stderr = network.RedactLines(stderr)
 	}
@@ -189,7 +184,6 @@ func start(bin string, args []string, workDir string, extraEnv, dropEnv []string
 	if _, ok := stderr.(Flusher); ok {
 		cmd.WaitDelay = stderrWait
 	}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -333,9 +327,15 @@ func (c *Client) forgetLocked(id string) {
 
 // Initialize performs the ACP initialize handshake. capabilities may be nil.
 func (c *Client) Initialize(ctx context.Context, capabilities map[string]any) error {
+	// The runner does no file work for the agent (wi_b3fc4cb1 §4): it never
+	// advertises fs or terminal, and handleServerRequest answers fs/* and
+	// terminal/* with method-not-found.
+	capabilities = maps.Clone(capabilities)
 	if capabilities == nil {
 		capabilities = map[string]any{}
 	}
+	delete(capabilities, "fs")
+	delete(capabilities, "terminal")
 	params := map[string]any{
 		"protocolVersion":    1,
 		"clientCapabilities": capabilities,

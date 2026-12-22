@@ -14,11 +14,12 @@ import (
 	"fmt"
 	"math"
 	"os"
-	"os/exec"
 	"regexp"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Work-Fort/Adjutant/acp/internal/spawn"
 )
 
 // EnvName is the variable with the time of the last turn; 0 turns it and the
@@ -347,8 +348,7 @@ type git struct {
 
 // run returns the output. Its error has the last line git wrote.
 func (g *git) run(args ...string) (string, error) {
-	cmd := exec.CommandContext(g.ctx, "git", args...)
-	cmd.Dir, cmd.Env = g.dir, g.env
+	cmd := spawn.Tool(g.ctx, "git", args, spawn.Options{Dir: g.dir, Base: g.env})
 	cmd.WaitDelay = 2 * time.Second
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr

@@ -7,9 +7,10 @@ package gitauthor
 
 import (
 	"context"
-	"os/exec"
 	"strings"
 	"time"
+
+	"github.com/Work-Fort/Adjutant/acp/internal/spawn"
 )
 
 // Author is the name and email the worker commits with, and the environment
@@ -109,9 +110,11 @@ func lookup(env []string) func(string) string {
 func gitConfig(ctx context.Context, dir string, env []string, key string) string {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", "config", "--get", key)
-	cmd.Dir = dir
-	cmd.Env = append(append([]string{}, env...), "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0")
+	cmd := spawn.Tool(ctx, "git", []string{"config", "--get", key}, spawn.Options{
+		Dir:  dir,
+		Base: env,
+		Env:  []string{"GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0"},
+	})
 	out, err := cmd.Output()
 	if err != nil {
 		return ""

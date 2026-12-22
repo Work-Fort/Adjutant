@@ -7,11 +7,16 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/Work-Fort/Adjutant/acp/internal/spawn"
 )
 
 // TestMain lets the tests run the Bash guard hook the runner configures, which
 // is this binary with --guard-bash.
 func TestMain(m *testing.M) {
+	// The fake agents and tools read their FAKE_* settings from the
+	// environment, which spawn.Tool would otherwise leave out.
+	spawn.AllowPrefixForTesting("FAKE_")
 	if os.Getenv(runMainEnv) != "" { // see runAsAdjutant
 		main()
 	}

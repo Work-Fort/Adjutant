@@ -16,6 +16,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/Work-Fort/Adjutant/acp/internal/spawn"
 )
 
 // ExitSignIn is the exit code of a worker that stopped because the provider
@@ -209,7 +211,10 @@ func runFlow(ctx context.Context, bin string, args ...string) ([]byte, error) {
 	callCtx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
 	full := append([]string{"-l", "disabled"}, args...)
-	cmd := exec.CommandContext(callCtx, bin, full...)
+	cmd, err := spawn.Runner(callCtx, bin, full, spawn.Options{})
+	if err != nil {
+		return nil, &flowError{msg: err.Error(), err: err}
+	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

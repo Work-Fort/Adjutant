@@ -4,12 +4,12 @@ package workrecord
 
 import (
 	"context"
-	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/Work-Fort/Adjutant/acp/internal/spawn"
 )
 
 // defaultLookupWait limits a look at the local repository.
@@ -307,9 +307,10 @@ func (r *Recorder) lookup(dir, ref string) string {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), r.lookupWait)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", "rev-parse", "--verify", "--quiet", "--short", ref+"^{commit}")
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "GIT_NO_LAZY_FETCH=1")
+	cmd := spawn.Tool(ctx, "git", []string{"rev-parse", "--verify", "--quiet", "--short", ref + "^{commit}"}, spawn.Options{
+		Dir: dir,
+		Env: []string{"GIT_OPTIONAL_LOCKS=0", "GIT_NO_LAZY_FETCH=1"},
+	})
 	cmd.WaitDelay = 50 * time.Millisecond
 	out, err := cmd.Output()
 	id := strings.TrimSpace(string(out))

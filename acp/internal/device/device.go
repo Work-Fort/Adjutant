@@ -16,6 +16,8 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+
+	"github.com/Work-Fort/Adjutant/acp/internal/spawn"
 )
 
 const (
@@ -134,14 +136,17 @@ func Connect(ctx context.Context, o Options) bool {
 func connectOnce(ctx context.Context, adb, addr string, timeout time.Duration) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, adb, "connect", addr)
+	cmd, err := spawn.Runner(ctx, adb, []string{"connect", addr}, spawn.Options{})
+	if err != nil {
+		return "", err
+	}
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out
 	// `adb connect` may start the adb server, which keeps running; do not wait
 	// for it to close inherited output.
 	cmd.WaitDelay = time.Second
-	err := cmd.Run()
+	err = cmd.Run()
 	if errors.Is(err, exec.ErrWaitDelay) {
 		err = nil // adb itself exited; a started server still holds the output
 	}

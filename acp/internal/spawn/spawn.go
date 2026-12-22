@@ -1,0 +1,366 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Package spawn is the one place where the runner starts child processes
+// (design wi_b3fc4cb1 rev 2, section 4). A lint test bans exec.Command and
+// exec.CommandContext everywhere else in the module.
+//
+// There are two classes of child:
+//
+//   - Tool: everything that runs code a model, a repo or a provider chooses (the
+//     ACP agent, hooks, git on the checkout, provider sign-ins). It runs as the
+//     tool user (UID/GID 1000, no supplementary groups) in its own process
+//     group, with an allowlisted environment and no extra file descriptors.
+//   - Runner: helpers that belong to the runner (sharkfin watch, flow, adb
+//     connect). They run with a fixed PATH, the runner's HOME and no LD_* or
+//     GIT_* variables.
+//
+// Without CAP_SETUID and CAP_SETGID (the image does not drop privileges yet),
+// tools run as the current user and the runner keeps its current HOME and
+// working directory, so behaviour is unchanged until the UID split ships.
+package spawn
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+)
+
+const (
+	// ToolUID and ToolGID are the tool user (agent).
+	ToolUID = 1000
+	ToolGID = 1000
+	// ToolHome is the tool user's HOME.
+	ToolHome = "/home/agent"
+	// RunnerHome is the runner user's HOME.
+	RunnerHome = "/var/lib/adjutant"
+	// RunnerPath is the PATH of runner helpers.
+	RunnerPath = "/usr/local/bin:/usr/bin:/bin"
+)
+
+// Linux capability numbers.
+const (
+	capSetgid = 6
+	capSetuid = 7
+)
+
+// canSwitch reports whether the runner can start children as another user. It
+// is a seam for tests.
+var canSwitch = func() bool {
+	return hasCaps(readCapEff(), capSetuid, capSetgid)
+}
+
+// geteuid and getegid are seams for tests.
+var (
+	geteuid = os.Geteuid
+	getegid = os.Getegid
+)
+
+// Split reports whether the UID split is active: the runner holds CAP_SETUID
+// and CAP_SETGID, so tools run as the tool user.
+func Split() bool { return canSwitch() }
+
+func readCapEff() uint64 {
+	data, err := os.ReadFile("/proc/self/status")
+	if err != nil {
+		return 0
+	}
+	for line := range strings.Lines(string(data)) {
+		if v, ok := strings.CutPrefix(line, "CapEff:"); ok {
+			n, err := strconv.ParseUint(strings.TrimSpace(v), 16, 64)
+			if err != nil {
+				return 0
+			}
+			return n
+		}
+	}
+	return 0
+}
+
+func hasCaps(eff uint64, caps ...uint) bool {
+	for _, c := range caps {
+		if eff&(1<<c) == 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// Options shape a child.
+type Options struct {
+	// Dir is the working directory. A tool's is the checkout.
+	Dir string
+	// Env holds explicit values for this child. They are added after the
+	// allowlisted inherited environment and win over it.
+	Env []string
+	// Drop names inherited variables to leave out even if allowlisted (for
+	// example the account variables a profile replaces).
+	Drop []string
+	// Base, when not nil, is a caller-built environment that started from
+	// os.Environ() (for example git's environment with credential settings).
+	// A value that is the same as an inherited one passes only if allowlisted;
+	// a value the caller added or changed passes like Env.
+	Base []string
+	// Environ, when not nil, is the child's whole environment; the caller
+	// built it from its own allowlist. Env, Base and Drop are ignored.
+	Environ []string
+}
+
+// toolAllow are inherited variables a tool keeps by exact name.
+var toolAllow = []string{
+	"PATH", "USER", "LOGNAME", "LANG", "LANGUAGE", "TERM", "SHELL", "TZ",
+	"GIT_TERMINAL_PROMPT", "GIT_CONFIG_NOSYSTEM",
+	// Network settings the provider and tools need to reach their services.
+	"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY",
+	"http_proxy", "https_proxy", "no_proxy", "all_proxy",
+	"SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE",
+	// Devices a tool may drive.
+	"NEXUS_DEVICE_ADB", "ANDROID_SERIAL", "ADB_VENDOR_KEYS",
+	// Provider sign-ins that are tool-owned (out of scope of the threat model).
+	"GH_TOKEN", "GITHUB_TOKEN",
+}
+
+// toolAllowPrefix are inherited variable prefixes a tool keeps: mise, locale,
+// provider variables for the ACP agent and tool-owned CLI config.
+var toolAllowPrefix = []string{
+	"MISE_", "LC_",
+	"ANTHROPIC_", "CLAUDE_", "GEMINI_", "GOOGLE_", "AGY_", "COPILOT_", "OPENAI_", "CODEX_",
+	"SHARKFIN_", "FLOW_", "COMBINE_", "HIVE_",
+}
+
+// toolDeny are never passed to a tool, inherited or explicit.
+var toolDeny = []string{
+	"DBUS_SESSION_BUS_ADDRESS",
+	"ADJUTANT_WORKER_TRACE_JSON",
+}
+
+// noBus points every tool away from a session bus, so headless tools never
+// block on a keyring and never see the runner's bus.
+const noBus = "DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent"
+
+// testPrefixes are extra inherited prefixes allowed by AllowPrefixForTesting.
+var testPrefixes []string
+
+// AllowPrefixForTesting lets tools inherit variables with the given prefixes
+// (for example a fake agent's FAKE_* settings) until restore is called. Only
+// tests call it.
+func AllowPrefixForTesting(prefixes ...string) (restore func()) {
+	old := testPrefixes
+	testPrefixes = append(slices.Clone(old), prefixes...)
+	return func() { testPrefixes = old }
+}
+
+// ToolAllowed reports whether an inherited variable reaches a tool.
+func ToolAllowed(name string) bool {
+	if slices.Contains(toolDeny, name) {
+		return false
+	}
+	if slices.Contains(toolAllow, name) {
+		return true
+	}
+	for _, p := range slices.Concat(toolAllowPrefix, testPrefixes) {
+		if strings.HasPrefix(name, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// ToolInherited is the part of parent that a tool inherits, without the names
+// in drop.
+func ToolInherited(parent []string, drop ...string) []string {
+	var out []string
+	for _, kv := range parent {
+		name, _, _ := strings.Cut(kv, "=")
+		if ToolAllowed(name) && !slices.Contains(drop, name) {
+			out = append(out, kv)
+		}
+	}
+	return out
+}
+
+// ToolEnv is the whole environment of a tool child built from parent.
+func ToolEnv(parent []string, opts Options) []string {
+	if opts.Environ != nil {
+		return append(withoutNames(opts.Environ, toolDeny), noBus)
+	}
+	env := ToolInherited(parent, opts.Drop...)
+	env = slices.DeleteFunc(env, func(kv string) bool { return strings.HasPrefix(kv, "HOME=") })
+	env = append(env, "HOME="+toolHome(parent))
+	if opts.Base != nil {
+		inherited := map[string]bool{}
+		for _, kv := range parent {
+			inherited[kv] = true
+		}
+		for _, kv := range withoutNames(opts.Base, toolDeny) {
+			name, _, _ := strings.Cut(kv, "=")
+			if name == "HOME" && inherited[kv] {
+				continue
+			}
+			if !inherited[kv] || (ToolAllowed(name) && !slices.Contains(opts.Drop, name)) {
+				env = append(env, kv)
+			}
+		}
+	}
+	env = append(env, withoutNames(opts.Env, toolDeny)...)
+	env = append(env, noBus)
+	return dedup(env)
+}
+
+func toolHome(parent []string) string {
+	if canSwitch() {
+		return ToolHome
+	}
+	if h := lookup(parent, "HOME"); h != "" {
+		return h
+	}
+	return ToolHome
+}
+
+// Tool returns a command for a tool child. The caller sets stdio and starts it.
+func Tool(ctx context.Context, name string, args []string, opts Options) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Dir = opts.Dir
+	cmd.Env = ToolEnv(os.Environ(), opts)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if canSwitch() && (geteuid() != ToolUID || getegid() != ToolGID) {
+		cmd.SysProcAttr.Credential = &syscall.Credential{Uid: ToolUID, Gid: ToolGID, Groups: []uint32{}}
+	}
+	cmd.ExtraFiles = nil
+	return cmd
+}
+
+// RunnerEnv is the whole environment of a runner helper built from parent.
+// LD_* and GIT_* never pass; PATH is fixed; with the UID split HOME and XDG_*
+// are the runner's own.
+func RunnerEnv(parent []string, opts Options) []string {
+	split := canSwitch()
+	src := parent
+	if opts.Environ != nil {
+		src = opts.Environ
+	}
+	keep := func(kv string) bool {
+		name, _, _ := strings.Cut(kv, "=")
+		if strings.HasPrefix(name, "LD_") || strings.HasPrefix(name, "GIT_") || name == "PATH" {
+			return false
+		}
+		if split && (name == "HOME" || strings.HasPrefix(name, "XDG_") || name == "TMPDIR") {
+			return false
+		}
+		return !slices.Contains(opts.Drop, name)
+	}
+	var env []string
+	for _, kv := range src {
+		if keep(kv) {
+			env = append(env, kv)
+		}
+	}
+	env = append(env, "PATH="+RunnerPath)
+	if split {
+		env = append(env,
+			"HOME="+RunnerHome,
+			"TMPDIR="+filepath.Join(RunnerHome, "tmp"),
+			"XDG_CONFIG_HOME="+filepath.Join(RunnerHome, ".config"),
+			"XDG_CACHE_HOME="+filepath.Join(RunnerHome, ".cache"),
+			"XDG_DATA_HOME="+filepath.Join(RunnerHome, ".local/share"),
+			"XDG_STATE_HOME="+filepath.Join(RunnerHome, ".local/state"),
+		)
+	}
+	if opts.Environ == nil {
+		for _, kv := range opts.Env {
+			if keep(kv) {
+				env = append(env, kv)
+			}
+		}
+	}
+	return dedup(env)
+}
+
+// Runner returns a command for a runner helper. name is resolved to an
+// absolute path with the runner's own PATH; with the UID split the binary must
+// be owned by root and not writable by group or others, and the working
+// directory defaults to the runner's HOME (never the workspace).
+func Runner(ctx context.Context, name string, args []string, opts Options) (*exec.Cmd, error) {
+	bin, err := resolve(name)
+	if err != nil {
+		return nil, err
+	}
+	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.Env = RunnerEnv(os.Environ(), opts)
+	cmd.Dir = opts.Dir
+	if canSwitch() && cmd.Dir == "" {
+		cmd.Dir = RunnerHome
+	}
+	cmd.ExtraFiles = nil
+	return cmd, nil
+}
+
+func resolve(name string) (string, error) {
+	bin := name
+	if !filepath.IsAbs(bin) {
+		p, err := exec.LookPath(name)
+		if err != nil {
+			return "", err
+		}
+		if bin, err = filepath.Abs(p); err != nil {
+			return "", err
+		}
+	}
+	if canSwitch() {
+		if err := checkOwner(bin); err != nil {
+			return "", err
+		}
+	}
+	return bin, nil
+}
+
+// checkOwner refuses a runner binary that a tool could have replaced.
+func checkOwner(bin string) error {
+	fi, err := os.Stat(bin)
+	if err != nil {
+		return err
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok || st.Uid != 0 || fi.Mode().Perm()&0o022 != 0 {
+		return fmt.Errorf("spawn: runner binary %s must be owned by root and not writable by others", bin)
+	}
+	return nil
+}
+
+func lookup(env []string, name string) string {
+	for i := len(env) - 1; i >= 0; i-- {
+		if v, ok := strings.CutPrefix(env[i], name+"="); ok {
+			return v
+		}
+	}
+	return ""
+}
+
+func withoutNames(env, names []string) []string {
+	return slices.DeleteFunc(slices.Clone(env), func(kv string) bool {
+		name, _, _ := strings.Cut(kv, "=")
+		return slices.Contains(names, name)
+	})
+}
+
+// dedup keeps the last value of each name, in first-seen order.
+func dedup(env []string) []string {
+	last := map[string]int{}
+	for i, kv := range env {
+		name, _, _ := strings.Cut(kv, "=")
+		last[name] = i
+	}
+	out := make([]string, 0, len(last))
+	for i, kv := range env {
+		name, _, _ := strings.Cut(kv, "=")
+		if last[name] == i {
+			out = append(out, kv)
+		}
+	}
+	return out
+}

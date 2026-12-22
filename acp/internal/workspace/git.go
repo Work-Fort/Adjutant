@@ -7,9 +7,10 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/Work-Fort/Adjutant/acp/internal/spawn"
 )
 
 // GitEnv returns base Git environment overrides that prevent interactive hangs
@@ -76,8 +77,7 @@ func Sync(ctx context.Context, workspaceDir, repoURL, branch, stateDir, sshKeyFi
 }
 
 func runGit(ctx context.Context, env []string, args ...string) error {
-	cmd := exec.CommandContext(ctx, "git", args...)
-	cmd.Env = env
+	cmd := spawn.Tool(ctx, "git", args, spawn.Options{Base: env})
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out

@@ -11,16 +11,14 @@ import (
 	"io"
 	"log"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"slices"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
 
 	"github.com/Work-Fort/Adjutant/acp/internal/config"
 	"github.com/Work-Fort/Adjutant/acp/internal/hive"
+	"github.com/Work-Fort/Adjutant/acp/internal/spawn"
 )
 
 const (
@@ -98,13 +96,11 @@ func readClaudeModelSize(ctx context.Context, cfg config.Config, model string) (
 	if err := os.Mkdir(cfgDir, 0o700); err != nil {
 		return 0, err
 	}
-	cmd := exec.CommandContext(ctx, bin, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--model", model)
-	cmd.Dir = dir
-	cmd.Env = append(slices.DeleteFunc(os.Environ(), func(kv string) bool {
-		name, _, _ := strings.Cut(kv, "=")
-		return slices.Contains(claudeSizeDropEnv, name)
-	}), "CLAUDE_CONFIG_DIR="+cfgDir, "DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent", "GIT_TERMINAL_PROMPT=0")
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd := spawn.Tool(ctx, bin, []string{"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--model", model}, spawn.Options{
+		Dir:  dir,
+		Drop: claudeSizeDropEnv,
+		Env:  []string{"CLAUDE_CONFIG_DIR=" + cfgDir, "GIT_TERMINAL_PROMPT=0"},
+	})
 	// exec kills the group only while the process is not yet waited for.
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = 2 * time.Second
