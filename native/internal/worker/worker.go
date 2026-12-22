@@ -209,7 +209,7 @@ func runFlow(ctx context.Context, bin string, args ...string) ([]byte, error) {
 	callCtx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
 	full := append([]string{"-l", "disabled"}, args...)
-	cmd := exec.CommandContext(callCtx, bin, full...)
+	cmd := flowCommand(callCtx, bin, full...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

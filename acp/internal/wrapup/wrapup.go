@@ -13,13 +13,10 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"os"
 	"regexp"
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/Work-Fort/Adjutant/acp/internal/spawn"
 )
 
 // EnvName is the variable with the time of the last turn; 0 turns it and the
@@ -146,7 +143,7 @@ type Options struct {
 	// Secret tells whether a text, the changes to be pushed, has a secret.
 	Secret  func(string) bool
 	Timeout time.Duration // SaveTimeout if 0
-	Env     []string      // of git, os.Environ() if nil
+	Env     []string      // of git, defaultEnv() if nil (command.go)
 	// Name and Email are the git author of the commit if git has none: the
 	// worker's (gitauthor.Resolve). "adjutant-worker" if empty.
 	Name  string
@@ -192,13 +189,13 @@ func CommitMessage(itemID string) string {
 // Pending tells quickly whether Save would have anything to save: whether dir
 // is a git repository with changes, or with commits that are not on the
 // remote of branch. It is false if git fails or takes longer than a few
-// seconds. env is that of git, os.Environ() if nil.
+// seconds. env is that of git, defaultEnv() if nil (command.go).
 func Pending(ctx context.Context, dir, branch string, env []string) bool {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	g := &git{ctx: ctx, dir: dir, env: env}
 	if g.env == nil {
-		g.env = os.Environ()
+		g.env = defaultEnv()
 	}
 	g.env = append(g.env, "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0", "LC_ALL=C")
 	status, err := g.run("status", "--porcelain", "--untracked-files=all")
@@ -230,7 +227,7 @@ func Save(ctx context.Context, opts Options) Result {
 	defer cancel()
 	g := &git{ctx: ctx, dir: opts.Dir, env: opts.Env}
 	if g.env == nil {
-		g.env = os.Environ()
+		g.env = defaultEnv()
 	}
 	g.env = append(g.env, "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0", "LC_ALL=C")
 	commit := "" // once committed, a partial result names it
@@ -348,7 +345,7 @@ type git struct {
 
 // run returns the output. Its error has the last line git wrote.
 func (g *git) run(args ...string) (string, error) {
-	cmd := spawn.Tool(g.ctx, "git", args, spawn.Options{Dir: g.dir, Base: g.env})
+	cmd := gitCommand(g.ctx, g.dir, g.env, args...)
 	cmd.WaitDelay = 2 * time.Second
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr

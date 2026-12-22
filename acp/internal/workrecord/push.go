@@ -8,8 +8,6 @@ import (
 	"regexp"
 	"strings"
 	"time"
-
-	"github.com/Work-Fort/Adjutant/acp/internal/spawn"
 )
 
 // defaultLookupWait limits a look at the local repository.
@@ -307,10 +305,7 @@ func (r *Recorder) lookup(dir, ref string) string {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), r.lookupWait)
 	defer cancel()
-	cmd := spawn.Tool(ctx, "git", []string{"rev-parse", "--verify", "--quiet", "--short", ref + "^{commit}"}, spawn.Options{
-		Dir: dir,
-		Env: []string{"GIT_OPTIONAL_LOCKS=0", "GIT_NO_LAZY_FETCH=1"},
-	})
+	cmd := gitCommand(ctx, dir, []string{"GIT_OPTIONAL_LOCKS=0", "GIT_NO_LAZY_FETCH=1"}, "rev-parse", "--verify", "--quiet", "--short", ref+"^{commit}")
 	cmd.WaitDelay = 50 * time.Millisecond
 	out, err := cmd.Output()
 	id := strings.TrimSpace(string(out))
