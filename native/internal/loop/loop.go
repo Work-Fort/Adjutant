@@ -766,7 +766,11 @@ func defaultBashExecutor(workspace string, timeout time.Duration, maxBytes int, 
 		cmd.Stdout = &out
 		cmd.Stderr = &out
 
-		err := cmd.Run()
+		done, err := shell.Start(cmd, "bash tool")
+		if err == nil {
+			err = cmd.Wait()
+			done()
+		}
 		output := truncateOutput(out.String(), maxBytes)
 
 		if err == nil {

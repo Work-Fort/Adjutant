@@ -205,8 +205,9 @@ func (m *Manager) Start(name, command string, timeout time.Duration) (Job, error
 
 	// Record the job first, so that no job can run without a boot knowing it.
 	m.jobs = append(m.jobs, e)
+	untrack := func() {}
 	if err = m.saveLocked(); err == nil {
-		err = cmd.Start()
+		untrack, err = shell.Start(cmd, "background job")
 	}
 	if err != nil {
 		stop()
@@ -222,6 +223,7 @@ func (m *Manager) Start(name, command string, timeout time.Duration) (Job, error
 	}
 	m.wg.Go(func() {
 		job := m.wait(ctx, e, cmd, out)
+		untrack()
 		if m.opts.Ended != nil {
 			m.opts.Ended(job)
 		}

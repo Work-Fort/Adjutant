@@ -156,7 +156,7 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt, model
 	if reporter != nil {
 		allowed = func() { report("Hand-in report") }
 	}
-	if gate := watch.NewReportingHandInGate(follower, logf, allowed); gate != nil {
+	if gate := watch.NewLatchedHandInGate(follower, holdGate.Refusal, logf, allowed); gate != nil {
 		setHold(func(command string) string {
 			if !guard.RunsTransition(command, tpl.HandIn) {
 				return ""

@@ -40,12 +40,39 @@ const (
 // MaxHandInHolds times. A nil HandInGate never holds.
 type HandInGate struct {
 	follower *Follower
+	refuse   func() string
 	logf     func(string, ...any)
 	// allowed, if set, runs before a hand-in is let through (it posts the
 	// hand-in report). It must be bounded.
 	allowed func()
 	mu      sync.Mutex
 	holds   int
+}
+
+// NewLatchedHandInGate is NewReportingHandInGate with refuse asked first: while it
+// returns a reason, every hand-in is refused with it, without counting a hold
+// (a Flow hold that closed admission). It is never nil when refuse is set,
+// even without a follower.
+func NewLatchedHandInGate(follower *Follower, refuse func() string, logf func(string, ...any), allowed func()) *HandInGate {
+	if refuse == nil {
+		return NewReportingHandInGate(follower, logf, allowed)
+	}
+	if logf == nil {
+		logf = func(string, ...any) {}
+	}
+	return &HandInGate{follower: follower, refuse: refuse, logf: logf, allowed: allowed}
+}
+
+// refusal is the reason of refuse, or "".
+func (g *HandInGate) refusal() string {
+	if g.refuse == nil {
+		return ""
+	}
+	if why := g.refuse(); why != "" {
+		g.logf("refusing the hand-in: %s", why)
+		return why
+	}
+	return ""
 }
 
 // NewHandInGate returns the gate of follower's messages, nil without a
@@ -88,6 +115,9 @@ func (g *HandInGate) Hold() string {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if why := g.refusal(); why != "" {
+		return "The runner refused this hand-in and did not run the command: " + why
+	}
 	if !g.hold() {
 		g.allow()
 		return ""
@@ -105,6 +135,9 @@ func (g *HandInGate) HoldQueued() bool {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.refusal() != "" {
+		return true
+	}
 	if g.hold() {
 		return true
 	}

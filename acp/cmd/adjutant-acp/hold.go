@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"context"
+	"sync/atomic"
+	"time"
+
+	"github.com/Work-Fort/Adjutant/acp/internal/acpclient"
+	"github.com/Work-Fort/Adjutant/acp/internal/hold"
+)
+
+// holdGate latches admission on a Flow hold of this runner's own attempt. nil
+// (always open) until run sets it.
+var holdGate *hold.Gate
+
+// cancelSettle is how long the agent gets between session/cancel and close.
+const cancelSettle = 250 * time.Millisecond
+
+// holdSession tracks the agent's process group (its tools and their
+// descendants) and registers the cancel of its prompt: session/cancel, then
+// close. Both end when the agent exits. setSession names the session once it
+// exists.
+func holdSession(c *acpclient.Client) (setSession func(string), err error) {
+	var sid atomic.Pointer[string]
+	untrack, err := holdGate.Track(c.PID(), "acp agent")
+	if err != nil {
+		return nil, err
+	}
+	remove, err := holdGate.OnCancel("acp session", func(ctx context.Context) error {
+		if id := sid.Load(); id != nil {
+			_ = c.CancelSession(*id)
+			// A moment for the agent to take the cancel before it is closed.
+			select {
+			case <-c.Exited():
+			case <-ctx.Done():
+			case <-time.After(cancelSettle):
+			}
+		}
+		return c.CloseWithin(ctx)
+	})
+	if err != nil {
+		untrack()
+		return nil, err
+	}
+	go func() {
+		<-c.Exited()
+		untrack()
+		remove()
+	}()
+	return func(id string) { sid.Store(&id) }, nil
+}
+
+// holdTurn runs one turn that a hold cancels. While latched it runs nothing and
+// waits for ctx (Flow stops or releases the runner), so the control loop
+// never spins.
+func holdTurn(ctx context.Context, what string, fn func(context.Context) error) error {
+	if err := holdWait(ctx, what); err != nil {
+		return err
+	}
+	turnCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	remove, err := holdGate.OnCancel(what, func(context.Context) error { cancel(); return nil })
+	defer remove()
+	if err != nil {
+		return holdWait(ctx, what)
+	}
+	return fn(turnCtx)
+}
+
+// holdWait returns nil while admission is open. Latched, it waits for ctx
+// to end and returns its error.
+func holdWait(ctx context.Context, what string) error {
+	if holdGate.Admit(what) == nil {
+		return nil
+	}
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+// holdIdle waits while the gate is latched: it reports whether it waited.
+func holdIdle(ctx context.Context, live interface{ Idle() }) bool {
+	if !holdGate.Closed() {
+		return false
+	}
+	live.Idle()
+	select {
+	case <-ctx.Done():
+	case <-time.After(time.Minute):
+	}
+	return true
+}
