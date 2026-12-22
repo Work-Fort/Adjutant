@@ -104,6 +104,16 @@ while IFS= read -r line; do
       count=$(wc -l < "$FAKE_PROMPT_LOG")
       case "$mode" in
         ok) hand_in; end_turn ;;
+        report|reportsilent)
+          if [ "$FAKE_ACP_MODE" = report ]; then
+            update '{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Working."}}'
+            update '{"sessionUpdate":"tool_call","toolCallId":"r1","name":"Bash","kind":"execute","status":"completed","rawInput":{"command":"true"}}'
+            update '{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"## Report\n\nWidget built with sk-ant-api-test; all tests pass."}}'
+          fi
+          printf '{"jsonrpc":"2.0","id":99,"method":"session/request_permission","params":{"sessionId":"sess_w","toolCall":{"toolCallId":"r2","rawInput":{"command":"flow items transition wi_e2e --transition trn_df_review"}},"options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]}}\n'
+          IFS= read -r perm
+          echo "permission $perm" >> "$FAKE_FLOW_LOG"
+          hand_in; end_turn ;;
         never) end_turn ;;
         meta)
           meta_log "prompt$count"
@@ -194,6 +204,9 @@ case "$1 $2" in
     echo '{"id":"wi_e2e","instance_id":"ins_e2e","title":"E2E item","description":"Build the widget.","current_step_id":"'"$step"'","priority":"high","fields":{"base_branch":"master","combine_branch":"feat/widget"}}'
     if [ -n "${FAKE_FLOW_HANDS_IN:-}" ]; then echo stp_df_local_review > "$FAKE_STEP_FILE"; fi ;;
   "items history") echo '[]' ;;
+  "items comment")
+    { echo "--- comment"; cat; echo; } >> "$FAKE_FLOW_LOG.comments"
+    if [ -n "${FAKE_FLOW_COMMENT_FAIL:-}" ]; then echo 'Error: API 422: too long' >&2; exit 1; fi ;;
   "instances get") echo '{"id":"ins_e2e","name":"widget-sdlc"}' ;;
 esac
 `
@@ -233,6 +246,7 @@ func newWorkerHarness(t *testing.T, mode string, extraEnv map[string]string) wor
 		"FAKE_PROMPT_LOG":                  h.promptLog,
 		"FAKE_FLOW_LOG":                    h.flowLog,
 		"FAKE_FLOW_FAIL":                   "",
+		"FAKE_FLOW_COMMENT_FAIL":           "",
 		"FAKE_FLOW_RECOVERS_AFTER":         "",
 		"FAKE_STEP_FILE":                   filepath.Join(root, "step"),
 		"ADJUTANT_ACP_MODE":                "claude-agent-acp",
@@ -265,6 +279,7 @@ func newWorkerHarness(t *testing.T, mode string, extraEnv map[string]string) wor
 		"HIVE_URL":                         "",
 		"ALLOT_HUB_URL":                    "",
 		"FLOW_WORK_ITEM_ID":                "",
+		"FLOW_URL":                         "", // no capability check against a real Flow
 		"FLOW_INSTANCE_ID":                 "",
 		"FLOW_WORKING_STEP":                "",
 		"FLOW_HAND_IN_TRANSITION":          "",

@@ -678,6 +678,15 @@ The exit code (`1`) and the last log line (`NOT handed in`) are as before. The r
 
 With [`FLOW_WORKER_OUTPUT=none`](#other-flow-templates), the two texts say to deliver the work the way the work item says, and step 3 is left out.
 
+### Hand-in report on the item
+
+By default the runner itself delivers the agent's report to Flow at every hand-in, so that it is not only in the log. Briefs no longer need to ask the agent for a hand-in comment.
+
+- **When:** when the runner lets the agent's bash hand-in command through, before the hand-in command runs (Flow stops the worker about a second after it). One per hand-in, so a rework hand-in posts its own; the same hand-in checked again (for example after a hold for Sharkfin messages) posts nothing more. At the worker timeout or the turn limit, after the last turn and the runner's save, it posts a `Timeout report` or `Turn-limit report` that says the item was NOT handed in. Persistent agents post nothing.
+- **What:** a heading (`Hand-in report`, or the limit report), a facts block (the pushes the record saw, with branch and commit, or `No git push was run`; whether `wip/<item>` was saved), and the agent's final message: the same text the [record](#record-of-the-work) shows, the agent's message before the hand-in command. Without text: `No final report from the agent.` It goes through the record's filter, has at most 15 KiB (Flow refuses more than 16 KiB) and is cut with a marker. Never prompts, tool output, credentials or reasoning.
+- **How:** if Flow's `/ui/health` answer lists the `report` capability (checked once at the start), the runner writes the report to `$ADJUTANT_STATE_DIR/handin-report.md`, names it in `FLOW_REPORT_FILE` in the agent's environment, and the hand-in transition carries it (`flow items transition --report-file`, Flow wi_85b0e177); no comment is posted. Otherwise it posts an item comment with `flow items comment <item> --body-file -`, with up to 3 attempts within 10 s.
+- **Never blocks:** a failed comment is logged once (`posting the hand-in report on <item> failed (the hand-in goes ahead)`) and the hand-in goes ahead unchanged.
+
 ### Record of the work
 
 A worker prints to its log what the agent did, so that a lead can see why a hand-in looks wrong. Every line starts with `adjutant-native: worker: record: `, so `grep 'record: '` finds all of them:

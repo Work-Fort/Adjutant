@@ -30,6 +30,7 @@ import (
 	"github.com/Work-Fort/Adjutant/acp/internal/flowclient"
 	"github.com/Work-Fort/Adjutant/acp/internal/gitauthor"
 	"github.com/Work-Fort/Adjutant/acp/internal/guard"
+	"github.com/Work-Fort/Adjutant/acp/internal/handinreport"
 	"github.com/Work-Fort/Adjutant/acp/internal/handoff"
 	"github.com/Work-Fort/Adjutant/acp/internal/hive"
 	"github.com/Work-Fort/Adjutant/acp/internal/hook"
@@ -343,6 +344,8 @@ func run() (exitCode int) {
 	}
 	// handIn holds a worker's hand-in while Sharkfin messages wait for it.
 	var handIn atomic.Pointer[watch.HandInGate]
+	// reporter posts a worker's hand-in report (nil unless a worker).
+	var reporter *handinreport.Sender
 	// setup does everything before the first session for the current cfg.
 	setup := func() (code int, ok bool) {
 		addRecordSecrets(record, cfg)
@@ -385,6 +388,10 @@ func run() (exitCode int) {
 			// The Bash guard hook asks the runner on this socket.
 			procEnv = append(procEnv, watch.HandInSocketEnv+"="+handInSocket(cfg))
 			procEnv = append(procEnv, cfg.FlowTemplate.HandInEnviron()...)
+			if reporter == nil {
+				reporter = newHandInReporter(ctx, cfg)
+			}
+			procEnv = append(procEnv, reporter.Environ()...)
 			if senderMetadata != nil {
 				// Not what an earlier run in this state directory left there.
 				senderMetadata.Remove()
@@ -765,6 +772,7 @@ func run() (exitCode int) {
 			trace:     trace,
 			author:    author,
 			handIn:    &handIn,
+			reporter:  func() *handinreport.Sender { return reporter },
 			bootstrap: func() string { return bootstrap },
 			ensure:    ensureSession,
 			close:     closeSession,
@@ -1542,6 +1550,8 @@ type workerSession struct {
 	// handIn receives the gate that holds the hand-in for Sharkfin messages
 	// (nil: none is kept).
 	handIn *atomic.Pointer[watch.HandInGate]
+	// reporter returns the sender of the hand-in report (nil: none).
+	reporter func() *handinreport.Sender
 }
 
 // handInSocket is the unix socket the Bash guard hook asks the worker's
@@ -1576,9 +1586,29 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 	defer follower.Stop()
 	// While messages wait, the hand-in is refused with them, so that the agent
 	// answers them before Flow stops the worker.
-	gate := watch.NewHandInGate(follower, func(format string, args ...any) {
+	var reporter *handinreport.Sender
+	if s.reporter != nil {
+		reporter = s.reporter()
+	}
+	// report delivers the hand-in report once per hand-in; label says which.
+	report := func(label string) {
+		if reporter == nil {
+			return
+		}
+		if how := reporter.Deliver(ctx, record.Report(label)); how != "" {
+			log.Printf("adjutant-acp: worker: delivered the hand-in report (%s)", how)
+		}
+	}
+	// handInLabel names the report of a hand-in by the agent.
+	var handInLabel atomic.Value
+	handInLabel.Store("Hand-in report")
+	var allowed func()
+	if reporter != nil {
+		allowed = func() { report(handInLabel.Load().(string)) }
+	}
+	gate := watch.NewReportingHandInGate(follower, func(format string, args ...any) {
 		log.Printf("adjutant-acp: worker: "+format, args...)
-	})
+	}, allowed)
 	if s.handIn != nil {
 		s.handIn.Store(gate)
 	}
@@ -1642,10 +1672,12 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 			return exit(1, "worker timeout (%s) exceeded; work item %s was NOT handed in", cfg.WorkerTimeout, itemID)
 		}
 		if cfg.WorkerWrapup <= 0 {
+			report("Timeout report: the worker timed out and the item was NOT handed in")
 			record.Finish() // this is the end, and closing the session can take a while
 			s.close()
 			return timedOut()
 		}
+		handInLabel.Store("Wrap-up hand-in report (handed in in the last turn after the worker timeout)")
 		if usable {
 			log.Printf("adjutant-acp: worker: worker timeout (%s) reached; giving the agent a last turn of at most %s to save its work", cfg.WorkerTimeout, cfg.WorkerWrapup)
 			wrapCtx, cancelWrap := context.WithTimeout(ctx, cfg.WorkerWrapup)
@@ -1673,6 +1705,7 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 			return shutdown()
 		}
 		if tpl.NoGit {
+			report("Timeout report: the worker timed out and the item was NOT handed in")
 			return timedOut() // the runner cannot deliver for the agent
 		}
 		res := wrapup.Save(ctx, wrapup.Options{Dir: cfg.Workspace, ItemID: itemID, Branch: itemBranch, Secret: record.Secret, Name: s.author.Name, Email: s.author.Email})
@@ -1683,6 +1716,7 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 			log.Printf("adjutant-acp: worker: %s", record.Filter(line))
 			record.Note(line)
 		}
+		report("Timeout report: the worker timed out and the item was NOT handed in")
 		return timedOut()
 	}
 

@@ -120,6 +120,7 @@ type Recorder struct {
 	text      message
 	recent    [5]message // nonblank texts before text, newest first
 	notes     []string
+	pushFacts []string // the last pushes, for Report
 }
 
 type budget struct{ bytes, lines int }
@@ -320,11 +321,13 @@ func (r *Recorder) CommandEnded(id string, res Result) {
 		push  bool
 	}
 	var entries []entry
+	var pushLines [][]string
 	if failed || len(pushes) > 0 || handIn {
 		r.secrets.refresh(refreshWait)
 		explained := false
 		for _, e := range r.describePushes(pushes, res) {
 			entries = append(entries, entry{e.lines, true})
+			pushLines = append(pushLines, e.lines)
 			explained = explained || e.explains
 		}
 		// A hand-in uses the budget of pushes, so that failed commands
@@ -354,6 +357,9 @@ func (r *Recorder) CommandEnded(id string, res Result) {
 	}
 	for _, e := range entries {
 		r.entry(e.lines, e.push)
+	}
+	for _, l := range pushLines {
+		r.notePush(l)
 	}
 }
 

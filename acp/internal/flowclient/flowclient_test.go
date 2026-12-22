@@ -527,3 +527,22 @@ func TestWakerHealthOfSave(t *testing.T) {
 		t.Fatalf("health %q after the wake was saved", m)
 	}
 }
+
+func TestHealthHasCapability(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		want bool
+	}{
+		{`{"status":"ok","capabilities":["trace","report"]}`, true},
+		{`{"capabilities":{"report":true}}`, true},
+		{`{"capabilities":{"report":{"max_bytes":16384}}}`, true},
+		{`{"capabilities":{"report":false}}`, false},
+		{`{"capabilities":["trace"]}`, false},
+		{`{"status":"ok"}`, false},
+		{`not json`, false},
+	} {
+		if got := flowclient.HealthHasCapability([]byte(tc.body), "report"); got != tc.want {
+			t.Errorf("%s: got %v", tc.body, got)
+		}
+	}
+}

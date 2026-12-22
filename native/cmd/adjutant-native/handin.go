@@ -17,6 +17,7 @@ import (
 	"github.com/Work-Fort/Adjutant/native/internal/flowclient"
 	"github.com/Work-Fort/Adjutant/native/internal/gitauthor"
 	"github.com/Work-Fort/Adjutant/native/internal/guard"
+	"github.com/Work-Fort/Adjutant/native/internal/handinreport"
 	"github.com/Work-Fort/Adjutant/native/internal/jobs"
 	"github.com/Work-Fort/Adjutant/native/internal/loop"
 	"github.com/Work-Fort/Adjutant/native/internal/watch"
@@ -99,6 +100,14 @@ func (w *workerJobs) await(ctx context.Context, limit time.Duration) (notices st
 	}
 }
 
+// label names the report of a worker that reached a limit.
+func label(limit *loop.TurnLimitError) string {
+	if limit != nil {
+		return "Turn-limit"
+	}
+	return "Timeout"
+}
+
 // maxWorkerReprompts is how often a worker that ended its turn without handing
 // in its work item is told to continue.
 const maxWorkerReprompts = 5
@@ -111,8 +120,9 @@ const maxWorkerReprompts = 5
 // is only in the record: Flow also keeps stdout, where nothing would filter it.
 // setNotice registers what the agent is told before its next model call.
 // setHold registers what refuses a bash command (a hand-in held for Sharkfin
-// messages). author is the git author the runner saves the workspace as.
-func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt, model string, author gitauthor.Author, background *workerJobs, record *workrecord.Recorder, trace *flowclient.Trace, turn func(context.Context, string) (string, error), setNotice func(func(int) string), setHold func(func(string) string)) int {
+// messages). reporter delivers the hand-in report (nil: none). author is the
+// git author the runner saves the workspace as.
+func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt, model string, author gitauthor.Author, background *workerJobs, record *workrecord.Recorder, trace *flowclient.Trace, reporter *handinreport.Sender, turn func(context.Context, string) (string, error), setNotice func(func(int) string), setHold func(func(string) string)) int {
 	logf := func(format string, args ...any) { log.Printf("adjutant-native: worker: "+format, args...) }
 	tpl := cfg.FlowTemplate
 	flowOpts := worker.Options{
@@ -133,7 +143,20 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt, model
 	defer follower.Stop()
 	// While messages wait, the hand-in is refused with them, so that the agent
 	// answers them before Flow stops the worker.
-	if gate := watch.NewHandInGate(follower, logf); gate != nil {
+	// report delivers the hand-in report once per hand-in; label says which.
+	report := func(label string) {
+		if reporter == nil {
+			return
+		}
+		if how := reporter.Deliver(ctx, record.Report(label)); how != "" {
+			logf("delivered the hand-in report (%s)", how)
+		}
+	}
+	var allowed func()
+	if reporter != nil {
+		allowed = func() { report("Hand-in report") }
+	}
+	if gate := watch.NewReportingHandInGate(follower, logf, allowed); gate != nil {
 		setHold(func(command string) string {
 			if !guard.RunsTransition(command, tpl.HandIn) {
 				return ""
@@ -214,6 +237,7 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt, model
 				record.Note(line)
 			}
 		}
+		report(fmt.Sprintf("%s report: the %s was exceeded and the item was NOT handed in", label(limit), cause))
 		return exit(1, "%s exceeded; work item %s was NOT handed in", cause, itemID)
 	}
 

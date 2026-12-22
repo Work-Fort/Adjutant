@@ -175,7 +175,7 @@ func ensureAgyHooks(geminiDir, selfBin string) error {
 			"hooks": []any{map[string]any{
 				"type":    "command",
 				"command": guardSelfBin(selfBin) + " --guard-bash",
-				"timeout": 10,
+				"timeout": 20, // the runner can post the hand-in report (at most 10 s) first
 			}},
 		}},
 	}
@@ -268,7 +268,7 @@ func ensureCopilotHooks(copilotConfigDir, selfBin string) error {
 	desired := map[string]any{
 		"type":       "command",
 		"bash":       guardCmd,
-		"timeoutSec": 10,
+		"timeoutSec": 20, // the runner can post the hand-in report (at most 10 s) first
 	}
 	var list []any
 	if existing, ok := hooksMap["preToolUse"].([]any); ok {
@@ -408,7 +408,7 @@ func upsertGuardBashHook(hooksMap map[string]any, guardCmd string) {
 	desiredHook := map[string]any{
 		"type":      "command",
 		"command":   guardCmd,
-		"timeout":   10,
+		"timeout":   20, // the runner can post the hand-in report (at most 10 s) first
 		"onFailure": "block",
 	}
 
