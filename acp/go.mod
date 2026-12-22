@@ -6,6 +6,8 @@ require (
 	filippo.io/age v1.4.0
 	github.com/Work-Fort/Proto v0.25.0
 	google.golang.org/protobuf v1.36.12
+	kernel.org/pub/linux/libs/security/libcap/cap v1.2.78
+	kernel.org/pub/linux/libs/security/libcap/psx v1.2.78
 )
 
 require (

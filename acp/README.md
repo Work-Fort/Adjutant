@@ -636,6 +636,32 @@ It sends **nothing** if any step fails, if the candidates cannot be read, if the
 
 **GitHub Copilot accounts (sign-in keeper).** The sign-in keeper (`ADJUTANT_AUTH_KEEPER_SHARE_DIR`) also reports the models of its `github-copilot` accounts, so that a wizard that saves the first reported model (Copilot has no fixed default) has a list. Such an account is left out until its sign-in is on the share (`<share>/<credential_ref>/github-token`); it is reported then (within 30 seconds), every 6h after that, and again right after each new sign-in. A round reads the account's models and kind from Hive as above, starts the bundled `copilot --acp --stdio --available-tools ""` (no tools) in a new empty `COPILOT_HOME` with the account's token in `COPILOT_GITHUB_TOKEN` (inherited `COPILOT_GITHUB_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN` and `COPILOT_HOME` are removed), opens a session, and sends the models that the session offers (its `model` config option, or the older `models.availableModels`), with `"complete": true` and without context sizes. Nothing is sent without a token, with a file that is not a GitHub token, or when the session offers no model; the token is never logged. `adjutant-acp models` refuses `github-copilot` accounts, since it has no sign-ins.
 
+## Privilege drop at startup
+
+When the runner starts as root (design wi_b3fc4cb1, path A), it drops before
+it does any work, on every thread (libcap `cap` + `psx`):
+
+1. It reads `/run/nexus/secrets/flow-trace-capability` only if it is a regular
+   file owned by 999:999 with mode 0400. Anything else turns trace capture off;
+   the task is unaffected.
+2. It creates `/var/lib/adjutant` and `/var/lib/adjutant/tmp` (999:999, 0700).
+3. It keeps only `CAP_SETUID`, `CAP_SETGID` and `CAP_KILL` (bounding, permitted,
+   effective), clears ambient and inheritable, sets no groups and UID/GID 999,
+   locks securebits `NOROOT|NOROOT_LOCKED|NO_SETUID_FIXUP_LOCKED|KEEP_CAPS_LOCKED`,
+   and sets `NO_NEW_PRIVS=1` and `DUMPABLE=0`.
+4. A self-check reads every `/proc/self/task/*/status`. If any thread differs,
+   no tool is started and the work item gets an `isolation_setup_failed` note.
+
+Runner state then lives in `/var/lib/adjutant/state` (`HOME`, `TMPDIR` and
+`XDG_*` under `/var/lib/adjutant`). Old state in `ADJUTANT_STATE_DIR` (default
+`/state`) is read once by a helper running as UID 1000 (`O_NOFOLLOW`, regular
+files, 1 MiB cap): validated schedules and state values are kept; the trace
+queue, drain, handoff and wrapup markers and cached credentials are dropped.
+At exit a reaper running as UID 1000 sends `kill(-1, SIGKILL)` until `/proc`
+shows no UID 1000 process (at most 10 passes) and logs only a count.
+
+A runner started as any other user skips all of this and behaves as before.
+
 ## Building & Testing
 
 ```sh

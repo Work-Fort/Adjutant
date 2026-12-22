@@ -38,6 +38,7 @@ import (
 	"github.com/Work-Fort/Adjutant/acp/internal/hook"
 	"github.com/Work-Fort/Adjutant/acp/internal/livez"
 	"github.com/Work-Fort/Adjutant/acp/internal/network"
+	"github.com/Work-Fort/Adjutant/acp/internal/privdrop"
 	"github.com/Work-Fort/Adjutant/acp/internal/profileboot"
 	"github.com/Work-Fort/Adjutant/acp/internal/retry"
 	"github.com/Work-Fort/Adjutant/acp/internal/skills"
@@ -89,6 +90,7 @@ const (
 )
 
 func main() {
+	privdrop.RunHelper(os.Args) // the teardown reaper and the old-state reader exit here
 	if isVersionCommand(os.Args[1:]) {
 		printVersion(os.Stdout)
 		os.Exit(0)
@@ -102,6 +104,7 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "models" {
 		os.Exit(runModels(os.Args[2:], os.Stdout))
 	}
+	setupIsolation()
 	if len(os.Args) > 1 && os.Args[1] == check.Command {
 		os.Args = append([]string{os.Args[0], "--" + check.Command}, os.Args[2:]...)
 		os.Exit(run())
@@ -109,7 +112,9 @@ func main() {
 	if code, handled := drain.Dispatch(os.Args, os.Getenv, os.Stdout, os.Stderr); handled {
 		os.Exit(code)
 	}
-	os.Exit(run())
+	code := run()
+	teardownIsolation()
+	os.Exit(code)
 }
 
 type turnGuard struct {
@@ -161,6 +166,9 @@ func (g *turnGuard) takePreempted() bool {
 
 func run() (exitCode int) {
 	log.SetFlags(log.LstdFlags | log.LUTC)
+	if isolationFailed() {
+		return 1
+	}
 	holdTarget = readHoldTarget(os.Getenv)
 
 	fs := flag.NewFlagSet("adjutant-acp", flag.ContinueOnError)
