@@ -151,7 +151,8 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt, model
 			logf("%s", record.Filter(line))
 			record.Note(line)
 		},
-		Pending: func() bool { return wrapup.Pending(context.Background(), cfg.Workspace, itemBranch, nil) },
+		// The current branch: itemBranch is written by the worker's goroutine.
+		Pending: func() bool { return wrapup.Pending(context.Background(), cfg.Workspace, "", nil) },
 		Logf:    logf,
 	}
 	// Flow stops the worker right after the hand-in, usually in the middle of a
