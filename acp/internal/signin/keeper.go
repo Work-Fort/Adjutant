@@ -303,6 +303,21 @@ func (k *Keeper) Accounts(kind string) map[string]string {
 	return out
 }
 
+// PublishedFiles maps each account of kind to the file on the share that
+// receives its sign-in (<share>/<credential_ref>/<file>). The file may not
+// exist yet: the account has no sign-in then.
+func (k *Keeper) PublishedFiles(kind string) map[string]string {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	out := map[string]string{}
+	for n, a := range k.accts {
+		if a.kind == kind {
+			out[n] = filepath.Join(k.cfg.ShareDir, a.ref, k.publishedName(a))
+		}
+	}
+	return out
+}
+
 // Run serves the accounts until ctx ends.
 func (k *Keeper) Run(ctx context.Context) error {
 	k.mu.Lock()

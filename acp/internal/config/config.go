@@ -540,6 +540,17 @@ func (c Config) ClaudeConnector() (bin string, args []string) {
 	return resolveToolsBinary(c.ToolsDir, HarnessClaude, "/usr/local/bin/"+HarnessClaude), nil
 }
 
+// CopilotConnector is the binary and the arguments of the Copilot CLI's ACP
+// server, with no tools, whatever the mode is: only the session's list of
+// models is read. An explicit ADJUTANT_ACP_BIN is kept only in Copilot mode.
+func (c Config) CopilotConnector() (bin string, args []string) {
+	bin = resolveToolsBinary(c.ToolsDir, HarnessCopilot, "/usr/local/bin/"+HarnessCopilot)
+	if c.ACPMode == HarnessCopilot && c.explicit.bin != "" {
+		bin = c.explicit.bin
+	}
+	return bin, c.copilotArgs("", false)
+}
+
 // copilotArgs are the default arguments of the Copilot CLI. Without onlyIfSet,
 // --available-tools is passed also when availableTools is "" (no tools).
 func (c Config) copilotArgs(availableTools string, onlyIfSet bool) []string {

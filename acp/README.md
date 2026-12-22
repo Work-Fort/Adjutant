@@ -584,6 +584,8 @@ It sends **nothing** if any step fails, if the candidates cannot be read, if the
 
 `--auth-keeper` also runs these rounds (at start, then every 6h) when `HIVE_URL` and `ADJUTANT_ACCOUNT` (the account, or several separated by commas) are set, for installations without a separate timer. A failure there is only logged and never disturbs the sign-in work. The keeper identity must be set explicitly as the keeper of the `claude-acp` account in Hive (or have `agent:configure`); on a 403 the log says so.
 
+**GitHub Copilot accounts (sign-in keeper).** The sign-in keeper (`ADJUTANT_AUTH_KEEPER_SHARE_DIR`) also reports the models of its `github-copilot` accounts, so that a wizard that saves the first reported model (Copilot has no fixed default) has a list. Such an account is left out until its sign-in is on the share (`<share>/<credential_ref>/github-token`); it is reported then (within 30 seconds), every 6h after that, and again right after each new sign-in. A round reads the account's models and kind from Hive as above, starts the bundled `copilot --acp --stdio --available-tools ""` (no tools) in a new empty `COPILOT_HOME` with the account's token in `COPILOT_GITHUB_TOKEN` (inherited `COPILOT_GITHUB_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN` and `COPILOT_HOME` are removed), opens a session, and sends the models that the session offers (its `model` config option, or the older `models.availableModels`), with `"complete": true` and without context sizes. Nothing is sent without a token, with a file that is not a GitHub token, or when the session offers no model; the token is never logged. `adjutant-acp models` refuses `github-copilot` accounts, since it has no sign-ins.
+
 ## Building & Testing
 
 ```sh

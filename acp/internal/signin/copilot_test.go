@@ -51,6 +51,10 @@ func TestCopilotDeviceLoginWritesGitHubToken(t *testing.T) {
 	if info, _ := os.Stat(filepath.Join(e.share, "octo", "github-token")); info.Mode().Perm() != 0o600 {
 		t.Fatalf("mode %v", info.Mode())
 	}
+	// The model reports find the published token here.
+	if got := e.k.PublishedFiles(KindCopilot); got["octo"] != filepath.Join(e.share, "octo", "github-token") || len(e.k.PublishedFiles(KindClaude)) != 0 {
+		t.Fatalf("published files %v", got)
+	}
 	e.stop()
 	e.tempEmpty()
 	assertNoSecrets(t, e)

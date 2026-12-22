@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 )
 
 // MethodNotFound is the JSON-RPC code of a method that the agent does not know.
@@ -48,4 +49,34 @@ func (c *Client) ProviderModels(ctx context.Context, candidates []string) (Provi
 		return ProviderModels{}, fmt.Errorf("decode _providers/models: %w", err)
 	}
 	return out, nil
+}
+
+// SessionModels returns the models that the agent offers in the session opened
+// last by NewSession: the values of its model option, or the older
+// models.availableModels. Empty if the agent listed none.
+func (c *Client) SessionModels() []KnownModel {
+	return slices.Clone(c.sessionModels)
+}
+
+// parseSessionModels reads the models offered in a session/new response.
+func parseSessionModels(session json.RawMessage) []KnownModel {
+	var out []KnownModel
+	for _, o := range parseModelSetting(session).options {
+		out = append(out, KnownModel{ID: o.Value, Name: o.Name})
+	}
+	if len(out) == 0 {
+		var legacy struct {
+			Models struct {
+				AvailableModels []struct {
+					ModelID string `json:"modelId"`
+					Name    string `json:"name"`
+				} `json:"availableModels"`
+			} `json:"models"`
+		}
+		_ = json.Unmarshal(session, &legacy)
+		for _, m := range legacy.Models.AvailableModels {
+			out = append(out, KnownModel{ID: m.ModelID, Name: m.Name})
+		}
+	}
+	return out
 }
