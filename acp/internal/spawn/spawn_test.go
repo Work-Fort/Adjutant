@@ -317,3 +317,16 @@ func TestToolEnvExplicitRuntimeDir(t *testing.T) {
 		t.Errorf("XDG_RUNTIME_DIR=%q", v)
 	}
 }
+
+// A caller that removes an allowlisted variable from its Base keeps it out.
+func TestToolEnvBaseRemoves(t *testing.T) {
+	withSplit(t, false)
+	parent := []string{"PATH=/bin", "GIT_AUTHOR_NAME=vm", "GIT_SSL_CERT=/c"}
+	env := ToolEnv(parent, Options{Base: []string{"PATH=/bin", "GIT_SSL_CERT=/c"}})
+	if v, ok := get(env, "GIT_AUTHOR_NAME"); ok {
+		t.Errorf("GIT_AUTHOR_NAME=%q passed though Base removed it", v)
+	}
+	if v, _ := get(env, "GIT_SSL_CERT"); v != "/c" {
+		t.Errorf("GIT_SSL_CERT=%q", v)
+	}
+}

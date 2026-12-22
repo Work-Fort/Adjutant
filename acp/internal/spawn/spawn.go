@@ -104,7 +104,8 @@ type Options struct {
 	// Base, when not nil, is a caller-built environment that started from
 	// os.Environ() (for example git's environment with credential settings).
 	// A value that is the same as an inherited one passes only if allowlisted;
-	// a value the caller added or changed passes like Env.
+	// a value the caller added or changed passes like Env. An inherited
+	// variable missing from Base is left out.
 	Base []string
 	// Environ, when not nil, is the child's whole environment; the caller
 	// built it from its own allowlist. Env, Base and Drop are ignored.
@@ -212,7 +213,13 @@ func ToolEnv(parent []string, opts Options) []string {
 	if opts.Environ != nil {
 		return append(withoutNames(opts.Environ, toolDeny), noBus)
 	}
-	env := ToolInherited(parent, opts.Drop...)
+	// With a Base, the inherited part comes from Base alone (below), so a name
+	// the caller removed from its copy of os.Environ() stays out even when it
+	// is allowlisted (for example GIT_AUTHOR_* for the runner's own save).
+	var env []string
+	if opts.Base == nil {
+		env = ToolInherited(parent, opts.Drop...)
+	}
 	env = slices.DeleteFunc(env, func(kv string) bool { return strings.HasPrefix(kv, "HOME=") })
 	env = append(env, "HOME="+toolHome(parent))
 	if opts.Base != nil {
