@@ -36,6 +36,8 @@ if [ -n "${FAKE_FLOW_TERM:-}" ]; then kill -TERM "$PPID"; exec sleep 5; fi
 if [ -n "${FAKE_FLOW_ERROR:-}" ]; then echo "Error: $FAKE_FLOW_ERROR" >&2; exit 1; fi
 if [ "$(wc -l < "$FAKE_DIR/flow.log")" -le "${FAKE_FLOW_FAILS:-0}" ]; then echo 'Error: API 503: unavailable' >&2; exit 1; fi
 case "$3 $4" in
+  "items comment") { echo "--- comment"; cat; echo; } >> "$FAKE_DIR/comments"
+    if [ -n "${FAKE_FLOW_COMMENT_FAIL:-}" ]; then echo 'Error: API 422: too long' >&2; exit 1; fi; exit ;;
   "items history") echo '[{"from_step_id":"stp_df_local_review","to_step_id":"stp_df_in_progress","transition_id":"trn_df_rework","reason":"add tests"}]'; exit ;;
   "instances get") echo '{"id":"'"$5"'","name":"widget-sdlc"}'; exit ;;
 esac
@@ -153,6 +155,7 @@ func runWorkerArgs(t *testing.T, args []string, env map[string]string, onTurn on
 	for k, v := range map[string]string{
 		"FAKE_DIR":                     w.dir,
 		"FLOW_WORK_ITEM_ID":            "wi_1",
+		"FLOW_URL":                     "", // no capability check against a real Flow
 		"FLOW_INSTANCE_ID":             "",
 		"FLOW_WORKING_STEP":            "",
 		"FLOW_HAND_IN_TRANSITION":      "",

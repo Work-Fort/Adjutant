@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -280,4 +281,41 @@ func redact(err error) error {
 		return ue.Err
 	}
 	return err
+}
+
+// HasCapability tells whether Flow's /ui/health answer lists capability, in
+// "capabilities" as a list of names or as an object of flags. Any failure
+// counts as no.
+func (c *Client) HasCapability(ctx context.Context, capability string) bool {
+	if c == nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	data, err := c.do(ctx, http.MethodGet, "/ui/health", nil, nil, http.StatusOK)
+	if err != nil {
+		return false
+	}
+	return HealthHasCapability(data, capability)
+}
+
+// HealthHasCapability reads a /ui/health answer for HasCapability.
+func HealthHasCapability(data []byte, capability string) bool {
+	var health struct {
+		Capabilities json.RawMessage `json:"capabilities"`
+	}
+	if json.Unmarshal(data, &health) != nil || len(health.Capabilities) == 0 {
+		return false
+	}
+	var list []string
+	if json.Unmarshal(health.Capabilities, &list) == nil {
+		return slices.Contains(list, capability)
+	}
+	var flags map[string]any
+	if json.Unmarshal(health.Capabilities, &flags) == nil {
+		v, ok := flags[capability]
+		b, isBool := v.(bool)
+		return ok && (!isBool || b)
+	}
+	return false
 }

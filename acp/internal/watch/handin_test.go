@@ -136,3 +136,17 @@ func TestHandInGateSocket(t *testing.T) {
 		t.Error("asked no socket without an error")
 	}
 }
+
+func TestReportingHandInGateWithoutFollower(t *testing.T) {
+	if NewReportingHandInGate(nil, nil, nil) != nil {
+		t.Fatal("a gate without follower and report")
+	}
+	calls := 0
+	g := NewReportingHandInGate(nil, nil, func() { calls++ })
+	if g.Hold() != "" || g.HoldQueued() {
+		t.Fatal("a gate without follower held the hand-in")
+	}
+	if calls != 2 {
+		t.Errorf("report called %d times, want 2", calls)
+	}
+}
