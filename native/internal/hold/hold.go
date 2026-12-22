@@ -480,22 +480,6 @@ func isAlive(pid int) bool {
 	return ok && state != "Z" && state != "X"
 }
 
-// Follow starts the Flow hold client from the environment (holdclient.FromEnv)
-// and latches g on a hold of the runner's own attempt, until ctx ends. It
-// returns false, after the client logged why, when holds are off.
-func Follow(ctx context.Context, g *Gate, getenv func(string) string, logf func(string, ...any), onLatch func(*adjutantv1.RunnerInterrupt, Report)) bool {
-	var handle func(context.Context, holdclient.Event)
-	c := holdclient.FromEnv(getenv, func(ctx context.Context, ev holdclient.Event) { handle(ctx, ev) }, logf)
-	if c == nil {
-		return false
-	}
-	handle = g.Handler(c.Attempt(), onLatch)
-	// A hold stored before a restart: follow its release straight away.
-	c.Resume(g.Held())
-	go func() { _ = c.Run(ctx) }()
-	return true
-}
-
 // Refusal is the hand-in refusal of a latched gate, "" while open.
 func (g *Gate) Refusal() string {
 	if !g.Closed() {
