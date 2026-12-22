@@ -26,7 +26,14 @@ import (
 const (
 	KindClaude      = string(login.KindClaude)
 	KindAntigravity = string(login.KindAntigravity)
+	KindCopilot     = string(login.KindCopilot)
 )
+
+// ServedKinds lists the kinds of account that the keeper serves, for a
+// manifest that tells which sign-ins a stack offers.
+func ServedKinds() []string { return []string{KindClaude, KindAntigravity, KindCopilot} }
+
+func servedKind(kind string) bool { return slices.Contains(ServedKinds(), kind) }
 
 const (
 	defaultPoll          = 5 * time.Second
@@ -48,6 +55,7 @@ const (
 	reportsFile  = "reports.json"
 	claudeCreds  = ".credentials.json"
 	agyToken     = "antigravity-oauth-token"
+	copilotToken = "github-token" // the file the runner reads (config.copilotCredential)
 )
 
 var refPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
@@ -63,9 +71,10 @@ type Config struct {
 	// ClaudeBin and AgyBin are explicit paths to the unmodified programs.
 	// When empty, the program is looked up each time it is needed (a
 	// sign-in or a renewal): <ToolsDir>/bin/<name>, then PATH.
-	ClaudeBin string
-	AgyBin    string
-	ToolsDir  string
+	ClaudeBin  string
+	AgyBin     string
+	CopilotBin string
+	ToolsDir   string
 	// ClaudeRefreshArgs and RefreshFunc are those of auth.KeeperConfig.
 	ClaudeRefreshArgs []string
 	RefreshFunc       auth.RefreshFunc
@@ -345,7 +354,7 @@ func (k *Keeper) loadKnown(ctx context.Context) {
 	}
 	k.mu.Lock()
 	for name, ka := range known {
-		if !validName(name) || !validName(ka.CredentialRef) || (ka.Kind != KindClaude && ka.Kind != KindAntigravity) {
+		if !validName(name) || !validName(ka.CredentialRef) || !servedKind(ka.Kind) {
 			continue
 		}
 		if !ka.MissingSince.IsZero() {
@@ -460,7 +469,7 @@ func (k *Keeper) take(list []Account) {
 	listed := map[string]bool{}
 	for _, l := range list {
 		listed[l.Account] = true
-		if l.Kind != KindClaude && l.Kind != KindAntigravity {
+		if !servedKind(l.Kind) {
 			k.logOnceLocked("kind:"+l.Account, "account %q has kind %q, which this keeper does not serve; skipping it", l.Account, l.Kind)
 			continue
 		}
@@ -740,12 +749,15 @@ func (k *Keeper) privateFile(a *acct) string {
 	if a.kind == KindClaude {
 		return filepath.Join(k.claudeDir(a.name), claudeCreds)
 	}
-	return filepath.Join(k.acctDir(a.name), agyToken)
+	return filepath.Join(k.acctDir(a.name), k.publishedName(a))
 }
 
 func (k *Keeper) publishedName(a *acct) string {
-	if a.kind == KindClaude {
+	switch a.kind {
+	case KindClaude:
 		return claudeCreds
+	case KindCopilot:
+		return copilotToken
 	}
 	return agyToken
 }
@@ -962,4 +974,9 @@ func (k *Keeper) claudeProgram() (string, error) {
 // agyProgram finds the Antigravity program now.
 func (k *Keeper) agyProgram() (string, error) {
 	return login.Find(k.cfg.AgyBin, k.cfg.ToolsDir, "agy")
+}
+
+// copilotProgram finds the GitHub Copilot CLI now.
+func (k *Keeper) copilotProgram() (string, error) {
+	return login.Find(k.cfg.CopilotBin, k.cfg.ToolsDir, "copilot")
 }

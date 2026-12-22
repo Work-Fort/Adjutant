@@ -64,6 +64,7 @@ type Session struct {
 	exitCode int
 	closed   bool
 	link     string
+	code     string
 	answered bool
 
 	readerDone chan struct{}
@@ -101,6 +102,9 @@ func Start(ctx context.Context, o Options) (*Session, error) {
 		if os.MkdirAll(filepath.Join(home, d), 0o700) != nil {
 			return fail()
 		}
+	}
+	if sp.prepare != nil && sp.prepare(home) != nil {
+		return fail()
 	}
 
 	rd, wr, err := os.Pipe()
@@ -239,16 +243,21 @@ func (s *Session) Link(ctx context.Context) (string, error) {
 			return l, nil
 		}
 		closed, exited := s.closed, s.exited
-		link, found := findLink(stripANSI(s.buf))
+		text := stripANSI(s.buf)
+		link, found := findLink(text)
 		ch := s.changed
 		s.mu.Unlock()
 
-		if found {
-			if !validLink(link, s.spec.hosts) {
-				return "", ErrLinkRefused
-			}
+		if found && !validLink(link, s.spec.hosts) {
+			return "", ErrLinkRefused
+		}
+		code, codeOK := "", true
+		if found && s.spec.codeRE != nil {
+			code, codeOK = findCode(text, s.spec.codeRE)
+		}
+		if found && codeOK {
 			s.mu.Lock()
-			s.link = link
+			s.link, s.code = link, code
 			s.mu.Unlock()
 			return link, nil
 		}
@@ -276,6 +285,17 @@ func (s *Session) Link(ctx context.Context) (string, error) {
 		}
 	}
 }
+
+// UserCode is the one-time code that the user types on the link's page,
+// once Link has returned; empty for a kind without one.
+func (s *Session) UserCode() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.code
+}
+
+// NeedsAnswer tells whether the program waits for the user's answer.
+func (s *Session) NeedsAnswer() bool { return s.spec.needsAnswer }
 
 // Answer writes the user's answer (one line) to the program. Only once.
 func (s *Session) Answer(answer string) error {
@@ -329,7 +349,16 @@ func (s *Session) readResult() ([]byte, error) {
 		return nil, ErrNoSignIn
 	}
 	b, err := os.ReadFile(path)
-	if err != nil || !s.spec.check(b, time.Now()) {
+	if err != nil {
+		return nil, ErrNoSignIn
+	}
+	if s.spec.extract != nil {
+		var ok bool
+		if b, ok = s.spec.extract(b); !ok {
+			return nil, ErrNoSignIn
+		}
+	}
+	if !s.spec.check(b, time.Now()) {
 		return nil, ErrNoSignIn
 	}
 	return b, nil
