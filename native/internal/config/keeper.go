@@ -64,7 +64,7 @@ func LoadKeeper(getenv func(string) string) (KeeperSettings, error) {
 		StateDir:   strings.TrimSpace(getenv("ADJUTANT_AUTH_KEEPER_STATE_DIR")),
 	}
 	if k.StateDir == "" {
-		k.StateDir = filepath.Join(envString(getenv, "ADJUTANT_STATE_DIR", "/state"), "chatgpt-keeper")
+		k.StateDir = filepath.Join(StateDirFromEnv(getenv), "chatgpt-keeper")
 	}
 	k.ProbeInterval = 5 * time.Minute
 	if v := strings.TrimSpace(getenv("ADJUTANT_AUTH_KEEPER_PROBE_INTERVAL")); v != "" {
