@@ -42,7 +42,7 @@ func TestLoadFromEnvDefaultsAndSecretFiles(t *testing.T) {
 		t.Fatalf("expected fallback TLS paths to propagate: hive=%+v openai=%+v", cfg.HiveTLS, cfg.OpenAITLS)
 	}
 	if cfg.ReasoningBudgetTokens != 4096 || cfg.CompactReasoningBudgetTokens != 512 || cfg.CompactMaxBytes != 8192 {
-		t.Fatalf("unexpected defaults: %+v", cfg)
+		t.Fatalf("unexpected defaults: budget=%d compact_budget=%d compact_max=%d", cfg.ReasoningBudgetTokens, cfg.CompactReasoningBudgetTokens, cfg.CompactMaxBytes)
 	}
 	if cfg.AgentName != "adjutant-native" {
 		t.Fatalf("expected default AgentName adjutant-native, got %q", cfg.AgentName)
@@ -71,7 +71,7 @@ func TestLoadFromEnvDefaultsAndSecretFiles(t *testing.T) {
 		t.Fatalf("LoadFromEnv with ADJUTANT_AGENT_NAME: %v", err)
 	}
 	if !cfg.BootstrapFileSet || cfg.BootstrapFile != "/tmp/custom-bootstrap.md" {
-		t.Fatalf("expected custom BootstrapFileSet=true, got %+v", cfg)
+		t.Fatalf("expected custom BootstrapFileSet=true, got set=%v file=%q", cfg.BootstrapFileSet, cfg.BootstrapFile)
 	}
 	if cfg.AgentName != "agent-sandbox-openai" {
 		t.Fatalf("expected custom AgentName agent-sandbox-openai, got %q", cfg.AgentName)
@@ -156,7 +156,7 @@ func TestPromptDoneHookConfig(t *testing.T) {
 
 	cfg := load(nil)
 	if cfg.PromptDoneHook != "" || cfg.PromptDoneTimeout != 15*time.Second || len(cfg.PromptDoneArgs) != 0 {
-		t.Fatalf("hook must be disabled by default: %+v", cfg)
+		t.Fatalf("hook must be disabled by default: hook=%q timeout=%v args=%q", cfg.PromptDoneHook, cfg.PromptDoneTimeout, cfg.PromptDoneArgs)
 	}
 	if cfg := load(map[string]string{"ALLOT_HUB_URL": "https://hub"}); cfg.PromptDoneHook != "" {
 		t.Fatalf("hub URL without staged binary must stay disabled, got %q", cfg.PromptDoneHook)
@@ -179,7 +179,7 @@ func TestPromptDoneHookConfig(t *testing.T) {
 	})
 	if cfg.PromptDoneHook != "/opt/hook" || cfg.PromptDoneTimeout != 3*time.Second ||
 		len(cfg.PromptDoneArgs) != 2 || cfg.PromptDoneArgs[0] != "--once" || cfg.PromptDoneArgs[1] != "--quiet" {
-		t.Fatalf("explicit hook config not applied: %+v", cfg)
+		t.Fatalf("explicit hook config not applied: hook=%q timeout=%v args=%q", cfg.PromptDoneHook, cfg.PromptDoneTimeout, cfg.PromptDoneArgs)
 	}
 }
 

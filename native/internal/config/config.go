@@ -436,6 +436,15 @@ type Config struct {
 	PromptDoneTimeout time.Duration
 }
 
+// Default host paths that hold credentials or state. They are variables only so
+// the package tests can point them at a temp root and never read the host's
+// real sign-in files.
+var (
+	defaultSecretsDir   = "/run/secrets"
+	defaultAuthShareDir = "/run/workfort-auth"
+	defaultStateDir     = "/state"
+)
+
 // Load reads and validates Config from the process environment.
 func Load() (Config, error) {
 	return LoadFromLookup(os.LookupEnv)
@@ -602,8 +611,8 @@ func parse(lookup func(string) (string, bool)) (Config, error) {
 		EchoReasoningContent: echoReasoning,
 
 		Account:              strings.TrimSpace(getenv("ADJUTANT_ACCOUNT")),
-		SecretsDir:           envString(getenv, "ADJUTANT_SECRETS_DIR", "/run/secrets"),
-		AuthShareDir:         envString(getenv, "ADJUTANT_AUTH_SHARE_DIR", "/run/workfort-auth"),
+		SecretsDir:           envString(getenv, "ADJUTANT_SECRETS_DIR", defaultSecretsDir),
+		AuthShareDir:         envString(getenv, "ADJUTANT_AUTH_SHARE_DIR", defaultAuthShareDir),
 		ExtraBody:            extraBody,
 		LocalMode:            localMode,
 		AnthropicAuthScheme:  authScheme,
@@ -1005,5 +1014,5 @@ func envPositiveDuration(getenv func(string) string, key string, def time.Durati
 // needs it at boot, before the rest of the configuration, to latch a stored
 // Flow hold.
 func StateDirFromEnv(getenv func(string) string) string {
-	return envString(getenv, "ADJUTANT_STATE_DIR", "/state")
+	return envString(getenv, "ADJUTANT_STATE_DIR", defaultStateDir)
 }
