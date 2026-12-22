@@ -11,8 +11,10 @@
 //     They are called by absolute path, with a fixed PATH and the runner HOME,
 //     and never get LD_* or GIT_* variables.
 //
-// Only stdin, stdout and stderr cross to a child: ExtraFiles stays empty and Go
-// opens every other descriptor close-on-exec.
+// Only stdin, stdout and stderr cross to a child: ExtraFiles stays empty, Go
+// opens its own descriptors close-on-exec, and Tool and Runner mark every other
+// descriptor above 2 close-on-exec before building the command (closeStrayFDs),
+// including ones the runner inherited.
 //
 // Until the runner drops privileges at startup (a later build item) it usually
 // lacks CAP_SETUID. Then children run as the current UID and keep the current
@@ -247,6 +249,7 @@ func runnerEnv(environ, extra []string) []string {
 // env as built by ToolEnv. A nil env means ToolEnv(). Cancelling ctx kills the
 // whole process group.
 func Tool(ctx context.Context, dir string, env []string, name string, args ...string) *exec.Cmd {
+	closeStrayFDs()
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir = dir
 	if env == nil {
@@ -277,6 +280,7 @@ func toolAttr() *syscall.SysProcAttr {
 // working directory is the runner HOME (never the workspace) when it exists,
 // and env is extra on top of RunnerEnv.
 func Runner(ctx context.Context, bin string, extra []string, args ...string) *exec.Cmd {
+	closeStrayFDs()
 	path, err := resolve(bin)
 	cmd := exec.CommandContext(ctx, path, args...)
 	if err != nil {

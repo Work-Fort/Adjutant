@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -299,5 +300,41 @@ func TestToolEnvNoAllot(t *testing.T) {
 		if strings.HasPrefix(kv, "ALLOT_") {
 			t.Errorf("tool sees %s", kv)
 		}
+	}
+}
+
+// TestChildDoesNotSeeInheritedFD opens a descriptor without O_CLOEXEC, as a
+// runner inherits from a CI runner or supervisor, and checks that no child
+// sees it, with close_range and with the /proc fallback.
+func TestChildDoesNotSeeInheritedFD(t *testing.T) {
+	withPrivileged(t, false)
+	script := `for ((i = 0; i < 1024; i++)); do if [ -e /proc/$$/fd/$i ]; then echo $i; fi; done`
+	for _, mode := range []string{"close_range", "proc"} {
+		t.Run(mode, func(t *testing.T) {
+			if mode == "proc" {
+				orig := closeRange
+				closeRange = func() error { return syscall.ENOSYS }
+				t.Cleanup(func() { closeRange = orig })
+			}
+			fd, err := syscall.Open("/proc/self/status", syscall.O_RDONLY, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer syscall.Close(fd)
+			for name, cmd := range map[string]*exec.Cmd{
+				"tool":   Tool(context.Background(), t.TempDir(), nil, "bash", "-c", script),
+				"runner": Runner(context.Background(), "bash", nil, "-c", script),
+			} {
+				out, err := cmd.Output()
+				if err != nil {
+					t.Fatalf("%s: %v", name, err)
+				}
+				fds := strings.Fields(string(out))
+				slices.Sort(fds)
+				if slices.Contains(fds, strconv.Itoa(fd)) || !slices.Equal(fds, []string{"0", "1", "2"}) {
+					t.Errorf("%s child fds %v with parent fd %d open, want only 0 1 2", name, fds, fd)
+				}
+			}
+		})
 	}
 }
