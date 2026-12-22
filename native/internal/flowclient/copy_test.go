@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-// The package, its fake Flow, cron's Flow client, clientcert and the mTLS
+// The package, its fake Flow, cron's Flow client, clientcert, the hold client and the mTLS
 // test helpers are the same in adjutant-acp, apart from the module path.
 func TestSameAsACP(t *testing.T) {
 	acp := filepath.Join("..", "..", "..", "acp", "internal")
@@ -21,6 +21,7 @@ func TestSameAsACP(t *testing.T) {
 		"flowclient/client.go", "flowclient/schedules.go", "flowclient/wakes.go", "flowclient/flowclient_test.go",
 		"flowclient/flowtest/flowtest.go", "flowclient/reload_test.go", "cron/flow.go", "cron/flow_test.go",
 		"clientcert/clientcert.go", "clientcert/clientcert_test.go", "tlstest/mtls.go",
+		"holdclient/holdclient.go", "holdclient/holdclient_test.go",
 	} {
 		ours, err := os.ReadFile(filepath.Join("..", filepath.FromSlash(name)))
 		if err != nil {
