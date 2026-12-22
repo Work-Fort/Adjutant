@@ -384,7 +384,7 @@ func TestPromptDoneHookConfig(t *testing.T) {
 
 	cfg := load(nil)
 	if cfg.PromptDoneHook != "" || cfg.PromptDoneTimeout != 15*time.Second || len(cfg.PromptDoneArgs) != 0 {
-		t.Fatalf("hook must be disabled by default: %+v", cfg)
+		t.Fatalf("hook must be disabled by default: hook=%q timeout=%v args=%q", cfg.PromptDoneHook, cfg.PromptDoneTimeout, cfg.PromptDoneArgs)
 	}
 	if cfg := load(map[string]string{"ALLOT_HUB_URL": "https://hub"}); cfg.PromptDoneHook != "" {
 		t.Fatalf("hub URL without staged binary must stay disabled, got %q", cfg.PromptDoneHook)
@@ -408,7 +408,7 @@ func TestPromptDoneHookConfig(t *testing.T) {
 		"ADJUTANT_PROMPT_DONE_TIMEOUT": "2s",
 	})
 	if cfg.PromptDoneHook != "/opt/hook" || cfg.PromptDoneTimeout != 2*time.Second || len(cfg.PromptDoneArgs) != 1 {
-		t.Fatalf("explicit hook config not applied: %+v", cfg)
+		t.Fatalf("explicit hook config not applied: hook=%q timeout=%v args=%q", cfg.PromptDoneHook, cfg.PromptDoneTimeout, cfg.PromptDoneArgs)
 	}
 }
 
@@ -418,12 +418,12 @@ func TestFlowWorkerConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	if cfg.WorkerMode() || cfg.FlowWorkItemID != "" || cfg.FlowInstanceID != "" {
-		t.Fatalf("worker mode must be off by default: %+v", cfg)
+		t.Fatalf("worker mode must be off by default: work_item=%q instance=%q", cfg.FlowWorkItemID, cfg.FlowInstanceID)
 	}
 	if cfg.FlowBin != "flow" || cfg.WorkerTimeout != 45*time.Minute || cfg.PromptTimeout != 15*time.Minute ||
 		cfg.IdleTurnTimeout != 5*time.Minute || cfg.FlowRetryAttempts != 5 || cfg.FlowRetryInterval != 2*time.Second ||
 		cfg.WorkerWrapup != 5*time.Minute {
-		t.Fatalf("unexpected worker defaults: %+v", cfg)
+		t.Fatalf("unexpected worker defaults: bin=%q worker=%v prompt=%v idle=%v attempts=%d interval=%v wrapup=%v", cfg.FlowBin, cfg.WorkerTimeout, cfg.PromptTimeout, cfg.IdleTurnTimeout, cfg.FlowRetryAttempts, cfg.FlowRetryInterval, cfg.WorkerWrapup)
 	}
 
 	env := map[string]string{
@@ -441,17 +441,17 @@ func TestFlowWorkerConfig(t *testing.T) {
 	}
 	if !cfg.WorkerMode() || cfg.FlowWorkItemID != "wi_env" || cfg.FlowInstanceID != "ins_env" || cfg.FlowBin != "/opt/flow" ||
 		cfg.WorkerTimeout != 90*time.Minute || cfg.WorkerWrapup != 0 || cfg.FlowRetryAttempts != 7 || cfg.FlowRetryInterval != 500*time.Millisecond {
-		t.Fatalf("unexpected worker env config: %+v", cfg)
+		t.Fatalf("unexpected worker env config: work_item=%q instance=%q bin=%q worker=%v wrapup=%v attempts=%d interval=%v", cfg.FlowWorkItemID, cfg.FlowInstanceID, cfg.FlowBin, cfg.WorkerTimeout, cfg.WorkerWrapup, cfg.FlowRetryAttempts, cfg.FlowRetryInterval)
 	}
 
 	// Flags override env; empty flags keep env values.
 	cfg.ApplyWorkerOverrides("", "")
 	if cfg.FlowWorkItemID != "wi_env" || cfg.FlowInstanceID != "ins_env" {
-		t.Fatalf("empty overrides must not clear env values: %+v", cfg)
+		t.Fatalf("empty overrides must not clear env values: work_item=%q instance=%q", cfg.FlowWorkItemID, cfg.FlowInstanceID)
 	}
 	cfg.ApplyWorkerOverrides("wi_flag", " ins_flag ")
 	if cfg.FlowWorkItemID != "wi_flag" || cfg.FlowInstanceID != "ins_flag" {
-		t.Fatalf("flag overrides not applied: %+v", cfg)
+		t.Fatalf("flag overrides not applied: work_item=%q instance=%q", cfg.FlowWorkItemID, cfg.FlowInstanceID)
 	}
 
 	// --work-item alone enables worker mode.

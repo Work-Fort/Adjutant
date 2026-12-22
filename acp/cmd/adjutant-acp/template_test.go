@@ -27,7 +27,24 @@ func TestMain(m *testing.M) {
 	for _, k := range []string{"ALLOT_ACCOUNT", "ALLOT_PROVIDER", "ADJUTANT_DISPATCH_PROFILE_JSON", "CLAUDE_CODE_AUTO_COMPACT_WINDOW", "SHARKFIN_SENDER_METADATA_FILE", "FLOW_HOLD_TARGET"} {
 		_ = os.Unsetenv(k)
 	}
-	os.Exit(m.Run())
+	// Credentials of the host never reach the tests, and a test that does not
+	// set its own sign-in share, secrets or state folder gets an empty temp
+	// one instead of the host's (/run/workfort-auth, /run/secrets, /state or
+	// whatever the worker running the tests has set).
+	for _, k := range []string{"HIVE_TOKEN", "HIVE_TOKEN_FILE", "ANTHROPIC_API_KEY", "ANTHROPIC_API_KEY_FILE", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "COPILOT_GITHUB_TOKEN", "ADJUTANT_COPILOT_GITHUB_TOKEN_FILE", "GH_TOKEN", "GITHUB_TOKEN"} {
+		_ = os.Unsetenv(k)
+	}
+	root, err := os.MkdirTemp("", "adjutant-acp-test-")
+	if err != nil {
+		panic(err)
+	}
+	for k, dir := range map[string]string{"ADJUTANT_AUTH_SHARE_DIR": "auth", "ADJUTANT_SECRETS_DIR": "secrets", "ADJUTANT_STATE_DIR": "state"} {
+		_ = os.MkdirAll(filepath.Join(root, dir), 0o700)
+		_ = os.Setenv(k, filepath.Join(root, dir))
+	}
+	code := m.Run()
+	_ = os.RemoveAll(root)
+	os.Exit(code)
 }
 
 const (
