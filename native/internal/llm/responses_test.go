@@ -489,3 +489,85 @@ func TestPlanLimitResponse(t *testing.T) {
 		})
 	}
 }
+
+func TestPlanLimitResets(t *testing.T) {
+	const code = "subscription_sharing_usage_limit_exceeded"
+	now := time.Now()
+	at := now.Add(2 * time.Hour).Unix()
+	atText := time.Unix(at, 0).UTC().Format(time.RFC3339)
+	past31 := now.Add(32 * 24 * time.Hour).Unix()
+	i := func(n int64) *int64 { return &n }
+	for _, tc := range []struct {
+		name   string
+		fields string // added to the error object
+		stream string // "" = HTTP 429, else "failed" or "error"
+		in     *int64
+		at     string // "computed" = the answer time plus in
+	}{
+		{"both", fmt.Sprintf(`,"resets_in_seconds":3600,"resets_at":%d`, at), "", i(3600), atText},
+		{"only seconds", `,"resets_in_seconds":3600`, "", i(3600), "computed"},
+		{"only resets_at", fmt.Sprintf(`,"resets_at":%d`, at), "", nil, atText},
+		{"absent", ``, "", nil, ""},
+		{"zero seconds", `,"resets_in_seconds":0`, "", i(0), "computed"},
+		{"31 days", `,"resets_in_seconds":2678400`, "", i(2678400), "computed"},
+		{"string values", fmt.Sprintf(`,"resets_in_seconds":"3600","resets_at":"%d"`, at), "", nil, ""},
+		{"fractions", fmt.Sprintf(`,"resets_in_seconds":1.5,"resets_at":%d.5`, at), "", nil, ""},
+		{"negative", `,"resets_in_seconds":-1,"resets_at":-1`, "", nil, ""},
+		{"null", `,"resets_in_seconds":null,"resets_at":null`, "", nil, ""},
+		{"above 31 days", fmt.Sprintf(`,"resets_in_seconds":2678401,"resets_at":%d`, past31), "", nil, ""},
+		{"invalid resets_at falls back to seconds", fmt.Sprintf(`,"resets_in_seconds":60,"resets_at":%d`, past31), "", i(60), "computed"},
+		{"failed stream", fmt.Sprintf(`,"resets_in_seconds":3600,"resets_at":%d`, at), "failed", i(3600), atText},
+		{"failed stream, only seconds", `,"resets_in_seconds":3600`, "failed", i(3600), "computed"},
+		{"error event", fmt.Sprintf(`,"resets_at":%d`, at), "error", nil, atText},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			obj := `{"code":"` + code + `","message":"private"` + tc.fields + `}`
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch tc.stream {
+				case "failed":
+					w.Header().Set("Content-Type", "text/event-stream")
+					io.WriteString(w, events(`{"type":"response.failed","response":{"status":"failed","error":`+obj+`}}`))
+				case "error":
+					w.Header().Set("Content-Type", "text/event-stream")
+					io.WriteString(w, events(`{"type":"error","code":"`+code+`","message":"private"`+tc.fields+`}`))
+				default:
+					w.WriteHeader(http.StatusTooManyRequests)
+					io.WriteString(w, `{"error":`+obj+`}`)
+				}
+			}))
+			defer srv.Close()
+			client := (&responsesServer{Server: srv}).client(t, func(o *llm.ResponsesOptions) { o.PlanUsage = true })
+			runner := loop.NewRunner(client, "m", "sys", responsesConfig(), nil, echoBash)
+			var seen []llm.ChatResponse
+			runner.SetResponseFunc(func(resp llm.ChatResponse) { seen = append(seen, resp) })
+			before := time.Now()
+			if _, err := runner.HandleBurst(context.Background(), "go"); !errors.Is(err, llm.ErrRateLimited) {
+				t.Fatalf("error = %v", err)
+			}
+			after := time.Now()
+			if len(seen) != 1 || seen[0].PlanLimit == nil {
+				t.Fatalf("responses = %+v", seen)
+			}
+			got := seen[0].PlanLimit
+			if !reflect.DeepEqual(got.ResetsInSeconds, tc.in) {
+				t.Errorf("resets_in_seconds = %v, want %v", got.ResetsInSeconds, tc.in)
+			}
+			if tc.at != "computed" {
+				if got.ResetsAt != tc.at {
+					t.Errorf("resets_at = %q, want %q", got.ResetsAt, tc.at)
+				}
+			} else {
+				ts, err := time.Parse(time.RFC3339, got.ResetsAt)
+				d := time.Duration(*tc.in) * time.Second
+				if err != nil || !strings.HasSuffix(got.ResetsAt, "Z") ||
+					ts.Before(before.Add(d).Truncate(time.Second)) || ts.After(after.Add(d)) {
+					t.Errorf("resets_at = %q, want about %s", got.ResetsAt, before.Add(d).UTC().Format(time.RFC3339))
+				}
+			}
+			line, _ := json.Marshal(got)
+			if strings.Contains(string(line), "private") {
+				t.Errorf("provider message recorded: %s", line)
+			}
+		})
+	}
+}

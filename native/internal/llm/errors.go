@@ -26,6 +26,9 @@ type apiError struct {
 		Type       string `json:"@type"`
 		RetryDelay string `json:"retryDelay"`
 	} `json:"details"`
+	// Reset hints of a used-up plan, kept raw until validated.
+	ResetsAt        json.RawMessage `json:"resets_at"`
+	ResetsInSeconds json.RawMessage `json:"resets_in_seconds"`
 }
 
 // providerError is a classified non-overflow error from the endpoint.
@@ -37,6 +40,8 @@ type providerError struct {
 	apiStatus  string
 	message    string
 	retryAfter time.Duration
+	// Unvalidated reset hints from the error object (see planResets).
+	resetsAt, resetsIn json.RawMessage
 }
 
 func (e *providerError) Error() string {
@@ -252,7 +257,11 @@ func classifyAPIError(status int, apiErr *apiError, retryAfter time.Duration) er
 		code = fmt.Sprint(apiErr.Code)
 	}
 	errType, _ := apiErr.Type.(string)
-	return classifyErrorMessage(status, code, errType, apiErr.Status, strings.TrimSpace(apiErr.Message), retryAfter)
+	err := classifyErrorMessage(status, code, errType, apiErr.Status, strings.TrimSpace(apiErr.Message), retryAfter)
+	if pe, ok := err.(*providerError); ok {
+		pe.resetsAt, pe.resetsIn = apiErr.ResetsAt, apiErr.ResetsInSeconds
+	}
+	return err
 }
 
 func classifyErrorMessage(status int, code, errType, apiStatus, msg string, retryAfter time.Duration) error {

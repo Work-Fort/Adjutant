@@ -385,7 +385,14 @@ before a retry also gets its own usage line.
 
 ### ChatGPT plan limits
 
-With `ADJUTANT_OPENAI_PLAN_USAGE=true`, a Responses API `subscription_sharing_usage_limit_exceeded` error (HTTP 429 or streamed failure) adds one line to `limits/<YYYY-MM>.jsonl` alongside `usage/`, with the same UTC rotation and permissions. Each line has `time`, `session_id`, `provider`, `account` (if configured), `model`, `error_code` and optionally `retry_after` (a string containing HTTP delay-seconds or an HTTP-date). Missing or invalid `Retry-After` values and provider messages are not recorded. Only failures that also report token counts add a token record.
+With `ADJUTANT_OPENAI_PLAN_USAGE=true`, a Responses API `subscription_sharing_usage_limit_exceeded` error (HTTP 429 or streamed failure) adds one line to `limits/<YYYY-MM>.jsonl` alongside `usage/`, with the same UTC rotation and permissions. Each line has `time`, `session_id`, `provider`, `account` (if configured), `model`, `error_code` and optionally `retry_after` (a string containing HTTP delay-seconds or an HTTP-date). Missing or invalid `Retry-After` values and provider messages are not recorded.
+
+Two more optional fields carry the provider's reset hints, read from the error object (HTTP body or streamed failure) when it has them. They are hints, used when present, and separate from `retry_after`. OpenAI documents them for the ChatGPT backend (`usage_limit_reached`, as read by Codex), not for `subscription_sharing_usage_limit_exceeded`, so expect them to be missing:
+
+- `resets_in_seconds`: integer, the error object's `resets_in_seconds` as received.
+- `resets_at`: RFC 3339 UTC time. It comes from the error object's `resets_at` (unix seconds) if valid, otherwise it is the response time plus `resets_in_seconds`.
+
+A value that is not a JSON integer, is negative, or lies more than 31 days ahead is left out. Only failures that also report token counts add a token record.
 
 The limit can be specific to this app. It does not establish a used percentage, an exhausted account or a reset time. `retry_after` is a request retry hint, not a plan reset.
 
