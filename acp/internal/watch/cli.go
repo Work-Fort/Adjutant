@@ -7,9 +7,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os/exec"
 	"strings"
 	"time"
+
+	"github.com/Work-Fort/Adjutant/acp/internal/spawn"
 )
 
 // errUnsupported marks a CLI or server that does not know the called feature.
@@ -34,11 +35,14 @@ func runCLI(ctx context.Context, sharkfinBin string, timeout time.Duration, args
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, sharkfinBin, args...)
+	cmd, err := spawn.Runner(ctx, sharkfinBin, args, spawn.Options{})
+	if err != nil {
+		return err
+	}
 	cmd.WaitDelay = 500 * time.Millisecond // a child may keep the pipe open
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
-	err := cmd.Run()
+	err = cmd.Run()
 	if err == nil {
 		return nil
 	}

@@ -5,9 +5,10 @@ package watch
 import (
 	"context"
 	"fmt"
-	"os/exec"
 	"strings"
 	"time"
+
+	"github.com/Work-Fort/Adjutant/acp/internal/spawn"
 )
 
 // SendMessage posts text to channel via `sharkfin send` (text on stdin).
@@ -17,7 +18,10 @@ func SendMessage(ctx context.Context, sharkfinBin, channel, text string) error {
 	}
 	sendCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(sendCtx, sharkfinBin, "send", channel)
+	cmd, err := spawn.Runner(sendCtx, sharkfinBin, []string{"send", channel}, spawn.Options{})
+	if err != nil {
+		return fmt.Errorf("%s send %s: %w", sharkfinBin, channel, err)
+	}
 	cmd.Stdin = strings.NewReader(text)
 	out, err := cmd.CombinedOutput()
 	if err != nil {

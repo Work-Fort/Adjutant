@@ -9,11 +9,12 @@ import (
 	"context"
 	"errors"
 	"os"
-	"os/exec"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/Work-Fort/Adjutant/acp/internal/spawn"
 )
 
 // Turn status values exported to hooks via ADJUTANT_TURN_STATUS.
@@ -196,10 +197,12 @@ func RunPromptDone(ctx context.Context, cfg Config, meta Meta, logf func(string,
 	hookCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(hookCtx, cfg.Hook, cfg.Args...)
-	cmd.Dir = cfg.Workspace
-	cmd.Env = append(inheritedEnv(meta), Env(meta)...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	// inheritedEnv is the hook's own allowlist; spawn.Tool still keeps the
+	// trace capability and the runner's session bus out.
+	cmd := spawn.Tool(hookCtx, cfg.Hook, cfg.Args, spawn.Options{
+		Dir:     cfg.Workspace,
+		Environ: append(inheritedEnv(meta), Env(meta)...),
+	})
 	cmd.Cancel = func() error {
 		if cmd.Process == nil {
 			return nil

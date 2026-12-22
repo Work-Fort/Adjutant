@@ -131,7 +131,7 @@ while IFS= read -r line; do
         triage) if [ "$count" -ge 2 ]; then hand_in; else echo stp_tw_in_progress > "$FAKE_STEP_FILE"; fi; end_turn ;;
         guard)
           # Like Claude Code: the hook in settings.json decides on each command.
-          hook=$(sed -n 's/.*"command": *"\([^"]*--guard-bash\)".*/\1/p' "$ADJUTANT_CLAUDE_CONFIG_DIR/settings.json" | head -1)
+          hook=$(sed -n 's/.*"command": *"\([^"]*--guard-bash\)".*/\1/p' "$CLAUDE_CONFIG_DIR/settings.json" | head -1)
           [ "$count" -eq 1 ] && sf_send "$FAKE_SF_SEND"
           for transition in trn_df_review trn_tw_hand_in trn_tw_hand_in; do
             answer=$(printf '{"tool_name":"Bash","tool_input":{"command":"flow items transition wi_e2e --transition %s"}}' "$transition" | $hook 2>&1) || answer="hook failed: $answer"

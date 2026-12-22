@@ -11,11 +11,12 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Work-Fort/Adjutant/acp/internal/spawn"
 )
 
 const (
@@ -255,10 +256,11 @@ func runClaudeCLI(ctx context.Context, claudeBin string, args []string, claudeCo
 	if err := os.MkdirAll(claudeConfigDir, 0o700); err != nil {
 		return fmt.Errorf("mkdir %s: %w", claudeConfigDir, err)
 	}
-	cmd := exec.CommandContext(ctx, claudeBin, args...)
-	cmd.Dir = claudeConfigDir
-	cmd.Env = filteredEnvWithout(os.Environ(), "ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR")
-	cmd.Env = append(cmd.Env, "CLAUDE_CONFIG_DIR="+claudeConfigDir)
+	cmd := spawn.Tool(ctx, claudeBin, args, spawn.Options{
+		Dir:  claudeConfigDir,
+		Drop: []string{"ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR"},
+		Env:  []string{"CLAUDE_CONFIG_DIR=" + claudeConfigDir},
+	})
 
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -272,27 +274,6 @@ func runClaudeCLI(ctx context.Context, claudeBin string, args []string, claudeCo
 		return err
 	}
 	return nil
-}
-
-func filteredEnvWithout(environ []string, stripKeys ...string) []string {
-	out := make([]string, 0, len(environ))
-	for _, kv := range environ {
-		key, _, found := strings.Cut(kv, "=")
-		if !found {
-			continue
-		}
-		skip := false
-		for _, k := range stripKeys {
-			if key == k {
-				skip = true
-				break
-			}
-		}
-		if !skip {
-			out = append(out, kv)
-		}
-	}
-	return out
 }
 
 // StripClaudeCredentials returns a copy of root with claudeAiOauth refreshToken

@@ -7,11 +7,12 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/Work-Fort/Adjutant/acp/internal/spawn"
 )
 
 // watchStopGrace bounds how long a cancelled watch may take to exit after SIGTERM.
@@ -40,13 +41,16 @@ func WaitOnce(ctx context.Context, sharkfinBin string, burst time.Duration, stat
 	}
 
 	args = append(args, "--format", "json")
-	cmd := exec.CommandContext(ctx, sharkfinBin, args...)
+	cmd, err := spawn.Runner(ctx, sharkfinBin, args, spawn.Options{})
+	if err != nil {
+		return "", fmt.Errorf("%s watch: %w", sharkfinBin, err)
+	}
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = watchStopGrace
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	err := cmd.Run()
+	err = cmd.Run()
 	out := formatBurst(strings.TrimSpace(stdout.String()))
 	if err != nil {
 		if ctx.Err() != nil {

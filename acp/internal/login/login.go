@@ -19,6 +19,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/Work-Fort/Adjutant/acp/internal/spawn"
 )
 
 // HomePrefix starts the name of every temporary home; CleanUp only touches
@@ -111,11 +113,8 @@ func Start(ctx context.Context, o Options) (*Session, error) {
 	if err != nil {
 		return fail()
 	}
-	cmd := exec.Command(prog, sp.args...)
-	cmd.Dir = home
-	cmd.Env = buildEnv(home, os.Environ())
+	cmd := spawn.Tool(context.Background(), prog, sp.args, spawn.Options{Dir: home, Environ: buildEnv(home, os.Environ())})
 	cmd.Stdout, cmd.Stderr = wr, wr
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		rd.Close()
