@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Run the synthetic hold race and canary suite for both runtimes, and prove a broken latch fails it"
+set -euo pipefail
+
+# Synthetic only: a fake Flow and a fake Nexus in the test process, never a
+# real service. See docs/hold-race-suite.md.
+root="$(cd "$(dirname "$0")/../../.." && pwd)"
+
+for variant in acp native; do
+  echo "== ${variant}: hold race suite"
+  (cd "${root}/${variant}" && go test -race -count=1 ./internal/holdrace/)
+done
+
+for variant in acp native; do
+  echo "== ${variant}: hold race suite with a broken latch (must fail)"
+  if (cd "${root}/${variant}" && ADJUTANT_HOLD_BROKEN_LATCH=1 go test -failfast -count=1 ./internal/holdrace/ >/dev/null 2>&1); then
+    echo "hold:race: the suite passed with a broken latch in ${variant}" >&2
+    exit 1
+  fi
+  echo "   failed as it must"
+done
