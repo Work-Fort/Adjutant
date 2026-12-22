@@ -173,7 +173,10 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 	// A Flow hold on this runner's own attempt latches admission shut and
 	// cancels the stream, the turn and every tool process; the control loop
 	// stays up.
-	holdGate = hold.New(hold.Options{Logf: logf})
+	// A hold stored before a restart latches here, before anything is
+	// admitted, and stays until Flow releases it.
+	holdGate = hold.New(hold.Options{Logf: logf, Store: holdStore(config.StateDirFromEnv(os.Getenv))})
+	holdGate.Restore()
 	shell.SetGate(holdGate)
 	hold.Follow(ctx, holdGate, os.Getenv, logf, nil)
 	workItem := strings.TrimSpace(os.Getenv("FLOW_WORK_ITEM_ID"))
@@ -821,7 +824,10 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		turnActive = false
 		turnMu.Unlock()
 		reason := failureReason(err)
-		keep := err != nil && ctx.Err() == nil && retry.Retryable(reason)
+		// A turn a Flow hold cancelled is never resumed or retried: after the
+		// release the next start is fresh.
+		heldTurn := err != nil && holdGate.Closed()
+		keep := !heldTurn && err != nil && ctx.Err() == nil && retry.Retryable(reason)
 		if keep {
 			// What the model has not seen leaves the conversation and is sent
 			// again; the rest stays there and is not repeated.

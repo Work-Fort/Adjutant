@@ -135,7 +135,8 @@ type Client struct {
 	base   *url.URL
 	token  string
 	http   *http.Client
-	logged sync.Map // one-time log keys
+	logged sync.Map     // one-time log keys
+	resume *flowv1.Hold // a stored hold to follow first (Resume)
 }
 
 // FromEnv builds the client from the runner's environment. It returns nil,
@@ -253,9 +254,19 @@ func (c *Client) Attempt() *commonv1.AgentAttempt {
 	return proto.Clone(c.cfg.Attempt).(*commonv1.AgentAttempt)
 }
 
+// Resume makes Run follow the release of held first, a hold the runner
+// stored before a restart, instead of waiting for a new one. Call it before
+// Run; nil does nothing.
+func (c *Client) Resume(held *flowv1.Hold) {
+	if held == nil || held.GetHoldId() == "" {
+		return
+	}
+	c.resume = proto.Clone(held).(*flowv1.Hold)
+}
+
 // Run follows holds until ctx ends. It returns ctx's error.
 func (c *Client) Run(ctx context.Context) error {
-	var held *flowv1.Hold
+	held := c.resume
 	backoff := time.Duration(0)
 	for {
 		if err := ctx.Err(); err != nil {

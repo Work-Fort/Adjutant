@@ -228,7 +228,10 @@ func run() (exitCode int) {
 	logf := func(format string, args ...any) { log.Printf("adjutant-acp: "+format, args...) }
 	// A Flow hold on this runner's own attempt latches admission shut and
 	// cancels the turn, the agent and its tools; the control loop stays up.
-	holdGate = hold.New(hold.Options{Logf: logf})
+	// A hold stored before a restart latches here, before anything is
+	// admitted, and stays until Flow releases it.
+	holdGate = hold.New(hold.Options{Logf: logf, Store: holdStore(cfg.StateDir)})
+	holdGate.Restore()
 	hold.Follow(ctx, holdGate, os.Getenv, logf, nil)
 	var live livez.Monitor
 	if !cfg.WorkerMode() {
@@ -1285,6 +1288,13 @@ func run() (exitCode int) {
 			guard.end()
 			removeHold()
 			cancel()
+			if err != nil && holdGate.Closed() {
+				// A hold cancelled the turn: it is never resumed or retried.
+				// After the release the next start is fresh.
+				log.Printf("adjutant-acp: turn cancelled by a Flow hold; it is not resumed")
+				closeSession()
+				break
+			}
 			// Fail-open, bounded, and detached from ctx so usage still flushes
 			// when a SIGTERM (ephemeral worker shutdown) interrupted the turn.
 			runPromptDone(ctx, cfg, agentName, hookAgent, time.Since(turnStarted), acpTurnStatus(ctx, err, guard.preempted.Load()), err)

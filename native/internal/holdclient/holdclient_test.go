@@ -462,3 +462,38 @@ func TestFromEnvOn(t *testing.T) {
 		t.Fatalf("incarnations %q %q", ia, ib)
 	}
 }
+
+func TestResumeFollowsStoredHoldRelease(t *testing.T) {
+	// The hold was released while the runner was down: Flow has no active
+	// hold, only the released one.
+	f := &fakeFlow{
+		active: []func(http.ResponseWriter, *http.Request){idle},
+		byID:   []func(http.ResponseWriter, *http.Request){write(sampleHold("hld_1", 2, "released"))},
+		t:      t,
+	}
+	srv := httptest.NewServer(f)
+	t.Cleanup(srv.Close)
+	target, _ := holdclient.ParseTarget(testTarget)
+	events := make(chan holdclient.Event, 4)
+	c, err := holdclient.New(holdclient.Config{
+		Flow: flowclient.Config{URL: srv.URL, Token: testToken}, Target: target,
+		Attempt:    holdclient.AgentAttempt("inc_new"),
+		Deliver:    func(_ context.Context, e holdclient.Event) { events <- e },
+		MinBackoff: 10 * time.Millisecond, MaxBackoff: 40 * time.Millisecond, HTTPClient: srv.Client(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Resume(&flowv1.Hold{HoldId: "hld_1", Generation: 2, Attempt: holdclient.AgentAttempt("inc_old")})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); _ = c.Run(ctx) }()
+	t.Cleanup(func() { cancel(); <-done })
+	e := next(t, events)
+	if e.Kind != holdclient.KindRelease || e.Release.GetHoldId() != "hld_1" || e.Release.GetGeneration() != 2 {
+		t.Fatalf("event %+v", e)
+	}
+	if !proto.Equal(e.Release.GetAttempt(), holdclient.AgentAttempt("inc_old")) {
+		t.Fatalf("release attempt %v", e.Release.GetAttempt())
+	}
+}
