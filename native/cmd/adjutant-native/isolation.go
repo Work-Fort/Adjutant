@@ -47,13 +47,10 @@ func setupIsolation() {
 	}
 	oldState := config.StateDirFromEnv(os.Getenv)
 	newState := filepath.Join(privdrop.Home, "state")
-	for k, v := range map[string]string{
-		"HOME": privdrop.Home, "TMPDIR": privdrop.TmpDir, "ADJUTANT_STATE_DIR": newState,
-		"XDG_CONFIG_HOME": filepath.Join(privdrop.Home, ".config"),
-		"XDG_STATE_HOME":  filepath.Join(privdrop.Home, ".local", "state"),
-		"XDG_DATA_HOME":   filepath.Join(privdrop.Home, ".local", "share"),
-		"XDG_CACHE_HOME":  filepath.Join(privdrop.Home, ".cache"),
-	} {
+	// Only names tools never inherit (spawn sets HOME for tools itself). XDG_*
+	// stays as it is: tools inherit it, and runner helpers get their own from
+	// spawn.RunnerEnv.
+	for k, v := range map[string]string{"HOME": privdrop.Home, "TMPDIR": privdrop.TmpDir, "ADJUTANT_STATE_DIR": newState} {
 		os.Setenv(k, v)
 	}
 	if err := os.MkdirAll(newState, 0o700); err != nil {

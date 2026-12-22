@@ -773,8 +773,9 @@ it does any work, on every thread (libcap `cap` + `psx`):
 4. A self-check reads every `/proc/self/task/*/status`. If any thread differs,
    no tool is started and the work item gets an `isolation_setup_failed` note.
 
-Runner state then lives in `/var/lib/adjutant/state` (`HOME`, `TMPDIR` and
-`XDG_*` under `/var/lib/adjutant`). Old state in `ADJUTANT_STATE_DIR` (default
+Runner state then lives in `/var/lib/adjutant/state` (the runner's `HOME` is
+`/var/lib/adjutant` and `TMPDIR` is `/var/lib/adjutant/tmp`; tools keep
+`HOME=/home/agent`). Old state in `ADJUTANT_STATE_DIR` (default
 `/state`) is read once by a helper running as UID 1000 (`O_NOFOLLOW`, regular
 files, 1 MiB cap): validated schedules and state values are kept; the trace
 queue, drain, handoff and wrapup markers and cached credentials are dropped.
