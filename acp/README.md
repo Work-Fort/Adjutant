@@ -85,6 +85,19 @@ Because `agy` (`antigravity-cli`) and `claude-agent-acp` (via `@anthropic-ai/cla
 
 Hive does not send memory documents with `load: reference`. For each memory level that has some, the hydrated prompt ends that level's section with their number and the `hive memory search` command to find them. This line does not count toward the `ADJUTANT_HIVE_*_MEMORY_MAX_BYTES` budgets.
 
+### Agent environment
+
+The ACP agent, hooks and every tool they run start from an allowlist of the runner's environment, not the whole of it (`acp/internal/spawn`). A variable reaches the agent when its name is one of these, or starts with one of the prefixes:
+
+- **Basics:** `PATH`, `USER`, `LOGNAME`, `LANG`, `LANGUAGE`, `TERM`, `SHELL`, `TZ`, `LC_*`, `MISE_*`, `XDG_*` (base directories; not `XDG_RUNTIME_DIR`, which is the runner's). `HOME` is the tool user's home.
+- **Git:** `GIT_TERMINAL_PROMPT`, `GIT_CONFIG_NOSYSTEM`, `GIT_EDITOR`, `GIT_PAGER`, `EDITOR`, `VISUAL`, `GIT_AUTHOR_*`, `GIT_COMMITTER_*`, and git's mTLS to Combine: `GIT_SSL_*`, `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_*`, `GIT_CONFIG_VALUE_*`. Other `GIT_*` (such as `GIT_DIR`) are dropped.
+- **WorkFort CLIs:** `SHARKFIN_*`, `FLOW_*`, `COMBINE_*`, `HIVE_*`, `NEXUS_*` (the Nexus CLI's URL, CA, client certificate and key, VM ID and device lease).
+- **Tool caches and settings:** `GOCACHE`, `GOPATH`, `GOFLAGS`, `GOMODCACHE`, `GOPROXY`, `GOPRIVATE`, `GONOSUMDB`, `GONOPROXY`, `GOMEMLIMIT`, `GOTOOLCHAIN`, `COREPACK_HOME`, `COREPACK_ENABLE_AUTO_PIN`, `CHROME_BIN`.
+- **Network:** `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `ALL_PROXY` (and lower case), `SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE`.
+- **Providers and devices:** `ANTHROPIC_*`, `CLAUDE_*`, `GEMINI_*`, `GOOGLE_*`, `AGY_*`, `COPILOT_*`, `OPENAI_*`, `CODEX_*`, `GH_TOKEN`, `GITHUB_TOKEN`, `ANDROID_SERIAL`, `ADB_VENDOR_KEYS` (account variables a profile replaces are left out, see [Hive profile](#hive-profile)).
+
+Git client certificates and the Nexus client certificate are tool-usable credentials, like git credentials and the Sharkfin identity. Runner-only settings never pass: every other `ADJUTANT_*` (such as `ADJUTANT_TLS_KEY` and `ADJUTANT_WORKER_TRACE_JSON`), `LD_*`, and the session bus (`DBUS_SESSION_BUS_ADDRESS` is set to `unix:path=/nonexistent`). Values the runner sets for the agent itself (such as `ADJUTANT_HANDIN_SOCKET` or `FLOW_REPORT_FILE`) are added on top.
+
 ## Hive profile
 
 When Hive provisioning returns a `profile`, the runner applies it over the environment at boot. A later change applies at the next turn when it can, see [profile changes](#profile-changes-between-turns), else at the next restart. Without a profile the environment variables above apply unchanged. If Hive answers provisioning with `403` or `404`, the runner cannot see a profile, says so in the log and uses the environment.
