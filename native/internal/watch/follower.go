@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -17,6 +16,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/Work-Fort/Adjutant/native/internal/spawn"
 )
 
 // Limits of the worker's follower.
@@ -251,7 +252,7 @@ func (f *Follower) watch(ctx context.Context) error {
 		args = append(args, "--since", strconv.FormatInt(f.lastID, 10))
 	}
 	f.mu.Unlock()
-	cmd := exec.CommandContext(ctx, f.opts.SharkfinBin, args...)
+	cmd := spawn.Runner(ctx, f.opts.SharkfinBin, nil, args...)
 	cmd.Dir = f.opts.Dir
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = watchStopGrace

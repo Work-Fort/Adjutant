@@ -30,8 +30,8 @@ import (
 	"github.com/Work-Fort/Adjutant/native/internal/handinreport"
 	"github.com/Work-Fort/Adjutant/native/internal/handoff"
 	"github.com/Work-Fort/Adjutant/native/internal/hive"
-	"github.com/Work-Fort/Adjutant/native/internal/holdclient"
 	"github.com/Work-Fort/Adjutant/native/internal/hold"
+	"github.com/Work-Fort/Adjutant/native/internal/holdclient"
 	"github.com/Work-Fort/Adjutant/native/internal/hook"
 	"github.com/Work-Fort/Adjutant/native/internal/jobs"
 	"github.com/Work-Fort/Adjutant/native/internal/livez"
@@ -42,6 +42,7 @@ import (
 	"github.com/Work-Fort/Adjutant/native/internal/retry"
 	"github.com/Work-Fort/Adjutant/native/internal/shell"
 	"github.com/Work-Fort/Adjutant/native/internal/skills"
+	"github.com/Work-Fort/Adjutant/native/internal/spawn"
 	"github.com/Work-Fort/Adjutant/native/internal/usagelog"
 	"github.com/Work-Fort/Adjutant/native/internal/watch"
 	"github.com/Work-Fort/Adjutant/native/internal/workspace"
@@ -87,6 +88,7 @@ There is no Sharkfin chat loop: do not run sharkfin watch or wait for messages; 
 Never print or deliver secret keys, credentials, or internal deployment hostnames.`
 
 func main() {
+	spawn.RunHelper(os.Args) // a spawn.Tool helper (view_image reads) exits here
 	if isVersionCommand(os.Args[1:]) {
 		printVersion(os.Stdout)
 		os.Exit(0)

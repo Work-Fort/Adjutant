@@ -6,14 +6,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/Work-Fort/Adjutant/native/internal/llm"
+	"github.com/Work-Fort/Adjutant/native/internal/spawn"
 )
 
 const (
@@ -52,20 +51,13 @@ func readImage(workspace, path string) (llm.Image, error) {
 	if !filepath.IsAbs(file) {
 		file = filepath.Join(workspace, file)
 	}
-	info, err := os.Stat(file)
+	// The file is read as the tool identity by a spawn.Tool helper: the runner
+	// never opens a path a tool supplies (design wi_b3fc4cb1 §4).
+	data, err := spawn.ReadFile(context.Background(), workspace, file, maxImageBytes)
 	if err != nil {
-		return llm.Image{}, err
-	}
-	if !info.Mode().IsRegular() { // opening a pipe would block
-		return llm.Image{}, fmt.Errorf("%s is not a regular file", path)
-	}
-	f, err := os.Open(file)
-	if err != nil {
-		return llm.Image{}, err
-	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, maxImageBytes+1))
-	if err != nil {
+		if errors.Is(err, spawn.ErrNotRegular) { // opening a pipe would block
+			return llm.Image{}, fmt.Errorf("%s is not a regular file", path)
+		}
 		return llm.Image{}, err
 	}
 	mediaType := http.DetectContentType(data) // the file name can be wrong
@@ -75,7 +67,7 @@ func readImage(workspace, path string) (llm.Image, error) {
 		return llm.Image{}, fmt.Errorf("%s is not a PNG, JPEG, WebP or GIF image (detected %s)", path, mediaType)
 	}
 	if len(data) > maxImageBytes {
-		return llm.Image{}, fmt.Errorf("%s has %d bytes, more than the limit of %d for an image; shrink it first", path, info.Size(), maxImageBytes)
+		return llm.Image{}, fmt.Errorf("%s has more than %d bytes, the limit for an image; shrink it first", path, maxImageBytes)
 	}
 	return llm.Image{Name: path, MediaType: mediaType, Data: data}, nil
 }

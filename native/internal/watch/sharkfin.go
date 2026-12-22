@@ -7,11 +7,12 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/Work-Fort/Adjutant/native/internal/spawn"
 )
 
 // watchStateFile is the file under ADJUTANT_STATE_DIR with the cursor of the
@@ -44,7 +45,7 @@ func WaitOnce(ctx context.Context, sharkfinBin string, burst time.Duration, stat
 	}
 
 	args = append(args, "--format", "json")
-	cmd := exec.CommandContext(ctx, sharkfinBin, args...)
+	cmd := spawn.Runner(ctx, sharkfinBin, nil, args...)
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = watchStopGrace
 	var stdout, stderr bytes.Buffer

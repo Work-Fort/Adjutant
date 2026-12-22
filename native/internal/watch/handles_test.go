@@ -44,6 +44,7 @@ func TestClaimHandleCLI(t *testing.T) {
 	stub := filepath.Join(dir, "sharkfin")
 	script := `#!/bin/sh
 printf '%s\n' "$*" >> "` + logFile + `"
+MODE=$(cat "$(dirname "$0")/mode" 2>/dev/null) # runner helpers get no test env (spawn.Runner)
 case "${MODE:-ok}" in
   ok)
     printf '{"slug":"%s","holder":"agent-adjutant-native","changed":true}\n' "$3"
@@ -70,13 +71,18 @@ esac
 	var logs []string
 	logf := func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) }
 
-	t.Setenv("MODE", "ok")
+	setMode := func(m string) {
+		if err := os.WriteFile(filepath.Join(dir, "mode"), []byte(m), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setMode("ok")
 	if !ClaimHandle(context.Background(), stub, "adjutant", logf) {
 		t.Fatal("expected ClaimHandle=true on exit 0")
 	}
 
 	for _, mode := range []string{"404", "403", "unknown"} {
-		t.Setenv("MODE", mode)
+		setMode(mode)
 		if ClaimHandle(context.Background(), stub, "adjutant", logf) {
 			t.Fatalf("expected ClaimHandle=false for mode=%s", mode)
 		}

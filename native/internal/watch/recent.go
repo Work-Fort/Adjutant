@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -20,6 +19,8 @@ import (
 	"syscall"
 	"time"
 	"unicode"
+
+	"github.com/Work-Fort/Adjutant/native/internal/spawn"
 )
 
 const (
@@ -283,7 +284,7 @@ func (r *Recent) replayRange(ctx context.Context, since, end int64) ([]recentMes
 		bad    bool
 		stderr bytes.Buffer
 	)
-	cmd := exec.CommandContext(ctx, r.opts.SharkfinBin, "watch", "--once", "--no-state",
+	cmd := spawn.Runner(ctx, r.opts.SharkfinBin, nil, "watch", "--once", "--no-state",
 		"--since", strconv.FormatInt(since, 10), "--burst", "500ms", "--format", "json")
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 500 * time.Millisecond
@@ -373,7 +374,7 @@ func (r *Recent) identity(ctx context.Context) (own, mentions []string) {
 // call decodes the JSON output of a sharkfin command into out. Its errors never
 // hold output of the command, which could contain messages.
 func (r *Recent) call(ctx context.Context, out any, args ...string) error {
-	cmd := exec.CommandContext(ctx, r.opts.SharkfinBin, args...)
+	cmd := spawn.Runner(ctx, r.opts.SharkfinBin, nil, args...)
 	cmd.WaitDelay = 500 * time.Millisecond // a child may keep the pipe open
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
