@@ -334,6 +334,23 @@ The runner publishes what it really runs on with `sharkfin metadata set`, so tha
 - **Private:** endpoints, host names, credentials and `credential_ref` are never published; only the Hive account name is. Sharkfin must accept the `account` key (older servers refuse unknown keys). A value that contains a URL is left out.
 - **Sender snapshot:** every agent gets `SHARKFIN_SENDER_METADATA_FILE` (in `ADJUTANT_STATE_DIR`), which the Sharkfin CLI reads on each send, ask and card answer: workers share their Sharkfin identity, and Sharkfin does not copy presence into a message's `account`. The runner writes the snapshot of the current session before each turn and rewrites it on a profile reload or session restart, so each message keeps the account it was generated with. Workers do not publish shared presence. Unknown keys are omitted from the snapshot; a missing file means no account, never one from presence.
 
+## Provider refusals and model changes
+
+The runner reports, for operators only, when the provider refuses a turn or the main session runs on another model than the one requested. It changes nothing: no retry, no other model, no rerouting (Flow owns placement). Details and the signal inventory: [docs/2026-12-22-acp-model-signals.md](../docs/2026-12-22-acp-model-signals.md).
+
+| Category | Typed signal |
+|---|---|
+| `provider_refusal` | `session/prompt` ended with `stopReason: "refusal"`; once until a turn ends with `end_turn` again |
+| `model_changed` | Main-session model (`usage_update` `_meta["_claude/model"]`, or a `config_option_update`) differs from the requested one without an operator selection |
+| `model_restored` | Back on the requested model after a change |
+| `model_unavailable` | `errorKind: "model_not_found"`, or `-32602` to the model selection |
+| `provider_fallback` | A typed fallback announcement. claude-agent-acp sends none to this runner (see the doc), so a fallback shows as `model_changed` |
+
+- **Never from prose:** the agent's messages are never read. A mismatch is reported as a change, never with a reason. Quota, rate-limit, overload, billing and sign-in errors are not refusals (they go to the [health report](#graceful-drain-adjutant-drain)). Subagent models, other sessions and repeated updates are skipped; an operator selection (start or [profile change](#profile-changes-between-turns)) is a new request, not a change. An alias (`opus`) matches any model of its family; `default` matches any model.
+- **Where:** one log line per transition, `adjutant-acp: model event <category>: requested=<id> observed=<id> at=<RFC 3339> session=<ACP session> turn=<n>`; for a worker also in the facts of the [hand-in report](#hand-in-report-on-the-item) (the last 4).
+- **What:** only allowlisted model IDs (versioned Claude, Gemini and GPT IDs and the agents' aliases; anything else is `unknown`), the category, the time and the correlation. No payload, prompt, output, credential or reason text.
+- **Not yet:** no webhook, Sharkfin or Flow event: typed events across services wait for agreement with Proto, Hive, Flow and Sharkfin.
+
 ## Post-turn `prompt_done` hook
 
 After every turn, prompted or [self-started](#self-started-turns) (success, redirect/cancel, idle or prompt timeout, error — and on `SIGTERM` shutdown mid-turn, so ephemeral workers still flush final usage) the runner synchronously runs the resolved `ADJUTANT_PROMPT_DONE_HOOK`, intended for `allot-push` (`KazW/allot` Slice 5, staged by `tools-updater` with `TOOLS_ENABLED=...,allot-push`).

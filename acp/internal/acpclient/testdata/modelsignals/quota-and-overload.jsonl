@@ -1,0 +1,8 @@
+{"requested":"claude-opus-5-5","expect":[]}
+{"jsonrpc":"2.0","id":1,"_call":"session/new","result":{"sessionId":"sess-0001","configOptions":[{"id":"model","category":"model","currentValue":"default","options":[{"value":"default","name":"Default"},{"value":"claude-opus-5-6","name":"Opus 5.6"},{"value":"claude-opus-5-5","name":"Opus 5.5"},{"value":"opus","name":"Opus"}]}]}}
+{"jsonrpc":"2.0","id":2,"_call":"session/set_config_option","_requested":"claude-opus-5-5","result":{"configOptions":[{"id":"model","category":"model","currentValue":"claude-opus-5-5"}]}}
+{"jsonrpc":"2.0","id":3,"_call":"session/prompt","error":{"code":-32003,"message":"REDACTED","data":{"errorKind":"rate_limit"}}}
+{"jsonrpc":"2.0","id":4,"_call":"session/prompt","error":{"code":-32603,"message":"REDACTED","data":{"errorKind":"overloaded"}}}
+{"jsonrpc":"2.0","id":5,"_call":"session/prompt","error":{"code":-32603,"message":"REDACTED","data":{"errorKind":"billing_error"}}}
+{"jsonrpc":"2.0","id":6,"_call":"session/prompt","result":{"stopReason":"max_tokens"}}
+{"jsonrpc":"2.0","id":7,"_call":"session/prompt","result":{"stopReason":"cancelled"}}

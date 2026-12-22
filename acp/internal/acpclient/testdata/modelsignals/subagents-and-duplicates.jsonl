@@ -1,0 +1,11 @@
+{"requested":"claude-opus-5-5","expect":[]}
+{"jsonrpc":"2.0","id":1,"_call":"session/new","result":{"sessionId":"sess-0001","configOptions":[{"id":"model","category":"model","currentValue":"default","options":[{"value":"default","name":"Default"},{"value":"claude-opus-5-6","name":"Opus 5.6"},{"value":"claude-opus-5-5","name":"Opus 5.5"},{"value":"opus","name":"Opus"}]}]}}
+{"jsonrpc":"2.0","id":2,"_call":"session/set_config_option","_requested":"claude-opus-5-5","result":{"configOptions":[{"id":"model","category":"model","currentValue":"claude-opus-5-5"}]}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-0001","update":{"sessionUpdate":"config_option_update","configOptions":[{"id":"model","currentValue":"claude-sonnet-5-5"}],"_meta":{"claudeCode":{"parentToolUseId":"toolu_REDACTED"}}}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-0001","update":{"sessionUpdate":"config_option_update","configOptions":[{"id":"model","currentValue":"claude-sonnet-5-5"}],"_meta":{"claudeCode":{"parentToolUseId":"toolu_REDACTED"}}}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-0001","update":{"sessionUpdate":"usage_update","used":5,"size":9,"_meta":{"_claude/model":"claude-haiku-5-5","claudeCode":{"parentToolUseId":"toolu_REDACTED"}}}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-child","update":{"sessionUpdate":"usage_update","_meta":{"_claude/model":"claude-haiku-5-5"}}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-0001","update":{"sessionUpdate":"config_option_update","configOptions":[{"id":"model","category":"model","currentValue":"claude-opus-5-5"}]}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-0001","update":{"sessionUpdate":"config_option_update","configOptions":[{"id":"model","category":"model","currentValue":"claude-opus-5-5"}]}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-0001","update":{"sessionUpdate":"usage_update","used":1000,"size":200000,"_meta":{"_claude/model":"claude-opus-5-5"}}}}
+{"jsonrpc":"2.0","id":3,"_call":"session/prompt","result":{"stopReason":"end_turn"}}

@@ -213,3 +213,66 @@ func (c *Client) SetModel(ctx context.Context, sessionID, model string) (string,
 	}
 	return "", fmt.Errorf("set model %q: %w", model, errors.New("the agent offers no model setting"))
 }
+
+// observedModel returns the model a main-session update of sessionID reports:
+// the current value of a config_option_update (an alias, or the agent's own
+// name) or the API model of a usage_update (_meta["_claude/model"]). Updates
+// of subagents (_meta.claudeCode.parentToolUseId) and of other sessions are
+// skipped; ok is false if the update names no model.
+func observedModel(params json.RawMessage, sessionID string) (model string, ok bool) {
+	if !bytes.Contains(params, []byte("config_option_update")) && !bytes.Contains(params, []byte("_claude/model")) {
+		return "", false
+	}
+	var p struct {
+		SessionID string `json:"sessionId"`
+		Update    struct {
+			SessionUpdate string         `json:"sessionUpdate"`
+			ConfigOptions []configOption `json:"configOptions"`
+			Meta          struct {
+				Model      string `json:"_claude/model"`
+				ClaudeCode struct {
+					ParentToolUseID string `json:"parentToolUseId"`
+				} `json:"claudeCode"`
+			} `json:"_meta"`
+		} `json:"update"`
+	}
+	if json.Unmarshal(params, &p) != nil || p.SessionID != sessionID || p.Update.Meta.ClaudeCode.ParentToolUseID != "" {
+		return "", false
+	}
+	switch p.Update.SessionUpdate {
+	case "config_option_update":
+		if findModelOption(p.Update.ConfigOptions) == nil {
+			return "", false
+		}
+		model = currentModel(p.Update.ConfigOptions)
+	case "usage_update":
+		model = p.Update.Meta.Model
+	}
+	return model, model != ""
+}
+
+// SetModelSignalFunc registers fn for every model a main-session update
+// reports (see observedModel), repeats included, in the agent's order. It
+// runs on the goroutine that reads the agent's output, outside stateMu, so it
+// must be quick and must not wait for the Client.
+func (c *Client) SetModelSignalFunc(fn func(model string)) {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	c.onModelSignal = fn
+}
+
+// ErrorKind returns the errorKind of an error the agent answered with, or ""
+// if err is none or has none. An invalid model selection (code -32602 to
+// session/set_config_option or session/set_model, which claude-agent-acp
+// sends without an errorKind) counts as "model_not_found". The message is
+// never read.
+func ErrorKind(err error) string {
+	var call *CallError
+	if !errors.As(err, &call) {
+		return ""
+	}
+	if call.Kind == "" && call.Code == -32602 && (call.Method == "session/set_config_option" || call.Method == "session/set_model") {
+		return "model_not_found"
+	}
+	return call.Kind
+}

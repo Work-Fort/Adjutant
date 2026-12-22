@@ -33,8 +33,8 @@ import (
 	"github.com/Work-Fort/Adjutant/acp/internal/handinreport"
 	"github.com/Work-Fort/Adjutant/acp/internal/handoff"
 	"github.com/Work-Fort/Adjutant/acp/internal/hive"
-	"github.com/Work-Fort/Adjutant/acp/internal/holdclient"
 	"github.com/Work-Fort/Adjutant/acp/internal/hold"
+	"github.com/Work-Fort/Adjutant/acp/internal/holdclient"
 	"github.com/Work-Fort/Adjutant/acp/internal/hook"
 	"github.com/Work-Fort/Adjutant/acp/internal/livez"
 	"github.com/Work-Fort/Adjutant/acp/internal/network"
@@ -491,6 +491,8 @@ func run() (exitCode int) {
 	// Serialize the reader's mid-turn updates with pre-turn retries. Snapshot
 	// inside the lock so an old retry cannot overwrite a newer fallback.
 	var metadataMu sync.Mutex
+	// models reports provider refusals and model changes of the main session.
+	models := newModelWatcher(record)
 	publishSession := func(c *acpclient.Client, sid, harness, provider string, who profileIdentity) {
 		metadataMu.Lock()
 		defer metadataMu.Unlock()
@@ -593,6 +595,11 @@ func run() (exitCode int) {
 			return err
 		}
 		setHeldSession(sid)
+		requested := ""
+		if cfg.SetsModel() {
+			requested = cfg.Model
+		}
+		models.SessionStarted(sid, requested, "")
 		if cfg.Model != "" && !cfg.SetsModel() {
 			log.Printf("adjutant-acp: model %q on Antigravity: no model set; the agent uses the account's default (%q)", cfg.Model, c.Model())
 		}
@@ -601,6 +608,7 @@ func run() (exitCode int) {
 				return c.SetModel(ctx, sid, cfg.Model)
 			})
 			if err != nil {
+				models.CallFailed(acpclient.ErrorKind(err))
 				_ = c.Close()
 				return err
 			}
@@ -636,6 +644,7 @@ func run() (exitCode int) {
 			}
 			log.Printf("adjutant-acp: hive provisioning: %s", provGot.LogLine())
 		}
+		modelSessionStarted(models, c, sid, requested)
 		client = c
 		// Close joins this reader before the next session starts. Capture only
 		// immutable session attributes; profile reload can mutate cfg.
@@ -815,7 +824,10 @@ func run() (exitCode int) {
 				return holdTurn(turnCtx, "worker turn", func(turnCtx context.Context) error {
 					state.Begin()
 					defer state.End()
-					return client.PromptWithIdle(turnCtx, sessionID, text, idle)
+					models.TurnStarted()
+					err := client.PromptWithIdle(turnCtx, sessionID, text, idle)
+					modelTurnEnded(models, client, err)
+					return err
 				})
 			},
 			client: func() *acpclient.Client { return client },
@@ -823,6 +835,7 @@ func run() (exitCode int) {
 				err = holdTurn(turnCtx, "worker self turn", func(turnCtx context.Context) error {
 					state.Begin()
 					defer state.End()
+					models.TurnStarted()
 					st, err = client.FollowSelfTurn(turnCtx, sessionID, idle)
 					return err
 				})
@@ -870,9 +883,11 @@ func run() (exitCode int) {
 				return client.SetModel(ctx, sessionID, next.Model)
 			})
 			if err != nil {
+				models.CallFailed(acpclient.ErrorKind(err))
 				log.Printf("adjutant-acp: the live session did not take model %q (%s); restarting the ACP session", next.Model, profileboot.Sanitize(err))
 				closeSession()
 			} else {
+				modelSelected(models, client, next.Model)
 				log.Printf("adjutant-acp: the agent selected model %q for %q in the live session", selected, next.Model)
 			}
 		}
@@ -931,7 +946,9 @@ func run() (exitCode int) {
 		inbox.SetTurnActive(true)
 		state.Begin()
 		live.Progress()
+		models.TurnStarted()
 		text, err := client.PromptForText(turnCtx, sessionID, prompt, cfg.IdleTurnTimeout)
+		modelTurnEnded(models, client, err)
 		live.Progress()
 		state.End()
 		inbox.SetTurnActive(false)
@@ -1068,6 +1085,7 @@ func run() (exitCode int) {
 		inbox.SetTurnActive(true)
 		state.Begin()
 		live.Progress()
+		models.TurnStarted()
 		turn, err := client.FollowSelfTurn(turnCtx, sessionID, cfg.IdleTurnTimeout)
 		live.Progress()
 		state.End()
@@ -1284,7 +1302,9 @@ func run() (exitCode int) {
 			inbox.SetTurnActive(true)
 			state.Begin()
 			live.Progress()
+			models.TurnStarted()
 			err = activeClient.PromptWithSent(turnCtx, activeSessionID, promptText, cfg.IdleTurnTimeout, onSent)
+			modelTurnEnded(models, activeClient, err)
 			live.Progress()
 			state.End()
 			inbox.SetTurnActive(false)
