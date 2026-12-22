@@ -121,6 +121,10 @@ type Recorder struct {
 	recent    [5]message // nonblank texts before text, newest first
 	notes     []string
 	pushFacts []string // the last pushes, for Report
+	// modelEvents are the last model events (see ModelEvent), for Report;
+	// modelCount counts all of them.
+	modelEvents []string
+	modelCount  int
 }
 
 type budget struct{ bytes, lines int }

@@ -3,6 +3,7 @@
 package workrecord
 
 import (
+	"fmt"
 	"strings"
 )
 
@@ -102,7 +103,32 @@ func (r *Recorder) reportFacts() []string {
 	if !saved && !r.opts.NoGit && !r.off() {
 		facts = append(facts, "wip/<item> was not saved by the runner")
 	}
-	return facts
+	if left := r.modelCount - len(r.modelEvents); left > 0 {
+		facts = append(facts, fmt.Sprintf("%d earlier model event(s) left out", left))
+	}
+	return append(facts, r.modelEvents...)
+}
+
+// maxModelEvents is how many model events a report lists at most.
+const maxModelEvents = 4
+
+// ModelEvent keeps a line of the runner about a provider refusal or a model
+// change (see package modelwatch) for the facts of the hand-in report. Only
+// the last maxModelEvents are listed. It works with Options.Off too: the line
+// holds only allowlisted values.
+func (r *Recorder) ModelEvent(line string) {
+	if r == nil {
+		return
+	}
+	defer r.guard()
+	line = cutChars(strings.ReplaceAll(line, "\n", " "), maxGitLineChars)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.modelCount++
+	r.modelEvents = append(r.modelEvents, line)
+	if len(r.modelEvents) > maxModelEvents {
+		r.modelEvents = r.modelEvents[1:]
+	}
 }
 
 // notePush keeps the description of a push for the facts of a report. Called

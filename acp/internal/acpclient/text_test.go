@@ -4,6 +4,7 @@ package acpclient
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -39,6 +40,9 @@ read -r line
 		_ = c.Close()
 		if got != wantText || (err == nil) != (wantText != "") {
 			t.Errorf("%s: got %q, %v", stopReason, got, err)
+		}
+		if c.StopReason() != stopReason || (err != nil) != errors.Is(err, ErrStoppedEarly) {
+			t.Errorf("%s: stop reason %q, %v", stopReason, c.StopReason(), err)
 		}
 	}
 }

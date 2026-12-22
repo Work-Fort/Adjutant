@@ -1,0 +1,8 @@
+{"requested":"claude-opus-5-6","expect":["provider_refusal:claude-opus-5-6","model_changed:claude-opus-5-5"],"note":"claude-agent-acp announces a refusal fallback only in prose (agent_message_chunk) or a notice without a typed marker when the client declares neither elicitation nor notices, so the switch is reported as a change, never as provider_fallback"}
+{"jsonrpc":"2.0","id":1,"_call":"session/new","result":{"sessionId":"sess-0001","configOptions":[{"id":"model","category":"model","currentValue":"default","options":[{"value":"default","name":"Default"},{"value":"claude-opus-5-6","name":"Opus 5.6"},{"value":"claude-opus-5-5","name":"Opus 5.5"},{"value":"opus","name":"Opus"}]}]}}
+{"jsonrpc":"2.0","id":2,"_call":"session/set_config_option","_requested":"claude-opus-5-6","result":{"configOptions":[{"id":"model","category":"model","currentValue":"claude-opus-5-6"}]}}
+{"jsonrpc":"2.0","id":3,"_call":"session/prompt","result":{"stopReason":"refusal"}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-0001","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"> **Model fallback:** REDACTED, continuing on claude-opus-5-5"}}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-0001","update":{"sessionUpdate":"config_option_update","configOptions":[{"id":"model","category":"model","currentValue":"claude-opus-5-5"}]}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-0001","update":{"sessionUpdate":"usage_update","used":1000,"size":200000,"_meta":{"_claude/model":"claude-opus-5-5"}}}}
+{"jsonrpc":"2.0","id":4,"_call":"session/prompt","result":{"stopReason":"end_turn"}}

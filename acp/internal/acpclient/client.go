@@ -37,6 +37,10 @@ var ErrIdleTimeout = errors.New("acp turn idle timeout")
 // leaving the subprocess and sessionID synchronized and reusable.
 var ErrPromptCancelled = errors.New("acp prompt cancelled cleanly")
 
+// ErrStoppedEarly is returned by PromptForText for a turn that ended with
+// another stopReason than end_turn (see StopReason).
+var ErrStoppedEarly = errors.New("acp turn stopped early")
+
 // Client manages a single ACP subprocess over newline-delimited JSON-RPC 2.0 stdio.
 type Client struct {
 	cmd    *exec.Cmd
@@ -65,6 +69,7 @@ type Client struct {
 	stateMu       sync.Mutex
 	onModelChange func()
 	onUpdate      func(params json.RawMessage) // see SetUpdateFunc
+	onModelSignal func(model string)           // see SetModelSignalFunc
 	calls         map[string]*pendingCall      // by request id
 	turns         turnTracker
 	session       sessionModel
@@ -254,8 +259,11 @@ func (c *Client) dispatch(env rpcEnvelope) {
 		// the agent may first need its output read.
 		go func() { _ = c.handleServerRequest(env) }()
 	}
-	var changed func()
+	var changed, signalModel func()
 	defer func() {
+		if signalModel != nil {
+			signalModel()
+		}
 		if changed != nil {
 			changed()
 		}
@@ -275,6 +283,11 @@ func (c *Client) dispatch(env rpcEnvelope) {
 			c.session.observeUpdate(env.Params)
 			if c.session != before {
 				changed = c.onModelChange
+			}
+			if fn := c.onModelSignal; fn != nil {
+				if model, ok := observedModel(env.Params, c.session.id); ok {
+					signalModel = func() { fn(model) }
+				}
 			}
 			if c.onUpdate != nil {
 				c.onUpdate(env.Params)
@@ -429,7 +442,8 @@ func (c *Client) PromptWithSent(ctx context.Context, sessionID, text string, idl
 	return nil
 }
 
-// StopReason returns why the last successful PromptWithSent ended, for example
+// StopReason returns why the last successful PromptWithSent or PromptForText
+// ended, for example
 // "end_turn", or "cancelled" if something else than this client cancelled it.
 func (c *Client) StopReason() string { return c.stopReason }
 
@@ -476,8 +490,9 @@ func (c *Client) PromptForText(ctx context.Context, sessionID, text string, idle
 	if err := json.Unmarshal(raw, &result); err != nil {
 		return "", fmt.Errorf("decode session/prompt response: %w", err)
 	}
+	c.stopReason = result.StopReason
 	if result.StopReason != "end_turn" {
-		return "", fmt.Errorf("acp turn stopped early (%q)", result.StopReason)
+		return "", fmt.Errorf("%w (%q)", ErrStoppedEarly, result.StopReason)
 	}
 	return final.String(), nil
 }

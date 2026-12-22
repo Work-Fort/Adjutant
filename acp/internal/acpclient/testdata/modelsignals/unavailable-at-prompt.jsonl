@@ -1,0 +1,5 @@
+{"requested":"claude-opus-5-6","expect":["model_unavailable:claude-opus-5-6"]}
+{"jsonrpc":"2.0","id":1,"_call":"session/new","result":{"sessionId":"sess-0001","configOptions":[{"id":"model","category":"model","currentValue":"default","options":[{"value":"default","name":"Default"},{"value":"claude-opus-5-6","name":"Opus 5.6"},{"value":"claude-opus-5-5","name":"Opus 5.5"},{"value":"opus","name":"Opus"}]}]}}
+{"jsonrpc":"2.0","id":2,"_call":"session/set_config_option","_requested":"claude-opus-5-6","result":{"configOptions":[{"id":"model","category":"model","currentValue":"claude-opus-5-6"}]}}
+{"jsonrpc":"2.0","id":3,"_call":"session/prompt","error":{"code":-32603,"message":"REDACTED","data":{"errorKind":"model_not_found"}}}
+{"jsonrpc":"2.0","id":4,"_call":"session/prompt","error":{"code":-32603,"message":"REDACTED","data":{"errorKind":"model_not_found"}}}
