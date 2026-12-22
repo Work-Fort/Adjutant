@@ -30,6 +30,7 @@ import (
 
 	adjutantv1 "github.com/Work-Fort/Proto/gen/go/workfort/adjutant/v1"
 	commonv1 "github.com/Work-Fort/Proto/gen/go/workfort/common/v1"
+	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/Work-Fort/Adjutant/native/internal/holdclient"
@@ -50,6 +51,9 @@ type Gate struct {
 	closed    bool
 	interrupt *adjutantv1.RunnerInterrupt
 	latched   chan struct{}
+	released  chan struct{} // closed when a matching release reopens the gate
+	unknown   bool          // latched by a corrupt state file: no hold known yet
+	store     *Store
 	procs     map[int]string // tracked root pid -> name
 	cancels   map[uint64]named
 	next      uint64
@@ -68,6 +72,8 @@ type Options struct {
 	// Deadline bounds each canceller and the process kill. DefaultDeadline if 0.
 	Deadline time.Duration
 	Logf     func(string, ...any)
+	// Store keeps the hold across restarts. nil keeps it in memory only.
+	Store *Store
 }
 
 // New returns an open Gate.
@@ -80,6 +86,8 @@ func New(opts Options) *Gate {
 	}
 	return &Gate{
 		latched:  make(chan struct{}),
+		released: make(chan struct{}),
+		store:    opts.Store,
 		procs:    map[int]string{},
 		cancels:  map[uint64]named{},
 		deadline: opts.Deadline,
@@ -117,6 +125,8 @@ func (g *Gate) Latched() <-chan struct{} {
 	if g == nil {
 		return nil
 	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
 	return g.latched
 }
 
@@ -219,6 +229,10 @@ type Report struct {
 	Failed []string
 	// Survivors are pids still alive after the kill deadline.
 	Survivors []int
+	// Restored is set when Restore latched the gate from the stored hold.
+	Restored bool
+	// Reason is the partial reason, if any (ReasonCorruptState).
+	Reason string
 }
 
 // Partial reports whether some cleanup did not finish.
@@ -230,10 +244,18 @@ func (r Report) Partial() bool { return len(r.Failed) > 0 || len(r.Survivors) > 
 func (g *Gate) Latch(ctx context.Context, in *adjutantv1.RunnerInterrupt) Report {
 	g.mu.Lock()
 	if g.closed {
+		g.adoptLocked(in)
 		g.mu.Unlock()
 		return Report{}
 	}
+	// Stored first, before anything acts on the hold: a restart from here on
+	// latches again at boot.
+	var stateErr error
+	if in != nil {
+		stateErr = g.store.Save(in)
+	}
 	g.closed = true
+	g.released = make(chan struct{})
 	if in != nil {
 		g.interrupt = proto.Clone(in).(*adjutantv1.RunnerInterrupt)
 	}
@@ -256,6 +278,10 @@ func (g *Gate) Latch(ctx context.Context, in *adjutantv1.RunnerInterrupt) Report
 	pids = descendants(pids)
 
 	rep := Report{Latched: true}
+	if stateErr != nil {
+		g.logf("hold: could not store hold %s: %v", in.GetHoldId(), stateErr)
+		rep.Failed = append(rep.Failed, "hold state")
+	}
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	for _, c := range cancels {
@@ -300,16 +326,22 @@ func (g *Gate) runCanceller(ctx context.Context, c named) error {
 	}
 }
 
-// Handler returns the hold client's delivery callback: a hold whose attempt is
-// own latches the gate; holds for other attempts and releases are logged and
-// left alone (reopening is not part of the latch). onLatch, if set, receives
-// the report.
+// Handler returns the hold client's delivery callback. A hold whose attempt
+// is own latches the gate, and so does one that the gate already holds by its
+// hold_id (stored before a restart, for the old incarnation) or that names the
+// hold of a corrupt state file; holds for other attempts are logged and left
+// alone. A release reopens the gate only when its hold_id and generation
+// match (Release). onLatch, if set, receives the report.
 func (g *Gate) Handler(own *commonv1.AgentAttempt, onLatch func(*adjutantv1.RunnerInterrupt, Report)) func(context.Context, holdclient.Event) {
 	return func(ctx context.Context, ev holdclient.Event) {
-		if ev.Kind != holdclient.KindHold || ev.Interrupt == nil {
+		switch {
+		case ev.Kind == holdclient.KindRelease && ev.Release != nil:
+			g.Release(ev.Release)
+			return
+		case ev.Kind != holdclient.KindHold || ev.Interrupt == nil:
 			return
 		}
-		if !proto.Equal(ev.Interrupt.GetAttempt(), own) {
+		if !proto.Equal(ev.Interrupt.GetAttempt(), own) && !g.holding(ev.Interrupt.GetHoldId()) {
 			g.logf("hold: ignored hold %s: not for this attempt", ev.Interrupt.GetHoldId())
 			return
 		}
@@ -458,6 +490,8 @@ func Follow(ctx context.Context, g *Gate, getenv func(string) string, logf func(
 		return false
 	}
 	handle = g.Handler(c.Attempt(), onLatch)
+	// A hold stored before a restart: follow its release straight away.
+	c.Resume(g.Held())
 	go func() { _ = c.Run(ctx) }()
 	return true
 }
@@ -468,4 +502,154 @@ func (g *Gate) Refusal() string {
 		return ""
 	}
 	return "a Flow hold closed admission on this runner; wait for Flow to release or stop it"
+}
+
+// adoptLocked takes in as the hold of an already latched gate when it differs
+// from the one known (a corrupt state file, or a new generation), and stores
+// it, so that its release reopens the gate.
+func (g *Gate) adoptLocked(in *adjutantv1.RunnerInterrupt) {
+	if in == nil || in.GetHoldId() == "" {
+		return
+	}
+	cur := g.interrupt
+	if !g.unknown && cur != nil && cur.GetHoldId() == in.GetHoldId() && cur.GetGeneration() >= in.GetGeneration() {
+		return
+	}
+	if err := g.store.Save(in); err != nil {
+		g.logf("hold: could not store hold %s: %v", in.GetHoldId(), err)
+	}
+	g.interrupt = proto.Clone(in).(*adjutantv1.RunnerInterrupt)
+	g.unknown = false
+	g.logf("hold: latched gate now held by hold %s generation %d", in.GetHoldId(), in.GetGeneration())
+}
+
+// Restore latches the gate at boot, before anything is admitted, when the
+// store holds a hold, whatever attempt it was for: a restart (a new
+// incarnation) does not end a hold. A state file that cannot be read latches
+// as held too, with the report partial; the next hold Flow delivers becomes
+// its hold. Without a stored hold the gate stays open.
+func (g *Gate) Restore() Report {
+	st, err := g.store.Load()
+	if st == nil && err == nil {
+		return Report{}
+	}
+	g.mu.Lock()
+	if g.closed {
+		g.mu.Unlock()
+		return Report{}
+	}
+	g.closed = true
+	g.released = make(chan struct{})
+	rep := Report{Latched: true, Restored: true}
+	if err != nil {
+		g.unknown = true
+		rep.Failed = []string{"hold state"}
+		rep.Reason = ReasonCorruptState
+		g.logf("hold: %s: %v; holding until Flow names the hold and releases it", g.store.Path(), err)
+	} else {
+		g.interrupt = &adjutantv1.RunnerInterrupt{
+			HoldId: st.GetHoldId(), Generation: st.GetGeneration(), Attempt: st.GetAttempt(),
+		}
+		g.logf("hold: stored hold %s generation %d latched at boot", st.GetHoldId(), st.GetGeneration())
+	}
+	close(g.latched)
+	g.mu.Unlock()
+	return rep
+}
+
+// Release reopens a latched gate for a release whose hold_id and generation
+// match the hold, whatever its attempt (a restarted runner is a new
+// incarnation). Anything else is ignored. It clears the stored hold. The
+// interrupted turn is never resumed: waiters get ErrReleased and the next
+// start is fresh.
+func (g *Gate) Release(rel *adjutantv1.RunnerRelease) bool {
+	if g == nil || rel == nil {
+		return false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	cur := g.interrupt
+	switch {
+	case !g.closed:
+		return false
+	case g.unknown || cur == nil:
+		g.logf("hold: ignored release of %s generation %d: the hold is not known", rel.GetHoldId(), rel.GetGeneration())
+		return false
+	case rel.GetHoldId() != cur.GetHoldId() || rel.GetGeneration() != cur.GetGeneration():
+		g.logf("hold: ignored release of %s generation %d: holding %s generation %d",
+			rel.GetHoldId(), rel.GetGeneration(), cur.GetHoldId(), cur.GetGeneration())
+		return false
+	}
+	if err := g.store.Clear(); err != nil {
+		// A restart latches again; Flow's release then reopens it again.
+		g.logf("hold: could not clear the stored hold: %v", err)
+	}
+	g.closed = false
+	g.interrupt = nil
+	g.latched = make(chan struct{})
+	close(g.released)
+	g.logf("hold: released hold %s generation %d; admission is open", rel.GetHoldId(), rel.GetGeneration())
+	return true
+}
+
+// ErrReleased is returned by Wait when a release reopened the gate: what was
+// waiting is dropped, never resumed.
+var ErrReleased = errors.New("hold: released; the interrupted work is not resumed")
+
+// Wait returns nil while admission is open. Latched, it waits until ctx ends
+// (its error) or a release reopens the gate (ErrReleased). Timeouts, drains
+// and reloads end only the wait, never the hold.
+func (g *Gate) Wait(ctx context.Context, what string) error {
+	if g == nil {
+		return nil
+	}
+	g.mu.Lock()
+	closed, released := g.closed, g.released
+	g.mu.Unlock()
+	if !closed {
+		return nil
+	}
+	g.logf("hold: %s waits for the release", what)
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-released:
+		return ErrReleased
+	}
+}
+
+// Released is closed once a release reopens the gate latched now.
+func (g *Gate) Released() <-chan struct{} {
+	if g == nil {
+		return nil
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.released
+}
+
+// Held is the hold that latched the gate, for the hold client to follow its
+// release after a restart; nil when open or the hold is not known.
+func (g *Gate) Held() *flowv1.Hold {
+	if g == nil {
+		return nil
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !g.closed || g.unknown || g.interrupt == nil {
+		return nil
+	}
+	return &flowv1.Hold{
+		HoldId:     g.interrupt.GetHoldId(),
+		Generation: g.interrupt.GetGeneration(),
+		Attempt:    proto.Clone(g.interrupt.GetAttempt()).(*commonv1.AgentAttempt),
+	}
+}
+
+// holding reports whether the gate is latched by hold id, or by a hold not
+// known yet.
+func (g *Gate) holding(id string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.closed && (g.unknown || g.interrupt.GetHoldId() == id)
 }

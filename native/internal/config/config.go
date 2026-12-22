@@ -641,7 +641,7 @@ func parse(lookup func(string) (string, bool)) (Config, error) {
 		AgentName:              envString(getenv, "ADJUTANT_AGENT_NAME", RuntimeName),
 		AgentNameSet:           strings.TrimSpace(getenv("ADJUTANT_AGENT_NAME")) != "",
 
-		StateDir:         envString(getenv, "ADJUTANT_STATE_DIR", "/state"),
+		StateDir:         StateDirFromEnv(getenv),
 		Workspace:        envString(getenv, "ADJUTANT_WORKSPACE", "/workspace"),
 		BootstrapFile:    envString(getenv, "ADJUTANT_BOOTSTRAP_FILE", "/etc/adjutant/bootstrap.md"),
 		BootstrapFileSet: strings.TrimSpace(getenv("ADJUTANT_BOOTSTRAP_FILE")) != "",
@@ -994,4 +994,11 @@ func envPositiveDuration(getenv func(string) string, key string, def time.Durati
 		return d
 	}
 	return def
+}
+
+// StateDirFromEnv is ADJUTANT_STATE_DIR, "/state" by default. The runner
+// needs it at boot, before the rest of the configuration, to latch a stored
+// Flow hold.
+func StateDirFromEnv(getenv func(string) string) string {
+	return envString(getenv, "ADJUTANT_STATE_DIR", "/state")
 }

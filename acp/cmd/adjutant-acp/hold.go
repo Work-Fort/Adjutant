@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"path/filepath"
 	"sync/atomic"
 	"time"
 
@@ -70,13 +71,18 @@ func holdTurn(ctx context.Context, what string, fn func(context.Context) error) 
 }
 
 // holdWait returns nil while admission is open. Latched, it waits for ctx
-// to end and returns its error.
+// to end (its error) or for the release (hold.ErrReleased: the waiting work is
+// dropped, the next start is fresh).
 func holdWait(ctx context.Context, what string) error {
-	if holdGate.Admit(what) == nil {
+	return holdGate.Wait(ctx, what)
+}
+
+// holdStore is the hold's store in the state directory, nil without one.
+func holdStore(stateDir string) *hold.Store {
+	if stateDir == "" {
 		return nil
 	}
-	<-ctx.Done()
-	return ctx.Err()
+	return hold.NewStore(filepath.Join(stateDir, hold.StateFile))
 }
 
 // holdIdle waits while the gate is latched: it reports whether it waited.
@@ -87,6 +93,7 @@ func holdIdle(ctx context.Context, live interface{ Idle() }) bool {
 	live.Idle()
 	select {
 	case <-ctx.Done():
+	case <-holdGate.Released():
 	case <-time.After(time.Minute):
 	}
 	return true

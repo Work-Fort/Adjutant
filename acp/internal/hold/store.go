@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package hold
+
+import (
+	"errors"
+	"fmt"
+	"os"
+
+	adjutantv1 "github.com/Work-Fort/Proto/gen/go/workfort/adjutant/v1"
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	"github.com/Work-Fort/Adjutant/acp/internal/statefile"
+)
+
+// StateFile is the hold's file in the runner's state directory.
+const StateFile = "hold.json"
+
+// StateHolding is the stored state of a hold that latches the runner.
+const StateHolding = "holding"
+
+// ReasonCorruptState is the partial reason of a state file that could not be
+// read: the runner treats it as held.
+const ReasonCorruptState = "corrupt_state"
+
+// ErrCorrupt is returned by Load for a hold file that cannot be read.
+var ErrCorrupt = errors.New("hold: state file is corrupt")
+
+// Store keeps the runner's hold (hold_id, generation, attempt and state) in a
+// file, as a workfort.adjutant.v1.RunnerControlStatus, so that a hold survives
+// restarts of the runner and the VM until Flow releases it.
+type Store struct{ path string }
+
+// NewStore returns a Store at path. An empty path keeps nothing.
+func NewStore(path string) *Store {
+	if path == "" {
+		return nil
+	}
+	return &Store{path: path}
+}
+
+// Path is the file of the store.
+func (s *Store) Path() string {
+	if s == nil {
+		return ""
+	}
+	return s.path
+}
+
+// Load returns the stored hold, nil when there is none. A file that cannot be
+// parsed, or names no hold, is ErrCorrupt.
+func (s *Store) Load() (*adjutantv1.RunnerControlStatus, error) {
+	if s == nil {
+		return nil, nil
+	}
+	b, err := os.ReadFile(s.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrCorrupt, err)
+	}
+	var st adjutantv1.RunnerControlStatus
+	if err := protojson.Unmarshal(b, &st); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrCorrupt, err)
+	}
+	if st.GetHoldId() == "" || st.GetStatus() != StateHolding {
+		return nil, fmt.Errorf("%w: no held hold in it", ErrCorrupt)
+	}
+	return &st, nil
+}
+
+// Save stores in as held, durably, before the runner acts on it.
+func (s *Store) Save(in *adjutantv1.RunnerInterrupt) error {
+	if s == nil {
+		return nil
+	}
+	b, err := protojson.Marshal(&adjutantv1.RunnerControlStatus{
+		HoldId:     in.GetHoldId(),
+		Generation: in.GetGeneration(),
+		Attempt:    in.GetAttempt(),
+		Status:     StateHolding,
+		UpdatedAt:  timestamppb.Now(),
+	})
+	if err != nil {
+		return err
+	}
+	return statefile.Write(s.path, b)
+}
+
+// Clear removes the stored hold.
+func (s *Store) Clear() error {
+	if s == nil {
+		return nil
+	}
+	if err := os.Remove(s.path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
