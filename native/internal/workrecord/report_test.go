@@ -3,6 +3,7 @@
 package workrecord
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -99,4 +100,22 @@ func TestCutReportUTF8(t *testing.T) {
 	if strings.ContainsRune(got, '\uFFFD') {
 		t.Error("cut inside a character")
 	}
+}
+
+func TestReportModelEvents(t *testing.T) {
+	r := New(Options{NoGit: true})
+	for i := range 6 {
+		r.ModelEvent(fmt.Sprintf("model event model_changed: n=%d\nx", i))
+	}
+	got := r.Report("Hand-in report")
+	for _, want := range []string{"2 earlier model event(s) left out", "n=2 x", "n=5 x"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("report misses %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "n=1 ") {
+		t.Errorf("report keeps an old event:\n%s", got)
+	}
+	var nilRecorder *Recorder
+	nilRecorder.ModelEvent("x")
 }
