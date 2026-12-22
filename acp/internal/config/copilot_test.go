@@ -15,7 +15,9 @@ import (
 
 func loadCopilot(t *testing.T, env map[string]string) Config {
 	t.Helper()
-	all := map[string]string{"ADJUTANT_ACP_MODE": "copilot", "ADJUTANT_STATE_DIR": "/var/state", "ADJUTANT_TOOLS_DIR": t.TempDir()}
+	// The sign-in share is the test's own unless a case names one, so the
+	// host's /run/workfort-auth is never read.
+	all := map[string]string{"ADJUTANT_ACP_MODE": "copilot", "ADJUTANT_STATE_DIR": "/var/state", "ADJUTANT_TOOLS_DIR": t.TempDir(), "ADJUTANT_AUTH_SHARE_DIR": t.TempDir()}
 	for k, v := range env {
 		all[k] = v
 	}
@@ -130,6 +132,9 @@ func TestCopilotToken(t *testing.T) {
 }
 
 func TestCopilotProfile(t *testing.T) {
+	// As on a Lead or worker VM: the default sign-in share holds a different
+	// token for the ref. The test sets its own share and must never read it.
+	simulateHostSignIn(t, "github-token", map[string]string{"copilot-token": "ghp-host-share", "missing": "ghp-host-share", "empty": "ghp-host-share", "dir": "ghp-host-share"})
 	secrets := t.TempDir()
 	token := filepath.Join(secrets, "copilot-token")
 	if err := os.WriteFile(token, []byte("ghp-shared"), 0o600); err != nil {
@@ -246,7 +251,7 @@ func TestCopilotProfile(t *testing.T) {
 			t.Errorf("ref %q: %v, want %v", ref, err, want)
 		}
 	}
-	if cfg := loadCopilot(t, map[string]string{}); cfg.SecretsDir != "/run/secrets" {
+	if cfg := loadCopilot(t, map[string]string{}); cfg.SecretsDir != defaultSecretsDir {
 		t.Errorf("SecretsDir default %q", cfg.SecretsDir)
 	}
 

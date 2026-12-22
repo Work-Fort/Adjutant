@@ -283,6 +283,15 @@ func (c *Config) ApplyWorkerOverrides(workItem, instance string) {
 	}
 }
 
+// Default host paths that hold credentials or state. They are variables only so
+// the package tests can point them at a temp root and never read the host's
+// real sign-in files.
+var (
+	defaultSecretsDir   = "/run/secrets"
+	defaultAuthShareDir = "/run/workfort-auth"
+	defaultStateDir     = "/state"
+)
+
 // ErrNoKey marks a configuration whose API key file cannot be read or is empty.
 var ErrNoKey = errors.New("no API key")
 
@@ -330,7 +339,7 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		return Config{}, errors.New("ANTHROPIC_API_KEY holds a Claude subscription OAuth token (sk-ant-oat...); provide a Console API key or use CLAUDE_CONFIG_DIR /login instead")
 	}
 
-	stateDir := envString(getenv, "ADJUTANT_STATE_DIR", "/state")
+	stateDir := envString(getenv, "ADJUTANT_STATE_DIR", defaultStateDir)
 	toolsDir := envString(getenv, "ADJUTANT_TOOLS_DIR", "/opt/workfort/tools")
 	acpMode := envString(getenv, "ADJUTANT_ACP_MODE", "agy")
 	authKeeper := envBool(getenv, "ADJUTANT_AUTH_KEEPER")
@@ -365,8 +374,8 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		AgentName:    agentName,
 		AgentNameSet: strings.TrimSpace(getenv("ADJUTANT_AGENT_NAME")) != "",
 
-		AuthShareDir:         envString(getenv, "ADJUTANT_AUTH_SHARE_DIR", "/run/workfort-auth"),
-		SecretsDir:           envString(getenv, "ADJUTANT_SECRETS_DIR", "/run/secrets"),
+		AuthShareDir:         envString(getenv, "ADJUTANT_AUTH_SHARE_DIR", defaultAuthShareDir),
+		SecretsDir:           envString(getenv, "ADJUTANT_SECRETS_DIR", defaultSecretsDir),
 		ProfileRetryInterval: envDuration(getenv, "ADJUTANT_PROFILE_RETRY_INTERVAL", 5*time.Second),
 		NoticeChannel:        strings.TrimSpace(getenv("ADJUTANT_NOTICE_CHANNEL")),
 
