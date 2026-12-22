@@ -30,8 +30,12 @@ import (
 )
 
 const (
-	// modelsAccountKind is the only kind of account that this command reports.
+	// modelsAccountKind is the kind of the Claude accounts.
 	modelsAccountKind = "claude-acp"
+	// modelsCopilotKind is the kind of the GitHub Copilot accounts. Their
+	// models are those that the Copilot CLI offers in a session signed in
+	// with the account's GitHub token.
+	modelsCopilotKind = "github-copilot"
 	// modelsAPIKind is the kind of the accounts whose models are also asked for.
 	modelsAPIKind = "anthropic-api"
 	// modelsKeeperInterval is the time between the rounds of --auth-keeper.
@@ -57,6 +61,12 @@ type modelReporter struct {
 	keeper bool
 	// ask starts a new connector, asks it for its models and stops it.
 	ask func(ctx context.Context, candidates []string) (acpclient.ProviderModels, error)
+	// copilotToken returns the file with the GitHub token of a github-copilot
+	// account ("" if unknown). Nil: no Copilot account is reported.
+	copilotToken func(account string) string
+	// askCopilot starts the Copilot CLI signed in with token, reads the
+	// models of a new session and stops it.
+	askCopilot func(ctx context.Context, token string) (acpclient.ProviderModels, error)
 	// sizes reads each model's real context size; nil reads none.
 	sizes modelSizes
 	// sizeCache keeps the sizes read in the current pass of modelRounds, so
@@ -69,6 +79,7 @@ type modelReporter struct {
 func (r modelReporter) round(ctx context.Context, account string, push, asJSON bool, stdout io.Writer) error {
 	var existing []hive.CatalogModel
 	var candidates []string
+	copilot := false
 	if r.hive != nil && account != "" {
 		got, err := r.hive.AccountModels(ctx, account)
 		if err != nil {
@@ -81,21 +92,34 @@ func (r modelReporter) round(ctx context.Context, account string, push, asJSON b
 				return err
 			}
 		}
-		if kind != modelsAccountKind {
-			return fmt.Errorf("account %s is of kind %q: only %s accounts are reported", account, kind, modelsAccountKind)
+		switch kind {
+		case modelsAccountKind:
+		case modelsCopilotKind:
+			copilot = true
+		default:
+			return fmt.Errorf("account %s is of kind %q: only %s and %s accounts are reported", account, kind, modelsAccountKind, modelsCopilotKind)
 		}
 		existing = got.Models
 		for _, m := range existing {
 			candidates = append(candidates, m.ID)
 		}
-		if !r.keeper {
+		if !r.keeper && !copilot {
 			candidates = append(candidates, r.apiModels(ctx)...)
 		}
 	}
 	candidates = slices.Compact(sortedStrings(candidates))
 
-	known, err := r.ask(ctx, candidates)
-	if err != nil {
+	var known acpclient.ProviderModels
+	var err error
+	if copilot {
+		token, terr := r.copilotSignIn(account)
+		if terr != nil {
+			return terr
+		}
+		if known, err = r.askCopilot(ctx, token); err != nil {
+			return fmt.Errorf("asking the Copilot CLI: %w", err)
+		}
+	} else if known, err = r.ask(ctx, candidates); err != nil {
 		var call *acpclient.CallError
 		if errors.As(err, &call) && call.Code == acpclient.MethodNotFound {
 			return errModelsUnknownMethod
@@ -106,7 +130,7 @@ func (r modelReporter) round(ctx context.Context, account string, push, asJSON b
 	if len(list) == 0 {
 		return errors.New("the connector knows no model")
 	}
-	if r.sizes != nil {
+	if r.sizes != nil && !copilot { // the sizes are those of Claude models
 		withSizes(list, r.readSizes(ctx, modelIDs(list)))
 	}
 	if asJSON {
@@ -126,6 +150,30 @@ func (r modelReporter) round(ctx context.Context, account string, push, asJSON b
 	}
 	log.Printf("adjutant-acp: models: reported %d model(s) for account %s", len(list), account)
 	return nil
+}
+
+// copilotSignIn reads the GitHub token of a github-copilot account. Without
+// one, the account has no sign-in yet and nothing may be reported. The token
+// never appears in an error.
+func (r modelReporter) copilotSignIn(account string) (string, error) {
+	if r.copilotToken == nil || r.askCopilot == nil {
+		return "", fmt.Errorf("account %s is a %s account: its models are reported by the sign-in keeper", account, modelsCopilotKind)
+	}
+	path := r.copilotToken(account)
+	if path == "" {
+		return "", fmt.Errorf("account %s has no Copilot sign-in yet", account)
+	}
+	token, err := config.ReadSecretFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("account %s has no Copilot sign-in yet", account)
+	}
+	if err != nil {
+		return "", fmt.Errorf("the Copilot sign-in of account %s could not be read: %w", account, err)
+	}
+	if !login.ValidGitHubToken(token) {
+		return "", fmt.Errorf("the Copilot sign-in of account %s is not a GitHub token", account)
+	}
+	return token, nil
 }
 
 // readSizes reads the sizes that the pass has not read yet. All reads together
@@ -270,6 +318,8 @@ func sortedStrings(in []string) []string {
 var newModelReporter = func(cfg config.Config) (modelReporter, error) {
 	r := modelReporter{ask: func(ctx context.Context, candidates []string) (acpclient.ProviderModels, error) {
 		return askConnectorModels(ctx, cfg, candidates)
+	}, askCopilot: func(ctx context.Context, token string) (acpclient.ProviderModels, error) {
+		return askCopilotModels(ctx, cfg, token)
 	}, sizes: claudeModelSizes(cfg)}
 	if cfg.HiveURL != "" {
 		c, err := hive.NewCatalogClient(cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS)
@@ -312,6 +362,46 @@ func askConnectorModels(ctx context.Context, cfg config.Config, candidates []str
 		return acpclient.ProviderModels{}, err
 	}
 	return c.ProviderModels(ctx, candidates)
+}
+
+// copilotModelEnv are the inherited variables that could sign the Copilot CLI
+// in with another account, or point it at another home.
+var copilotModelEnv = []string{"COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN", "COPILOT_HOME"}
+
+// askCopilotModels starts the Copilot CLI's ACP server, signed in with token
+// and in a new empty home, opens a session and returns the models that the
+// session offers. It stops the CLI again, also after an error or a timeout.
+func askCopilotModels(ctx context.Context, cfg config.Config, token string) (acpclient.ProviderModels, error) {
+	dir, err := os.MkdirTemp("", "adjutant-copilot-models-*")
+	if err != nil {
+		return acpclient.ProviderModels{}, err
+	}
+	defer os.RemoveAll(dir)
+	home := filepath.Join(dir, "copilot-home")
+	if err := os.Mkdir(home, 0o700); err != nil {
+		return acpclient.ProviderModels{}, err
+	}
+	if err := os.WriteFile(filepath.Join(home, "settings.json"), []byte(`{"autoUpdate":false}`+"\n"), 0o600); err != nil {
+		return acpclient.ProviderModels{}, err
+	}
+	work := filepath.Join(dir, "work")
+	if err := os.Mkdir(work, 0o700); err != nil {
+		return acpclient.ProviderModels{}, err
+	}
+	bin, args := cfg.CopilotConnector()
+	// The token goes only into the CLI's environment, never into a log.
+	c, err := acpclient.StartForCheck(bin, args, work, []string{"COPILOT_HOME=" + home, "COPILOT_GITHUB_TOKEN=" + token}, copilotModelEnv...)
+	if err != nil {
+		return acpclient.ProviderModels{}, err
+	}
+	defer c.CloseGroup(checkMaxCloseTime)
+	if err := c.Initialize(ctx, nil); err != nil {
+		return acpclient.ProviderModels{}, err
+	}
+	if _, err := c.NewSession(ctx, work); err != nil {
+		return acpclient.ProviderModels{}, err
+	}
+	return acpclient.ProviderModels{KnownModels: c.SessionModels()}, nil
 }
 
 // modelRounds makes rounds for accounts, once or every interval, until ctx

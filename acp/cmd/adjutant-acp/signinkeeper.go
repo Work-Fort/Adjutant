@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log"
 	"maps"
+	"os"
 	"slices"
 	"sync"
 	"time"
@@ -16,7 +17,7 @@ import (
 )
 
 const (
-	// signInModelsCheck is how often the list of Claude accounts is looked at.
+	// signInModelsCheck is how often the list of accounts is looked at.
 	signInModelsCheck = 30 * time.Second
 	// signInModelsRetry is the wait after a failed report of an account.
 	signInModelsRetry = 5 * time.Minute
@@ -58,10 +59,12 @@ func runSignInKeeper(ctx context.Context, cfg config.Config) int {
 	return 0
 }
 
-// startSignInModelReports reports the models of the listed claude-acp
-// accounts: each one when it first appears, and then every
-// modelsKeeperInterval. The question itself needs no sign-in (see
-// askConnectorModels), so it never touches an account's private home.
+// startSignInModelReports reports the models of the listed claude-acp and
+// github-copilot accounts: each one when it first appears, and then every
+// modelsKeeperInterval. The Claude question needs no sign-in (see
+// askConnectorModels), so it never touches an account's private home. A
+// Copilot account is reported once its sign-in is on the share, and again
+// right after each new sign-in (see askCopilotModels).
 func startSignInModelReports(ctx context.Context, cfg config.Config, k *signin.Keeper) (stop func()) {
 	r, err := newModelReporter(cfg)
 	if err != nil || r.hive == nil {
@@ -71,17 +74,38 @@ func startSignInModelReports(ctx context.Context, cfg config.Config, k *signin.K
 		return func() {}
 	}
 	r.keeper = true
+	r.copilotToken = func(account string) string { return k.PublishedFiles(signin.KindCopilot)[account] }
 	ctx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
 		next := map[string]time.Time{}
+		signedIn := map[string]time.Time{} // of each Copilot account reported for
 		t := time.NewTicker(signInModelsCheck)
 		defer t.Stop()
 		for {
 			now := time.Now()
 			accounts := slices.Sorted(maps.Keys(k.Accounts(signin.KindClaude)))
+			for a, file := range k.PublishedFiles(signin.KindCopilot) {
+				// Without a sign-in there is nothing to ask: the account is
+				// left out until its token is on the share.
+				info, err := os.Stat(file)
+				if err != nil || !info.Mode().IsRegular() {
+					continue
+				}
+				if t, ok := signedIn[a]; ok && !info.ModTime().Equal(t) {
+					delete(next, a) // a new sign-in: report now
+				}
+				signedIn[a] = info.ModTime()
+				accounts = append(accounts, a)
+			}
+			slices.Sort(accounts)
+			for a := range signedIn {
+				if !slices.Contains(accounts, a) {
+					delete(signedIn, a)
+				}
+			}
 			for a := range next {
 				if !slices.Contains(accounts, a) {
 					delete(next, a)
