@@ -6,9 +6,9 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -21,16 +21,9 @@ import (
 	"github.com/Work-Fort/Proto/wire"
 	"google.golang.org/protobuf/proto"
 
-	"github.com/Work-Fort/Adjutant/acp/internal/flowclient"
 	"github.com/Work-Fort/Adjutant/acp/internal/hold"
 	"github.com/Work-Fort/Adjutant/acp/internal/holdclient"
 )
-
-// EnvBrokenLatch makes the harness runner skip the latch (it still reports
-// holding and quiesced, as a lying runner would). The suite must fail with it.
-const EnvBrokenLatch = "ADJUTANT_HOLD_BROKEN_LATCH"
-
-func brokenLatch() bool { return os.Getenv(EnvBrokenLatch) == "1" }
 
 const flowToken = "synthetic-test-token"
 
@@ -48,31 +41,23 @@ const (
 type kind struct {
 	name   string
 	target holdclient.Target
-	// attempt returns the attempt of a new incarnation. Workers keep theirs
+	// env is the kind's own runner environment. Workers keep their attempt
 	// across a runner restart (same spawn and VM); agents get a fresh one.
-	attempt func(prev *commonv1.AgentAttempt) *commonv1.AgentAttempt
-	vm      string
+	env map[string]string
+	vm  string
 }
 
 var kinds = []kind{
 	{
 		name:   "worker",
 		target: holdclient.Target{Kind: "worker", ID: "wi_race"},
-		attempt: func(prev *commonv1.AgentAttempt) *commonv1.AgentAttempt {
-			if prev != nil {
-				return prev
-			}
-			return holdclient.WorkerAttempt("spa_race", "vm_race")
-		},
-		vm: "vm_race",
+		env:    map[string]string{holdclient.EnvSpawnAttemptID: "spa_race", holdclient.EnvVMID: "vm_race"},
+		vm:     "vm_race",
 	},
 	{
 		name:   "agent",
 		target: holdclient.Target{Kind: "agent", ID: "adjutant-race"},
-		attempt: func(*commonv1.AgentAttempt) *commonv1.AgentAttempt {
-			return holdclient.AgentAttempt(holdclient.NewIncarnationID())
-		},
-		vm: "vm_agent",
+		vm:     "vm_agent",
 	},
 }
 
@@ -188,6 +173,7 @@ func (f *fakeFlow) serve(w http.ResponseWriter, r *http.Request) {
 				h = f.holds[id]
 			}
 		}
+		h = cloneHold(h)
 		f.mu.Unlock()
 		if h == nil {
 			f.wait(r)
@@ -198,7 +184,7 @@ func (f *fakeFlow) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && strings.HasPrefix(path, "/v1/holds/"):
 		id := strings.TrimPrefix(path, "/v1/holds/")
 		f.mu.Lock()
-		h := f.holds[id]
+		h := cloneHold(f.holds[id])
 		f.mu.Unlock()
 		if h == nil {
 			w.WriteHeader(http.StatusNotFound)
@@ -207,7 +193,7 @@ func (f *fakeFlow) serve(w http.ResponseWriter, r *http.Request) {
 		if h.GetState() != "released" {
 			f.wait(r)
 			f.mu.Lock()
-			h = f.holds[id]
+			h = cloneHold(f.holds[id])
 			f.mu.Unlock()
 		}
 		f.write(w, h)
@@ -252,14 +238,23 @@ func (f *fakeFlow) open(target holdclient.Target, attempt *commonv1.AgentAttempt
 	return proto.Clone(h).(*flowv1.Hold)
 }
 
+// cloneHold copies h; nil stays nil. Handlers copy what they take from the
+// maps under the lock, and writers store fresh copies.
+func cloneHold(h *flowv1.Hold) *flowv1.Hold {
+	if h == nil {
+		return nil
+	}
+	return proto.Clone(h).(*flowv1.Hold)
+}
+
 // serveRaw answers active-hold polls for target with h as given (spoofed or
 // misrouted holds), whatever it says.
 func (f *fakeFlow) serveRaw(target holdclient.Target, h *flowv1.Hold) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.served[target.String()] = h
+	f.served[target.String()] = cloneHold(h)
 	if h.GetState() != "" {
-		f.holds[h.GetHoldId()] = h
+		f.holds[h.GetHoldId()] = cloneHold(h)
 	}
 	f.notifyLocked()
 }
@@ -276,8 +271,11 @@ func (f *fakeFlow) setHold(h *flowv1.Hold) {
 func (f *fakeFlow) release(id string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	h := f.holds[id]
+	// A fresh record: a stored hold is never changed, so a handler that took
+	// it under the lock can marshal it without one.
+	h := cloneHold(f.holds[id])
 	h.State = "released"
+	f.holds[id] = h
 	for t, a := range f.active {
 		if a == id {
 			delete(f.active, t)
@@ -362,65 +360,48 @@ func (n *fakeNexus) sent() []string {
 
 // ---- runner harness ----
 
-// runner wires the real Gate, hold client and Reporter as the runner does: a
-// hold is latched only when the Reporter accepts it (a new hold or a newer
-// generation), holding is reported once admission is closed, then quiesced
-// or partial from the latch report.
+// runner is one runner process: the real Gate restored from its state
+// directory and the production hold.Start wiring (hold client, Reporter,
+// delivery), configured from a fake environment pointing at the fake Flow.
+// Nothing here rebuilds that wiring.
 type runner struct {
 	t        *testing.T
 	k        kind
 	attempt  *commonv1.AgentAttempt
 	stateDir string
 	gate     *hold.Gate
-	client   *holdclient.Client
+	fol      *hold.Follower
 	rep      *holdclient.Reporter
-	handle   func(context.Context, holdclient.Event)
 	restored hold.Report
 	stop     context.CancelFunc
-	done     chan struct{}
 }
 
-func startRunner(t *testing.T, f *fakeFlow, k kind, stateDir string, prev *commonv1.AgentAttempt) *runner {
+func startRunner(t *testing.T, f *fakeFlow, k kind, stateDir string) *runner {
 	t.Helper()
-	r := &runner{t: t, k: k, attempt: k.attempt(prev), stateDir: stateDir, done: make(chan struct{})}
+	r := &runner{t: t, k: k, stateDir: stateDir}
 	logf := func(format string, args ...any) { t.Logf("["+k.name+"] "+format, args...) }
 	r.gate = hold.New(hold.Options{
 		Deadline: gateDeadline, Logf: logf,
 		Store: hold.NewStore(stateDir + "/" + hold.StateFile),
 	})
 	r.restored = r.gate.Restore()
-	c, err := holdclient.New(holdclient.Config{
-		Flow:   flowclient.Config{URL: f.srv.URL, Token: flowToken},
-		Target: k.target, Attempt: r.attempt, Deliver: r.deliver, Logf: logf,
-		MinBackoff: 10 * time.Millisecond, MaxBackoff: 50 * time.Millisecond,
-		HTTPClient: f.srv.Client(),
-	})
-	if err != nil {
-		t.Fatalf("hold client: %v", err)
+	env := map[string]string{
+		"FLOW_URL":           f.srv.URL,
+		"FLOW_TOKEN":         flowToken,
+		holdclient.EnvTarget: k.target.String(),
 	}
-	r.client = c
-	r.rep, err = holdclient.NewReporter(holdclient.ReporterConfig{
-		Ack: c, Attempt: r.attempt, AckAttempts: 50,
-		MinBackoff: 5 * time.Millisecond, MaxBackoff: 20 * time.Millisecond, Logf: logf,
-	})
-	if err != nil {
-		t.Fatalf("reporter: %v", err)
-	}
-	r.handle = r.gate.Handler(r.attempt, func(in *adjutantv1.RunnerInterrupt, rep hold.Report) {
-		if rep.Partial() {
-			r.rep.Partial(in.GetHoldId(), in.GetGeneration(), holdclient.ReasonCleanupTimeout,
-				len(rep.Failed)+len(rep.Survivors))
-			return
-		}
-		r.rep.Quiesced(in.GetHoldId(), in.GetGeneration())
-	})
-	c.Resume(r.gate.Held())
+	maps.Copy(env, k.env)
 	ctx, cancel := context.WithCancel(context.Background())
 	r.stop = cancel
-	go func() {
-		defer close(r.done)
-		_ = c.Run(ctx)
-	}()
+	r.fol = hold.Start(ctx, r.gate, hold.FollowOptions{
+		Getenv: func(key string) string { return env[key] }, Logf: logf,
+		MinBackoff: 5 * time.Millisecond, MaxBackoff: 50 * time.Millisecond, AckAttempts: 50,
+	})
+	if r.fol == nil {
+		cancel()
+		t.Fatal("holds are off for the fake environment")
+	}
+	r.attempt, r.rep = r.fol.Attempt(), r.fol.Reporter()
 	t.Cleanup(r.shutdown)
 	return r
 }
@@ -429,63 +410,36 @@ func startRunner(t *testing.T, f *fakeFlow, k kind, stateDir string, prev *commo
 // state stays in the state directory.
 func (r *runner) shutdown() {
 	r.stop()
-	<-r.done
-	r.rep.Close()
+	r.fol.Wait()
 }
 
-func (r *runner) deliver(ctx context.Context, ev holdclient.Event) {
-	switch {
-	case ev.Kind == holdclient.KindHold && ev.Interrupt != nil:
-		in := ev.Interrupt
-		_, latch := r.rep.Interrupt(in)
-		if !latch && !r.heldAfterRestart(in) {
-			return
-		}
-		if brokenLatch() {
-			// The broken latch: report as if latched, never close admission.
-			r.rep.Holding(in.GetHoldId(), in.GetGeneration())
-			r.rep.Quiesced(in.GetHoldId(), in.GetGeneration())
-			return
-		}
-		id, gen := in.GetHoldId(), in.GetGeneration()
-		remove, _ := r.gate.OnCancel("report holding", func(context.Context) error {
-			r.rep.Holding(id, gen)
-			return nil
-		})
-		r.handle(ctx, ev)
-		remove()
-	case ev.Kind == holdclient.KindRelease && ev.Release != nil:
-		r.rep.Release(ev.Release)
-		r.handle(ctx, ev)
-	}
-}
+// deliver hands one control to the runner's production delivery.
+func (r *runner) deliver(ctx context.Context, ev holdclient.Event) { r.fol.Deliver(ctx, ev) }
 
-// heldAfterRestart: a hold the gate restored at boot, which a fresh Reporter
-// refuses for the old attempt; the gate decides (by hold_id).
-func (r *runner) heldAfterRestart(in *adjutantv1.RunnerInterrupt) bool {
-	h := r.gate.Held()
-	return h != nil && h.GetHoldId() == in.GetHoldId()
-}
-
-// turn runs one model turn that a hold cancels, as holdTurn does: refused
-// while latched, cancelled by the latch.
+// turn starts one model turn through the Gate's turn helper the runners use:
+// refused at once while latched, cancelled by the latch.
 func (r *runner) turn(body func(ctx context.Context) error) (<-chan error, error) {
-	if err := r.gate.Admit("turn"); err != nil {
-		return nil, err
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	remove, err := r.gate.OnCancel("turn", func(context.Context) error { cancel(); return nil })
-	if err != nil {
-		cancel()
-		return nil, err
-	}
+	started := make(chan struct{})
 	out := make(chan error, 1)
 	go func() {
-		defer cancel()
-		defer remove()
-		out <- body(ctx)
+		out <- r.gate.TryTurn(context.Background(), "turn", func(ctx context.Context) error {
+			close(started)
+			return body(ctx)
+		})
 	}()
-	return out, nil
+	select {
+	case <-started:
+		return out, nil
+	case err := <-out:
+		select {
+		case <-started: // it ran and already ended
+			done := make(chan error, 1)
+			done <- err
+			return done, nil
+		default:
+			return nil, err
+		}
+	}
 }
 
 // waitLatched waits for admission to close on the runner.

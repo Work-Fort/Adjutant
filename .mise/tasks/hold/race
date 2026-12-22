@@ -14,7 +14,9 @@ done
 
 for variant in acp native; do
   echo "== ${variant}: hold race suite with a broken latch (must fail)"
-  if (cd "${root}/${variant}" && ADJUTANT_HOLD_BROKEN_LATCH=1 go test -failfast -count=1 ./internal/holdrace/ >/dev/null 2>&1); then
+  # The holdbrokenlatch build makes the production Gate (internal/hold) skip
+  # closing admission on a latch.
+  if (cd "${root}/${variant}" && go test -tags holdbrokenlatch -failfast -count=1 ./internal/holdrace/ >/dev/null 2>&1); then
     echo "hold:race: the suite passed with a broken latch in ${variant}" >&2
     exit 1
   fi

@@ -254,7 +254,9 @@ func (g *Gate) Latch(ctx context.Context, in *adjutantv1.RunnerInterrupt) Report
 	if in != nil {
 		stateErr = g.store.Save(in)
 	}
-	g.closed = true
+	// brokenLatch is the test-only broken latch (build tag holdbrokenlatch):
+	// it reports latched but never closes admission.
+	g.closed = !brokenLatch
 	g.released = make(chan struct{})
 	if in != nil {
 		g.interrupt = proto.Clone(in).(*adjutantv1.RunnerInterrupt)

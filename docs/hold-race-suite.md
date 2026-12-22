@@ -11,9 +11,10 @@ mise run hold:race
 ```
 
 The task runs `go test -race ./internal/holdrace/` in `acp/` and `native/`,
-then runs the suite again in each with `ADJUTANT_HOLD_BROKEN_LATCH=1`, which
-makes the harness skip the latch (it still reports `holding` and `quiesced`, as
-a lying runner would). The task fails unless that broken run fails. The suite
+then runs the suite again in each built with `-tags holdbrokenlatch`, which
+makes the production `hold.Gate` skip closing admission on a latch (it still
+reports `holding` and `quiesced`, as a lying runner would). The task fails
+unless that broken run fails. The suite
 also runs as part of `mise run acp:test` and `mise run native:test`.
 
 Everything is in the test process: a fake Flow (an `httptest` server speaking
@@ -22,10 +23,14 @@ the Proto v0.25.0 `workfort.flow.v1` and `workfort.adjutant.v1` types through
 It never talks to a real Flow, Nexus or provider, and never holds a production
 runner.
 
-The harness wires the real `hold.Gate`, `holdclient.Client` and
-`holdclient.Reporter`: a hold latches only when the Reporter accepts it,
-`holding` is reported once admission is closed, then `quiesced` or `partial`
-from the latch report.
+The harness drives the runners' production wiring, `hold.Start` (what
+`hold.Follow` in both cmds calls), from a fake environment (`FLOW_URL`,
+`FLOW_TOKEN`, `FLOW_HOLD_TARGET`, and `FLOW_SPAWN_ATTEMPT_ID`/`NEXUS_VM_ID` for
+workers) pointing at the fake Flow; only the backoffs are shortened. Turns go
+through the Gate's turn helper (`Gate.Turn`/`TryTurn`) that the cmds use. In
+that wiring a hold latches only when the Reporter accepts it, `holding` is
+reported once admission is closed, then `quiesced` or `partial` from the latch
+report, and `released` after the release.
 
 ## Cases
 

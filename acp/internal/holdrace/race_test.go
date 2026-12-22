@@ -28,7 +28,7 @@ func TestHoldDuringDrainResumeRestart(t *testing.T) {
 	eachKind(t, func(t *testing.T, k kind) {
 		f, nx := newFakeFlow(t), newFakeNexus()
 		dir := t.TempDir()
-		r := startRunner(t, f, k, dir, nil)
+		r := startRunner(t, f, k, dir)
 
 		started := make(chan struct{})
 		turn, err := r.turn(func(ctx context.Context) error {
@@ -68,7 +68,7 @@ func TestHoldDuringDrainResumeRestart(t *testing.T) {
 
 		// Restart: a new incarnation latches at boot, before anything runs.
 		r.shutdown()
-		r2 := startRunner(t, f, k, dir, r.attempt)
+		r2 := startRunner(t, f, k, dir)
 		if !r2.restored.Restored || !r2.gate.Closed() {
 			t.Fatalf("restart did not latch at boot: %+v", r2.restored)
 		}
@@ -107,7 +107,7 @@ func TestHoldDuringDrainResumeRestart(t *testing.T) {
 func TestHoldWhileToolLaunches(t *testing.T) {
 	eachKind(t, func(t *testing.T, k kind) {
 		f := newFakeFlow(t)
-		r := startRunner(t, f, k, t.TempDir(), nil)
+		r := startRunner(t, f, k, t.TempDir())
 
 		var mu sync.Mutex
 		var all []int
@@ -173,7 +173,7 @@ func TestHoldWhileToolLaunches(t *testing.T) {
 func TestDuplicateAndReorderedControls(t *testing.T) {
 	eachKind(t, func(t *testing.T, k kind) {
 		f := newFakeFlow(t)
-		r := startRunner(t, f, k, t.TempDir(), nil)
+		r := startRunner(t, f, k, t.TempDir())
 		ctx := context.Background()
 		hold1 := func(gen uint32) holdclient.Event {
 			return holdclient.Event{Kind: holdclient.KindHold, Interrupt: &adjutantv1.RunnerInterrupt{
@@ -236,7 +236,7 @@ func TestSpoofedControls(t *testing.T) {
 	eachKind(t, func(t *testing.T, k kind) {
 		f := newFakeFlow(t)
 		dir := t.TempDir()
-		r := startRunner(t, f, k, dir, nil)
+		r := startRunner(t, f, k, dir)
 		ctx := context.Background()
 
 		// A tool forges a stored hold while open: the running gate is in
@@ -315,7 +315,7 @@ func TestSpoofedControls(t *testing.T) {
 func TestStaleTargetOrAttempt(t *testing.T) {
 	eachKind(t, func(t *testing.T, k kind) {
 		f := newFakeFlow(t)
-		r := startRunner(t, f, k, t.TempDir(), nil)
+		r := startRunner(t, f, k, t.TempDir())
 
 		other := &flowv1.Hold{HoldId: "hld_other", Generation: 1, State: "active",
 			Target: &flowv1.HoldTarget{Kind: k.target.Kind, Id: k.target.ID + "-other"}, Attempt: r.attempt}
@@ -356,7 +356,7 @@ func TestFlowUnreachable(t *testing.T) {
 	eachKind(t, func(t *testing.T, k kind) {
 		f, nx := newFakeFlow(t), newFakeNexus()
 		dir := t.TempDir()
-		r := startRunner(t, f, k, dir, nil)
+		r := startRunner(t, f, k, dir)
 		h := f.open(k.target, r.attempt, "hold")
 		nx.pause(k.vm)
 		r.waitLatched(t)
@@ -387,7 +387,7 @@ func TestFlowUnreachable(t *testing.T) {
 func TestRemoteOperationBeforeHold(t *testing.T) {
 	eachKind(t, func(t *testing.T, k kind) {
 		f, nx := newFakeFlow(t), newFakeNexus()
-		r := startRunner(t, f, k, t.TempDir(), nil)
+		r := startRunner(t, f, k, t.TempDir())
 		sent := make(chan struct{})
 		turn, err := r.turn(func(ctx context.Context) error {
 			nx.send("deploy:" + k.name)
@@ -427,7 +427,7 @@ func TestRemoteOperationBeforeHold(t *testing.T) {
 func TestPauseBeforeAck(t *testing.T) {
 	eachKind(t, func(t *testing.T, k kind) {
 		f := newFakeFlow(t)
-		r := startRunner(t, f, k, t.TempDir(), nil)
+		r := startRunner(t, f, k, t.TempDir())
 		entered := make(chan struct{})
 		release := make(chan struct{})
 		if _, err := r.gate.OnCancel("stuck tool", func(ctx context.Context) error {
@@ -470,7 +470,7 @@ func TestPauseBeforeAck(t *testing.T) {
 
 		// Acks that cannot reach Flow: still held, still unconfirmed.
 		r2 := startRunner(t, f, kind{name: k.name + "-acks-down", target: holdclient.Target{Kind: k.target.Kind, ID: k.target.ID + "-2"},
-			attempt: k.attempt, vm: k.vm}, t.TempDir(), nil)
+			env: k.env, vm: k.vm}, t.TempDir())
 		f.acksDown.Store(true)
 		h2 := f.open(r2.k.target, r2.attempt, "hold with acks down")
 		r2.waitLatched(t)
