@@ -362,12 +362,14 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		author = workerAuthor(ctx, cfg, bashEnv)
 		bashEnv = append(bashEnv, author.Env...)
 	}
-	if oneShot && cfg.StateDir != "" {
-		// Workers share their Sharkfin identity and cannot publish metadata on
-		// it, so the Sharkfin CLI puts this file's on each message instead.
-		path := filepath.Join(cfg.StateDir, watch.SenderMetadataFile)
-		(&watch.MetadataFile{Path: path, Logf: logf}).Write(modelMetadata(cfg, model))
-		bashEnv = append(bashEnv, watch.SenderMetadataEnv+"="+path)
+	var senderMetadata *watch.MetadataFile // nil (does nothing) without a state directory
+	if cfg.StateDir != "" {
+		// The Sharkfin CLI puts this file's metadata on each message: workers
+		// share their Sharkfin identity, and Sharkfin does not copy presence
+		// into a message's account. publishMetadata rewrites it on reload.
+		senderMetadata = &watch.MetadataFile{Path: filepath.Join(cfg.StateDir, watch.SenderMetadataFile), Logf: logf}
+		senderMetadata.Write(modelMetadata(cfg, model))
+		bashEnv = append(bashEnv, watch.SenderMetadataEnv+"="+senderMetadata.Path)
 	}
 
 	headlessDefault := *promptFile != "" && !cfg.BootstrapFileSet
@@ -510,9 +512,13 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		noticeInbox.Commit()
 	})
 
-	// publishMetadata is called before each turn, but sends only after a failure:
-	// nothing changes while the runner runs.
-	publishMetadata := func() { metadata.Publish(ctx, modelMetadata(cfg, model)) }
+	// publishMetadata is called before each turn and after a profile reload, but
+	// sends or writes only after a change or a failure.
+	publishMetadata := func() {
+		m := modelMetadata(cfg, model)
+		metadata.Publish(ctx, m)
+		senderMetadata.Write(m)
+	}
 
 	var background *jobs.Manager // set below, before the first turn
 	// handoffTurn asks the agent for its note. The fallback is a summary of the
@@ -1049,11 +1055,29 @@ func modelMetadata(cfg config.Config, model string) watch.Metadata {
 	m := runnerMetadata()
 	m.Harness, m.Provider, m.Model = cfg.Harness, cfg.Provider, model
 	// The Hive account name of the applied (or dispatch) profile, never a
-	// credential; "" clears it.
-	m.Account = cfg.Account
+	// credential; "" clears it. The revision only of a Hive profile.
+	m.Account, m.ProfileRevision = metadataIdentity(cfg, os.Getenv)
 	// The target is not a provider report, even when it includes a version.
 	m.RequestedModel = model
 	return m
+}
+
+// metadataIdentity returns the account in use and the profile revision of cfg.
+// The account of the applied profile comes first (for a worker, the dispatch
+// profile replaces the Hive one), then its Allot account, then ALLOT_ACCOUNT.
+// The revision comes only from a Hive profile: dispatch profiles have none.
+func metadataIdentity(cfg config.Config, getenv func(string) string) (account string, revision int64) {
+	account = strings.TrimSpace(cfg.Account)
+	if account == "" {
+		account = strings.TrimSpace(cfg.AllotAccount)
+	}
+	if account == "" {
+		account = strings.TrimSpace(getenv("ALLOT_ACCOUNT"))
+	}
+	if !cfg.Dispatched && cfg.ProfileRevision > 0 {
+		revision = cfg.ProfileRevision
+	}
+	return account, revision
 }
 
 // turnStatus maps a HandleBurst outcome to ADJUTANT_TURN_STATUS.

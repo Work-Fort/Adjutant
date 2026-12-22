@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Work-Fort/Adjutant/acp/internal/config"
 )
 
 // metadata returns the metadata published to Sharkfin, as
@@ -23,7 +25,7 @@ func (h *daemonHarness) metadata() []string {
 		if err := json.Unmarshal([]byte(line), &m); err != nil {
 			h.t.Fatalf("%v in %q", err, line)
 		}
-		if len(m) != 10 || m["runtime"] == nil || *m["runtime"] != "adjutant-acp" {
+		if len(m) != 11 || m["runtime"] == nil || *m["runtime"] != "adjutant-acp" {
 			h.t.Fatalf("metadata %s", line)
 		}
 		var values []string
@@ -219,5 +221,37 @@ func TestMetadataEmptyAckThenReport(t *testing.T) {
 	}
 	if !strings.Contains(second, `"model":"claude-sonnet-5-5"`) || !strings.Contains(second, `"requested_model":"claude-fable-5-2","resolved_model":"claude-sonnet-5-5"`) {
 		t.Fatal(raw)
+	}
+}
+
+// The account in use: the applied profile's (for a worker the dispatch
+// profile, which replaces the Hive one), then its Allot account, then
+// ALLOT_ACCOUNT. The revision only of a Hive profile, never "0".
+func TestSessionIdentity(t *testing.T) {
+	env := func(allot string) func(string) string {
+		return func(k string) string {
+			if k == "ALLOT_ACCOUNT" {
+				return allot
+			}
+			return ""
+		}
+	}
+	hiveProfile := config.Config{FromProfile: true, Account: "claude-work", ProfileRevision: 13}
+	for _, c := range []struct {
+		name  string
+		cfg   config.Config
+		allot string
+		want  profileIdentity
+	}{
+		{"hive profile", hiveProfile, "allot-x", profileIdentity{"claude-work", 13}},
+		{"dispatch account wins, no revision", config.Config{FromProfile: true, Dispatched: true, Account: "claude-personal", ProfileRevision: 13}, "allot-x", profileIdentity{"claude-personal", 0}},
+		{"dispatch without account: Allot slug", config.Config{FromProfile: true, Dispatched: true, AllotAccount: "allot-y"}, "allot-x", profileIdentity{"allot-y", 0}},
+		{"dispatch without account: ALLOT_ACCOUNT", config.Config{FromProfile: true, Dispatched: true}, "allot-x", profileIdentity{"allot-x", 0}},
+		{"unknown", config.Config{}, "", profileIdentity{}},
+		{"env config has no revision", config.Config{ProfileRevision: 7}, "", profileIdentity{}},
+	} {
+		if got := sessionIdentity(c.cfg, env(c.allot)); got != c.want {
+			t.Errorf("%s: %+v, want %+v", c.name, got, c.want)
+		}
 	}
 }

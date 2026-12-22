@@ -73,14 +73,44 @@ func TestWorkerWritesSenderMetadataFile(t *testing.T) {
 	}
 }
 
-// Persistent agents publish with "sharkfin metadata set" and do not get the file.
-func TestDaemonHasNoSenderMetadataFile(t *testing.T) {
+// Persistent agents (Leads) also get the sender metadata file: Sharkfin does
+// not copy presence into a message's account. It holds the snapshot of the
+// current session and follows a profile reload before the next turn.
+func TestDaemonExportsSenderMetadataFile(t *testing.T) {
 	t.Setenv(watch.SenderMetadataEnv, "")
 	_ = os.Unsetenv(watch.SenderMetadataEnv)
+	t.Setenv("ALLOT_ACCOUNT", "")
 	d := newProfileDaemon(t, claudeProfile("opus-y", "claude", 4), nil)
 	d.start()
-	d.waitMetadata("claude-agent-acp 1.2.3 opus-y anthropic")
-	d.requireNoEnv("fake-acp", watch.SenderMetadataEnv)
+	d.waitReady(4)
+	var path string
+	for _, line := range strings.Split(d.file("fake-acp.env"), "\n") {
+		if v, ok := strings.CutPrefix(line, watch.SenderMetadataEnv+"="); ok {
+			path = v
+		}
+	}
+	if path == "" {
+		t.Fatalf("the agent has no %s", watch.SenderMetadataEnv)
+	}
+	snapshot := func() map[string]string {
+		t.Helper()
+		var m map[string]string
+		if err := json.Unmarshal([]byte(readLog(t, path)), &m); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	d.turn("first")
+	d.waitFor("turn", func() bool { return d.turnsDone() == 1 })
+	if m := snapshot(); m["account"] != "claude-personal" || m["profile_revision"] != "4" || m["model"] != "opus-y" {
+		t.Fatalf("first: %v", m)
+	}
+	d.hive.set(strings.Replace(claudeProfile("opus-y", "claude", 5), `"claude-personal"`, `"claude-work"`, 1))
+	d.turn("second")
+	d.waitFor("turn", func() bool { return d.turnsDone() == 2 })
+	if m := snapshot(); m["account"] != "claude-work" || m["profile_revision"] != "5" {
+		t.Fatalf("after reload: %v", m)
+	}
 }
 
 func TestSenderEmptyAckThenReport(t *testing.T) {

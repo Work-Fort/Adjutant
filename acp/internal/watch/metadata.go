@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -44,6 +45,9 @@ type Metadata struct {
 	ResolvedModel   string
 	Provider        string
 	AdjutantVersion string
+	// ProfileRevision is the revision of the applied Hive profile, sent as a
+	// decimal string; 0 is unknown (always for a dispatch profile).
+	ProfileRevision int64
 }
 
 // VersionedModel preserves a concrete version in a model ID. Pass only an
@@ -77,6 +81,7 @@ func (m Metadata) values() map[string]string {
 		"provider":         m.Provider,
 		"adjutant_version": m.AdjutantVersion,
 		"account":          accountName(m.Account),
+		"profile_revision": revisionText(m.ProfileRevision),
 		"label":            label,
 	} {
 		out[key] = shorten(metadataText(value), maxMetadataValue)
@@ -97,6 +102,14 @@ func accountName(account string) string {
 	return ""
 }
 
+// revisionText returns revision as a decimal string, or "" unless positive.
+func revisionText(revision int64) string {
+	if revision <= 0 {
+		return ""
+	}
+	return strconv.FormatInt(revision, 10)
+}
+
 // encodeMetadata returns v as compact JSON without HTML escaping.
 func encodeMetadata(v any) string {
 	var buf bytes.Buffer
@@ -108,7 +121,7 @@ func encodeMetadata(v any) string {
 
 // trimmedKeys are dropped, in this order, while the JSON is too long. Only
 // reached with long values or characters that JSON escapes.
-var trimmedKeys = []string{"label", "harness_version", "adjutant_version", "requested_model", "resolved_model", "provider", "account", "runtime"}
+var trimmedKeys = []string{"label", "harness_version", "adjutant_version", "requested_model", "resolved_model", "provider", "profile_revision", "account", "runtime"}
 
 // json returns the update for Sharkfin. It names every key, so that unknown
 // ones are removed there. Too long values are shortened: Sharkfin would refuse

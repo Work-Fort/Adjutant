@@ -336,8 +336,10 @@ func run() (exitCode int) {
 	var procEnv []string
 	var procBase []string       // procEnv without the agent's own variables
 	var author gitauthor.Author // of a worker
-	// A worker's metadata for the messages it sends (see publishMetadata).
-	var senderMetadata *watch.MetadataFile // nil (does nothing) unless a worker
+	// The metadata of the current session for the messages the agent sends
+	// (see publishMetadata): workers share their Sharkfin identity, and
+	// Sharkfin does not copy presence into a message's account.
+	var senderMetadata *watch.MetadataFile // nil (does nothing) without a state directory
 	if path := senderMetadataPath(cfg); path != "" {
 		senderMetadata = &watch.MetadataFile{Path: path, Logf: logf}
 	}
@@ -385,11 +387,12 @@ func run() (exitCode int) {
 			// The Bash guard hook asks the runner on this socket.
 			procEnv = append(procEnv, watch.HandInSocketEnv+"="+handInSocket(cfg))
 			procEnv = append(procEnv, cfg.FlowTemplate.HandInEnviron()...)
-			if senderMetadata != nil {
-				// Not what an earlier run in this state directory left there.
-				senderMetadata.Remove()
-				procEnv = append(procEnv, watch.SenderMetadataEnv+"="+senderMetadata.Path)
-			}
+		}
+		if senderMetadata != nil {
+			// Not what an earlier run or session left there: the next
+			// publishMetadata writes the snapshot of the new session.
+			senderMetadata.Remove()
+			procEnv = append(procEnv, watch.SenderMetadataEnv+"="+senderMetadata.Path)
 		}
 		agentEnv, err := prepareAgent(cfg)
 		if err != nil {
@@ -471,15 +474,17 @@ func run() (exitCode int) {
 	// Serialize the reader's mid-turn updates with pre-turn retries. Snapshot
 	// inside the lock so an old retry cannot overwrite a newer fallback.
 	var metadataMu sync.Mutex
-	publishSession := func(c *acpclient.Client, sid, harness, provider, account string) {
+	publishSession := func(c *acpclient.Client, sid, harness, provider string, who profileIdentity) {
 		metadataMu.Lock()
 		defer metadataMu.Unlock()
-		m := agentMetadata(c, harness, provider, account)
+		m := agentMetadata(c, harness, provider, who)
 		turnSession.Store(&sessionInfo{id: sid, model: m.Model, harnessVersion: m.HarnessVersion})
 		metadata.Publish(ctx, m)
 		senderMetadata.Write(m)
 	}
-	publishMetadata := func() { publishSession(client, sessionID, cfg.Harness(), cfg.Provider, cfg.Account) }
+	publishMetadata := func() {
+		publishSession(client, sessionID, cfg.Harness(), cfg.Provider, sessionIdentity(cfg, os.Getenv))
+	}
 
 	closeSession := func() {
 		if client != nil {
@@ -602,8 +607,8 @@ func run() (exitCode int) {
 		client = c
 		// Close joins this reader before the next session starts. Capture only
 		// immutable session attributes; profile reload can mutate cfg.
-		harness, provider, account := cfg.Harness(), cfg.Provider, cfg.Account
-		c.SetModelChangeFunc(func() { publishSession(c, sid, harness, provider, account) })
+		harness, provider, who := cfg.Harness(), cfg.Provider, sessionIdentity(cfg, os.Getenv)
+		c.SetModelChangeFunc(func() { publishSession(c, sid, harness, provider, who) })
 		liveClient.Store(&taskReporter{client: c, reports: clientCapabilities(cfg) != nil})
 		sessionID = sid
 		sentBootstrap = false
@@ -1992,18 +1997,44 @@ func exitNoSignIn(record *workrecord.Recorder, cfg config.Config) int {
 	return worker.ExitSignIn
 }
 
-// senderMetadataPath returns the sender metadata file of a worker, or "".
+// senderMetadataPath returns the sender metadata file of the agent, or "".
+// Workers and persistent agents both get it.
 func senderMetadataPath(cfg config.Config) string {
-	if !cfg.WorkerMode() || cfg.StateDir == "" {
+	if cfg.StateDir == "" {
 		return ""
 	}
 	return filepath.Join(cfg.StateDir, watch.SenderMetadataFile)
 }
 
+// profileIdentity is the account and profile revision of one session,
+// captured when it starts and never rebuilt from a later reload.
+type profileIdentity struct {
+	account  string // Hive account name, never a credential; "" = unknown
+	revision int64  // applied Hive profile revision; 0 = unknown
+}
+
+// sessionIdentity returns the account in use and the profile revision of cfg.
+// The account of the applied profile comes first (for a worker, the dispatch
+// profile replaces the Hive one), then its Allot account, then ALLOT_ACCOUNT.
+// The revision comes only from a Hive profile: dispatch profiles have none.
+func sessionIdentity(cfg config.Config, getenv func(string) string) profileIdentity {
+	who := profileIdentity{account: strings.TrimSpace(cfg.Account)}
+	if who.account == "" {
+		who.account = strings.TrimSpace(cfg.AllotAccount)
+	}
+	if who.account == "" {
+		who.account = strings.TrimSpace(getenv("ALLOT_ACCOUNT"))
+	}
+	if cfg.FromProfile && !cfg.Dispatched && cfg.ProfileRevision > 0 {
+		who.revision = cfg.ProfileRevision
+	}
+	return who
+}
+
 // agentMetadata describes the live session of client, or only this runner if
-// client is nil. account is the Hive account name of the profile (applied or
-// dispatch) that started the session, never a credential; "" is unknown.
-func agentMetadata(client *acpclient.Client, harness, provider, account string) watch.Metadata {
+// client is nil. who is the account and revision of the profile (applied or
+// dispatch) that started the session.
+func agentMetadata(client *acpclient.Client, harness, provider string, who profileIdentity) watch.Metadata {
 	m := watch.Metadata{Runtime: config.RuntimeName, AdjutantVersion: adjutantVersion()}
 	if client != nil {
 		m.Harness = harness
@@ -2015,7 +2046,7 @@ func agentMetadata(client *acpclient.Client, harness, provider, account string) 
 			m.ResolvedModel = watch.VersionedModel(m.Model)
 		}
 		m.Provider = provider
-		m.Account = account
+		m.Account, m.ProfileRevision = who.account, who.revision
 	}
 	return m
 }

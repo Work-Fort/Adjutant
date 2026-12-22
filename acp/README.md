@@ -320,7 +320,8 @@ The runner publishes what it really runs on with `sharkfin metadata set`, so tha
 | `resolved_model` | Versioned ID reported by the current session. An alias or an acknowledgement without a model is not version evidence |
 | `provider` | `provider` of the [Hive profile](#hive-profile), or `ADJUTANT_PROVIDER` without a profile; if unset, `anthropic` for Claude and `google` for `agy` |
 | `adjutant_version` | Release of the image, or the commit of a local build |
-| `account` | Hive account name in use (such as `claude-work`), from the [Hive profile](#hive-profile) or a worker's dispatch profile that started the session; an account change (profile edit or Hive `auto_switch`) restarts the session and updates it before the next turn. Only a plain name is published, never a credential, token or email; removed while unknown |
+| `account` | Hive account name in use (such as `claude-work`): the account of the [Hive profile](#hive-profile), or of a worker's dispatch profile, which replaces the Hive one; without one the profile's `allot_account`, then an inherited `ALLOT_ACCOUNT`. An account change (profile edit or Hive `auto_switch`) restarts the session and updates it before the next turn. Only a plain name is published, never a credential, token or email; removed while unknown |
+| `profile_revision` | Revision of the applied Hive profile, as a decimal string (`"13"`); left out for a dispatch profile, which has none, and while unknown (never `""` or `"0"`) |
 | `label` | `<harness> · <model>` |
 
 - **When:** once a session has started, on a main-session model update (even during a turn), and on reselection, for example because the agent fell back to another model. Models of subagents do not count. Nothing is sent if Sharkfin already has the values.
@@ -328,7 +329,7 @@ The runner publishes what it really runs on with `sharkfin metadata set`, so tha
 - **Best effort:** a call can hold up the start or a turn for about 2 seconds at most, because Sharkfin copies the values onto each message as it is sent. A failure is logged once and tried again before the next turn. A CLI or server without this feature (older than v0.63.0) is logged once and not called again until the next start.
 - **Limits:** Sharkfin allows 128 bytes per value and 1 KB in total. Longer values are shortened and end in `…`.
 - **Private:** endpoints, host names, credentials and `credential_ref` are never published; only the Hive account name is. Sharkfin must accept the `account` key (older servers refuse unknown keys). A value that contains a URL is left out.
-- **Workers** do not publish shared presence. The Sharkfin CLI reads their own `SHARKFIN_SENDER_METADATA_FILE` on each send. Unknown keys are omitted from the message snapshot.
+- **Sender snapshot:** every agent gets `SHARKFIN_SENDER_METADATA_FILE` (in `ADJUTANT_STATE_DIR`), which the Sharkfin CLI reads on each send, ask and card answer: workers share their Sharkfin identity, and Sharkfin does not copy presence into a message's `account`. The runner writes the snapshot of the current session before each turn and rewrites it on a profile reload or session restart, so each message keeps the account it was generated with. Workers do not publish shared presence. Unknown keys are omitted from the snapshot; a missing file means no account, never one from presence.
 
 ## Post-turn `prompt_done` hook
 

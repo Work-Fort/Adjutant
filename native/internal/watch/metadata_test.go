@@ -33,11 +33,11 @@ func decodeMetadata(t *testing.T, raw string) map[string]*string {
 
 func TestMetadataJSON(t *testing.T) {
 	full := Metadata{Runtime: "r", Harness: "h", HarnessVersion: "1", Model: "m<1>", Provider: "p", AdjutantVersion: "v1"}
-	if got, want := full.json(), `{"account":null,"adjutant_version":"v1","harness":"h","harness_version":"1","label":"h · m<1>","model":"m<1>","provider":"p","requested_model":null,"resolved_model":null,"runtime":"r"}`; got != want {
+	if got, want := full.json(), `{"account":null,"adjutant_version":"v1","harness":"h","harness_version":"1","label":"h · m<1>","model":"m<1>","profile_revision":null,"provider":"p","requested_model":null,"resolved_model":null,"runtime":"r"}`; got != want {
 		t.Errorf("got  %s\nwant %s", got, want)
 	}
 	// Unknown values are removed, not left as they were.
-	if got, want := (Metadata{Runtime: "r"}).json(), `{"account":null,"adjutant_version":null,"harness":null,"harness_version":null,"label":null,"model":null,"provider":null,"requested_model":null,"resolved_model":null,"runtime":"r"}`; got != want {
+	if got, want := (Metadata{Runtime: "r"}).json(), `{"account":null,"adjutant_version":null,"harness":null,"harness_version":null,"label":null,"model":null,"profile_revision":null,"provider":null,"requested_model":null,"resolved_model":null,"runtime":"r"}`; got != want {
 		t.Errorf("got  %s\nwant %s", got, want)
 	}
 	// A URL could name a host.
@@ -63,7 +63,7 @@ func TestMetadataLimits(t *testing.T) {
 	for _, char := range []string{`"`, "\x01", " ", "\xff", "é"} {
 		long := "a" + strings.Repeat(char, 300) + "a"
 		got := decodeMetadata(t, Metadata{Runtime: "adjutant-native", Provider: "openai-compatible", Harness: long, HarnessVersion: long, Model: long, RequestedModel: long, ResolvedModel: long, AdjutantVersion: long}.json())
-		if got["model"] == nil || got["harness"] == nil || len(got) != 10 {
+		if got["model"] == nil || got["harness"] == nil || len(got) != 11 {
 			t.Errorf("%q: %v", char, got)
 		}
 	}
@@ -221,5 +221,66 @@ func TestAccountMetadata(t *testing.T) {
 		if got := decodeSender(t, m.SenderJSON())["account"]; got != strings.TrimSpace(account) {
 			t.Errorf("%q: got %q", account, got)
 		}
+	}
+}
+
+// profile_revision is a decimal string; an unknown revision is cleared in
+// presence and left out of messages, never "" or "0".
+func TestProfileRevisionMetadata(t *testing.T) {
+	m := Metadata{Runtime: "r", Account: "claude-work", ProfileRevision: 13}
+	if got := decodeMetadata(t, m.json())["profile_revision"]; got == nil || *got != "13" {
+		t.Fatalf("presence profile_revision = %v", got)
+	}
+	if got := decodeSender(t, m.SenderJSON())["profile_revision"]; got != "13" {
+		t.Fatalf("sender profile_revision = %q", got)
+	}
+	if !strings.Contains(m.SenderJSON(), `"profile_revision":"13"`) {
+		t.Fatalf("not a string: %s", m.SenderJSON())
+	}
+	for _, revision := range []int64{0, -1} {
+		m.ProfileRevision = revision
+		if v, ok := decodeMetadata(t, m.json())["profile_revision"]; !ok || v != nil {
+			t.Errorf("%d: presence %s", revision, m.json())
+		}
+		if _, ok := decodeSender(t, m.SenderJSON())["profile_revision"]; ok {
+			t.Errorf("%d: sender %s", revision, m.SenderJSON())
+		}
+	}
+}
+
+// Two workers on one Sharkfin identity each write their own file with their
+// own account, and a snapshot written before a later change keeps its
+// account: a retry sends what the file had when the message was generated.
+func TestSenderFilesPerWorker(t *testing.T) {
+	dir := t.TempDir()
+	a := &MetadataFile{Path: dir + "/a/" + SenderMetadataFile}
+	b := &MetadataFile{Path: dir + "/b/" + SenderMetadataFile}
+	a.Write(Metadata{Runtime: "r", Account: "claude-work", ProfileRevision: 3})
+	b.Write(Metadata{Runtime: "r", Account: "claude-personal"})
+	read := func(f *MetadataFile) map[string]string {
+		t.Helper()
+		data, err := os.ReadFile(f.Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return decodeSender(t, strings.TrimSpace(string(data)))
+	}
+	generated := read(a)
+	if generated["account"] != "claude-work" || generated["profile_revision"] != "3" {
+		t.Fatalf("a: %v", generated)
+	}
+	if got := read(b); got["account"] != "claude-personal" || got["profile_revision"] != "" {
+		t.Fatalf("b: %v", got)
+	}
+	// a's account changes between generating a message and its retry.
+	a.Write(Metadata{Runtime: "r", Account: "claude-other", ProfileRevision: 4})
+	if generated["account"] != "claude-work" || generated["profile_revision"] != "3" {
+		t.Fatalf("generated snapshot changed: %v", generated)
+	}
+	if got := read(a); got["account"] != "claude-other" {
+		t.Fatalf("a after change: %v", got)
+	}
+	if got := read(b); got["account"] != "claude-personal" {
+		t.Fatalf("b changed with a: %v", got)
 	}
 }

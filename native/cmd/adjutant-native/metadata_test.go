@@ -29,11 +29,11 @@ func accountMetadataLine(account, harness, model, provider string) string {
 	if account != "" {
 		acct = fmt.Sprintf("%q", account)
 	}
-	return fmt.Sprintf(`{"account":%s,"adjutant_version":"v-test","harness":%q,"harness_version":null,"label":%q,"model":%q,"provider":%q,"requested_model":%q,"resolved_model":null,"runtime":"adjutant-native"}`+"\n",
+	return fmt.Sprintf(`{"account":%s,"adjutant_version":"v-test","harness":%q,"harness_version":null,"label":%q,"model":%q,"profile_revision":null,"provider":%q,"requested_model":%q,"resolved_model":null,"runtime":"adjutant-native"}`+"\n",
 		acct, harness, harness+" · "+model, model, provider, model)
 }
 
-const metadataWithoutModel = `{"account":null,"adjutant_version":"v-test","harness":null,"harness_version":null,"label":null,"model":null,"provider":null,"requested_model":null,"resolved_model":null,"runtime":"adjutant-native"}` + "\n"
+const metadataWithoutModel = `{"account":null,"adjutant_version":"v-test","harness":null,"harness_version":null,"label":null,"model":null,"profile_revision":null,"provider":null,"requested_model":null,"resolved_model":null,"runtime":"adjutant-native"}` + "\n"
 
 func setVersion(t *testing.T) {
 	saved := version
@@ -123,7 +123,8 @@ func TestMetadataWithUnusableProfile(t *testing.T) {
 	})
 	h.waitFor("removed metadata", func() bool { return h.metadata() == metadataWithoutModel })
 	fixed.Store(true)
-	want := metadataWithoutModel + accountMetadataLine("private", "openai-loop", "m6", "openai-compatible")
+	// The revision of the applied Hive profile, as a string.
+	want := metadataWithoutModel + strings.Replace(accountMetadataLine("private", "openai-loop", "m6", "openai-compatible"), `"profile_revision":null`, `"profile_revision":"6"`, 1)
 	h.waitFor("metadata", func() bool { return h.metadata() == want })
 	h.sigterm(5 * time.Second)
 }
