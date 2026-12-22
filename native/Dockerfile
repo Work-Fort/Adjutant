@@ -4,10 +4,10 @@
 # Google Gemini, Anthropic Messages and ChatGPT/Responses backends.
 
 # Keep these four lines the same in all Dockerfiles (checked by: mise run check:bundled-tools).
-ARG SHARKFIN_IMAGE=ghcr.io/work-fort/sharkfin:v0.117.0
-ARG HIVE_IMAGE=ghcr.io/work-fort/hive:v0.53.0
-ARG COMBINE_IMAGE=ghcr.io/work-fort/combine:v0.13.0
-ARG FLOW_IMAGE=ghcr.io/work-fort/flow:v0.38.0
+ARG SHARKFIN_IMAGE=ghcr.io/work-fort/sharkfin:v0.119.1
+ARG HIVE_IMAGE=ghcr.io/work-fort/hive:v0.74.0
+ARG COMBINE_IMAGE=ghcr.io/work-fort/combine:v0.31.2
+ARG FLOW_IMAGE=ghcr.io/work-fort/flow:v0.98.2
 
 FROM --platform=$BUILDPLATFORM golang:1.26-bookworm AS build
 WORKDIR /src
