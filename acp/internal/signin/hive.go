@@ -53,6 +53,9 @@ type Request struct {
 	StartID    string `json:"start_id"`
 	URL        string `json:"url"`
 	NeedsInput bool   `json:"needs_input"`
+	// UserCode is the one-time code that the user types on the link's page
+	// (a device login); empty when the program waits for an answer instead.
+	UserCode string `json:"user_code,omitempty"`
 }
 
 // Sealed is a waiting delivery (standard base64 of an age file).

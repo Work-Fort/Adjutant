@@ -107,8 +107,11 @@ func (k *Keeper) handleStart(ctx context.Context, l Account) {
 
 // program looks the login program up now, for each sign-in.
 func (k *Keeper) program(a *acct) (string, error) {
-	if a.kind == KindClaude {
+	switch a.kind {
+	case KindClaude:
 		return k.claudeProgram()
+	case KindCopilot:
+		return k.copilotProgram()
 	}
 	return k.agyProgram()
 }
@@ -162,7 +165,7 @@ func (k *Keeper) runLogin(ctx context.Context, a *acct, r *loginRun) {
 	expires := k.cfg.Now().Add(k.cfg.RequestTTL).UTC().Truncate(time.Second)
 	req := Request{
 		Version: 1, RequestID: reqID, AccountID: a.name, PublicKey: id.Recipient().String(),
-		HostID: k.hostID, ExpiresAt: expires.Format(time.RFC3339), StartID: startID, URL: link, NeedsInput: true,
+		HostID: k.hostID, ExpiresAt: expires.Format(time.RFC3339), StartID: startID, URL: link, NeedsInput: sess.NeedsAnswer(), UserCode: sess.UserCode(),
 	}
 	switch k.putRequest(ctx, a, req, expires) {
 	case putStopped:
@@ -172,20 +175,30 @@ func (k *Keeper) runLogin(ctx context.Context, a *acct, r *loginRun) {
 		return
 	}
 
-	answer, ok := k.waitAnswer(ctx, a, req, id.String(), expires, fail)
-	if !ok {
-		return
+	resultTimeout := k.cfg.ResultTimeout
+	if sess.NeedsAnswer() {
+		answer, ok := k.waitAnswer(ctx, a, req, id.String(), expires, fail)
+		if !ok {
+			return
+		}
+		if err := sess.Answer(answer); err != nil {
+			fail(failText(err))
+			return
+		}
+	} else {
+		// The user types the code on the provider's page and nothing comes
+		// back to us: the program ends by itself once it is done, at the
+		// latest when the request expires.
+		resultTimeout = max(0, expires.Sub(k.cfg.Now())) + k.cfg.ResultTimeout
 	}
-	if err := sess.Answer(answer); err != nil {
-		fail(failText(err))
-		return
-	}
-	rctx, cancel := context.WithTimeout(ctx, k.cfg.ResultTimeout)
+	rctx, cancel := context.WithTimeout(ctx, resultTimeout)
 	content, err := sess.Result(rctx)
 	timedOut := rctx.Err() != nil
 	cancel()
 	if err != nil {
-		if errors.Is(err, login.ErrTimedOut) || (timedOut && ctx.Err() == nil) {
+		if !sess.NeedsAnswer() && (errors.Is(err, login.ErrTimedOut) || (timedOut && ctx.Err() == nil)) {
+			fail(textTimeout)
+		} else if errors.Is(err, login.ErrTimedOut) || (timedOut && ctx.Err() == nil) {
 			// After an answer a time-out most likely means a wrong code that
 			// the program asks for again.
 			fail(textRefused)

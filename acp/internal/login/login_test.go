@@ -395,3 +395,64 @@ func TestCleanUp(t *testing.T) {
 		t.Error("missing parent")
 	}
 }
+
+func TestCopilotDeviceLinkAndCode(t *testing.T) {
+	prog := script(t, `[ "$1 $2" = "login --device-code" ] || exit 3
+printf 'To authenticate, visit https://github.com/login/device and enter code AB'
+sleep 0.2
+printf 'CD-12EF\nWaiting for authorization...\n'
+mkdir -p "$HOME/.copilot"
+printf '{"copilot_tokens":{"https://github.com:u":"ghu_tok123"},"other":"x"}' > "$HOME/.copilot/config.json"
+`)
+	s, parent := start(t, context.Background(), KindCopilot, prog)
+	link, err := s.Link(context.Background())
+	if err != nil || link != "https://github.com/login/device" || s.UserCode() != "ABCD-12EF" {
+		t.Fatalf("link %q code %q %v", link, s.UserCode(), err)
+	}
+	if s.NeedsAnswer() {
+		t.Fatal("copilot needs no answer")
+	}
+	if err := s.Answer("x"); !errors.Is(err, ErrAnswerRefused) {
+		t.Fatalf("answer: %v", err)
+	}
+	res, err := s.Result(context.Background())
+	if err != nil || string(res) != "ghu_tok123\n" {
+		t.Fatalf("result %q %v", res, err)
+	}
+	s.Close()
+	empty(t, parent)
+}
+
+func TestCopilotLinkWithoutCodeEndsEarly(t *testing.T) {
+	prog := script(t, `echo "visit https://github.com/login/device"`)
+	s, _ := start(t, context.Background(), KindCopilot, prog)
+	if _, err := s.Link(context.Background()); !errors.Is(err, ErrEndedEarly) {
+		t.Fatalf("link: %v", err)
+	}
+}
+
+func TestCopilotTokenExtraction(t *testing.T) {
+	cases := map[string]bool{
+		`{"copilot_tokens":{"h:u":"gho_abc"}}`:                 true,
+		`{"copilot_tokens":{"h:u":"github_pat_11AB_cd"}}`:      true,
+		`{"copilot_tokens":{"h:u":"gho_abc","h:v":"gho_abc"}}`: true,
+		`{"copilot_tokens":{"h:u":"gho_abc","h:v":"ghu_def"}}`: false, // which one?
+		`{"copilot_tokens":{"h:u":"ghp_classic"}}`:             false,
+		`{"copilot_tokens":{}}`:                                false,
+		`{"copilot_tokens":{"h:u":""}}`:                        false,
+		`not json`:                                             false,
+		`{"copilot_tokens":{"h:u":"gho_abc def"}}`:             false,
+	}
+	for in, ok := range cases {
+		out, got := extractCopilotToken([]byte(in))
+		if got != ok {
+			t.Errorf("%s: got %v", in, got)
+		}
+		if got && !kinds[KindCopilot].check(out, time.Now()) {
+			t.Errorf("%s: extracted token fails the check", in)
+		}
+	}
+	if validLink("https://evilgithub.com/login/device", kinds[KindCopilot].hosts) || !validLink("https://api.github.com/x", kinds[KindCopilot].hosts) {
+		t.Error("copilot hosts")
+	}
+}

@@ -34,6 +34,16 @@ func findLink(text string) (string, bool) {
 	return text[loc[0]:loc[1]], true
 }
 
+// findCode returns the code (group 1 of re) once it is complete: followed by
+// another character.
+func findCode(text string, re *regexp.Regexp) (string, bool) {
+	m := re.FindStringSubmatchIndex(text)
+	if m == nil || m[3] >= len(text) {
+		return "", false
+	}
+	return text[m[2]:m[3]], true
+}
+
 // validLink accepts https links without user info, up to 4096 characters, on
 // one of the hosts or their subdomains.
 func validLink(link string, hosts []string) bool {
