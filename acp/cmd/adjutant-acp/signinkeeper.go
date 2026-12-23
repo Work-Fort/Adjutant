@@ -59,12 +59,15 @@ func runSignInKeeper(ctx context.Context, cfg config.Config) int {
 	return 0
 }
 
-// startSignInModelReports reports the models of the listed claude-acp and
-// github-copilot accounts: each one when it first appears, and then every
-// modelsKeeperInterval. The Claude question needs no sign-in (see
+// startSignInModelReports reports the models of the listed claude-acp,
+// github-copilot and agy-acp accounts: each one when it first appears, and
+// then every modelsKeeperInterval. The Claude question needs no sign-in (see
 // askConnectorModels), so it never touches an account's private home. A
 // Copilot account is reported once its sign-in is on the share, and again
-// right after each new sign-in (see askCopilotModels).
+// right after each new sign-in (see askCopilotModels). An Antigravity account
+// is reported once the keeper keeps a sign-in of it, and again right after
+// each new sign-in: `agy models` runs in the account's private home, under
+// the account's lock (see signin.Keeper.AgyModels).
 func startSignInModelReports(ctx context.Context, cfg config.Config, k *signin.Keeper) (stop func()) {
 	r, err := newModelReporter(cfg)
 	if err != nil || r.hive == nil {
@@ -75,13 +78,14 @@ func startSignInModelReports(ctx context.Context, cfg config.Config, k *signin.K
 	}
 	r.keeper = true
 	r.copilotToken = func(account string) string { return k.PublishedFiles(signin.KindCopilot)[account] }
+	r.agyModels = k.AgyModels
 	ctx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
 		next := map[string]time.Time{}
-		signedIn := map[string]time.Time{} // of each Copilot account reported for
+		signedIn := map[string]time.Time{} // of each Copilot and Antigravity account reported for
 		t := time.NewTicker(signInModelsCheck)
 		defer t.Stop()
 		for {
@@ -98,6 +102,15 @@ func startSignInModelReports(ctx context.Context, cfg config.Config, k *signin.K
 					delete(next, a) // a new sign-in: report now
 				}
 				signedIn[a] = info.ModTime()
+				accounts = append(accounts, a)
+			}
+			// An Antigravity account without a kept sign-in is left out:
+			// `agy models` needs one.
+			for a, saved := range k.KeptSignIns(signin.KindAntigravity) {
+				if t, ok := signedIn[a]; ok && !saved.Equal(t) {
+					delete(next, a) // a new sign-in: report now
+				}
+				signedIn[a] = saved
 				accounts = append(accounts, a)
 			}
 			slices.Sort(accounts)

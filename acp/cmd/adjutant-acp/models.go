@@ -67,6 +67,9 @@ type modelReporter struct {
 	// askCopilot starts the Copilot CLI signed in with token, reads the
 	// models of a new session and stops it.
 	askCopilot func(ctx context.Context, token string) (acpclient.ProviderModels, error)
+	// agyModels runs `agy models` for an Antigravity account in its private
+	// home and returns the output. Nil: no Antigravity account is reported.
+	agyModels func(ctx context.Context, account string) ([]byte, error)
 	// sizes reads each model's real context size; nil reads none.
 	sizes modelSizes
 	// sizeCache keeps the sizes read in the current pass of modelRounds, so
@@ -79,7 +82,7 @@ type modelReporter struct {
 func (r modelReporter) round(ctx context.Context, account string, push, asJSON bool, stdout io.Writer) error {
 	var existing []hive.CatalogModel
 	var candidates []string
-	copilot := false
+	copilot, agy := false, false
 	if r.hive != nil && account != "" {
 		got, err := r.hive.AccountModels(ctx, account)
 		if err != nil {
@@ -96,14 +99,16 @@ func (r modelReporter) round(ctx context.Context, account string, push, asJSON b
 		case modelsAccountKind:
 		case modelsCopilotKind:
 			copilot = true
+		case modelsAgyKind:
+			agy = true
 		default:
-			return fmt.Errorf("account %s is of kind %q: only %s and %s accounts are reported", account, kind, modelsAccountKind, modelsCopilotKind)
+			return fmt.Errorf("account %s is of kind %q: only %s, %s and %s accounts are reported", account, kind, modelsAccountKind, modelsCopilotKind, modelsAgyKind)
 		}
 		existing = got.Models
 		for _, m := range existing {
 			candidates = append(candidates, m.ID)
 		}
-		if !r.keeper && !copilot {
+		if !r.keeper && !copilot && !agy {
 			candidates = append(candidates, r.apiModels(ctx)...)
 		}
 	}
@@ -111,7 +116,11 @@ func (r modelReporter) round(ctx context.Context, account string, push, asJSON b
 
 	var known acpclient.ProviderModels
 	var err error
-	if copilot {
+	if agy {
+		if known, err = r.askAgy(ctx, account); err != nil {
+			return err
+		}
+	} else if copilot {
 		token, terr := r.copilotSignIn(account)
 		if terr != nil {
 			return terr
@@ -130,7 +139,7 @@ func (r modelReporter) round(ctx context.Context, account string, push, asJSON b
 	if len(list) == 0 {
 		return errors.New("the connector knows no model")
 	}
-	if r.sizes != nil && !copilot { // the sizes are those of Claude models
+	if r.sizes != nil && !copilot && !agy { // the sizes are those of Claude models
 		withSizes(list, r.readSizes(ctx, modelIDs(list)))
 	}
 	if asJSON {
@@ -174,6 +183,23 @@ func (r modelReporter) copilotSignIn(account string) (string, error) {
 		return "", fmt.Errorf("the Copilot sign-in of account %s is not a GitHub token", account)
 	}
 	return token, nil
+}
+
+// askAgy lists the models of an Antigravity account with its own sign-in.
+// Neither the output nor the sign-in appears in an error.
+func (r modelReporter) askAgy(ctx context.Context, account string) (acpclient.ProviderModels, error) {
+	if r.agyModels == nil {
+		return acpclient.ProviderModels{}, fmt.Errorf("account %s is a %s account: its models are reported by the sign-in keeper", account, modelsAgyKind)
+	}
+	out, err := r.agyModels(ctx, account)
+	if err != nil {
+		return acpclient.ProviderModels{}, fmt.Errorf("asking agy: %w", err)
+	}
+	models, err := parseAgyModels(out)
+	if err != nil {
+		return acpclient.ProviderModels{}, err
+	}
+	return acpclient.ProviderModels{KnownModels: models}, nil
 }
 
 // readSizes reads the sizes that the pass has not read yet. All reads together
@@ -444,7 +470,7 @@ func runModels(args []string, stdout io.Writer) int {
 	fs := flag.NewFlagSet("adjutant-acp models", flag.ContinueOnError)
 	push := fs.Bool("push", false, "Report the models to Hive (PUT /v1/catalog/accounts/{account}/models with complete: true; requires HIVE_URL)")
 	var accounts accountFlags
-	fs.Var(&accounts, "account", "Hive account (kind claude-acp) to read and report (repeatable)")
+	fs.Var(&accounts, "account", "Hive account (kind claude-acp) to read and report (repeatable); github-copilot and agy-acp accounts are reported by the sign-in keeper")
 	asJSON := fs.Bool("json", false, "Print models as JSON instead of one ID per line")
 	interval := fs.Duration("interval", 0, "Repeat every interval until SIGTERM (0 = run once; minimum 1m)")
 	timeout := fs.Duration("timeout", 60*time.Second, "Timeout for each round")
