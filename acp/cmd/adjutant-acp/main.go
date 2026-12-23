@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"slices"
@@ -43,7 +44,9 @@ import (
 	"github.com/Work-Fort/Adjutant/acp/internal/profileboot"
 	"github.com/Work-Fort/Adjutant/acp/internal/retry"
 	"github.com/Work-Fort/Adjutant/acp/internal/skills"
+	"github.com/Work-Fort/Adjutant/acp/internal/spawn"
 	"github.com/Work-Fort/Adjutant/acp/internal/watch"
+	"github.com/Work-Fort/Adjutant/acp/internal/websearch"
 	"github.com/Work-Fort/Adjutant/acp/internal/worker"
 	"github.com/Work-Fort/Adjutant/acp/internal/workrecord"
 	"github.com/Work-Fort/Adjutant/acp/internal/workspace"
@@ -93,6 +96,9 @@ const (
 func main() {
 	privdrop.RunHelper(os.Args)     // the teardown reaper and the old-state reader exit here
 	claudebackup.RunHelper(os.Args) // the reader of Claude's conversations for the backup exits here
+	if code, ok := websearch.Dispatch(os.Args, websearchCommand, os.Stdout, os.Stderr); ok {
+		os.Exit(code)
+	}
 	if isVersionCommand(os.Args[1:]) {
 		printVersion(os.Stdout)
 		os.Exit(0)
@@ -2420,4 +2426,9 @@ func cronHealth(ctl *drain.Controller) func(error) {
 			ctl.ClearCondition(drain.ReasonCronFailed)
 		}
 	}
+}
+
+// websearchCommand starts websearch's provider tool (bx) as a tool child.
+func websearchCommand(ctx context.Context, name string, args ...string) *exec.Cmd {
+	return spawn.Tool(ctx, name, args, spawn.Options{})
 }

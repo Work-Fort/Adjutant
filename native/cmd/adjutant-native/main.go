@@ -11,6 +11,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strings"
@@ -46,6 +47,7 @@ import (
 	"github.com/Work-Fort/Adjutant/native/internal/spawn"
 	"github.com/Work-Fort/Adjutant/native/internal/usagelog"
 	"github.com/Work-Fort/Adjutant/native/internal/watch"
+	"github.com/Work-Fort/Adjutant/native/internal/websearch"
 	"github.com/Work-Fort/Adjutant/native/internal/workspace"
 	"github.com/Work-Fort/Adjutant/native/internal/wrapup"
 )
@@ -91,6 +93,9 @@ Never print or deliver secret keys, credentials, or internal deployment hostname
 func main() {
 	spawn.RunHelper(os.Args)    // a spawn.Tool helper (view_image reads) exits here
 	privdrop.RunHelper(os.Args) // so do the teardown reaper and the old-state reader
+	if code, ok := websearch.Dispatch(os.Args, websearchCommand, os.Stdout, os.Stderr); ok {
+		os.Exit(code)
+	}
 	if isVersionCommand(os.Args[1:]) {
 		printVersion(os.Stdout)
 		os.Exit(0)
@@ -1283,4 +1288,9 @@ func cronHealth(ctl *drain.Controller) func(error) {
 			ctl.ClearCondition(drain.ReasonCronFailed)
 		}
 	}
+}
+
+// websearchCommand starts websearch's provider tool (bx) as a tool child.
+func websearchCommand(ctx context.Context, name string, args ...string) *exec.Cmd {
+	return spawn.Tool(ctx, "", nil, name, args...)
 }

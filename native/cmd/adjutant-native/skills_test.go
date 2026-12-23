@@ -20,12 +20,18 @@ const runMainEnv = "ADJUTANT_TEST_RUN_MAIN"
 // and with no environment but env.
 func runAsAdjutant(t *testing.T, env []string, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
+	return runAs(t, "adjutant", env, args...)
+}
+
+// runAs runs this binary under the name name (argv[0]).
+func runAs(t *testing.T, name string, env []string, args ...string) (code int, stdout, stderr string) {
+	t.Helper()
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	cmd := exec.CommandContext(t.Context(), exe)
-	cmd.Args = append([]string{"adjutant"}, args...)
+	cmd.Args = append([]string{name}, args...)
 	cmd.Dir = t.TempDir()
 	cmd.Env = append([]string{runMainEnv + "=1"}, env...)
 	var out, errOut bytes.Buffer
@@ -52,7 +58,7 @@ func skillNames(t *testing.T, env ...string) []string {
 }
 
 func TestSkillsNeedNoConfiguration(t *testing.T) {
-	want := []string{"adjutant-background-jobs", "adjutant-flow-worker", "adjutant-runtime", "adjutant-schedules"}
+	want := []string{"adjutant-background-jobs", "adjutant-flow-worker", "adjutant-runtime", "adjutant-schedules", "adjutant-web-search"}
 	for _, env := range [][]string{
 		nil,
 		{"FLOW_WORK_ITEM_ID=wi_1", "FLOW_URL=https://flow.invalid", "FLOW_WORKER_OUTPUT=invalid"},
@@ -98,6 +104,10 @@ func TestOtherCommands(t *testing.T) {
 		{[]string{"bg", "make"}, 2, "the command goes after --"},
 		{[]string{"check", "--help"}, 0, "check-timeout"},
 		{[]string{"check", "--check-timeout", "0s"}, 2, `"result":"failed"`},
+		{[]string{"websearch", "--help"}, 0, "adjutant-web-search"},
+		{[]string{"websearch"}, 2, `"code":"usage"`},
+		{[]string{"websearch", "--providers"}, 0, `"name":"brave"`},
+		{[]string{"--help"}, 0, "adjutant websearch --help"},
 		{[]string{"--help"}, 0, "adjutant skills list"},
 		{[]string{"skill"}, 2, "adjutant skills list"},
 	} {
@@ -109,10 +119,11 @@ func TestOtherCommands(t *testing.T) {
 }
 
 var (
-	codeSpan     = regexp.MustCompile("(?s)```.*?```|`[^`\n]+`")
-	adjutantCall = regexp.MustCompile(`\badjutant((?:[ \t]+[^\s` + "`" + `;&|#']+)+)`)
-	bareFlag     = regexp.MustCompile("^`(--?[a-z][a-z-]*)")
-	plainWord    = regexp.MustCompile(`^[a-z]+$`)
+	codeSpan      = regexp.MustCompile("(?s)```.*?```|`[^`\n]+`")
+	adjutantCall  = regexp.MustCompile(`\badjutant((?:[ \t]+[^\s` + "`" + `;&|#']+)+)`)
+	bareFlag      = regexp.MustCompile("^`(--?[a-z][a-z-]*)")
+	plainWord     = regexp.MustCompile(`^[a-z]+$`)
+	websearchCall = regexp.MustCompile(`(?m)(?:^|[\s` + "`" + `(])websearch((?:[ \t]+[^\s` + "`" + `;&|#']+)*)`)
 )
 
 // TestSkillsNameRealCommands checks every subcommand and flag of adjutant in
@@ -170,9 +181,22 @@ func TestSkillsNameRealCommands(t *testing.T) {
 				}
 			}
 		}
+		// websearch is its own command; its flags are those of adjutant websearch.
+		for _, span := range codeSpan.FindAllString(text, -1) {
+			for _, m := range websearchCall.FindAllStringSubmatch(span, -1) {
+				for _, word := range strings.Fields(m[1]) {
+					if word == "--" {
+						break
+					}
+					if strings.HasPrefix(word, "-") && !hasFlag(help("websearch"), word) {
+						t.Errorf("%s: websearch has no flag %s", name, word)
+					}
+				}
+			}
+		}
 		// A flag on its own, as in a table, belongs to any of the commands.
 		for _, flag := range bare {
-			if !slices.ContainsFunc([]string{"drain", "cron", "check", "bg"}, func(sub string) bool { return hasFlag(help(sub), flag) }) && !slices.Contains(otherFlags, flag) {
+			if !slices.ContainsFunc([]string{"drain", "cron", "check", "bg", "websearch"}, func(sub string) bool { return hasFlag(help(sub), flag) }) && !slices.Contains(otherFlags, flag) {
 				t.Errorf("%s: no adjutant command has the flag %s", name, flag)
 			}
 		}
@@ -184,3 +208,14 @@ func TestSkillsNameRealCommands(t *testing.T) {
 
 // otherFlags are flags of other programs that a skill names on their own.
 var otherFlags = []string{"--reason", "--yes"}
+
+// TestWebsearchName checks that the websearch symlink reaches websearch.
+func TestWebsearchName(t *testing.T) {
+	code, out, _ := runAs(t, "/usr/local/bin/websearch", []string{"HOME=" + t.TempDir()}, "--count", "0", "q")
+	if code != 2 || !strings.Contains(out, `"code":"usage"`) {
+		t.Errorf("code %d, stdout %s", code, out)
+	}
+	if code, out, _ := runAs(t, "websearch", nil, "--help"); code != 0 || !strings.HasPrefix(out, "Usage: websearch") {
+		t.Errorf("--help: code %d, stdout %s", code, out)
+	}
+}

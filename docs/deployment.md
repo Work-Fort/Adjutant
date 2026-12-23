@@ -188,6 +188,10 @@ All three base images (`adjutant-acp`, `adjutant-native`, `adjutant-tools-update
 - **Ownership:** `/home/agent` (`0755`), `/state`, and `/workspace` are owned `1000:1000` in `acp` and `native`. So are the empty folders `/state/claude`, `/state/gemini`, and `/state/copilot` (`0700`): a new Docker named volume mounted on one of them takes its owner from the image. `/etc/adjutant` and `/usr/local/bin/*` stay root-owned and world-readable (`0755`/`0644`). In `tools-updater`, `/home/agent` and `/opt/workfort/tools` are owned `1000:1000`, still with `umask 0022` and `a+rX` for NFSv4.2 `root_squash` readers.
 - **`PATH`:** `/opt/workfort/tools/bin:/home/agent/.local/share/mise/shims:/usr/local/bin:/usr/bin:/bin` (no `/root` entries).
 
+### Web search key
+
+`websearch` (Brave) needs `{"api_key": "…"}` in `/run/workfort-auth/brave-search/config.json` (or `/home/agent/.config/brave-search/config.json`), mounted read-only and readable by UID 1000. Without it, `websearch` exits `77` and agents are told they have no search account. Never pass the key as an environment variable or in a compose file. See [`acp/README.md`](../acp/README.md#web-search-websearch).
+
 ### Agents that need extra tools
 
 The published images are generic. If an agent needs more tools (a browser, media tools, a language toolchain), build a local image `FROM` a generic release. Switch to `USER 0` for the installs and end with `USER 1000:1000`:
