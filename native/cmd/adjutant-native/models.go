@@ -56,11 +56,29 @@ func runModels(args []string, stdout io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 
-	// A non-agent Hive identity (such as a catalog-push or admin identity used
-	// with --account) has no /v1/agents/me*: use the env config instead.
-	cfg, _, code := resolveConfigOpts(ctx, configExitCode, strings.TrimSpace(os.Getenv("FLOW_WORK_ITEM_ID")) != "", true)
-	if code != 0 {
-		return code
+	var cfg config.Config
+	if modelsEnvOnly(*account, os.Getenv) {
+		// --account names the account and the env names its endpoint: the
+		// caller's own Hive profile (another account, maybe another runtime)
+		// does not apply. Hive stays configured for the push.
+		log.Printf("adjutant-native models: --account %s with an explicit env provider config: using the env config without a Hive profile", *account)
+		base, code := loadConfig(configExitCode)
+		if code != 0 {
+			return code
+		}
+		var err error
+		if cfg, err = applyConfig(base, nil); err != nil {
+			log.Printf("adjutant-native: %v", err)
+			return configExitCode(err)
+		}
+	} else {
+		// A non-agent Hive identity (such as a catalog-push or admin identity
+		// used with --account) has no /v1/agents/me*: use the env config instead.
+		var code int
+		cfg, _, code = resolveConfigOpts(ctx, configExitCode, strings.TrimSpace(os.Getenv("FLOW_WORK_ITEM_ID")) != "", true)
+		if code != 0 {
+			return code
+		}
 	}
 	acct := *account
 	if acct == "" {
@@ -96,6 +114,22 @@ func runModels(args []string, stdout io.Writer) int {
 		case <-time.After(*interval):
 		}
 	}
+}
+
+// modelsEnvOnly reports whether `models` skips the Hive profile lookup
+// (/v1/agents/me*): --account is given and the env sets the provider
+// (ADJUTANT_PROVIDER) or the endpoint (ADJUTANT_NATIVE_BASE_URL or a compat
+// variable). Then a registered agent can report the models of another account
+// whatever its own runtime and profile.
+func modelsEnvOnly(account string, getenv func(string) string) bool {
+	if strings.TrimSpace(account) == "" {
+		return false
+	}
+	if strings.TrimSpace(getenv("ADJUTANT_PROVIDER")) != "" {
+		return true
+	}
+	return config.NativeEnv(getenv, "", "BASE_URL") != "" ||
+		config.NativeEnv(getenv, config.ProviderAnthropic, "BASE_URL") != ""
 }
 
 // discoverModelsFn is discoverModels; tests replace it (openai-chatgpt only
