@@ -302,9 +302,18 @@ func ensureCopilotHooks(copilotConfigDir, selfBin string) error {
 	return auth.WriteFileAtomic(path, encoded, 0o600)
 }
 
+// claudeCleanupPeriodDays is the cleanupPeriodDays that Adjutant writes into
+// Claude Code's settings.json (about 270 years). Claude Code deletes the
+// transcripts older than that many days whenever it starts (30 by default).
+// Never 0: the bundled Claude Code rejects values below 1 ("To keep
+// transcripts for a long time, set a large number"), and older versions took
+// 0 as "save no transcripts at all".
+const claudeCleanupPeriodDays = 100000
+
 // ensureClaudeSettings merges overlay (may be nil) into settings.json of
-// claudeConfigDir, then the bash timeouts (unless the overlay sets them) and
-// the `<selfBin> --guard-bash` PreToolUse hook. The file is only written when
+// claudeConfigDir, then the bash timeouts (unless the overlay sets them),
+// cleanupPeriodDays (always claudeCleanupPeriodDays) and the `<selfBin>
+// --guard-bash` PreToolUse hook. The file is only written when
 // it changes.
 func ensureClaudeSettings(claudeConfigDir, selfBin string, defaultTimeoutMS, maxTimeoutMS int, overlay map[string]any, contextWindow int) error {
 	if strings.TrimSpace(claudeConfigDir) == "" {
@@ -344,6 +353,10 @@ func ensureClaudeSettings(claudeConfigDir, selfBin string, defaultTimeoutMS, max
 	if contextWindow > 0 {
 		delete(envMap, config.ClaudeContextWindowEnv)
 	}
+
+	// After the overlay, so that neither it nor settings.json can make
+	// Claude Code delete conversations when it starts.
+	root["cleanupPeriodDays"] = claudeCleanupPeriodDays
 
 	// After the overlay, so that it cannot drop the guard.
 

@@ -23,6 +23,7 @@ import (
 	"github.com/Work-Fort/Adjutant/acp/internal/acpclient"
 	"github.com/Work-Fort/Adjutant/acp/internal/auth"
 	"github.com/Work-Fort/Adjutant/acp/internal/check"
+	"github.com/Work-Fort/Adjutant/acp/internal/claudebackup"
 	"github.com/Work-Fort/Adjutant/acp/internal/config"
 	"github.com/Work-Fort/Adjutant/acp/internal/cron"
 	"github.com/Work-Fort/Adjutant/acp/internal/device"
@@ -90,7 +91,8 @@ const (
 )
 
 func main() {
-	privdrop.RunHelper(os.Args) // the teardown reaper and the old-state reader exit here
+	privdrop.RunHelper(os.Args)     // the teardown reaper and the old-state reader exit here
+	claudebackup.RunHelper(os.Args) // the reader of Claude's conversations for the backup exits here
 	if isVersionCommand(os.Args[1:]) {
 		printVersion(os.Stdout)
 		os.Exit(0)
@@ -241,6 +243,8 @@ func run() (exitCode int) {
 	holdGate = hold.New(hold.Options{Logf: logf, Store: holdStore(cfg.StateDir)})
 	holdGate.Restore()
 	hold.Follow(ctx, holdGate, os.Getenv, logf, nil)
+	backup := newClaudeBackup(cfg, logf)
+	go backup.loop(ctx)
 	var live livez.Monitor
 	if !cfg.WorkerMode() {
 		defer livez.Serve(cfg.HealthAddr, &live, logf).Close()
@@ -554,6 +558,7 @@ func run() (exitCode int) {
 		if err := holdGate.Admit("agent session start"); err != nil {
 			return err
 		}
+		backup.beforeStart(ctx, cfg)
 		var c *acpclient.Client
 		if record != nil {
 			c, err = acpclient.StartWithLog(&agentLog{w: os.Stderr, record: record}, cfg.ACPBin, cfg.ACPArgs, cfg.Workspace, env, dropEnv...)

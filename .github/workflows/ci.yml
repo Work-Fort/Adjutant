@@ -87,6 +87,12 @@ jobs:
           go test -c -o "$RUNNER_TEMP/privdrop.test" ./internal/privdrop
           sudo "$RUNNER_TEMP/privdrop.test" -test.run '^TestDropAllThreads$' -test.v
 
+      - name: Claude backup out of the tool user's reach (as root)
+        if: matrix.variant == 'acp'
+        run: |
+          go test -c -o "$RUNNER_TEMP/claudebackup.test" ./internal/claudebackup
+          sudo "$RUNNER_TEMP/claudebackup.test" -test.run '^TestToolUserCannotTouchBackup$' -test.v
+
   docker:
     name: Docker Build (${{ matrix.variant }} / ${{ matrix.platform }})
     strategy:
