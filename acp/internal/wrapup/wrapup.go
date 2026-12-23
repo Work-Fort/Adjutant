@@ -159,11 +159,18 @@ type Result struct {
 	Reason string // why nothing was pushed
 }
 
-// RecordLine is the line for the work record, "" if there was nothing to save.
+// NothingToSave is the record line of a save that found nothing to save.
+const NothingToSave = "wip: nothing to save, everything was on the remote"
+
+// SaveOff is the record line of a timeout when the runner does not save
+// (ADJUTANT_WORKER_WRAPUP=0).
+const SaveOff = "wip: not saved, the runner's save at the time limit is off (ADJUTANT_WORKER_WRAPUP=0)"
+
+// RecordLine is the line for the work record and the report.
 func (r Result) RecordLine() string {
 	switch {
 	case r.Clean:
-		return ""
+		return NothingToSave
 	case r.Pushed:
 		return fmt.Sprintf("wip pushed: branch %s, commit %s", r.Branch, r.Commit)
 	}

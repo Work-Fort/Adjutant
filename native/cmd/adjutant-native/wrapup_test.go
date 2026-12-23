@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Work-Fort/Adjutant/native/internal/wrapup"
 )
 
 const (
@@ -97,7 +99,7 @@ func TestWorkerWrapupOff(t *testing.T) {
 	w, code, _, logs := runItemWorker(t, map[string]string{"ADJUTANT_WORKER_TIMEOUT": "1s", "ADJUTANT_WORKSPACE": work}, func(_ int, _ func(string), _ http.ResponseWriter, r *http.Request) {
 		waitCancel(r)
 	})
-	if code != 1 || len(w.prompts) != 1 || strings.Contains(logs, "wip ") {
+	if code != 1 || len(w.prompts) != 1 || strings.Contains(logs, "wip ") || !strings.Contains(logs, wrapup.SaveOff) {
 		t.Fatalf("exit code %d, prompts %q; log:\n%s", code, w.prompts, logs)
 	}
 	if out := gitRun(t, bare, "branch", "--list", "wip/*"); out != "" {
@@ -136,7 +138,7 @@ func TestWorkerCleanWorkspaceSavesNothing(t *testing.T) {
 	_, _, _, logs := runItemWorker(t, map[string]string{"ADJUTANT_WORKER_TIMEOUT": "1s", "ADJUTANT_WORKER_WRAPUP": "300ms", "ADJUTANT_WORKSPACE": work}, func(_ int, _ func(string), _ http.ResponseWriter, r *http.Request) {
 		waitCancel(r)
 	})
-	if strings.Contains(logs, "wip ") {
+	if strings.Contains(logs, "wip ") || !strings.Contains(logs, wrapup.NothingToSave) {
 		t.Fatalf("log:\n%s", logs)
 	}
 	if out := gitRun(t, bare, "branch", "--list", "wip/*"); out != "" {

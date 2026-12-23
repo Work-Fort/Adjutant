@@ -263,10 +263,11 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt, model
 			if ctx.Err() != nil {
 				return shutdown()
 			}
-			if line := res.RecordLine(); line != "" {
-				logf("%s", record.Filter(line))
-				record.Note(line)
-			}
+			line := res.RecordLine()
+			logf("%s", record.Filter(line))
+			record.Note(line)
+		} else if !tpl.NoGit {
+			record.Note(wrapup.SaveOff)
 		}
 		report(fmt.Sprintf("%s report: the %s was exceeded and the item was NOT handed in", label(limit), cause))
 		return exit(1, "%s exceeded; work item %s was NOT handed in", cause, itemID)

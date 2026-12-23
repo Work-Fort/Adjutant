@@ -1783,6 +1783,9 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 			return exit(1, "worker timeout (%s) exceeded; work item %s was NOT handed in", cfg.WorkerTimeout, itemID)
 		}
 		if cfg.WorkerWrapup <= 0 {
+			if !tpl.NoGit {
+				record.Note(wrapup.SaveOff)
+			}
 			report("Timeout report: the worker timed out and the item was NOT handed in")
 			record.Finish() // this is the end, and closing the session can take a while
 			s.close()
@@ -1823,10 +1826,9 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 		if ctx.Err() != nil {
 			return shutdown()
 		}
-		if line := res.RecordLine(); line != "" {
-			log.Printf("adjutant-acp: worker: %s", record.Filter(line))
-			record.Note(line)
-		}
+		line := res.RecordLine()
+		log.Printf("adjutant-acp: worker: %s", record.Filter(line))
+		record.Note(line)
 		report("Timeout report: the worker timed out and the item was NOT handed in")
 		return timedOut()
 	}

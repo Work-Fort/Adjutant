@@ -15,13 +15,16 @@ func TestReportFinalMessageAndFacts(t *testing.T) {
 	r.ToolCalled()
 	r.Text("## Done\n\nAll tests pass.")
 	got := r.Report("Hand-in report")
-	for _, want := range []string{"## Hand-in report", "No git push was run", "wip/<item> was not saved", "## Done", "All tests pass."} {
+	for _, want := range []string{"## Hand-in report", "No git push was run", "## Done", "All tests pass."} {
 		if !strings.Contains(got, want) {
 			t.Errorf("report misses %q:\n%s", want, got)
 		}
 	}
 	if strings.Contains(got, "working on it") {
 		t.Errorf("report holds an earlier message:\n%s", got)
+	}
+	if strings.Contains(got, "wip") {
+		t.Errorf("a normal hand-in report mentions wip:\n%s", got)
 	}
 }
 
@@ -87,7 +90,7 @@ func TestReportPushAndWIPFacts(t *testing.T) {
 			t.Errorf("report misses %q:\n%s", want, got)
 		}
 	}
-	if strings.Contains(got, "No git push was run") || strings.Contains(got, "was not saved") {
+	if strings.Contains(got, "No git push was run") {
 		t.Errorf("report has wrong facts:\n%s", got)
 	}
 }

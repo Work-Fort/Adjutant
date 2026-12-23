@@ -136,7 +136,7 @@ func TestSaveCleanTree(t *testing.T) {
 	work, bare := clone(t)
 	write(t, work, "debug.log", "ignored\n")
 	res := save(work, noSecret)
-	if !res.Clean || res.Pushed || res.RecordLine() != "" {
+	if !res.Clean || res.Pushed || res.RecordLine() != NothingToSave {
 		t.Fatalf("%+v", res)
 	}
 	if out := gitT(t, bare, "branch", "--list", "wip/*"); out != "" {

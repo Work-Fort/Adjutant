@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Work-Fort/Adjutant/acp/internal/wrapup"
 )
 
 const (
@@ -74,7 +76,7 @@ func TestWorkerWrapupOff(t *testing.T) {
 	work, bare := gitWorkspace(t, h)
 	writeFile(t, work, "a.txt", "changed\n")
 	_, prompts, logs := runWorkerE2E(t, h)
-	if strings.Contains(strings.Join(prompts, "\n"), "Time is up") || strings.Contains(logs, "wip ") {
+	if strings.Contains(strings.Join(prompts, "\n"), "Time is up") || strings.Contains(logs, "wip ") || !strings.Contains(logs, wrapup.SaveOff) {
 		t.Fatalf("wrap-up with ADJUTANT_WORKER_WRAPUP=0; log:\n%s", logs)
 	}
 	if out := gitRun(t, bare, "branch", "--list", "wip/*"); out != "" {
@@ -112,7 +114,7 @@ func TestWorkerCleanWorkspaceSavesNothing(t *testing.T) {
 	h := newWorkerHarness(t, "idle", map[string]string{"ADJUTANT_WORKER_TIMEOUT": "1s", "ADJUTANT_WORKER_WRAPUP": "300ms"})
 	_, bare := gitWorkspace(t, h)
 	_, _, logs := runWorkerE2E(t, h)
-	if strings.Contains(logs, "wip ") {
+	if strings.Contains(logs, "wip ") || !strings.Contains(logs, wrapup.NothingToSave) {
 		t.Fatalf("log:\n%s", logs)
 	}
 	if out := gitRun(t, bare, "branch", "--list", "wip/*"); out != "" {
