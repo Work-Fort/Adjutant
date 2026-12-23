@@ -61,41 +61,26 @@ type WorkItem struct {
 	Priority      string         `json:"priority"`
 	Assignee      string         `json:"assignee"`
 	Fields        map[string]any `json:"fields"`
-	// DueAt is the item's due date (RFC 3339), empty if it has none.
+	// DueAt is the item's due (release) date (RFC 3339), empty if it has none.
+	// It is shown in the prompt for context and is not a time limit.
 	DueAt string `json:"due_at,omitempty"`
 }
 
-// Deadline is when the item has to be done, counted for a worker that starts at
-// start: its due_at (also read from the fields), or start plus its
-// time_budget field, whichever comes first. It is zero if the item has neither.
-// time_budget is a duration ("90m", "1h30m") or a number of minutes. ignored
-// describes values that cannot be read; they are left out.
+// Deadline is when a worker that starts at start has to be done: start plus
+// the item's time_budget field, a duration ("90m", "1h30m") or a number of
+// minutes. It is zero if the item has none. due_at is the item's release date,
+// not a time limit, and is left out. ignored describes a time_budget that cannot
+// be read; it is left out too.
 func (it WorkItem) Deadline(start time.Time) (deadline time.Time, ignored []string) {
-	earlier := func(t time.Time) {
-		if deadline.IsZero() || t.Before(deadline) {
-			deadline = t
-		}
+	v, ok := it.Fields["time_budget"]
+	if !ok || v == nil {
+		return time.Time{}, nil
 	}
-	due := strings.TrimSpace(it.DueAt)
-	if due == "" {
-		due, _ = it.Fields["due_at"].(string)
-		due = strings.TrimSpace(due)
+	d, ok := timeBudget(v)
+	if !ok {
+		return time.Time{}, []string{fmt.Sprintf("time_budget %s is not a positive duration or number of minutes", fieldString(v))}
 	}
-	if due != "" {
-		if t, err := time.Parse(time.RFC3339, due); err == nil {
-			earlier(t)
-		} else {
-			ignored = append(ignored, fmt.Sprintf("due_at %q is not an RFC 3339 time", due))
-		}
-	}
-	if v, ok := it.Fields["time_budget"]; ok && v != nil {
-		if d, ok := timeBudget(v); ok {
-			earlier(start.Add(d))
-		} else {
-			ignored = append(ignored, fmt.Sprintf("time_budget %s is not a positive duration or number of minutes", fieldString(v)))
-		}
-	}
-	return deadline, ignored
+	return start.Add(d), nil
 }
 
 // timeBudget reads a time_budget field: a duration or a number of minutes.

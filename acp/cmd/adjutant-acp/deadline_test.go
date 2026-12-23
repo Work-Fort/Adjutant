@@ -8,32 +8,56 @@ import (
 	"time"
 )
 
-// The item's due_at caps the worker timeout, and the first prompt says when
-// the worker is stopped.
-func TestWorkerDeadlineFromItem(t *testing.T) {
-	due := time.Now().Add(20 * time.Minute).UTC().Truncate(time.Second)
+// The item's time_budget, counted from the start of the worker, caps the
+// worker timeout, and the first prompt says when the worker is stopped.
+func TestWorkerDeadlineFromTimeBudget(t *testing.T) {
 	h := newWorkerHarness(t, "ok", map[string]string{
 		"ADJUTANT_WORKER_TIMEOUT": "45m",
-		"FAKE_FLOW_ITEM_EXTRA":    `,"due_at":"` + due.Format(time.RFC3339) + `"`,
+		"FAKE_FLOW_ITEM_EXTRA":    `,"fields":{"time_budget":"20m"}`,
 	})
 	limits := fakeWorkerLimits(t)
 	code, prompts, logs := runWorkerE2E(t, h)
 	if code != 0 || len(prompts) != 1 {
 		t.Fatalf("exit code %d with %d prompts; log:\n%s", code, len(prompts), logs)
 	}
-	if limits.limit <= 19*time.Minute || limits.limit > 20*time.Minute {
-		t.Fatalf("worker timeout %s, want the 20 minutes to due_at", limits.limit)
+	if limits.limit != 20*time.Minute {
+		t.Fatalf("worker timeout %s, want the 20 minutes of time_budget", limits.limit)
 	}
-	if !strings.Contains(logs, "is due at "+due.Format(time.RFC3339)+": the worker timeout is ") {
+	if !strings.Contains(logs, "has a time budget until ") || !strings.Contains(logs, ": the worker timeout is 20m0s instead of 45m0s") {
 		t.Errorf("log:\n%s", logs)
 	}
-	finish := "Finish by " + limits.start.Add(limits.limit).UTC().Format(time.RFC3339) + "."
+	finish := "Finish by " + limits.start.Add(20*time.Minute).UTC().Format(time.RFC3339) + "."
 	if !strings.Contains(prompts[0], "## Deadline") || !strings.Contains(prompts[0], finish) {
 		t.Fatalf("first prompt without %q:\n%s", finish, prompts[0])
 	}
 }
 
-// Without due_at or time_budget the timeout of the environment applies, and
+// due_at is the release date, not a time limit: an overdue item keeps the
+// timeout of the environment, and its due_at is shown only for context.
+func TestWorkerDueAtIsNotADeadline(t *testing.T) {
+	due := "2026-01-01T00:00:00Z"
+	h := newWorkerHarness(t, "ok", map[string]string{
+		"ADJUTANT_WORKER_TIMEOUT": "45m",
+		"FAKE_FLOW_ITEM_EXTRA":    `,"due_at":"` + due + `"`,
+	})
+	limits := fakeWorkerLimits(t)
+	code, prompts, logs := runWorkerE2E(t, h)
+	if code != 0 || len(prompts) != 1 {
+		t.Fatalf("exit code %d with %d prompts; log:\n%s", code, len(prompts), logs)
+	}
+	if limits.limit != 45*time.Minute {
+		t.Fatalf("worker timeout %s, want the 45 minutes of the environment", limits.limit)
+	}
+	if strings.Contains(logs, "the worker timeout is ") {
+		t.Errorf("log:\n%s", logs)
+	}
+	finish := "Finish by " + limits.start.Add(45*time.Minute).UTC().Format(time.RFC3339) + "."
+	if !strings.Contains(prompts[0], finish) || !strings.Contains(prompts[0], "**Due at:** `"+due+"`") {
+		t.Fatalf("first prompt without %q or the due date:\n%s", finish, prompts[0])
+	}
+}
+
+// Without a time_budget the timeout of the environment applies, and
 // the first prompt still says when the worker is stopped.
 func TestWorkerDeadlineFromEnv(t *testing.T) {
 	h := newWorkerHarness(t, "ok", map[string]string{"ADJUTANT_WORKER_TIMEOUT": "45m"})

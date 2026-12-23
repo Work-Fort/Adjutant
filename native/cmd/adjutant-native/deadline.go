@@ -12,8 +12,8 @@ import (
 )
 
 // itemTimeout is the time limit of a worker that starts at start with item:
-// timeout (ADJUTANT_WORKER_TIMEOUT), or less if the item's due_at or
-// time_budget comes earlier.
+// timeout (ADJUTANT_WORKER_TIMEOUT), or less if the item's time_budget is
+// shorter. due_at does not change it.
 func itemTimeout(timeout time.Duration, item worker.WorkItem, start time.Time, logf func(string, ...any)) time.Duration {
 	deadline, ignored := item.Deadline(start)
 	for _, why := range ignored {
@@ -21,7 +21,7 @@ func itemTimeout(timeout time.Duration, item worker.WorkItem, start time.Time, l
 	}
 	limit := wrapup.Limit(timeout, start, deadline)
 	if limit != timeout {
-		logf("work item %s is due at %s: the worker timeout is %s instead of %s", item.ID, deadline.UTC().Format(time.RFC3339), limit.Round(time.Second), timeout)
+		logf("work item %s has a time budget until %s: the worker timeout is %s instead of %s", item.ID, deadline.UTC().Format(time.RFC3339), limit.Round(time.Second), timeout)
 	}
 	return limit
 }

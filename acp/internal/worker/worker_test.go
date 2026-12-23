@@ -216,15 +216,14 @@ func TestWorkItemDeadline(t *testing.T) {
 		ignored int
 	}{
 		{"none", WorkItem{}, time.Time{}, 0},
-		{"due_at", WorkItem{DueAt: "2026-12-23T04:30:00Z"}, at(30 * time.Minute), 0},
-		{"due_at with zone", WorkItem{DueAt: "2026-12-22T23:20:00-05:00"}, at(20 * time.Minute), 0},
-		{"due_at field", WorkItem{Fields: map[string]any{"due_at": "2026-12-23T05:00:00Z"}}, at(time.Hour), 0},
+		{"due_at is not a deadline", WorkItem{DueAt: "2026-12-23T04:30:00Z"}, time.Time{}, 0},
+		{"overdue due_at", WorkItem{DueAt: "2026-01-01T00:00:00Z"}, time.Time{}, 0},
+		{"due_at field", WorkItem{Fields: map[string]any{"due_at": "2026-12-23T05:00:00Z"}}, time.Time{}, 0},
 		{"time_budget duration", WorkItem{Fields: map[string]any{"time_budget": "1h30m"}}, at(90 * time.Minute), 0},
 		{"time_budget minutes", WorkItem{Fields: map[string]any{"time_budget": float64(25)}}, at(25 * time.Minute), 0},
 		{"time_budget minutes text", WorkItem{Fields: map[string]any{"time_budget": "40"}}, at(40 * time.Minute), 0},
-		{"earlier of both", WorkItem{DueAt: "2026-12-23T05:00:00Z", Fields: map[string]any{"time_budget": "20m"}}, at(20 * time.Minute), 0},
-		{"earlier due_at", WorkItem{DueAt: "2026-12-23T04:10:00Z", Fields: map[string]any{"time_budget": "20m"}}, at(10 * time.Minute), 0},
-		{"bad values", WorkItem{DueAt: "tomorrow", Fields: map[string]any{"time_budget": "-5m"}}, time.Time{}, 2},
+		{"time_budget with overdue due_at", WorkItem{DueAt: "2026-01-01T00:00:00Z", Fields: map[string]any{"time_budget": "20m"}}, at(20 * time.Minute), 0},
+		{"bad values", WorkItem{DueAt: "tomorrow", Fields: map[string]any{"time_budget": "-5m"}}, time.Time{}, 1},
 		{"bad type", WorkItem{Fields: map[string]any{"time_budget": true}}, time.Time{}, 1},
 		{"null budget", WorkItem{Fields: map[string]any{"time_budget": nil}}, time.Time{}, 0},
 	} {

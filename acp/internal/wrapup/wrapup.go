@@ -72,8 +72,8 @@ func DeadlineNote(deadline time.Time) string {
 	return "## Deadline\n\n" + FinishBy(deadline) + " This worker is stopped at that time, whatever its state: save your work as you go, and hand in only when the work is done.\n"
 }
 
-// MinItemLimit is the least time a worker gets when the deadline of its work
-// item is nearer, or has passed.
+// MinItemLimit is the least time a worker gets when the time budget of its
+// work item is shorter.
 const MinItemLimit = 5 * time.Minute
 
 // Limit is the time limit of a worker that starts at start: limit, or less if
