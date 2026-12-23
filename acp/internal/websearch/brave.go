@@ -53,8 +53,8 @@ func BraveConfigPath(getenv func(string) string) string {
 // braveAccountPath is BraveAccountPath outside tests.
 var braveAccountPath = BraveAccountPath
 
-// braveConfig is the key file that is used: bx's own place if a file is
-// there, else the mounted account.
+// braveConfig is the key file that is used without Hive: bx's own place if a
+// file is there, else the mounted account.
 func braveConfig(getenv func(string) string) string {
 	own := BraveConfigPath(getenv)
 	if _, err := os.Stat(own); err == nil {
@@ -63,14 +63,43 @@ func braveConfig(getenv func(string) string) string {
 	return braveAccountPath
 }
 
+// BraveToolID is the Hive tool ID of Brave Search tool accounts.
+const BraveToolID = "web-search.brave"
+
+// credential is the key file: from the agent's Hive tool binding when the
+// runner has Hive, else braveConfig.
+func (brave) credential(env Env) (toolCredential, *Error) {
+	cred, hive, e := boundCredential(env, BraveToolID)
+	if hive {
+		return cred, e
+	}
+	return toolCredential{Path: braveConfig(env.Getenv)}, nil
+}
+
+// Tool is the Hive tool ID and account that a search is counted on.
+func (b brave) Tool(env Env) (tool, account string) {
+	cred, _ := b.credential(env)
+	return BraveToolID, cred.AccountID
+}
+
 // Ready checks the key file and the tool. Without the key bx would ask for
 // it, so the file is checked first. The key itself is never shown.
 func (b brave) Ready(env Env) *Error {
 	if _, err := env.LookPath(BraveTool); err != nil {
 		return &Error{Code: CodeToolMissing, Message: "the brave provider needs " + BraveTool + " on PATH; it is not installed"}
 	}
-	path := braveConfig(env.Getenv)
+	cred, e := b.credential(env)
+	if e != nil {
+		return e
+	}
+	path := cred.Path
 	missing := &Error{Code: CodeNoKey, Message: "no Brave Search key: neither " + BraveConfigPath(env.Getenv) + " nor " + braveAccountPath + " is a readable file; the agent needs a Brave Search tool account"}
+	if cred.Hive {
+		if _, err := readPlainKey(path); err != nil {
+			return &Error{Code: CodeNoKey, Message: "no Brave Search key: " + path + ", named by the agent's Hive tool binding, is not a readable file with the key; no request was made"}
+		}
+		return nil
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return missing
@@ -98,9 +127,22 @@ func (b brave) Ready(env Env) *Error {
 
 func (b brave) Search(ctx context.Context, env Env, q Query) ([]Result, *Error) {
 	// Whole seconds, at least 1, and bx stops before we do.
+	cred, e := b.credential(env)
+	if e != nil {
+		return nil, e // Ready checked it; the bindings did not change since
+	}
+	config := cred.Path
+	if cred.Hive {
+		tmp, cleanup, e := bxConfig(cred.Path)
+		if e != nil {
+			return nil, e
+		}
+		defer cleanup()
+		config = tmp
+	}
 	seconds := max(1, int(q.Timeout.Seconds()))
 	args := []string{"web",
-		"--config", braveConfig(env.Getenv),
+		"--config", config,
 		"--timeout", strconv.Itoa(seconds),
 		"--count", strconv.Itoa(q.Count),
 		"--result-filter", "web",
@@ -134,6 +176,51 @@ func (b brave) Search(ctx context.Context, env Env, q Query) ([]Result, *Error) 
 		return nil, braveFailure(exit.ExitCode(), stderr.String())
 	}
 	return parseBrave(stdout.Bytes(), q.Count)
+}
+
+// readPlainKey reads a plain key file (a Hive tool account's api-key): one
+// regular file, trimmed, not empty. Its content is never shown.
+func readPlainKey(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
+		return "", errors.New("not a regular file")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxConfigBytes+1))
+	if err != nil {
+		return "", err
+	}
+	key := strings.TrimSpace(string(data))
+	if len(data) > maxConfigBytes || key == "" || strings.ContainsAny(key, "\r\n") {
+		return "", errors.New("not one key")
+	}
+	return key, nil
+}
+
+// bxConfig writes the plain key at keyPath as a bx config ({"api_key": ...})
+// in a new private folder (0700, file 0600) and returns its path; cleanup
+// removes it. bx takes its key only from such a file.
+func bxConfig(keyPath string) (path string, cleanup func(), e *Error) {
+	missing := &Error{Code: CodeNoKey, Message: "no Brave Search key: " + keyPath + " is not a readable file with the key; no request was made"}
+	key, err := readPlainKey(keyPath)
+	if err != nil {
+		return "", nil, missing
+	}
+	dir, err := os.MkdirTemp("", "websearch-")
+	if err != nil {
+		return "", nil, &Error{Code: CodeProviderError, Message: "could not create a private folder for bx's config; nothing was sent"}
+	}
+	cleanup = func() { _ = os.RemoveAll(dir) }
+	data, _ := json.Marshal(map[string]string{"api_key": key})
+	path = filepath.Join(dir, "config.json")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		cleanup()
+		return "", nil, &Error{Code: CodeProviderError, Message: "could not write bx's config; nothing was sent"}
+	}
+	return path, cleanup, nil
 }
 
 // braveEnv is env without bx's own variables, so the key comes only from the

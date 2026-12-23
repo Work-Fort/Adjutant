@@ -215,12 +215,20 @@ On failure it prints `{"query","provider","results":[],"error":{"code","message"
 
 **Brave** (default, the only provider so far) runs Brave's own CLI [`bx`](https://github.com/brave/brave-search-cli) (MPL-2.0), pinned to v1.8.0 with checksums in the image (`BX_*` build args). Tested on that release: it reads `api_key` from the file given with `--config`, sends exactly one request per call (no retries, also not on `429`), never prints the key, and exits `2` before any request when the key is missing. It runs with stdin closed and without `BRAVE_SEARCH_*` variables, so the key comes only from a file and requests go only to Brave. `websearch` checks the key file before it starts `bx`, so `bx` never asks for a key. `bx`'s own messages are never passed on: they suggest `bx config show-key`, which prints the key. Results come from `bx web` (title, URL and description, with tags removed).
 
-The key file is a JSON object `{"api_key": "…"}`, mounted read-only and readable by the agent user (UID 1000), because `websearch` runs as the agent. The first file that exists is used:
+The key file is mounted read-only and readable by the agent user (UID 1000), because `websearch` runs as the agent. Where it is, and its format, depend on whether the runner has Hive (`HIVE_URL`):
 
-1. `$XDG_CONFIG_HOME/brave-search/config.json`, else `~/.config/brave-search/config.json` (`bx`'s own place; `/home/agent/.config/…` in the images)
-2. `/run/workfort-auth/brave-search/config.json`: a Brave Search tool account mounted like the other logins
+- **With Hive** the key comes only from the agent's Hive tool binding (Proto `workfort.hive.v1.ToolBinding`, Hive v0.100.0+) for the tool `web-search.brave`. The runner reads the bindings from the provisioning response (`tool_bindings`) at session start and from `GET /v1/agents/me/tool-bindings` when it reloads the profile (a failed refresh keeps the bindings it had), and hands them to the agent's tools as `ADJUTANT_TOOL_BINDINGS_JSON` (the ProtoJSON of a `ListToolBindingsResponse`) with `ADJUTANT_TOOL_CREDENTIALS_DIR` (the runner's `ADJUTANT_AUTH_SHARE_DIR`, default `/run/workfort-auth`). A change from a reload reaches the tools when the agent's ACP session next starts. A binding's `credential_source` must be of kind `file`. Its `ref` is a bare folder name (Hive's `credential_ref` pattern, `^[a-z0-9][a-z0-9._-]*$`) on the read-only auth share, and the key is the plain text in `<share>/<ref>/api-key`, the same as a model `credential_ref` (decision 0062). For example, `ref: "brave-search"` is `/run/workfort-auth/brave-search/api-key`. `websearch` writes the key into a private temporary `bx` config (folder `0700`, file `0600`), passes it with `--config`, and removes it after the search. It fails closed: no binding, an unknown kind, a `ref` that isn't a bare name (or contains `..`), or a missing, empty or multi-line key file all exit `77` (`key_missing`) before any request. The fixed paths below are not used.
+- **Without Hive** (single host) the key file is a JSON object `{"api_key": "…"}`, and the first of these files that exists is used:
+  1. `$XDG_CONFIG_HOME/brave-search/config.json`, else `~/.config/brave-search/config.json` (`bx`'s own place; `/home/agent/.config/…` in the images)
+  2. `/run/workfort-auth/brave-search/config.json`: a Brave Search tool account mounted like the other logins
 
-Never put the key in an environment variable, a compose file or a flag. Tool accounts in Hive and usage counting in Allot (wi_da5cff1e) are not wired in yet.
+Each search that reaches the provider writes one usage line on stderr, for usage accounting (Allot keys tool usage on the Hive tool account, wi_da5cff1e). It counts invocations, not API requests, and holds no query, result or key; `tool_account_id` is `none` without Hive:
+
+```
+websearch: usage provider=brave tool=web-search.brave tool_account_id=tac_0123456789abcdef scope=invocation outcome=ok results=5
+```
+
+Never put the key in an environment variable, a compose file or a flag.
 
 ## Graceful drain (`adjutant drain`)
 

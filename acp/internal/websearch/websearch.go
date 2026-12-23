@@ -61,6 +61,16 @@ Flags:
   --site DOMAIN     only results from this domain; repeat for more
   --timeout D       give up after this long (default 30s, at most 2m)
 
+Each search that reaches the provider also writes one usage line on stderr:
+"websearch: usage provider=... tool=... tool_account_id=... scope=invocation
+outcome=... results=N" (tool_account_id is the agent's Hive tool account,
+"none" without Hive).
+
+With Hive the key comes from the agent's Hive tool binding for the tool
+(web-search.brave): the plain key in <auth share>/<ref>/api-key (default
+/run/workfort-auth/<ref>/api-key). Without a binding or that file websearch
+exits 77 and sends nothing.
+
 Exit codes: 0 results (maybe none), 1 provider error, 2 usage error,
 77 key missing or rejected, 79 provider unreachable, 80 rate limit or
 quota reached, 81 provider tool missing, 82 timeout.
@@ -273,6 +283,7 @@ func RunCLI(args []string, env Env, stdout, stderr io.Writer) int {
 	if e == nil && ctx.Err() != nil {
 		e = &Error{Code: CodeTimeout, Message: "no answer within " + q.Timeout.String()}
 	}
+	logUsage(stderr, p, env, results, e)
 	if e != nil {
 		return fail(e)
 	}
@@ -281,6 +292,34 @@ func RunCLI(args []string, env Env, stdout, stderr io.Writer) int {
 	}
 	writeJSON(stdout, Response{Query: q.Text, Provider: p.Name(), Results: results})
 	return ExitOK
+}
+
+// counted is a provider whose searches are counted on a Hive tool account.
+type counted interface {
+	// Tool is the Hive tool ID and the tool_account_id ("" = none).
+	Tool(env Env) (tool, account string)
+}
+
+// logUsage writes the usage line of one search to stderr, for usage
+// accounting (Allot keys tool usage on tool_account_id). It counts the
+// invocation, not API requests, and holds no query, result or key.
+func logUsage(stderr io.Writer, p Provider, env Env, results []Result, e *Error) {
+	tool, account := "", ""
+	if c, ok := p.(counted); ok {
+		tool, account = c.Tool(env)
+	}
+	if tool == "" {
+		tool = "none"
+	}
+	if account == "" {
+		account = "none"
+	}
+	outcome := "ok"
+	if e != nil {
+		outcome = e.Code
+	}
+	fmt.Fprintf(stderr, "websearch: usage provider=%s tool=%s tool_account_id=%s scope=invocation outcome=%s results=%d\n",
+		p.Name(), tool, account, outcome, len(results))
 }
 
 func writeJSON(w io.Writer, v any) {

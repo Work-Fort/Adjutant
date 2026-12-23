@@ -335,6 +335,7 @@ func run() (exitCode int) {
 	base := cfg // env config, before any profile
 	agentName := cfg.AgentName
 	var prov hive.ProvisioningResponse
+	var bindings toolBindings // Hive tool bindings, for websearch
 	hookAgent := resolvePromptDoneAgent(cfg, prov)
 	if cfg.HiveURL != "" {
 		prov, err = fetchProvisioning(ctx, base, cfg.HiveRetryAttempts, hive.ProvisioningQuery{})
@@ -345,6 +346,7 @@ func run() (exitCode int) {
 			}
 			return 1
 		}
+		bindings.Set(prov.ToolBindings)
 		if prov.Agent.Name != "" {
 			agentName = prov.Agent.Name
 			setWebhookAgent(agentName)
@@ -550,6 +552,7 @@ func run() (exitCode int) {
 				log.Printf("adjutant-acp: provisioning refresh failed on session restart: %v", refErr)
 			} else {
 				provSent, provGot = sent, refreshed
+				bindings.Set(refreshed.ToolBindings)
 				refName := cfg.AgentName
 				if refreshed.Agent.Name != "" {
 					refName = refreshed.Agent.Name
@@ -569,6 +572,9 @@ func run() (exitCode int) {
 			record.AddSecrets([]string{value}, nil)
 		}
 		env := append(slices.Clip(procEnv), secretEnv...)
+		// The tool bindings as they are now: a reload's change reaches the
+		// agent's tools when its session next starts.
+		env = append(env, bindings.Environ(cfg)...)
 		dropEnv := append(cfg.AccountEnv(), cfg.ModelEnv()...)
 		if err := holdGate.Admit("agent session start"); err != nil {
 			return err
@@ -663,6 +669,7 @@ func run() (exitCode int) {
 					log.Printf("adjutant-acp: provisioning refetch for model %q failed (the memory stays composed for %q): %v", q.Model, provGot.Model, refErr)
 				} else {
 					provSent, provGot = q, again
+					bindings.Set(again.ToolBindings)
 					refName := cfg.AgentName
 					if again.Agent.Name != "" {
 						refName = again.Agent.Name
@@ -802,6 +809,7 @@ func run() (exitCode int) {
 		default:
 			prov = latest
 			provSent, provGot = sent, latest
+			bindings.Set(latest.ToolBindings)
 			if prov.Agent.Name != "" {
 				agentName = prov.Agent.Name
 				setWebhookAgent(agentName)
@@ -892,6 +900,7 @@ func run() (exitCode int) {
 			_, _ = syncWorkerCredentials(cfg, creds)
 			return err
 		}
+		bindings.Refresh(ctx, next)
 		old, oldEnv := cfg, procEnv
 		cfg, procEnv = next, append(slices.Clip(procBase), agentEnv...)
 		switch {

@@ -85,7 +85,7 @@ func TestBraveSearch(t *testing.T) {
 	t.Setenv("BRAVE_SEARCH_BASE_URL", "https://elsewhere.invalid")
 
 	code, resp, stdout, stderr := run(env, "--count", "2", "--freshness", "pw", "--site", "go.dev", "--site", "golang.org", "--", "-go", "language")
-	if code != ExitOK || stderr != "" {
+	if code != ExitOK || stderr != "websearch: usage provider=brave tool=web-search.brave tool_account_id=none scope=invocation outcome=ok results=2\n" {
 		t.Fatalf("code %d, stderr %q", code, stderr)
 	}
 	want := Response{Query: "-go language", Provider: "brave", Results: []Result{

@@ -190,7 +190,10 @@ All three base images (`adjutant-acp`, `adjutant-native`, `adjutant-tools-update
 
 ### Web search key
 
-`websearch` (Brave) needs `{"api_key": "…"}` in `/run/workfort-auth/brave-search/config.json` (or `/home/agent/.config/brave-search/config.json`), mounted read-only and readable by UID 1000. Without it, `websearch` exits `77` and agents are told they have no search account. Never pass the key as an environment variable or in a compose file. See [`acp/README.md`](../acp/README.md#web-search-websearch).
+`websearch` (Brave) needs its key in a file mounted read-only and readable by UID 1000. Never pass the key as an environment variable or in a compose file. See [`acp/README.md`](../acp/README.md#web-search-websearch).
+
+- **With Hive** (`HIVE_URL` set): grant the agent a Hive tool account for `web-search.brave` whose `credential_source` is `{"kind": "file", "ref": "<ref>"}`, and put the plain key (not JSON) in `<ref>/api-key` on the read-only auth share (`ADJUTANT_AUTH_SHARE_DIR`, default `/run/workfort-auth`), like the other `api-key` files (decision 0062), for example `/run/workfort-auth/brave-search/api-key`. Not in `/run/secrets`, which holds only the host's mTLS material. Without a grant, or with the file missing, `websearch` exits `77` and sends nothing; the single-host paths below are not used.
+- **Without Hive** (single host): mount `{"api_key": "…"}` at `/run/workfort-auth/brave-search/config.json` (or `/home/agent/.config/brave-search/config.json`). Without it, `websearch` exits `77` and agents are told they have no search account.
 
 ### Agents that need extra tools
 
