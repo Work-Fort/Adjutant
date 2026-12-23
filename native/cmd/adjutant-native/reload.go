@@ -32,7 +32,11 @@ type profileReloader struct {
 	Applied func() int64
 	// Apply switches to p, or returns why it cannot without a replacement. On
 	// error the runner must still run on its applied profile.
-	Apply   func(ctx context.Context, p *config.Profile) error
+	Apply func(ctx context.Context, p *config.Profile) error
+	// Skipped tells Hive which profile the runner still runs on after Apply
+	// refused a revision (nil: nobody is told). It is called once per skipped
+	// revision and must not block.
+	Skipped func(ctx context.Context)
 	Timeout time.Duration
 	Logf    func(string, ...any)
 
@@ -76,6 +80,9 @@ func (r *profileReloader) Check(ctx context.Context) bool {
 		r.skipped = revision
 		r.Logf("Hive profile_revision %d cannot be applied in place, keeping profile_revision %d: %s. It needs a Hive replacement (save the profile with apply_immediately: true, or POST /v1/agents/:id/replace)",
 			revision, applied, profileboot.Sanitize(err))
+		if r.Skipped != nil {
+			r.Skipped(ctx)
+		}
 		return false
 	}
 	r.skipped = 0
@@ -156,6 +163,7 @@ func newProfileReloader(ctx context.Context, base config.Config, cfg *config.Con
 				next.ProfileRevision, next.Account, next.Provider, next.Harness, nextModel)
 			return nil
 		},
+		Skipped: func(ctx context.Context) { applied.Resend(ctx, appliedProfile(*cfg, *model)) },
 	}
 }
 

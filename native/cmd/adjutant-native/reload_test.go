@@ -136,7 +136,7 @@ func profileDaemon(t *testing.T, profile string) (*daemonHarness, *profileHive, 
 
 // A profile saved without a replacement applies at the next turn, keeps the
 // conversation and is reported to Hive; one that needs a replacement is
-// skipped and logged once.
+// skipped, logged once and reported once with the applied revision.
 func TestTurnBoundaryProfileReload(t *testing.T) {
 	h, hive, logs := profileDaemon(t, nativeProfile(5, "gpt-5.5", "key"))
 	h.start()
@@ -195,8 +195,10 @@ func TestTurnBoundaryProfileReload(t *testing.T) {
 			t.Fatalf("revision %d: logged %d times", rev, got)
 		}
 	}
-	if got := hive.reported(); got != "5 6" {
-		t.Fatalf("reports %q", got)
+	// Each skipped revision is reported once, naming the applied revision 6.
+	h.waitFor("the skip reports", func() bool { return hive.reported() == "5 6 6 6 6" })
+	if r := hive.lastReport(); r["model"] != "m2" || r["harness"] != "openai-loop" {
+		t.Fatalf("skip report %v", r)
 	}
 	if strings.Contains(logs.String(), "k-key") {
 		t.Fatal("a key was logged")
@@ -241,7 +243,9 @@ func TestProfileReloaderCheck(t *testing.T) {
 	var applyErr error
 	applies := 0
 	var logs []string
+	var skipReports []int64 // the applied revision each Skipped call reports
 	r := &profileReloader{
+		Skipped: func(context.Context) { skipReports = append(skipReports, applied) },
 		Fetch:   func(context.Context) (*config.Profile, error) { return fetched, fetchErr },
 		Applied: func() int64 { return applied },
 		Apply: func(_ context.Context, p *config.Profile) error {
@@ -272,10 +276,16 @@ func TestProfileReloaderCheck(t *testing.T) {
 	if r.Check(ctx) || r.Check(ctx) || applies != 1 || applied != 3 || len(logs) != 2 || !strings.Contains(logs[1], "replacement") {
 		t.Fatalf("skip: applies=%d applied=%d logs=%v", applies, applied, logs)
 	}
+	if fmt.Sprint(skipReports) != "[3]" {
+		t.Fatalf("skip reports %v, want one naming revision 3", skipReports)
+	}
 	fetched = &config.Profile{ProfileRevision: 5}
 	applyErr = nil
 	if !r.Check(ctx) || applied != 5 || applies != 2 {
 		t.Fatalf("reload: applies=%d applied=%d", applies, applied)
+	}
+	if fmt.Sprint(skipReports) != "[3]" {
+		t.Fatalf("a reload called Skipped: %v", skipReports)
 	}
 	var nilReloader *profileReloader
 	if nilReloader.Check(ctx) {

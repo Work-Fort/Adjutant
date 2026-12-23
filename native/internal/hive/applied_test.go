@@ -153,6 +153,31 @@ func TestAppliedReporterDedupesAndOrders(t *testing.T) {
 	nilReporter.Wait()
 }
 
+// Resend repeats the last report (a skipped revision) but never an older one.
+func TestAppliedReporterResend(t *testing.T) {
+	var mu sync.Mutex
+	var sent []int64
+	r := &AppliedReporter{Logf: (&reportLog{}).logf, Put: func(_ context.Context, a AppliedProfile) (AppliedProfileStatus, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		sent = append(sent, a.AppliedProfileRevision)
+		return AppliedProfileStatus{AppliedProfileRevision: a.AppliedProfileRevision, ProfileRevision: 7}, nil
+	}}
+	ctx := context.Background()
+	r.Report(ctx, AppliedProfile{AppliedProfileRevision: 6, Model: "b"})
+	r.Wait()
+	r.Resend(ctx, AppliedProfile{AppliedProfileRevision: 6, Model: "b"}) // same: sent again
+	r.Wait()
+	r.Resend(ctx, AppliedProfile{AppliedProfileRevision: 5, Model: "a"}) // older: skipped
+	r.Resend(ctx, AppliedProfile{AppliedProfileRevision: 0})             // never reported
+	r.Wait()
+	if fmt.Sprint(sent) != "[6 6]" {
+		t.Fatalf("sent = %v", sent)
+	}
+	var nilReporter *AppliedReporter
+	nilReporter.Resend(ctx, AppliedProfile{AppliedProfileRevision: 1})
+}
+
 func TestAppliedReporterFailOpen(t *testing.T) {
 	calls := 0
 	logs := &reportLog{}

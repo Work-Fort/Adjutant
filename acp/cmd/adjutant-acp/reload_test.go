@@ -121,9 +121,9 @@ func TestTurnBoundaryReloadSkips(t *testing.T) {
 			t.Fatalf("revision %d: status %+v", rev, s)
 		}
 	}
-	if got := d.hive.reported(); got != "4 claude-agent-acp opus-y" {
-		t.Errorf("reports %q", got)
-	}
+	// Each skipped revision is reported once, naming the applied revision 4.
+	want := strings.TrimSuffix(strings.Repeat("4 claude-agent-acp opus-y, ", 6), ", ")
+	d.waitFor("the skip reports", func() bool { return d.hive.reported() == want })
 	// Only the refused model restarted the agent: once to try it, once to go
 	// back to the applied profile.
 	if d.starts() != 3 {
@@ -140,7 +140,9 @@ func TestProfileReloaderCheck(t *testing.T) {
 	var fetchErr, applyErr error
 	applies := 0
 	var logs []string
+	var skipReports []int64 // the applied revision each Skipped call reports
 	r := &profileReloader{
+		Skipped: func(context.Context) { skipReports = append(skipReports, applied) },
 		Fetch:   func(context.Context) (*config.Profile, error) { return fetched, fetchErr },
 		Applied: func() int64 { return applied },
 		Apply: func(_ context.Context, p *config.Profile) error {
@@ -167,9 +169,15 @@ func TestProfileReloaderCheck(t *testing.T) {
 	if r.Check(ctx) || r.Check(ctx) || applies != 1 || applied != 3 || len(logs) != 2 {
 		t.Fatalf("skip: applies=%d applied=%d logs=%v", applies, applied, logs)
 	}
+	if fmt.Sprint(skipReports) != "[3]" {
+		t.Fatalf("skip reports %v, want one naming revision 3", skipReports)
+	}
 	fetched, applyErr = &config.Profile{ProfileRevision: 5}, nil
 	if !r.Check(ctx) || applied != 5 {
 		t.Fatalf("reload: applied=%d", applied)
+	}
+	if fmt.Sprint(skipReports) != "[3]" {
+		t.Fatalf("a reload called Skipped: %v", skipReports)
 	}
 }
 
