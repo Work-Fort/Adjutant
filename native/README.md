@@ -757,6 +757,40 @@ One JSON line goes to stdout, for example `{"result":"ok","provider":"openai-com
 
 The time limit is 60 seconds in total, changed with `--check-timeout <duration>`. Requests are not retried, so a limit is reported at once. Nothing is written to `ADJUTANT_STATE_DIR` or the workspace, so the request is not in the [token usage log](#token-usage-log).
 
+## Privilege drop at startup
+
+When the runner starts as root (design wi_b3fc4cb1, path A), it drops before
+it does any work, on every thread (libcap `cap` + `psx`):
+
+1. It reads `/run/nexus/secrets/flow-trace-capability` only if it is a regular
+   file owned by 999:999 with mode 0400. Anything else turns trace capture off;
+   the task is unaffected.
+2. It creates `/var/lib/adjutant` and `/var/lib/adjutant/tmp` (999:999, 0700).
+3. It keeps only `CAP_SETUID`, `CAP_SETGID` and `CAP_KILL` (bounding, permitted,
+   effective), clears ambient and inheritable, sets no groups and UID/GID 999,
+   locks securebits `NOROOT|NOROOT_LOCKED|NO_SETUID_FIXUP_LOCKED|KEEP_CAPS_LOCKED`,
+   and sets `NO_NEW_PRIVS=1` and `DUMPABLE=0`.
+4. A self-check reads every `/proc/self/task/*/status`. If any thread differs,
+   no tool is started and the work item gets an `isolation_setup_failed` note.
+
+Runner state then lives in `/var/lib/adjutant/state` (the runner's `HOME` is
+`/var/lib/adjutant` and `TMPDIR` is `/var/lib/adjutant/tmp`; tools keep
+`HOME=/home/agent`). Old state in `ADJUTANT_STATE_DIR` (default
+`/state`) is read once by a helper running as UID 1000 (`O_NOFOLLOW`, regular
+files, 1 MiB cap): validated schedules and state values are kept; the trace
+queue, drain, handoff and wrapup markers and cached credentials are dropped.
+At exit a reaper running as UID 1000 sends `kill(-1, SIGKILL)` until `/proc`
+shows no UID 1000 process (at most 10 passes) and logs only a count.
+
+A runner started as any other user skips all of this and behaves as before.
+
+`/livez` is the one documented exception to "no localhost TCP listener
+reachable by UID 1000" (design wi_b3fc4cb1, amendment 4). It answers only an
+HTTP status code and one fixed short body (`ok`, `stuck` or `start_failed`),
+with no version, config, identity, paths or timing detail; a test pins that
+set. It is off unless `ADJUTANT_HEALTH_ADDR` is set, and that variable is never
+set on worker spawns. The webhook and cron surfaces open no TCP listener.
+
 ## Building & Testing
 
 ```sh

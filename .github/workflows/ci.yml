@@ -82,6 +82,11 @@ jobs:
           go vet ./...
           go test -race ./...
 
+      - name: Privilege drop as root (all threads)
+        run: |
+          go test -c -o "$RUNNER_TEMP/privdrop.test" ./internal/privdrop
+          sudo "$RUNNER_TEMP/privdrop.test" -test.run '^TestDropAllThreads$' -test.v
+
   docker:
     name: Docker Build (${{ matrix.variant }} / ${{ matrix.platform }})
     strategy:

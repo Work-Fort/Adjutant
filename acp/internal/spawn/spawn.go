@@ -262,6 +262,9 @@ func Tool(ctx context.Context, name string, args []string, opts Options) *exec.C
 		cmd.SysProcAttr.Credential = &syscall.Credential{Uid: ToolUID, Gid: ToolGID, Groups: []uint32{}}
 	}
 	cmd.ExtraFiles = nil
+	if err := Blocked(); err != nil {
+		cmd.Err = err
+	}
 	return cmd
 }
 

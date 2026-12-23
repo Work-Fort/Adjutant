@@ -257,6 +257,9 @@ func Tool(ctx context.Context, dir string, env []string, name string, args ...st
 	}
 	cmd.Env = merge(nil, env, false)
 	cmd.SysProcAttr = toolAttr()
+	if err := Blocked(); err != nil {
+		cmd.Err = err
+	}
 	cmd.Cancel = func() error {
 		if err := KillGroup(cmd); err == nil {
 			return nil

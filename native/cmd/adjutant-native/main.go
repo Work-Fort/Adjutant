@@ -38,6 +38,7 @@ import (
 	"github.com/Work-Fort/Adjutant/native/internal/llm"
 	"github.com/Work-Fort/Adjutant/native/internal/loop"
 	"github.com/Work-Fort/Adjutant/native/internal/network"
+	"github.com/Work-Fort/Adjutant/native/internal/privdrop"
 	"github.com/Work-Fort/Adjutant/native/internal/profileboot"
 	"github.com/Work-Fort/Adjutant/native/internal/retry"
 	"github.com/Work-Fort/Adjutant/native/internal/shell"
@@ -88,7 +89,8 @@ There is no Sharkfin chat loop: do not run sharkfin watch or wait for messages; 
 Never print or deliver secret keys, credentials, or internal deployment hostnames.`
 
 func main() {
-	spawn.RunHelper(os.Args) // a spawn.Tool helper (view_image reads) exits here
+	spawn.RunHelper(os.Args)    // a spawn.Tool helper (view_image reads) exits here
+	privdrop.RunHelper(os.Args) // so do the teardown reaper and the old-state reader
 	if isVersionCommand(os.Args[1:]) {
 		printVersion(os.Stdout)
 		os.Exit(0)
@@ -102,17 +104,23 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == cron.Action {
 		os.Exit(cron.RunCLI(os.Args[2:], os.Getenv, os.Stdout, os.Stderr))
 	}
+	setupIsolation()
 	if len(os.Args) > 1 && os.Args[1] == check.Command {
 		os.Exit(run(append([]string{"--" + check.Command}, os.Args[2:]...), os.Stdin, os.Stdout))
 	}
 	if code, handled := drain.Dispatch(os.Args, os.Getenv, os.Stdout, os.Stderr); handled {
 		os.Exit(code)
 	}
-	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout))
+	code := run(os.Args[1:], os.Stdin, os.Stdout)
+	teardownIsolation()
+	os.Exit(code)
 }
 
 func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 	log.SetFlags(log.LstdFlags | log.LUTC)
+	if isolationFailed() {
+		return 1
+	}
 	holdTarget = readHoldTarget(os.Getenv)
 
 	if len(args) > 0 && args[0] == "models" {
