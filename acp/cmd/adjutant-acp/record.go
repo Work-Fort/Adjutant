@@ -182,7 +182,7 @@ type updateMeta struct {
 	ClaudeCode struct {
 		ParentToolUseID string `json:"parentToolUseId"` // of a subagent
 		ToolName        string `json:"toolName"`
-		Kind            string `json:"kind"`            // "informational" for a message of the program
+		Kind            string `json:"kind"` // "informational" for a message of the program
 	} `json:"claudeCode"`
 	JetBrains struct {
 		Air struct {
