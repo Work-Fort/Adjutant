@@ -50,5 +50,5 @@ func (t *toolBindings) Refresh(ctx context.Context, cfg config.Config) {
 // Environ is the environment that hands the bindings to the tools: nothing
 // without Hive (websearch then uses its fixed key paths).
 func (t *toolBindings) Environ(cfg config.Config) []string {
-	return websearch.BindingsEnviron(cfg.HiveURL != "", t.Get(), cfg.SecretsDir)
+	return websearch.BindingsEnviron(cfg.HiveURL != "", t.Get(), cfg.AuthShareDir)
 }

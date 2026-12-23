@@ -34,6 +34,19 @@ func hiveEnv(t *testing.T, bin string, bindings []*hivev1.ToolBinding) (Env, str
 	return env, dir
 }
 
+// writeKey puts a plain key file at dir/ref/api-key.
+func writeKey(t *testing.T, dir, ref, key string) string {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(dir, ref), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, ref, CredentialFile)
+	if err := os.WriteFile(path, []byte(key), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
 func braveBinding(kind, ref string) *hivev1.ToolBinding {
 	return &hivev1.ToolBinding{
 		Tool:             BraveToolID,
@@ -58,13 +71,10 @@ func TestBindingsEnviron(t *testing.T) {
 }
 
 func TestHiveBindingPresent(t *testing.T) {
-	bin, argsFile, _ := fakeBx(t, "cat <<'EOF'\n"+braveAnswer+"\nEOF")
+	bin, argsFile, _ := fakeBx(t, "cp \"$3\" \"$(dirname \"$0\")/config\"; cat <<'EOF'\n"+braveAnswer+"\nEOF")
 	other := &hivev1.ToolBinding{Tool: "web-search.other", ToolAccountId: "tac_other", CredentialSource: &hivev1.ToolCredentialSource{Kind: "file", Ref: "other"}}
-	env, dir := hiveEnv(t, bin, []*hivev1.ToolBinding{other, braveBinding("file", "brave-search.json")})
-	key := filepath.Join(dir, "brave-search.json")
-	if err := os.WriteFile(key, []byte(`{"api_key":"`+testKey+`"}`), 0o400); err != nil {
-		t.Fatal(err)
-	}
+	env, dir := hiveEnv(t, bin, []*hivev1.ToolBinding{other, braveBinding("file", "brave-search")})
+	writeKey(t, dir, "brave-search", "  "+testKey+"\n")
 	code, resp, _, stderr := run(env, "go")
 	if code != ExitOK || len(resp.Results) != 3 {
 		t.Fatalf("code %d, results %d, stderr %q", code, len(resp.Results), stderr)
@@ -72,9 +82,20 @@ func TestHiveBindingPresent(t *testing.T) {
 	if want := "websearch: usage provider=brave tool=web-search.brave tool_account_id=tac_0123456789abcdef scope=invocation outcome=ok results=3\n"; stderr != want {
 		t.Errorf("stderr %q\nwant %q", stderr, want)
 	}
+	// bx gets a private JSON config with the plain key, removed afterwards.
 	args, _ := os.ReadFile(argsFile)
-	if !strings.Contains(string(args), "--config\n"+key+"\n") {
-		t.Errorf("bx args %q, want --config %s", args, key)
+	lines := strings.Split(string(args), "\n")
+	if len(lines) < 3 || lines[1] != "--config" {
+		t.Fatalf("bx args %q", args)
+	}
+	if _, err := os.Stat(lines[2]); err == nil {
+		t.Errorf("the temporary config %s is still there", lines[2])
+	}
+	if cfg, _ := os.ReadFile(filepath.Join(filepath.Dir(argsFile), "config")); string(cfg) != `{"api_key":"`+testKey+`"}` {
+		t.Errorf("bx config %q", cfg)
+	}
+	if strings.Contains(stderr, testKey) {
+		t.Error("the key reached stderr")
 	}
 	if code, _, out, _ := run(env, "--providers"); code != ExitOK || !strings.Contains(out, `"ready":true`) {
 		t.Errorf("--providers: %d %s", code, out)
@@ -87,7 +108,9 @@ func TestHiveBindingFailsClosed(t *testing.T) {
 	for name, tc := range map[string]struct {
 		bindings []*hivev1.ToolBinding
 		raw      string // replaces the bindings JSON when set
-		file     string // credential file to create
+		file     string // ref folder whose api-key to create
+		key      string // its content, default testKey
+		dirOnly  string // ref folder to create without a key
 		want     string
 	}{
 		"absent":         {bindings: nil, want: "grants this agent no web-search.brave tool account"},
@@ -100,6 +123,10 @@ func TestHiveBindingFailsClosed(t *testing.T) {
 		"bad ref dotdot": {bindings: []*hivev1.ToolBinding{braveBinding("file", "..")}, want: "not a bare name"},
 		"bad ref dots":   {bindings: []*hivev1.ToolBinding{braveBinding("file", "a..b")}, want: "not a bare name"},
 		"bad ref bslash": {bindings: []*hivev1.ToolBinding{braveBinding("file", `a\b`)}, want: "not a bare name"},
+		"bad ref upper":  {bindings: []*hivev1.ToolBinding{braveBinding("file", "Brave")}, want: "not a bare name"},
+		"empty key":      {bindings: []*hivev1.ToolBinding{braveBinding("file", "brave")}, file: "brave", key: " \n", want: "is not a readable file"},
+		"two lines":      {bindings: []*hivev1.ToolBinding{braveBinding("file", "brave")}, file: "brave", key: "a\nb", want: "is not a readable file"},
+		"folder no key":  {bindings: []*hivev1.ToolBinding{braveBinding("file", "brave")}, dirOnly: "brave", want: "is not a readable file"},
 		"empty ref":      {bindings: []*hivev1.ToolBinding{braveBinding("file", "")}, want: "not a bare name"},
 		"unreadable":     {raw: "not json", want: "not readable"},
 	} {
@@ -116,7 +143,14 @@ func TestHiveBindingFailsClosed(t *testing.T) {
 				}
 			}
 			if tc.file != "" {
-				if err := os.WriteFile(filepath.Join(dir, tc.file), []byte(`{"api_key":"`+testKey+`"}`), 0o400); err != nil {
+				key := tc.key
+				if key == "" {
+					key = testKey
+				}
+				writeKey(t, dir, tc.file, key)
+			}
+			if tc.dirOnly != "" {
+				if err := os.MkdirAll(filepath.Join(dir, tc.dirOnly), 0o700); err != nil {
 					t.Fatal(err)
 				}
 			}

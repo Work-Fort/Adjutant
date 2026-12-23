@@ -190,10 +190,10 @@ All three base images (`adjutant-acp`, `adjutant-native`, `adjutant-tools-update
 
 ### Web search key
 
-`websearch` (Brave) needs a file `{"api_key": "…"}`, mounted read-only and readable by UID 1000. Never pass the key as an environment variable or in a compose file. See [`acp/README.md`](../acp/README.md#web-search-websearch).
+`websearch` (Brave) needs its key in a file mounted read-only and readable by UID 1000. Never pass the key as an environment variable or in a compose file. See [`acp/README.md`](../acp/README.md#web-search-websearch).
 
-- **With Hive** (`HIVE_URL` set): grant the agent a Hive tool account for `web-search.brave` whose `credential_source` is `{"kind": "file", "ref": "<name>"}`, and mount the key file as `<name>` in the runner's secrets folder (`ADJUTANT_SECRETS_DIR`, default `/run/secrets`), for example `/run/secrets/brave-search`. Without a grant, or with the file missing, `websearch` exits `77` and sends nothing; the single-host paths below are not used.
-- **Without Hive** (single host): mount it at `/run/workfort-auth/brave-search/config.json` (or `/home/agent/.config/brave-search/config.json`). Without it, `websearch` exits `77` and agents are told they have no search account.
+- **With Hive** (`HIVE_URL` set): grant the agent a Hive tool account for `web-search.brave` whose `credential_source` is `{"kind": "file", "ref": "<ref>"}`, and put the plain key (not JSON) in `<ref>/api-key` on the read-only auth share (`ADJUTANT_AUTH_SHARE_DIR`, default `/run/workfort-auth`), like the other `api-key` files (decision 0062), for example `/run/workfort-auth/brave-search/api-key`. Not in `/run/secrets`, which holds only the host's mTLS material. Without a grant, or with the file missing, `websearch` exits `77` and sends nothing; the single-host paths below are not used.
+- **Without Hive** (single host): mount `{"api_key": "…"}` at `/run/workfort-auth/brave-search/config.json` (or `/home/agent/.config/brave-search/config.json`). Without it, `websearch` exits `77` and agents are told they have no search account.
 
 ### Agents that need extra tools
 

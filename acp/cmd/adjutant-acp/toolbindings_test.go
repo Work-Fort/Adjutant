@@ -22,7 +22,7 @@ func TestToolBindingsEnviron(t *testing.T) {
 	if env := b.Environ(config.Config{}); env != nil {
 		t.Errorf("without Hive: %q", env)
 	}
-	cfg := config.Config{HiveURL: "https://hive.invalid", SecretsDir: "/run/s"}
+	cfg := config.Config{HiveURL: "https://hive.invalid", AuthShareDir: "/run/s"}
 	if env := b.Environ(cfg); len(env) != 2 || env[0] != websearch.BindingsEnv+"={}" || env[1] != websearch.CredentialDirEnv+"=/run/s" {
 		t.Errorf("no bindings: %q", env)
 	}

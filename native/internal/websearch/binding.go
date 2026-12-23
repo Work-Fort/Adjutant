@@ -23,20 +23,23 @@ const (
 	// binding fails closed. Unset means no Hive (single host): the provider's
 	// fixed key paths apply.
 	BindingsEnv = "ADJUTANT_TOOL_BINDINGS_JSON"
-	// CredentialDirEnv is the folder where the credential files that a
-	// binding of kind "file" names are mounted read-only, one file per bare
-	// ref. Unset or not absolute: DefaultCredentialDir.
+	// CredentialDirEnv is the read-only auth share (the runner's
+	// ADJUTANT_AUTH_SHARE_DIR) where a binding of kind "file" finds its key:
+	// <dir>/<ref>/api-key, the plain key, like a model credential_ref
+	// (decision 0062). Unset or not absolute: DefaultCredentialDir.
 	CredentialDirEnv = "ADJUTANT_TOOL_CREDENTIALS_DIR"
-	// DefaultCredentialDir is the default of CredentialDirEnv, the runner's
-	// secrets folder (ADJUTANT_SECRETS_DIR).
-	DefaultCredentialDir = "/run/secrets"
+	// DefaultCredentialDir is the default of CredentialDirEnv and of
+	// ADJUTANT_AUTH_SHARE_DIR.
+	DefaultCredentialDir = "/run/workfort-auth"
+	// CredentialFile is the key file's name in its ref folder.
+	CredentialFile = "api-key"
 	// CredentialKindFile is the only kind of credential_source known today.
 	CredentialKindFile = "file"
 )
 
 // BindingsEnviron is the environment that hands bindings to the tools:
 // nothing without Hive, else BindingsEnv and CredentialDirEnv. dir is the
-// runner's secrets folder ("" = DefaultCredentialDir).
+// runner's auth share ("" = DefaultCredentialDir).
 func BindingsEnviron(hive bool, bindings []*hivev1.ToolBinding, dir string) []string {
 	if !hive {
 		return nil
@@ -60,9 +63,14 @@ type toolCredential struct {
 	Path string
 	// AccountID is the binding's tool_account_id, "" without Hive.
 	AccountID string
-	// Hive reports that the credential comes from a binding.
+	// Hive reports that the credential comes from a binding: Path is then a
+	// file with the plain key, not a bx config.
 	Hive bool
 }
+
+// refName is Hive's credential_ref contract, also for tool bindings: a bare
+// folder name.
+var refName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
 
 // accountID is the allowlist for a tool_account_id put in the usage log line.
 var accountID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
@@ -98,7 +106,7 @@ func boundCredential(env Env, tool string) (cred toolCredential, hive bool, e *E
 		return noKey("the %s tool account has a credential of kind %q, which this websearch does not know", tool, kind)
 	}
 	ref := src.GetRef()
-	if ref == "" || ref == "." || strings.ContainsAny(ref, `/\`+"\x00") || strings.Contains(ref, "..") {
+	if len(ref) > 128 || !refName.MatchString(ref) || strings.Contains(ref, "..") {
 		return noKey("the %s tool account's credential ref is not a bare name; refused", tool)
 	}
 	dir := env.Getenv(CredentialDirEnv)
@@ -109,5 +117,5 @@ func boundCredential(env Env, tool string) (cred toolCredential, hive bool, e *E
 	if !accountID.MatchString(id) {
 		id = ""
 	}
-	return toolCredential{Path: filepath.Join(dir, ref), AccountID: id, Hive: true}, true, nil
+	return toolCredential{Path: filepath.Join(dir, ref, CredentialFile), AccountID: id, Hive: true}, true, nil
 }
