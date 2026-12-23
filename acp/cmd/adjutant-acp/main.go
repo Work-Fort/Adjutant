@@ -881,6 +881,9 @@ func run() (exitCode int) {
 		cfg, procEnv = next, append(slices.Clip(procBase), agentEnv...)
 		switch {
 		case client == nil || sessionID == "":
+		case claudeCodeVersionChanged(old, next):
+			log.Printf("adjutant-acp: Hive profile_revision %d changes the Claude Code version (%s to %s); restarting Claude Code between turns", next.ProfileRevision, claudeCodeVersionName(old), claudeCodeVersionName(next))
+			closeSession()
 		case !sameAgent(old, next) || !sameAccount(old, next):
 			log.Printf("adjutant-acp: Hive profile_revision %d changes the agent or its account; restarting the ACP session", next.ProfileRevision)
 			closeSession()
@@ -1472,6 +1475,9 @@ func prepareAgent(cfg config.Config) ([]string, error) {
 	}
 	if err := ensureClaudeSettings(cfg.ClaudeConfigDir, "", cfg.BashDefaultTimeoutMS, cfg.BashMaxTimeoutMS, cfg.ClaudeSettingsOverlay, cfg.ClaudeContextWindow); err != nil {
 		log.Printf("adjutant-acp: claude settings update warning: %v", err)
+	}
+	if line := claudeCodeVersionLine(cfg); line != "" {
+		log.Print(line)
 	}
 	env := []string{"CLAUDE_CONFIG_DIR=" + cfg.ClaudeConfigDir}
 	if cfg.ClaudeCodeExecutable != "" {

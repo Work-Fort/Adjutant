@@ -89,8 +89,52 @@ func (p *Profile) ContextWindow() (window int, raised bool) {
 	return window, false
 }
 
+// ClaudeCodeVersionsDir is the folder of the tools volume with one folder per
+// staged Claude Code version: versions/<ver>/claude and, if it was staged with
+// it, versions/<ver>/claude-agent-acp.
+const ClaudeCodeVersionsDir = "versions"
+
+// claudeCodeVersionPattern is a plain version string such as 2.1.356 or
+// 2.2.0-beta.1: it never names another folder.
+var claudeCodeVersionPattern = regexp.MustCompile(`^[0-9]+(\.[0-9]+){1,3}(-[0-9A-Za-z][0-9A-Za-z.]*)?$`)
+
+// ClaudeCodeVersion returns settings.claude_code_version of the profile: ""
+// when it is unset, null or empty (the promoted default). A value that is not
+// a plain version string gives "" and a note to log; it is never an error.
+func (p *Profile) ClaudeCodeVersion() (version, note string) {
+	if p == nil || len(p.Settings) == 0 {
+		return "", ""
+	}
+	var settings struct {
+		Version json.RawMessage `json:"claude_code_version"`
+	}
+	if json.Unmarshal(p.Settings, &settings) != nil || len(settings.Version) == 0 || string(settings.Version) == "null" {
+		return "", ""
+	}
+	var s string
+	if json.Unmarshal(settings.Version, &s) != nil {
+		return "", "claude_code_version is not a plain version string: ignored, using the default"
+	}
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "", ""
+	}
+	if len(s) > 64 || !claudeCodeVersionPattern.MatchString(s) {
+		return "", fmt.Sprintf("claude_code_version %q is not a plain version string: ignored, using the default", truncate(s, 64))
+	}
+	return s, ""
+}
+
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n] + "…"
+}
+
 // IgnoredKeys names the parts of the profile that this agent ignores:
-// the API-only ones, and settings.context_window unless harness is Claude.
+// the API-only ones, and settings.context_window and
+// settings.claude_code_version unless harness is Claude.
 func (p *Profile) IgnoredKeys(harness string) []string {
 	if p == nil {
 		return nil
@@ -108,6 +152,9 @@ func (p *Profile) IgnoredKeys(harness string) []string {
 			if w, _ := p.ContextWindow(); w > 0 {
 				continue
 			}
+		}
+		if k == "claude_code_version" && harness == HarnessClaude {
+			continue // a value that cannot be used is logged on its own
 		}
 		keys = append(keys, "settings."+k)
 	}
@@ -136,6 +183,10 @@ func (c *Config) ApplyProfile(p *Profile) error {
 	}
 	c.explicit.sentinel = "" // the profile decides the credentials
 	c.ACPMode = harness
+	c.claudeCodePin, c.claudeCodePinNote = "", ""
+	if harness == HarnessClaude {
+		c.claudeCodePin, c.claudeCodePinNote = p.ClaudeCodeVersion()
+	}
 
 	ref := strings.TrimSpace(p.CredentialRef)
 	c.AnthropicAPIKey, c.ClaudeCredentialsFile, c.GeminiTokenFile = "", "", ""

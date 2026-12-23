@@ -9,7 +9,8 @@
 ```
 /opt/workfort/tools/
 ├── bin/
-│   ├── claude           -> ../claude/.local/share/claude/versions/<ver>
+│   ├── claude           -> ../claude/.local/share/claude/versions/<ver>   (self-updating)
+│   │                       or ../versions/<ver>/claude   (after CLAUDE_VERSION or a promote)
 │   ├── claude-agent-acp -> ../claude-agent-acp/current/node_modules/.bin/claude-agent-acp
 │   ├── agy              -> ../agy/current/agy
 │   ├── copilot          -> ../copilot/current/node_modules/.bin/copilot   (opt-in)
@@ -22,6 +23,11 @@
 │   ├── allot            -> ../allot/current/allot         (opt-in)
 │   └── allot-push       -> ../allot-push/current/allot-push   (opt-in)
 ├── claude/
+├── versions/                                            (Claude Code canaries)
+│   ├── .latest-staged                                   (the version staged last)
+│   └── <ver>/
+│       ├── claude                                       (checked against the vendor's manifest)
+│       └── claude-agent-acp -> ../../claude-agent-acp/versions/<acp ver>/node_modules/.bin/claude-agent-acp
 ├── claude-agent-acp/
 │   ├── current -> versions/<ver>
 │   └── versions/<ver>/node_modules/...
@@ -77,7 +83,14 @@
 | `TOOLS_HANDLERS_DIR` | `/usr/local/lib/adjutant-tools-updater/tools` | Directory of `<tool>.sh` scripts |
 | `CLAUDE_INSTALL_CMD` | `curl -fsSL https://claude.ai/install.sh \| bash` | Bootstrap command when `claude` is not yet installed |
 | `CLAUDE_AGENT_ACP_PKG` | `@agentclientprotocol/claude-agent-acp` | npm package installed by `claude-agent-acp.sh` |
-| `CLAUDE_AGENT_ACP_VERSION` | `latest` | npm version or dist-tag passed to `npm install` |
+| `CLAUDE_VERSION` | `""` | Install this exact Claude Code version (or `latest`/`stable`) into `versions/<ver>/claude`, checked against the vendor's manifest, and make it the default unless `CLAUDE_STAGE_ONLY=1`. Empty: the installed Claude Code updates itself. See [Canarying a Claude Code version](#canarying-a-claude-code-version) |
+| `CLAUDE_STAGE_ONLY` | `0` | `1`/`true`/`yes`: install the version (`CLAUDE_VERSION`, else the vendor's latest) into `versions/<ver>/claude` without moving `bin/claude` |
+| `CLAUDE_PROMOTE_VERSION` | `""` | Point `bin/claude` (and the connector staged with it) at the already staged `versions/<ver>`, without downloading anything. Wins over the other two |
+| `CLAUDE_DOWNLOAD_BASE_URL` | `https://downloads.claude.ai/claude-code-releases` | The vendor's release files (`<base>/latest`, `<base>/<ver>/manifest.json`, `<base>/<ver>/<platform>/claude`) |
+| `CLAUDE_PLATFORM` | from `uname -m` | The vendor's platform name (`linux-x64`, `linux-arm64`, `-musl` variants) |
+| `CLAUDE_AGENT_ACP_VERSION` | `latest` | npm version or dist-tag; the tarball is installed only when it matches the registry's published integrity |
+| `CLAUDE_AGENT_ACP_STAGE_ONLY` | `0` | `1`/`true`/`yes`: install into `claude-agent-acp/versions/<ver>` without moving `current`, and pair it with the Claude Code version staged last |
+| `CLAUDE_AGENT_ACP_PROMOTE_VERSION` | `""` | Point `claude-agent-acp/current` and `bin/claude-agent-acp` at an already staged version |
 | `COPILOT_PKG` | `@github/copilot` | npm package installed by `copilot.sh` (opt-in, see [`copilot`](#copilot-opt-in)) |
 | `COPILOT_VERSION` | `latest` | npm version or dist-tag of the Copilot CLI passed to `npm install` |
 | `COPILOT_INSTALL_CMD` | — | Replaces `npm install`: a command that installs into `node_modules` of `$COPILOT_STAGE_DIR` |
@@ -137,6 +150,26 @@
 | `ALLOT_PUSH_API_URL` | `https://api.github.com/repos/KazW/allot/releases?per_page=50` | Latest-release lookup: first non-draft, non-prerelease entry whose tag matches `v<version>`. A single release object (e.g. a `releases/latest` URL) uses its `.tag_name` |
 | `ALLOT_PUSH_ARCH` | `uname -m` | Architecture override |
 | `ALLOT_PUSH_SOURCE_BIN` | `/host-tools/allot-push` | Optional host seed: used instead of GitHub when the file exists and neither `ALLOT_PUSH_VERSION` nor `ALLOT_PUSH_DOWNLOAD_URL` is set |
+
+### Canarying a Claude Code version
+
+By default the installed Claude Code updates itself, so every agent gets a new release at the next updater run. To give it to a few agents first:
+
+1. **Stage.** Run the scheduled updater with `CLAUDE_STAGE_ONLY=1` and `CLAUDE_AGENT_ACP_STAGE_ONLY=1` (accepted: `0|false|no`, `1|true|yes`; anything else stops the handler with exit code `2`). The claude handler downloads the vendor's newest version (or `CLAUDE_VERSION`) into `<TOOLS_DIR>/versions/<ver>/claude` (mode `0755`) and leaves `bin/claude` alone. It installs only when the download's SHA-256 is the one in the vendor's `manifest.json` for this platform, and the manifest names that version; otherwise it refuses, installs nothing and the result file says why (`the checksum of the download does not match`, `the vendor's manifest has no checksum for this platform`). A version already there whose SHA-256 still matches is not downloaded again. The claude-agent-acp handler installs the connector into `claude-agent-acp/versions/<ver>` only when the tarball matches the integrity (`sha512-…`) the npm registry publishes, and links it as `<TOOLS_DIR>/versions/<claude ver>/claude-agent-acp` for the Claude Code version staged last (`CLAUDE_VERSION`, else the one the claude handler recorded in `versions/.latest-staged`). Neither moves `bin/`, so the result file shows `unchanged`.
+2. **Pin a few profiles.** Set `settings.claude_code_version` to `<ver>` in the Hive profiles of the canary agents (or a team default). The runner restarts Claude Code on the staged version between turns; see [Claude Code version](../acp/README.md#hive-profile). Which agents are the canaries and how long the soak lasts is the operators' call.
+3. **Soak.** Watch the canaries. To roll back, set their pin back (or clear it): they restart on the default.
+4. **Promote.** Run the updater once with `CLAUDE_PROMOTE_VERSION=<ver>` (under the [lock](#one-run-per-folder); it downloads nothing and also works with `CLAUDE_STAGE_ONLY=1` in a shared env file). It points `bin/claude` at `../versions/<ver>/claude` and, when a connector was staged with that version, `claude-agent-acp/current` and `bin/claude-agent-acp` at it too. A promoted version that turns out bad is rolled back the same way, with an older version still in `versions/`. `CLAUDE_AGENT_ACP_PROMOTE_VERSION=<ver>` promotes a connector on its own.
+5. **Clear the pins** once everyone runs the promoted version.
+
+```bash
+# promote (rootless Podman: run as the owner of the tools folder, see below)
+docker run --rm \
+  -v /srv/workfort-tools:/opt/workfort/tools:rw \
+  -e TOOLS_ENABLED=claude -e CLAUDE_PROMOTE_VERSION=<ver> \
+  ghcr.io/work-fort/adjutant-tools-updater:latest
+```
+
+`CLAUDE_VERSION` and `CLAUDE_PROMOTE_VERSION` must be plain versions (`^[0-9]+(\.[0-9]+){1,3}(-[0-9A-Za-z][0-9A-Za-z.]*)?$`; `CLAUDE_VERSION` also takes `latest` and `stable`), else the handler stops with exit code `2`. Promoting a version without an executable `versions/<ver>/claude` fails with `requested Claude Code version is not staged`; nothing changes. The first promote moves `bin/claude` off the self-updating install in `<TOOLS_DIR>/claude`: from then on a run without these settings still lets that install update itself, but `bin/claude` only moves with `CLAUDE_VERSION` or a promote.
 
 ### `agy`
 
@@ -282,10 +315,11 @@ By default every version stays in `<tool>/versions/`. With `TOOLS_KEEP_VERSIONS=
 
 1. the version that `<tool>/current` points to;
 2. when `n >= 2`, the version that was current before this run (the one to go back to);
-3. a version that a handler staged in this run without making it current (`AGY_STAGE_ONLY`), whatever `n` is;
-4. then the most recently installed others (by the modification time of their folder, not by version number).
+3. a version that a handler staged in this run without making it current (`AGY_STAGE_ONLY`, `CLAUDE_STAGE_ONLY`, `CLAUDE_AGENT_ACP_STAGE_ONLY`), whatever `n` is;
+4. for `claude-agent-acp`, every version paired with a staged Claude Code version (`versions/<ver>/claude-agent-acp`);
+5. then the most recently installed others (by the modification time of their folder, not by version number).
 
-This applies to every tool with the `<tool>/current -> versions/<ver>` layout (`agy`, `claude-agent-acp`, `copilot`, `voidable`, `sharkfin`, `hive`, `flow`, `combine`, `nexus`, `allot`, `allot-push`). `claude` manages its own versions and is never pruned; nor is a tool whose `current` link is missing or does not point into `versions/`. Entries starting with `.` are left alone. Pruning happens under the [lock](#one-run-per-folder); a version that cannot be deleted only causes a warning in the log. A program already running from a deleted version keeps the files it has open, but can fail when it loads more (such as `claude-agent-acp`'s Node.js modules), and `TOOLS_KEEP_VERSIONS=1` leaves nothing to roll back to; prefer `2` or more. A value that is not a whole number stops the updater with exit code `2` before anything runs.
+This applies to every tool with the `<tool>/current -> versions/<ver>` layout (`agy`, `claude-agent-acp`, `copilot`, `voidable`, `sharkfin`, `hive`, `flow`, `combine`, `nexus`, `allot`, `allot-push`), and to Claude Code's `<TOOLS_DIR>/versions/` once `bin/claude` points into it (current: the version of `bin/claude`). The updater does not know which versions Hive profiles pin: keep `n` large enough for them, or a pinned agent falls back to the default after its version is pruned. A self-updating `claude` (in `<TOOLS_DIR>/claude`) manages its own versions and is never pruned; nor is a tool whose `current` link is missing or does not point into `versions/`. Entries starting with `.` are left alone. Pruning happens under the [lock](#one-run-per-folder); a version that cannot be deleted only causes a warning in the log. A program already running from a deleted version keeps the files it has open, but can fail when it loads more (such as `claude-agent-acp`'s Node.js modules), and `TOOLS_KEEP_VERSIONS=1` leaves nothing to roll back to; prefer `2` or more. A value that is not a whole number stops the updater with exit code `2` before anything runs.
 
 ## Usage
 

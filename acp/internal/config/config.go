@@ -98,6 +98,17 @@ type Config struct {
 	// Claude Code's minimum.
 	ClaudeContextWindow       int
 	ClaudeContextWindowRaised bool
+	// ClaudeCodeVersion is the Claude Code version that Hive's
+	// settings.claude_code_version pins and that runs from
+	// <ToolsDir>/versions/<ver>; "" runs the promoted default in <ToolsDir>/bin.
+	ClaudeCodeVersion string
+	// ClaudeCodeVersionNote says why the profile's claude_code_version is not
+	// used (not installed, not a plain version string); "" if nothing is wrong.
+	ClaudeCodeVersionNote string
+	// claudeCodePin is the profile's claude_code_version when it is a plain
+	// version string, installed or not; claudeCodePinNote says why a value is
+	// not one.
+	claudeCodePin, claudeCodePinNote string
 	// FromProfile reports that ApplyProfile applied a profile.
 	FromProfile bool
 	// Dispatched reports that the profile of this worker comes from
@@ -491,8 +502,12 @@ func (c Config) ClaudeExplicit() string { return c.explicit.claudeExec }
 // resolveAgent sets the fields that follow from ACPMode and the credentials.
 func (c *Config) resolveAgent() {
 	claude := isClaudeACPMode(c.ACPMode)
+	pinDir := c.resolveClaudeCodeVersion(claude)
 
 	c.ClaudeCodeExecutable = c.explicit.claudeExec
+	if c.ClaudeCodeExecutable == "" && pinDir != "" {
+		c.ClaudeCodeExecutable = filepath.Join(pinDir, "claude")
+	}
 	if c.ClaudeCodeExecutable == "" && (claude || c.AuthKeeper) {
 		fallback := ""
 		if c.AuthKeeper {
@@ -511,6 +526,12 @@ func (c *Config) resolveAgent() {
 			name = "copilot"
 		}
 		c.ACPBin = resolveToolsBinary(c.ToolsDir, name, "/usr/local/bin/"+name)
+		if pinDir != "" {
+			// The connector staged with this Claude Code version, if any.
+			if connector := filepath.Join(pinDir, HarnessClaude); isFile(connector) {
+				c.ACPBin = connector
+			}
+		}
 	}
 
 	c.ACPArgs = c.explicit.args
@@ -668,6 +689,41 @@ func mergeTLS(primary, fallback TLSConfig) TLSConfig {
 		primary.CAFile = fallback.CAFile
 	}
 	return primary
+}
+
+// resolveClaudeCodeVersion sets ClaudeCodeVersion and ClaudeCodeVersionNote
+// from the profile's pin and returns <ToolsDir>/versions/<ver> when that
+// version is installed and used, else "". Only Claude harnesses use a pin.
+func (c *Config) resolveClaudeCodeVersion(claude bool) string {
+	c.ClaudeCodeVersion, c.ClaudeCodeVersionNote = "", ""
+	if !claude {
+		return ""
+	}
+	if c.claudeCodePinNote != "" {
+		c.ClaudeCodeVersionNote = c.claudeCodePinNote
+		return ""
+	}
+	pin := c.claudeCodePin
+	if pin == "" {
+		return ""
+	}
+	dir := filepath.Join(c.ToolsDir, ClaudeCodeVersionsDir, pin)
+	switch {
+	case !isFile(filepath.Join(dir, "claude")):
+		c.ClaudeCodeVersionNote = fmt.Sprintf("claude_code_version %s is not installed: using the default", pin)
+		return ""
+	case c.explicit.claudeExec != "":
+		c.ClaudeCodeVersionNote = fmt.Sprintf("claude_code_version %s is not used: CLAUDE_CODE_EXECUTABLE is set", pin)
+		return ""
+	}
+	c.ClaudeCodeVersion = pin
+	return dir
+}
+
+// isFile reports whether path is there and is not a directory.
+func isFile(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
 }
 
 func resolveToolsBinary(toolsDir, binName, fallback string) string {

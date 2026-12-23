@@ -87,7 +87,8 @@ update_results() {
 }
 
 # Installed version of a tool; empty when it is not installed. The links carry
-# the version (<tool>/current -> versions/<ver>, bin/claude -> .../versions/<ver>);
+# the version (<tool>/current -> versions/<ver>, bin/claude -> .../versions/<ver>
+# or ../versions/<ver>/claude);
 # only tools with another layout are asked with --version.
 installed_version() {
   local tool="$1" bin="${TOOLS_DIR}/bin/$1" link
@@ -96,6 +97,10 @@ installed_version() {
     link=$(readlink "${link}" || true)
     if [[ "${link}" =~ (^|/)versions/([^/]+)$ ]]; then
       printf '%s' "${BASH_REMATCH[2]}"
+      return 0
+    fi
+    if [[ "${link}" =~ ^\.\./versions/([^/]+)/claude$ ]]; then
+      printf '%s' "${BASH_REMATCH[1]}"
       return 0
     fi
   done
@@ -247,20 +252,40 @@ run_once() {
 # <tool>/versions/. Kept first: the version that <tool>/current points to, then
 # (n >= 2) the previous version <before>, and always the version a handler
 # named in TOOLS_PROTECT_VERSION_FILE (staged, not current), then the most
-# recently installed ones. Tools whose current link does not point into versions/ (claude) are
-# left alone. Runs under the lock; problems only cause a warning.
+# recently installed ones. Claude Code keeps its versions in <TOOLS_DIR>/versions/
+# (current: where bin/claude points; left alone while bin/claude is a
+# self-updating install), and claude-agent-acp also keeps every version that a
+# staged Claude Code version is paired with. Pins in Hive profiles are not
+# known here: keep enough versions for them. Runs under the lock; problems only
+# cause a warning.
 # Usage: prune_versions <tool> <version before the handler ran>
 prune_versions() {
-  local tool="$1" before="$2" tool_dir="${TOOLS_DIR}/$1" link current name protect="" extra
+  local tool="$1" before="$2" tool_dir="${TOOLS_DIR}/$1" link current name protect="" extra pair
   local -a keep=() others=()
   [ "${TOOLS_KEEP_VERSIONS}" -gt 0 ] || return 0
+  if [ "${tool}" = claude ]; then
+    tool_dir="${TOOLS_DIR}"
+    link=$(readlink "${TOOLS_DIR}/bin/claude" 2>/dev/null || true)
+    [[ "${link}" =~ ^\.\./versions/([^/]+)/claude$ ]] || return 0
+  else
+    link=$(readlink "${tool_dir}/current" 2>/dev/null || true)
+    [[ "${link}" =~ ^versions/([^/]+)$ ]] || return 0
+  fi
   [ -d "${tool_dir}/versions" ] || return 0
-  link=$(readlink "${tool_dir}/current" 2>/dev/null || true)
-  [[ "${link}" =~ ^versions/([^/]+)$ ]] || return 0
   current="${BASH_REMATCH[1]}"
   [ -d "${tool_dir}/versions/${current}" ] || return 0
 
   keep=("${current}")
+  if [ "${tool}" = claude-agent-acp ]; then
+    # Connectors paired with a staged Claude Code version stay.
+    for pair in "${TOOLS_DIR}"/versions/*/claude-agent-acp; do
+      link=$(readlink "${pair}" 2>/dev/null || true)
+      if [[ "${link}" =~ ^\.\./\.\./claude-agent-acp/versions/([^/]+)/ ]] \
+          && [[ " ${keep[*]} " != *" ${BASH_REMATCH[1]} "* ]]; then
+        keep+=("${BASH_REMATCH[1]}")
+      fi
+    done
+  fi
   if [ "${TOOLS_KEEP_VERSIONS}" -ge 2 ] && [ -n "${before}" ] && [ "${before}" != "${current}" ] \
       && [ -d "${tool_dir}/versions/${before}" ]; then
     keep+=("${before}")
