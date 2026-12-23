@@ -4,6 +4,8 @@ package main
 
 import (
 	"context"
+	"fmt"
+	"path/filepath"
 	"slices"
 	"time"
 
@@ -101,4 +103,35 @@ func sameAccount(a, b config.Config) bool {
 		a.ClaudeCredentialsFile == b.ClaudeCredentialsFile && a.AnthropicAPIKey == b.AnthropicAPIKey &&
 		a.GeminiTokenFile == b.GeminiTokenFile &&
 		a.CopilotGitHubTokenFile == b.CopilotGitHubTokenFile && a.CopilotGitHubToken == b.CopilotGitHubToken
+}
+
+// claudeCodeVersionChanged reports whether next runs another Claude Code
+// version than old (another pin, or the pin got or lost its installed
+// version) with the same harness, account and connector arguments: only the
+// programs differ, so Claude Code is restarted on the new version.
+func claudeCodeVersionChanged(old, next config.Config) bool {
+	return old.Harness() == config.HarnessClaude && next.Harness() == config.HarnessClaude &&
+		sameAccount(old, next) && slices.Equal(old.ACPArgs, next.ACPArgs) &&
+		(old.ClaudeCodeExecutable != next.ClaudeCodeExecutable || old.ACPBin != next.ACPBin)
+}
+
+// claudeCodeVersionName names the Claude Code version cfg runs, for the log.
+func claudeCodeVersionName(cfg config.Config) string {
+	if cfg.ClaudeCodeVersion != "" {
+		return cfg.ClaudeCodeVersion
+	}
+	return "the default"
+}
+
+// claudeCodeVersionLine is the log line about the profile's
+// settings.claude_code_version; "" when the profile pins none.
+func claudeCodeVersionLine(cfg config.Config) string {
+	switch {
+	case cfg.ClaudeCodeVersionNote != "":
+		return "adjutant-acp: " + cfg.ClaudeCodeVersionNote
+	case cfg.ClaudeCodeVersion != "":
+		return fmt.Sprintf("adjutant-acp: Claude Code %s (Hive profile settings.claude_code_version) from %s",
+			cfg.ClaudeCodeVersion, filepath.Dir(cfg.ClaudeCodeExecutable))
+	}
+	return ""
 }

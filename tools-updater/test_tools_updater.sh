@@ -1186,7 +1186,10 @@ printf '#!/usr/bin/env node\n' > "${net}/pkg/package/cli.js"
 printf '{"name":"@agentclientprotocol/claude-agent-acp","version":"0.1.0","bin":{"claude-agent-acp":"cli.js"}}\n' \
   > "${net}/pkg/package/package.json"
 tar -czf "${net}/www/tgz/acp.tgz" -C "${net}/pkg" package
-jq '{name, "dist-tags": {latest: .version}, versions: {(.version): (. + {dist: {tarball: "https://vendor.example/tgz/acp.tgz"}})}}' \
+# The registry publishes the tarball's integrity; the handler checks it.
+acp_integrity="sha512-$(node -e 'process.stdout.write(require("crypto").createHash("sha512").update(require("fs").readFileSync(process.argv[1])).digest("base64"))' "${net}/www/tgz/acp.tgz")"
+jq --arg integrity "${acp_integrity}" \
+  '{name, "dist-tags": {latest: .version}, versions: {(.version): (. + {dist: {tarball: "https://vendor.example/tgz/acp.tgz", integrity: $integrity}})}}' \
   "${net}/pkg/package/package.json" > "${net}/www/@agentclientprotocol/claude-agent-acp"
 
 proxy_pid=""
@@ -1456,5 +1459,185 @@ env PATH="${stubs12}:${PATH}" FAKE_EPERM_PATHS="${eperm12}" chmod 0755 "${tools1
 rc=$?
 set -e
 [ "${rc}" -ne 0 ]
+
+# --- 13. Claude Code canary: verified stage, pin, promote, roll back ---
+dist13="${WORK}/dist13"
+# $1 version, $2 manifest checksum override ("" = the real one), $3 platform in
+# the manifest
+make_claude_release() {
+  local ver="$1" dir="${dist13}/$1" sum
+  mkdir -p "${dir}/linux-x64"
+  # shellcheck disable=SC2016 # $1 belongs to the fake claude
+  printf '#!/usr/bin/env bash\n[ "${1:-}" != "--version" ] || echo "%s (Claude Code)"\n' "${ver}" > "${dir}/linux-x64/claude"
+  sum=$(sha256sum "${dir}/linux-x64/claude" | awk '{print $1}')
+  jq -n --arg v "${ver}" --arg s "${2:-${sum}}" --arg p "${3:-linux-x64}" \
+    '{version: $v, platforms: {($p): {binary: "claude", checksum: $s, size: 1}}}' > "${dir}/manifest.json"
+}
+make_claude_release 2.1.400
+make_claude_release 2.1.401
+make_claude_release 2.1.402 "$(printf '0%.0s' {1..64})"
+make_claude_release 2.1.403 "" darwin-arm64
+echo 2.1.400 > "${dist13}/latest"
+
+# $1 tools folder, then VAR=value settings
+run_claude13() {
+  local dir="$1"
+  shift
+  env ADJUTANT_TOOLS_DIR="${dir}" TOOLS_HANDLERS_DIR="${SCRIPT_DIR}/tools" TOOLS_ENABLED=claude \
+    UPDATE_INTERVAL=0 CLAUDE_INSTALL_CMD="${WORK}/stubs/install-claude.sh" CLAUDE_PLATFORM=linux-x64 \
+    CLAUDE_DOWNLOAD_BASE_URL="file://${dist13}" "$@" "${ENTRYPOINT}"
+}
+
+tools13="${WORK}/tools13"
+run_claude13 "${tools13}" # the default, self-updating install
+check_eq "$(result "${tools13}" claude)" "installed|2.1.0|null"
+
+# Stage the vendor's latest: bin/claude stays on the default
+run_claude13 "${tools13}" CLAUDE_STAGE_ONLY=1
+check_eq "$("${tools13}/versions/2.1.400/claude" --version)" "2.1.400 (Claude Code)"
+check_eq "$(stat -c '%a' "${tools13}/versions/2.1.400/claude")" "755"
+check_eq "$(stat -c '%a' "${tools13}/versions/2.1.400")" "755"
+check_eq "$(readlink "${tools13}/bin/claude")" "../claude/.local/share/claude/versions/2.1.0"
+check_eq "$(result "${tools13}" claude)" "unchanged|2.1.0|null"
+check_eq "$(cat "${tools13}/versions/.latest-staged")" "2.1.400"
+no_stage_leak "${tools13}/versions"
+
+# Staging the same version again downloads nothing once the checksum matches
+mv "${dist13}/2.1.400/linux-x64/claude" "${dist13}/claude-2.1.400"
+run_claude13 "${tools13}" CLAUDE_STAGE_ONLY=1
+check_eq "$(result "${tools13}" claude)" "unchanged|2.1.0|null"
+mv "${dist13}/claude-2.1.400" "${dist13}/2.1.400/linux-x64/claude"
+
+# A download whose checksum is not the manifest's is refused and reported
+expect_fail "claude with a bad checksum" run_claude13 "${tools13}" CLAUDE_STAGE_ONLY=1 CLAUDE_VERSION=2.1.402
+check_eq "$(result "${tools13}" claude)" "failed|2.1.0|the checksum of the download does not match"
+[ ! -e "${tools13}/versions/2.1.402/claude" ]
+no_stage_leak "${tools13}/versions"
+# So is a manifest without this platform, and a missing release
+expect_fail "claude without the platform" run_claude13 "${tools13}" CLAUDE_STAGE_ONLY=1 CLAUDE_VERSION=2.1.403
+check_eq "$(result "${tools13}" claude)" "failed|2.1.0|the vendor's manifest has no checksum for this platform"
+expect_fail "claude without a release" run_claude13 "${tools13}" CLAUDE_STAGE_ONLY=1 CLAUDE_VERSION=2.1.499
+check_eq "$(result "${tools13}" claude)" "failed|2.1.0|could not download the vendor's manifest for this Claude Code version"
+[ ! -e "${tools13}/versions/2.1.403" ] && [ ! -e "${tools13}/versions/2.1.499" ]
+check_eq "$(readlink "${tools13}/bin/claude")" "../claude/.local/share/claude/versions/2.1.0"
+
+# claude-agent-acp staged with it: a fake npm whose registry publishes $FAKE_NPM_INTEGRITY
+# (default: the tarball's real one)
+npm13="${WORK}/npm13"
+mkdir -p "${npm13}/bin" "${npm13}/pkg"
+make_acp_tarball() {
+  local ver="$1" d="${npm13}/build-$1"
+  mkdir -p "${d}/package/dist"
+  printf '{"name":"@agentclientprotocol/claude-agent-acp","version":"%s"}\n' "${ver}" > "${d}/package/package.json"
+  printf '#!/usr/bin/env bash\necho acp-%s\n' "${ver}" > "${d}/package/dist/index.js"
+  chmod 0755 "${d}/package/dist/index.js"
+  tar -czf "${npm13}/pkg/agentclientprotocol-claude-agent-acp-${ver}.tgz" -C "${d}" package
+}
+make_acp_tarball 0.150.0
+make_acp_tarball 0.200.0
+cat > "${npm13}/bin/npm" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+ver="${FAKE_NPM_VER}"
+tgz="${FAKE_NPM_PKG}/agentclientprotocol-claude-agent-acp-${ver}.tgz"
+case "$1" in
+  view)
+    real="sha512-$(node -e 'process.stdout.write(require("crypto").createHash("sha512").update(require("fs").readFileSync(process.argv[1])).digest("base64"))' "${tgz}")"
+    printf '{"version":"%s","dist.integrity":"%s"}\n' "${ver}" "${FAKE_NPM_INTEGRITY:-${real}}" ;;
+  pack)
+    cp "${tgz}" . && basename "${tgz}" ;;
+  install)
+    prefix="$3"; tarball="${!#}"
+    dir="${prefix}/node_modules/@agentclientprotocol/claude-agent-acp"
+    mkdir -p "${dir}" "${prefix}/node_modules/.bin"
+    tar -xzf "${tarball}" -C "${dir}" --strip-components=1
+    ln -sfn "../@agentclientprotocol/claude-agent-acp/dist/index.js" "${prefix}/node_modules/.bin/claude-agent-acp" ;;
+  *) exit 64 ;;
+esac
+EOF
+chmod 0755 "${npm13}/bin/npm"
+run_acp13() {
+  local dir="$1"
+  shift
+  env PATH="${npm13}/bin:${PATH}" FAKE_NPM_PKG="${npm13}/pkg" ADJUTANT_TOOLS_DIR="${dir}" \
+    TOOLS_HANDLERS_DIR="${SCRIPT_DIR}/tools" TOOLS_ENABLED=claude-agent-acp UPDATE_INTERVAL=0 "$@" "${ENTRYPOINT}"
+}
+CLAUDE_AGENT_ACP_TEST_VER="0.117.0" CLAUDE_AGENT_ACP_INSTALL_CMD="${WORK}/stubs/install-claude-acp.sh" \
+  "${CLAUDE_ACP_SH}" "${tools13}"
+
+# The registry's integrity must match the tarball
+expect_fail "claude-agent-acp with a bad integrity" run_acp13 "${tools13}" FAKE_NPM_VER=0.200.0 \
+  CLAUDE_AGENT_ACP_STAGE_ONLY=1 FAKE_NPM_INTEGRITY="sha512-AAAA"
+check_eq "$(result "${tools13}" claude-agent-acp)" "failed|0.117.0|the checksum of the download does not match"
+[ ! -e "${tools13}/claude-agent-acp/versions/0.200.0" ]
+[ ! -e "${tools13}/versions/2.1.400/claude-agent-acp" ]
+no_stage_leak "${tools13}/claude-agent-acp"
+
+run_acp13 "${tools13}" FAKE_NPM_VER=0.200.0 CLAUDE_AGENT_ACP_STAGE_ONLY=1
+check_eq "$(result "${tools13}" claude-agent-acp)" "unchanged|0.117.0|null"
+check_eq "$("${tools13}/bin/claude-agent-acp" --version)" "0.117.0"
+check_eq "$(readlink "${tools13}/versions/2.1.400/claude-agent-acp")" \
+  "../../claude-agent-acp/versions/0.200.0/node_modules/.bin/claude-agent-acp"
+check_eq "$("${tools13}/versions/2.1.400/claude-agent-acp")" "acp-0.200.0"
+
+# Pruning keeps current, the staged version and every paired one
+run_claude13 "${tools13}" CLAUDE_STAGE_ONLY=1 CLAUDE_VERSION=2.1.401
+run_acp13 "${tools13}" FAKE_NPM_VER=0.150.0 CLAUDE_AGENT_ACP_STAGE_ONLY=1 CLAUDE_VERSION=2.1.401
+check_eq "$("${tools13}/versions/2.1.401/claude-agent-acp")" "acp-0.150.0"
+mkdir -p "${tools13}/claude-agent-acp/versions/0.100.0"
+touch -d '2026-01-01' "${tools13}/claude-agent-acp/versions/0.100.0"
+run_acp13 "${tools13}" FAKE_NPM_VER=0.200.0 CLAUDE_AGENT_ACP_STAGE_ONLY=1 CLAUDE_VERSION=2.1.400 TOOLS_KEEP_VERSIONS=1
+check_eq "$(find "${tools13}/claude-agent-acp/versions" -mindepth 1 -maxdepth 1 -printf '%f\n' | sort | tr '\n' ' ')" \
+  "0.117.0 0.150.0 0.200.0 "
+
+# Promote 2.1.400: bin/claude and the connector staged with it; no download
+run_claude13 "${tools13}" CLAUDE_PROMOTE_VERSION=2.1.400 CLAUDE_STAGE_ONLY=1 CLAUDE_DOWNLOAD_BASE_URL="file://${WORK}/missing"
+check_eq "$(readlink "${tools13}/bin/claude")" "../versions/2.1.400/claude"
+check_eq "$("${tools13}/bin/claude" --version)" "2.1.400 (Claude Code)"
+check_eq "$(result "${tools13}" claude)" "updated|2.1.400|null"
+check_eq "$(readlink "${tools13}/claude-agent-acp/current")" "versions/0.200.0"
+check_eq "$("${tools13}/bin/claude-agent-acp")" "acp-0.200.0"
+# Roll back by promoting the earlier version (2.1.401 is the older pairing here)
+run_claude13 "${tools13}" CLAUDE_PROMOTE_VERSION=2.1.401
+check_eq "$("${tools13}/bin/claude" --version)" "2.1.401 (Claude Code)"
+check_eq "$("${tools13}/bin/claude-agent-acp")" "acp-0.150.0"
+check_eq "$(result "${tools13}" claude)" "updated|2.1.401|null"
+check_eq "$("${tools13}/versions/2.1.400/claude" --version)" "2.1.400 (Claude Code)"
+# claude-agent-acp promotes on its own too
+run_acp13 "${tools13}" CLAUDE_AGENT_ACP_PROMOTE_VERSION=0.117.0
+check_eq "$("${tools13}/bin/claude-agent-acp" --version)" "0.117.0"
+expect_fail "claude-agent-acp promote of a missing version" run_acp13 "${tools13}" CLAUDE_AGENT_ACP_PROMOTE_VERSION=9.9.9
+check_eq "$(result "${tools13}" claude-agent-acp)" "failed|0.117.0|requested claude-agent-acp version is not staged"
+
+# Pruning Claude Code keeps bin/claude's version and the staged one
+mkdir -p "${tools13}/versions/2.1.300"
+touch -d '2026-01-01' "${tools13}/versions/2.1.300"
+run_claude13 "${tools13}" CLAUDE_STAGE_ONLY=1 TOOLS_KEEP_VERSIONS=1
+check_eq "$(find "${tools13}/versions" -mindepth 1 -maxdepth 1 ! -name '.*' -printf '%f\n' | sort | tr '\n' ' ')" \
+  "2.1.400 2.1.401 "
+
+# A pin without CLAUDE_STAGE_ONLY installs and becomes the default
+tools13p="${WORK}/tools13_pin"
+run_claude13 "${tools13p}" CLAUDE_VERSION=2.1.401
+check_eq "$(readlink "${tools13p}/bin/claude")" "../versions/2.1.401/claude"
+check_eq "$(result "${tools13p}" claude)" "installed|2.1.401|null"
+[ ! -e "${tools13p}/claude/.local" ]
+
+# Invalid settings: a reason, and bin/claude untouched
+invalid13() {
+  local want="$1"
+  shift
+  expect_fail "claude with $*" run_claude13 "${tools13}" "$@"
+  check_eq "$(result "${tools13}" claude)" "failed|2.1.401|${want}"
+  check_eq "$(readlink "${tools13}/bin/claude")" "../versions/2.1.401/claude"
+}
+invalid13 "CLAUDE_STAGE_ONLY is not valid" CLAUDE_STAGE_ONLY=maybe
+for bad in ../2.1.400 2.1.400/claude .hidden "2.1 400" nightly; do
+  invalid13 "CLAUDE_VERSION is not valid" CLAUDE_VERSION="${bad}"
+done
+for bad in ../2.1.400 latest .. "2.1.400/x"; do
+  invalid13 "CLAUDE_PROMOTE_VERSION is not valid" CLAUDE_PROMOTE_VERSION="${bad}"
+done
+invalid13 "requested Claude Code version is not staged" CLAUDE_PROMOTE_VERSION=2.1.402
 
 echo "PASS: tools-updater tests"
