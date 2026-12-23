@@ -784,6 +784,13 @@ shows no UID 1000 process (at most 10 passes) and logs only a count.
 
 A runner started as any other user skips all of this and behaves as before.
 
+`/livez` is the one documented exception to "no localhost TCP listener
+reachable by UID 1000" (design wi_b3fc4cb1, amendment 4). It answers only an
+HTTP status code and one fixed short body (`ok`, `stuck` or `start_failed`),
+with no version, config, identity, paths or timing detail; a test pins that
+set. It is off unless `ADJUTANT_HEALTH_ADDR` is set, and that variable is never
+set on worker spawns. The webhook and cron surfaces open no TCP listener.
+
 ## Building & Testing
 
 ```sh
