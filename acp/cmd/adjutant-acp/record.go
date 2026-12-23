@@ -117,6 +117,8 @@ const maxReadTools = 256
 //     exited with another code than 0 as completed.
 //   - claude reports it as failed, and the code is only in the text: "Exit code
 //     N" in a code block. Other failures, such as a refused command, have none.
+//     A command that exited with 0 is completed, with no code at all; its
+//     tool_call names the tool in `_meta.claudeCode.toolName` ("Bash").
 //   - claude completes a command that goes on in the background at once, marked
 //     with `_meta.jetbrains.air.asyncTasks.backgrounded`. Its end is an
 //     async_task_state_update, and code and output are in its output file.
@@ -136,6 +138,7 @@ type toolCall struct {
 	id         string // for the record
 	output     string
 	background bool
+	claudeBash bool // claude's Bash tool, which sends no exit code
 }
 
 type asyncTask struct {
@@ -178,6 +181,7 @@ type sessionUpdate struct {
 type updateMeta struct {
 	ClaudeCode struct {
 		ParentToolUseID string `json:"parentToolUseId"` // of a subagent
+		ToolName        string `json:"toolName"`
 		Kind            string `json:"kind"`            // "informational" for a message of the program
 	} `json:"claudeCode"`
 	JetBrains struct {
@@ -215,7 +219,7 @@ func (u *updateReader) read(params json.RawMessage) {
 			u.record.ToolCalled()
 		}
 		if (p.Update.ToolKind == "execute" || slices.Contains([]string{"Bash", "PowerShell", "run_command"}, p.Update.Name)) && len(u.tools) < maxReadTools {
-			u.tools[key] = &toolCall{id: fmt.Sprintf("%d/%s", u.client, key)}
+			u.tools[key] = &toolCall{id: fmt.Sprintf("%d/%s", u.client, key), claudeBash: meta.ClaudeCode.ToolName == "Bash"}
 			u.record.Command(u.tools[key].id, "")
 		}
 		u.toolUpdate(key, &p, meta)
@@ -262,6 +266,9 @@ func (u *updateReader) toolUpdate(key string, p *sessionUpdate, meta updateMeta)
 	}
 	if res.Exit == nil && res.Failed {
 		res.Exit = codeIn(claudeExitCode, contentText(p.Update.Content))
+	}
+	if res.Exit == nil && !res.Failed && tool.claudeBash {
+		res.Exit = new(int) // claude completes only a command that exited with 0
 	}
 	u.record.CommandEnded(tool.id, res)
 	delete(u.tools, key)

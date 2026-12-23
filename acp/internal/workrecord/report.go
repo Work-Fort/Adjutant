@@ -23,7 +23,8 @@ const NoFinalReport = "_No final report from the agent._"
 // Report is what the runner posts on the work item at a hand-in: label (for
 // example "Hand-in report" or "Timeout report"), the agent's final message,
 // the same text the record prints as its final message, and a short block of
-// facts (pushes, whether wip/<item> was saved). It goes through the record's
+// facts (pushes; after a timeout or stop, what the runner's save of
+// wip/<item> did, from its notes). It goes through the record's
 // filter and has at most MaxReportBytes. It never holds prompts, tool output
 // or the agent's reasoning: only text the agent wrote as its message.
 func (r *Recorder) Report(label string) (out string) {
@@ -93,16 +94,9 @@ func (r *Recorder) reportFacts() []string {
 	default:
 		facts = append(facts, "No git push was run")
 	}
-	saved := false
-	for _, n := range r.notes {
-		if strings.HasPrefix(n, "wip ") {
-			saved = true
-		}
-		facts = append(facts, n)
-	}
-	if !saved && !r.opts.NoGit && !r.off() {
-		facts = append(facts, "wip/<item> was not saved by the runner")
-	}
+	// The runner saves wip/<item> only after a timeout or a stop, and notes
+	// what it did then; a normal hand-in report says nothing about it.
+	facts = append(facts, r.notes...)
 	if left := r.modelCount - len(r.modelEvents); left > 0 {
 		facts = append(facts, fmt.Sprintf("%d earlier model event(s) left out", left))
 	}

@@ -283,6 +283,23 @@ func TestReadsClaudeUpdates(t *testing.T) {
 		workrecord.StartLine, "final message:", "| All done.", workrecord.EndLine)
 }
 
+// claude's Bash tool sends no exit code for a command that succeeded, so a
+// quiet push is known by its completion.
+func TestReadsClaudeQuietPush(t *testing.T) {
+	got := readUpdates(t,
+		`{"_meta":{"claudeCode":{"toolName":"Bash"}},"toolCallId":"q1","sessionUpdate":"tool_call","name":"Bash","status":"pending","title":"Terminal","kind":"execute","content":[]}`,
+		`{"toolCallId":"q1","sessionUpdate":"tool_call_update","rawInput":{"command":"git push -q origin a"}}`,
+		`{"toolCallId":"q1","sessionUpdate":"tool_call_update","status":"completed","content":[]}`,
+		// Another agent's command without a code stays unknown.
+		`{"toolCallId":"q2","sessionUpdate":"tool_call","name":"Bash","status":"pending","kind":"execute","rawInput":{"command":"git push -q origin b"}}`,
+		`{"toolCallId":"q2","sessionUpdate":"tool_call_update","status":"completed","content":[]}`,
+	)
+	requireLines(t, got,
+		"git push accepted (exit code 0, no output from git): branch a, commit unknown",
+		"git push result unknown (no answer from git in the output): branch b, commit unknown",
+		workrecord.StartLine, "no final message: the agent wrote no text", workrecord.EndLine)
+}
+
 func TestReadsAgyUpdates(t *testing.T) {
 	got := readUpdates(t,
 		`{"sessionUpdate":"tool_call","toolCallId":"a1","name":"run_command","args":{"CommandLine":"echo hi; exit 3"},"status":"in_progress","kind":"execute","title":"echo hi; exit 3","rawInput":{"CommandLine":"echo hi; exit 3"}}`,

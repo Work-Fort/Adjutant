@@ -80,10 +80,9 @@ func (s *stopSaver) run() {
 		left = time.Millisecond
 	}
 	s.Logf("stopped before the hand-in; saving the work that is left (at most %s)", left.Round(time.Millisecond))
-	line := s.Save(ctx, left).RecordLine()
-	if line == "" {
+	res := s.Save(ctx, left)
+	if res.Clean {
 		s.Logf("nothing unpushed to save")
-		return
 	}
-	s.Note(line)
+	s.Note(res.RecordLine()) // the report says what happened, also when nothing was saved
 }
