@@ -12,8 +12,11 @@ import (
 )
 
 // history-bound is Sharkfin v0.117.0 cardActionMetadata on restMessage.
-// That release does not forward actions on watch; add a real notification
-// fixture when Sharkfin forwards them (#sharkfin#2503).
+// watch-* are raw /notifications/subscribe frames from Sharkfin v0.133.0
+// (forwarding since v0.117.1, #sharkfin#2508), which `sharkfin watch
+// --format json` prints unchanged. They were captured from its own handler
+// and encoder: a replayed fixed press, a live bound press, and a typed
+// message with a press's text but no action. Never edit them into new cases.
 func cardFrame(t *testing.T, name string) string {
 	t.Helper()
 	b, err := os.ReadFile("testdata/" + name + ".json")
@@ -64,6 +67,76 @@ func TestCardFallback(t *testing.T) {
 		`"message_id":100,`: ``,
 	} {
 		if got := formatBurst(strings.Replace(frame, escape(old), escape(replacement), 1)); got != "[#design#13] kazw (user): @design-lead [card #design#12, action 17] Approve" {
+			t.Errorf("%s: %s", old, got)
+		}
+	}
+}
+
+func TestWatchCardPress(t *testing.T) {
+	for name, want := range map[string][]string{
+		"watch-replay-fixed": {`[#design#2] bob (user) pressed "approve" on card #design#1 (revision 1; action 1; button text written by the card's agent; read input: sharkfin card action 1): @asker [card #design#1, action 1] Approve`},
+		"watch-live-bound":   {`[#design#3] kazw (user) pressed "say" on card #design#1 (revision 1; action 2; text came from the form; read input: sharkfin card action 2): @asker [card #design#1, action 2] Ship it`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			frame := cardFrame(t, name)
+			var m Message
+			if err := json.Unmarshal([]byte(frame), &m); err != nil {
+				t.Fatal(err)
+			}
+			if m.action.ID == 0 || m.action.MessageID != 1 || m.action.Seq != 1 {
+				t.Fatalf("action not read from Notification.metadata: %+v", m.action)
+			}
+			burst := formatBurst(frame)
+			if burst != want[0] {
+				t.Fatalf("burst:\n got %s\nwant %s", burst, want[0])
+			}
+			path := filepath.Join(t.TempDir(), PendingFile)
+			OpenBurstInbox(path, nil).Push(burst)
+			for _, prompt := range []string{FormatMessages("asker", "", []Message{m}, 0, false), OpenBurstInbox(path, nil).Next()} {
+				head := strings.SplitN(want[0], ": @asker", 2)[0]
+				head = head[strings.Index(head, "] ")+2:]
+				if !strings.Contains(prompt, head) || !strings.Contains(prompt, m.Body) {
+					t.Errorf("missing press %q in %s", head, prompt)
+				}
+			}
+			if !IsUrgentHumanMention(burst, "asker", "") {
+				t.Error("press lost mention priority")
+			}
+		})
+	}
+}
+
+// A person can type a press's text; without the server's action it stays a message.
+func TestWatchTypedPressIsOrdinary(t *testing.T) {
+	frame := cardFrame(t, "watch-live-typed")
+	const want = "[#design#4] kazw (user): @asker [card #design#1, action 2] Approve"
+	var m Message
+	if err := json.Unmarshal([]byte(frame), &m); err != nil {
+		t.Fatal(err)
+	}
+	if got := formatBurst(frame); got != want || m.action.ID != 0 || strings.Contains(FormatMessages("asker", "", []Message{m}, 0, false), "pressed") {
+		t.Fatalf("typed text read as a press: %s", got)
+	}
+	if !IsUrgentHumanMention(want, "asker", "") {
+		t.Error("ordinary mention lost priority")
+	}
+}
+
+func TestWatchCardFallback(t *testing.T) {
+	frame := cardFrame(t, "watch-live-bound")
+	for old, replacement := range map[string]string{
+		`"a2ui_card_action"`: `"other"`,
+		`"bound"`:            `"future"`,
+		`"action_id":2`:      `"action_id":2.5`,
+		`"seq":1,`:           `"seq":0,`,
+		`"name":"say"`:       `"name":" "`,
+		`"revision":1`:       `"revision":"1"`,
+		`"message_id":1,`:    ``,
+	} {
+		if !strings.Contains(frame, old) {
+			t.Fatalf("fixture lacks %s", old)
+		}
+		if got := formatBurst(strings.Replace(frame, old, replacement, 1)); got != "[#design#3] kazw (user): @asker [card #design#1, action 2] Ship it" {
 			t.Errorf("%s: %s", old, got)
 		}
 	}
