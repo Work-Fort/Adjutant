@@ -129,7 +129,18 @@ func (r *AppliedReporter) Report(ctx context.Context, applied AppliedProfile) {
 	if r == nil || applied.AppliedProfileRevision <= 0 {
 		return
 	}
-	r.wg.Go(func() { r.send(context.WithoutCancel(ctx), applied) })
+	r.wg.Go(func() { r.send(context.WithoutCancel(ctx), applied, false) })
+}
+
+// Resend sends applied even when it is the last report sent, but never one
+// older than that. A runner that skips a profile_revision it cannot apply in
+// place uses it to tell Hive, after the switch, which revision it still runs
+// on. Revision 0 is never reported.
+func (r *AppliedReporter) Resend(ctx context.Context, applied AppliedProfile) {
+	if r == nil || applied.AppliedProfileRevision <= 0 {
+		return
+	}
+	r.wg.Go(func() { r.send(context.WithoutCancel(ctx), applied, true) })
 }
 
 // Wait waits for the reports in flight.
@@ -139,10 +150,10 @@ func (r *AppliedReporter) Wait() {
 	}
 }
 
-func (r *AppliedReporter) send(ctx context.Context, applied AppliedProfile) {
+func (r *AppliedReporter) send(ctx context.Context, applied AppliedProfile, force bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.unsupported || r.sent != nil && (*r.sent == applied || r.sent.AppliedProfileRevision > applied.AppliedProfileRevision) {
+	if r.unsupported || r.sent != nil && (!force && *r.sent == applied || r.sent.AppliedProfileRevision > applied.AppliedProfileRevision) {
 		return
 	}
 	timeout := r.Timeout

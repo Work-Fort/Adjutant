@@ -954,7 +954,8 @@ func run() (exitCode int) {
 				p, err := fetchProvisioning(ctx, base, 1, runQuery())
 				return p.Profile, err
 			},
-			Apply: func(_ context.Context, p *config.Profile) error { return reloadProfile(p) },
+			Apply:   func(_ context.Context, p *config.Profile) error { return reloadProfile(p) },
+			Skipped: func(ctx context.Context) { applied.Resend(ctx, appliedProfile(cfg)) },
 		}
 	}
 
