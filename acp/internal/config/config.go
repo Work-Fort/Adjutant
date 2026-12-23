@@ -264,6 +264,13 @@ type Config struct {
 	// envTurnBudget is ADJUTANT_TURN_BUDGET, which a profile without
 	// settings.turn_budget restores.
 	envTurnBudget time.Duration
+	// SleepAfter is how long a persistent agent stays idle before it goes to
+	// sleep (ADJUTANT_SLEEP_AFTER, or a Hive profile's settings.sleep_after,
+	// which wins); 0: never. See package idle for when it may sleep at all.
+	SleepAfter time.Duration
+	// envSleepAfter is ADJUTANT_SLEEP_AFTER, which a profile without
+	// settings.sleep_after restores.
+	envSleepAfter time.Duration
 	// StopSaveTimeout limits the runner's save of the work left in the
 	// workspace when a worker is stopped (SIGTERM/SIGINT) before its hand-in
 	// (ADJUTANT_STOP_SAVE_TIMEOUT, default 45s); 0 turns that save off.
@@ -481,12 +488,14 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		WorkerWrapup:      max(0, envDuration(getenv, "ADJUTANT_WORKER_WRAPUP", 5*time.Minute)),
 		TurnBudget:        max(0, envDuration(getenv, "ADJUTANT_TURN_BUDGET", 0)),
 		TurnWrapup:        max(0, envDuration(getenv, "ADJUTANT_TURN_WRAPUP", 3*time.Minute)),
+		SleepAfter:        max(0, envDuration(getenv, "ADJUTANT_SLEEP_AFTER", 0)),
 		StopSaveTimeout:   max(0, envDuration(getenv, "ADJUTANT_STOP_SAVE_TIMEOUT", 45*time.Second)),
 		WorkerRecord:      workrecord.Enabled(getenv(workrecord.EnvName)),
 		FlowRetryAttempts: envInt(getenv, "ADJUTANT_FLOW_RETRY_ATTEMPTS", 5),
 		FlowRetryInterval: envDuration(getenv, "ADJUTANT_FLOW_RETRY_INTERVAL", 2*time.Second),
 	}
 	cfg.envTurnBudget = cfg.TurnBudget
+	cfg.envSleepAfter = cfg.SleepAfter
 	cfg.TLS = fallbackTLS
 	cfg.FlowTemplate, cfg.FlowTemplateErr = worker.LoadTemplate(getenv)
 	// Webhooks are fail-open: an invalid setting disables them (the runner

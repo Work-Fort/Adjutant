@@ -80,6 +80,7 @@ Because `agy` (`antigravity-cli`) and `claude-agent-acp` (via `@anthropic-ai/cla
 | `ADJUTANT_WORKER_WRAPUP` | no | `5m` | Last turn after `ADJUTANT_WORKER_TIMEOUT`, after which the runner pushes what is left to `wip/<item>`; `0` turns both off (the warning at 80 % stays). See [Time limit](#time-limit-warning-last-turn-and-saved-work) |
 | `ADJUTANT_TURN_BUDGET` | no | `0` (off) | Persistent agents: hard cap on each turn, with a warning at 80 % and a last turn (Hive `settings.turn_budget` wins). See [Turn budget](#turn-budget-of-a-persistent-agent) |
 | `ADJUTANT_TURN_WRAPUP` | no | `3m` | Last turn after `ADJUTANT_TURN_BUDGET`; `0`: none |
+| `ADJUTANT_SLEEP_AFTER` | no | `0` (off) | Persistent agents with `FLOW_URL` and a Hive wake spec: go to sleep (drain and exit `75`) after this much idle time (Hive `settings.sleep_after` wins). See [Sleep when idle](#sleep-when-idle) |
 | `ADJUTANT_STOP_SAVE_TIMEOUT` | no | `45s` | When a worker is stopped (SIGTERM/SIGINT) before its hand-in, the runner pushes what is left to `wip/<item>` within this limit, without another turn; `0` turns it off. See [Stopped before the hand-in](#stopped-before-the-hand-in) |
 | `ADJUTANT_WORKER_RECORD` | no | on | `0` turns off the [record of the work](#record-of-the-work) that a Flow worker prints to its log |
 | `ADJUTANT_FLOW_BIN` | no | `flow` | Flow CLI used to fetch the work item (inherits `FLOW_*` mTLS/token env; nothing secret in argv) |
@@ -114,6 +115,7 @@ When Hive provisioning returns a `profile`, the runner applies it over the envir
 | `settings.context_window` | Claude harness only: the context window of Claude Code, see below |
 | `settings.claude_code_version` | Claude harness only: the Claude Code version to run, for canary rollouts, see below |
 | `settings.turn_budget` | Persistent agents: the [turn budget](#turn-budget-of-a-persistent-agent); wins over `ADJUTANT_TURN_BUDGET`. A value that cannot be read is ignored (and logged with the ignored keys) |
+| `settings.sleep_after` | Persistent agents: [sleep when idle](#sleep-when-idle); wins over `ADJUTANT_SLEEP_AFTER`. A value that cannot be read is ignored (and logged with the ignored keys) |
 | `base_url`, other `settings` | For API runtimes only. Ignored; the names of the ignored keys are logged once |
 
 **Context window (Claude).** `settings.context_window` of the profile (agents, Flow workers with a dispatch profile, and `check`) is passed to Claude Code as its auto-compact window, in `CLAUDE_CODE_AUTO_COMPACT_WINDOW` in the agent's environment, so subagents get it too. Checked with Claude Code 2.1.353 and `getContextUsage()` (no prompt, no sign-in needed): the variable wins over `autoCompactWindow` in `settings.json`, but an `env.CLAUDE_CODE_AUTO_COMPACT_WINDOW` in `settings.json` would win over the variable, so the runner removes that entry when Hive has a value. Claude Code limits the window to the model's own size (400000 on a 200000 model stays 200000) and compacts about 33000 tokens before it. Its minimum is 100000: a smaller value is raised to it. Without a `context_window` in the profile nothing is changed and Claude Code uses its default for the model. Every session start logs the window and where it comes from. A changed value restarts the session at the next turn boundary (the variable cannot change in a running agent), like a changed account.
@@ -339,6 +341,31 @@ A failure is logged and never keeps the runner from reaching `drained`. The turn
 - **Failure:** the note is kept, and the next turn or boot tries again. `handoff-resume.json` in `ADJUTANT_STATE_DIR` counts the attempts; after 3 the note is ignored, but it stays in Hive until the next handoff.
 
 An older Hive without these endpoints is logged once and the runner restarts without a note. Ephemeral Flow workers never use handoff notes.
+
+## Sleep when idle
+
+`ADJUTANT_SLEEP_AFTER`, or `settings.sleep_after` of the Hive profile (a duration such as `"30m"`, or a number of minutes; `0` turns it off; it wins over the variable, and a value that cannot be read is logged and ignored, never a profile error), lets a persistent runner go to sleep by itself when it has nothing to do. Off by default. One-shot workers never sleep.
+
+**When it may sleep.** Only with `FLOW_URL` set (Flow keeps the [schedules](#schedules-in-flow-flow_url) and wakes the agent) and when Hive's provisioning says that it keeps a wake spec for the agent (`"wakeable": true`, at the top level or in `agent`). A Hive that does not say so means no. Otherwise the runner never sleeps and logs that once: `sleep: sleep_after is 30m, but the runner never sleeps: <reason>`.
+
+**Idle** means: no turn runs, nothing is queued (messages, reminders and Flow wakes, a self-started turn, a retry), no background task runs (that the agent reported), the runner does not wait for a sign-in and its agent has started, no drain is in progress and no Flow hold closed admission. Anything else resets the idle time. The runner logs one line when the idle time starts counting (`sleep: idle; the runner goes to sleep at <time> if nothing happens until then`).
+
+**Going to sleep.** After `sleep_after` of idle time it drains exactly as [`adjutant drain`](#graceful-drain-adjutant-drain) does, with the [handoff note](#handoff-note), and once drained:
+
+1. logs `sleep: going to sleep after N minutes idle; exiting with code 75`,
+2. sends `agent.state_changed` with `state` `stopped` and `reason` `sleep`,
+3. reports its turn state as idle in Sharkfin, as at any stop,
+4. exits with code `75`, so that its VM stops with its drives attached (`restart_policy: none`). Flow and Hive start it again on the next mention, schedule or wake, and the note carries its work over.
+
+`adjutant drain --status` reports the sleep drain as any other (`draining`, then `drained`). During the sleep drain Flow wakes are still read: a message or a wake that arrives then cancels the sleep, and the runner carries on (log: `sleep: a message or wake arrived during the sleep drain; not going to sleep`), as after `adjutant drain --cancel`. Once it is drained, wakes stay in Flow again for the next start. `adjutant drain --cancel` cancels a sleep drain too.
+
+### Exit codes of a persistent runner
+
+| Exit code | Meaning |
+|---|---|
+| `0` | Stopped by `SIGTERM`/`SIGINT` (a VM stop, a rolling update) |
+| `1`, `2` | It could not boot: a configuration error, or the Hive agent record is for another runtime (the log says which) |
+| `75` | It [went to sleep](#sleep-when-idle) after its idle time; not a failure. A wake starts it again |
 
 ## Turn state in Sharkfin
 

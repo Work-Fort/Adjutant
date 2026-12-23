@@ -149,9 +149,26 @@ func (p *Profile) TurnBudget() (d time.Duration, set bool, err error) {
 	return ParseTurnBudget(raw)
 }
 
+// SleepAfter returns settings.sleep_after of the profile (ParseSleepAfter).
+func (p *Profile) SleepAfter() (d time.Duration, set bool, err error) {
+	if p == nil || len(p.Settings) == 0 {
+		return 0, false, nil
+	}
+	var settings map[string]json.RawMessage
+	if json.Unmarshal(p.Settings, &settings) != nil {
+		return 0, false, nil
+	}
+	raw, ok := settings[SleepAfterSetting]
+	if !ok {
+		return 0, false, nil
+	}
+	return ParseSleepAfter(raw)
+}
+
 // IgnoredKeys names the parts of the profile that this agent ignores:
 // the API-only ones, settings.context_window and settings.claude_code_version
-// unless harness is Claude, and a settings.turn_budget that cannot be read.
+// unless harness is Claude, and a settings.turn_budget or settings.sleep_after
+// that cannot be read.
 func (p *Profile) IgnoredKeys(harness string) []string {
 	if p == nil {
 		return nil
@@ -167,6 +184,11 @@ func (p *Profile) IgnoredKeys(harness string) []string {
 	for k := range settings {
 		if k == TurnBudgetSetting {
 			if _, _, err := p.TurnBudget(); err == nil {
+				continue
+			}
+		}
+		if k == SleepAfterSetting {
+			if _, _, err := p.SleepAfter(); err == nil {
 				continue
 			}
 		}
@@ -258,6 +280,10 @@ func (c *Config) ApplyProfile(p *Profile) error {
 	c.TurnBudget = c.envTurnBudget
 	if d, set, err := p.TurnBudget(); set && err == nil {
 		c.TurnBudget = d
+	}
+	c.SleepAfter = c.envSleepAfter
+	if d, set, err := p.SleepAfter(); set && err == nil {
+		c.SleepAfter = d
 	}
 	c.FromProfile = true
 	return nil

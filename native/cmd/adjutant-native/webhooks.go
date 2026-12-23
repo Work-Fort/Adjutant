@@ -13,6 +13,7 @@ import (
 	"github.com/Work-Fort/Adjutant/native/internal/config"
 	"github.com/Work-Fort/Adjutant/native/internal/drain"
 	"github.com/Work-Fort/Adjutant/native/internal/hook"
+	"github.com/Work-Fort/Adjutant/native/internal/idle"
 	"github.com/Work-Fort/Adjutant/native/internal/jobs"
 	"github.com/Work-Fort/Adjutant/native/internal/llm"
 	"github.com/Work-Fort/Adjutant/native/internal/profileboot"
@@ -72,6 +73,10 @@ func announceStart(ctl *drain.Controller) {
 	}, ""))
 }
 
+// asleep is set when the runner exits to go to sleep: its last
+// agent.state_changed (state stopped) then has reason idle.Reason.
+var asleep atomic.Bool
+
 // stopWebhooks reports the runner as stopped and flushes the queue, bounded.
 func stopWebhooks(ctl *drain.Controller, timeout time.Duration) {
 	if webhooks == nil {
@@ -80,9 +85,13 @@ func stopWebhooks(ctl *drain.Controller, timeout time.Duration) {
 	if ctl != nil {
 		state, _ := ctl.Status()
 		boot, health := ctl.Report()
+		reason := "shutdown"
+		if asleep.Load() {
+			reason = idle.Reason
+		}
 		webhooks.AgentStateChanged(agentState(drain.Change{
 			Previous: state, State: state, Since: time.Now(), PreviousReady: boot.Ready,
-			Boot: boot, Health: health, Reason: "shutdown", At: time.Now(),
+			Boot: boot, Health: health, Reason: reason, At: time.Now(),
 		}, "stopped"))
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), min(2*max(timeout, time.Second), maxWebhookFlush))

@@ -35,6 +35,7 @@ type handoffHive struct {
 	legacy       bool     // no handoff fields or endpoints
 	refuseDelete bool
 	sticky       string // provisioning keeps returning this note
+	wakeable     bool   // provisioning says "wakeable": true
 }
 
 func newHandoffHive(t *testing.T, runtime string) *handoffHive {
@@ -44,6 +45,9 @@ func newHandoffHive(t *testing.T, runtime string) *handoffHive {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		out := map[string]any{"agent": map[string]string{"id": "a", "name": "tester", "runtime": runtime}}
+		if f.wakeable {
+			out["wakeable"] = true
+		}
 		if !f.legacy {
 			out["shutdown_handoff_prompt"] = f.prompt
 			if f.content != "" {

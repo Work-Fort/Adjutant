@@ -24,6 +24,7 @@ func TestSameAsACP(t *testing.T) {
 		"holdclient/holdclient.go", "holdclient/holdclient_test.go",
 		"hold/hold.go", "hold/hold_test.go", "watch/handin.go", "watch/handin_test.go",
 		"holdclient/status.go", "holdclient/status_test.go",
+		"idle/idle.go", "idle/idle_test.go", "idle/sleep.go", "idle/sleep_test.go",
 	} {
 		ours, err := os.ReadFile(filepath.Join("..", filepath.FromSlash(name)))
 		if err != nil {
