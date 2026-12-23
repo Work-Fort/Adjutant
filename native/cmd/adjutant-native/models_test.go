@@ -139,9 +139,11 @@ func TestModelsChatGPTPlan(t *testing.T) {
 	}
 }
 
-// TestModelsPushNonAgentIdentity: `models --push --account` with a Hive
-// identity that is not a registered agent (HTTP 403/404 on /v1/agents/me*)
-// uses the env config and still pushes; 401 and 5xx still fail.
+// TestModelsPushNonAgentIdentity: `models --push` for ADJUTANT_ACCOUNT with a
+// Hive identity that is not a registered agent (HTTP 403/404 on
+// /v1/agents/me*) uses the env config and still pushes; 401 and 5xx still
+// fail. (With --account and an env provider the lookup is skipped:
+// TestModelsPushOtherAccountAsAgent.)
 func TestModelsPushNonAgentIdentity(t *testing.T) {
 	for _, tc := range []struct {
 		status   int
@@ -192,7 +194,7 @@ func TestModelsPushNonAgentIdentity(t *testing.T) {
 				"ADJUTANT_OPENAI_BASE_URL":     "",
 				"ADJUTANT_CREDENTIAL_REF":      "",
 				"ADJUTANT_HARNESS":             "",
-				"ADJUTANT_ACCOUNT":             "",
+				"ADJUTANT_ACCOUNT":             "chatgpt-plan",
 				"ADJUTANT_SECRETS_DIR":         dir,
 				"ADJUTANT_AUTH_SHARE_DIR":      dir,
 				"FLOW_WORK_ITEM_ID":            "",
@@ -210,7 +212,7 @@ func TestModelsPushNonAgentIdentity(t *testing.T) {
 			defer func() { discoverModelsFn = orig }()
 
 			var out strings.Builder
-			code := runModels([]string{"--push", "--account", "chatgpt-plan"}, &out)
+			code := runModels([]string{"--push"}, &out)
 			if code != tc.wantCode {
 				t.Fatalf("exit code %d, want %d", code, tc.wantCode)
 			}
@@ -230,6 +232,119 @@ func TestModelsPushNonAgentIdentity(t *testing.T) {
 			}
 			if len(pushed) != 1 || pushed[0] != "/v1/catalog/accounts/chatgpt-plan/models" || !strings.Contains(pushBody, "gpt-5.5") {
 				t.Fatalf("pushed %v body %s", pushed, pushBody)
+			}
+		})
+	}
+}
+
+// TestModelsPushOtherAccountAsAgent: a registered Hive agent of another
+// runtime (adjutant-acp, whose own profile is another account) runs
+// `models --push --account anthropic-api` with an explicit env provider: it
+// never asks /v1/agents/me*, discovers with the env config and pushes to the
+// requested account with its Hive credentials.
+func TestModelsPushOtherAccountAsAgent(t *testing.T) {
+	var mu sync.Mutex
+	var agentCalls int
+	var pushed []string
+	var pushAuth string
+	hive := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/agents/me"):
+			agentCalls++
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"agent":{"name":"adjutant-lead","runtime":"adjutant-acp"},"runtime":"adjutant-acp","profile":{"account":"chatgpt-plan","runtime":"adjutant-acp","provider":"openai-chatgpt","model":"gpt-5.5"}}`)
+		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/v1/catalog/accounts/"):
+			pushed = append(pushed, r.URL.Path)
+			pushAuth = r.Header.Get("Authorization")
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer hive.Close()
+
+	dir := t.TempDir()
+	keyFile := filepath.Join(dir, "api-key")
+	if err := os.WriteFile(keyFile, []byte("sk-ant-test\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range map[string]string{
+		"HIVE_URL":                     hive.URL,
+		"HIVE_TOKEN":                   "agent-token",
+		"HIVE_TOKEN_FILE":              "",
+		"ADJUTANT_HIVE_RETRY_ATTEMPTS": "1",
+		"ADJUTANT_EXPECTED_RUNTIME":    "",
+		"ADJUTANT_PROVIDER":            "anthropic",
+		"ADJUTANT_NATIVE_API_KEY_FILE": keyFile,
+		"ADJUTANT_NATIVE_API_KEY":      "",
+		"ADJUTANT_NATIVE_BASE_URL":     "",
+		"ADJUTANT_NATIVE_MODEL":        "",
+		"ADJUTANT_ANTHROPIC_API_KEY":   "",
+		"ADJUTANT_OPENAI_API_KEY":      "",
+		"ADJUTANT_OPENAI_API_KEY_FILE": "",
+		"ADJUTANT_OPENAI_BASE_URL":     "",
+		"ADJUTANT_OPENAI_MODEL":        "",
+		"ADJUTANT_CREDENTIAL_REF":      "",
+		"ADJUTANT_HARNESS":             "",
+		"ADJUTANT_ACCOUNT":             "",
+		"ADJUTANT_SECRETS_DIR":         dir,
+		"ADJUTANT_AUTH_SHARE_DIR":      dir,
+		"FLOW_WORK_ITEM_ID":            "",
+		config.DispatchProfileEnv:      "",
+	} {
+		t.Setenv(k, v)
+	}
+
+	var seenCfg config.Config
+	orig := discoverModelsFn
+	discoverModelsFn = func(_ context.Context, cfg config.Config) ([]catalog.Model, bool, error) {
+		seenCfg = cfg
+		return []catalog.Model{{ID: "claude-test-1"}}, true, nil
+	}
+	defer func() { discoverModelsFn = orig }()
+
+	var out strings.Builder
+	if code := runModels([]string{"--push", "--account", "anthropic-api"}, &out); code != 0 {
+		t.Fatalf("exit code %d, want 0", code)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if agentCalls != 0 {
+		t.Fatalf("asked /v1/agents/me* %d time(s)", agentCalls)
+	}
+	if seenCfg.Provider != config.ProviderAnthropic || seenCfg.OpenAIAPIKeyFile != keyFile {
+		t.Fatalf("discovery cfg: provider=%q key file=%q", seenCfg.Provider, seenCfg.OpenAIAPIKeyFile)
+	}
+	if len(pushed) != 1 || pushed[0] != "/v1/catalog/accounts/anthropic-api/models" {
+		t.Fatalf("pushed %v", pushed)
+	}
+	if pushAuth != "Bearer agent-token" {
+		t.Fatalf("push Authorization = %q", pushAuth)
+	}
+}
+
+func TestModelsEnvOnly(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		account string
+		env     map[string]string
+		want    bool
+	}{
+		{"no account", "", map[string]string{"ADJUTANT_PROVIDER": "anthropic"}, false},
+		{"account without env provider", "acct", nil, false},
+		{"account with provider", "acct", map[string]string{"ADJUTANT_PROVIDER": "anthropic"}, true},
+		{"account with native base URL", "acct", map[string]string{"ADJUTANT_NATIVE_BASE_URL": "https://llm.example/v1"}, true},
+		{"account with openai base URL", "acct", map[string]string{"ADJUTANT_OPENAI_BASE_URL": "https://llm.example/v1"}, true},
+		{"account with anthropic base URL", "acct", map[string]string{"ADJUTANT_ANTHROPIC_BASE_URL": "https://llm.example"}, true},
+		{"blank provider", "acct", map[string]string{"ADJUTANT_PROVIDER": "  "}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			getenv := func(k string) string { return tc.env[k] }
+			if got := modelsEnvOnly(tc.account, getenv); got != tc.want {
+				t.Fatalf("modelsEnvOnly = %t, want %t", got, tc.want)
 			}
 		})
 	}
