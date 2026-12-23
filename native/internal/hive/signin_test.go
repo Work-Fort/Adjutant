@@ -117,3 +117,20 @@ func TestSignInsCarryBaseURL(t *testing.T) {
 		t.Fatalf("%+v, %v", got, err)
 	}
 }
+
+func TestSignInsOldAndNewFormat(t *testing.T) {
+	want := SignInAccount{Account: "a", Kind: "chatgpt", CredentialRef: "a", State: "connected", Connected: true}
+	for _, body := range []string{
+		// Hive today: a bare array with every field.
+		`[{"account":"a","kind":"chatgpt","credential_ref":"a","base_url":"","state":"connected","connected":true,"start_id":"","start_requested_at":null}]`,
+		// The wire helpers: the ListSignInsResponse wrapper, defaults left out.
+		`{"sign_ins":[{"account":"a","kind":"chatgpt","credential_ref":"a","state":"connected","connected":true}]}`,
+		// A field that does not decode is left out, the entry kept.
+		`{"sign_ins":[{"account":"a","kind":"chatgpt","credential_ref":"a","state":"connected","connected":true,"start_requested_at":"soon","later":1}]}`,
+	} {
+		got, err := parseSignIns([]byte(body))
+		if err != nil || len(got) != 1 || got[0] != want {
+			t.Fatalf("%s: %+v %v", body, got, err)
+		}
+	}
+}

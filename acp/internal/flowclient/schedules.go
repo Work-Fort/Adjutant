@@ -4,13 +4,16 @@ package flowclient
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
 
 	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
 	"github.com/Work-Fort/Proto/wire"
+	"google.golang.org/protobuf/proto"
+
+	"github.com/Work-Fort/Adjutant/acp/internal/protoread"
 )
 
 // CreateSchedule creates a schedule for the caller: POST /v1/schedules.
@@ -36,8 +39,8 @@ func (c *Client) CreateSchedule(ctx context.Context, s *flowv1.Schedule) (*flowv
 		return nil, err
 	}
 	out := &flowv1.Schedule{}
-	if err := wire.Unmarshal(data, out); err != nil {
-		return nil, fmt.Errorf("flow: decode schedule: %w", err)
+	if err := decode("schedule", data, out); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -54,21 +57,27 @@ func (c *Client) ListSchedules(ctx context.Context, enabledOnly bool) ([]*flowv1
 	if err != nil {
 		return nil, err
 	}
-	var list struct {
-		Schedules []json.RawMessage `json:"schedules"`
+	list := &flowv1.ListSchedulesResponse{}
+	if err := decode("schedules", data, list); err != nil {
+		return nil, err
 	}
-	if err := json.Unmarshal(data, &list); err != nil {
-		return nil, fmt.Errorf("flow: decode schedules: %w", err)
+	if list.Schedules == nil {
+		return []*flowv1.Schedule{}, nil
 	}
-	out := make([]*flowv1.Schedule, 0, len(list.Schedules))
-	for _, raw := range list.Schedules {
-		s := &flowv1.Schedule{}
-		if err := wire.Unmarshal(raw, s); err != nil {
-			return nil, fmt.Errorf("flow: decode schedule: %w", err)
-		}
-		out = append(out, s)
+	return list.Schedules, nil
+}
+
+// decode reads a Flow answer into m. A field or list entry that does not
+// decode is logged and left out; only a body that is not a JSON object fails.
+func decode(what string, data []byte, m proto.Message) error {
+	dropped, err := protoread.Decode(data, m)
+	if err != nil {
+		return fmt.Errorf("flow: decode %s: %w", what, err)
 	}
-	return out, nil
+	if s := protoread.Summary(dropped); s != "" {
+		log.Printf("flow: %s: %s", what, s)
+	}
+	return nil
 }
 
 // DeleteSchedule deletes a schedule: DELETE /v1/schedules/{id}.

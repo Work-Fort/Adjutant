@@ -59,3 +59,20 @@ func TestMalformedListIsAnError(t *testing.T) {
 		}
 	}
 }
+
+func TestSignInsOldAndNewFormat(t *testing.T) {
+	for _, body := range []string{
+		// Hive today: a bare array with every field.
+		`[{"account":"a","kind":"claude-acp","credential_ref":"a","base_url":"","state":"connected","connected":true,"start_id":"","start_requested_at":null}]`,
+		// The wire helpers: the ListSignInsResponse wrapper, defaults left out.
+		`{"sign_ins":[{"account":"a","kind":"claude-acp","credential_ref":"a","state":"connected","connected":true}]}`,
+		// A field that does not decode is left out, the entry kept.
+		`{"sign_ins":[{"account":"a","kind":"claude-acp","credential_ref":"a","state":"connected","connected":true,"start_requested_at":"soon","later":1}]}`,
+	} {
+		list, err := parseAccounts([]byte(body))
+		want := Account{Account: "a", Kind: "claude-acp", CredentialRef: "a", State: "connected", Connected: true}
+		if err != nil || len(list) != 1 || list[0] != want {
+			t.Fatalf("%s: %+v %v", body, list, err)
+		}
+	}
+}

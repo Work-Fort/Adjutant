@@ -88,7 +88,7 @@ func (c *AppliedProfileClient) Put(ctx context.Context, applied AppliedProfile) 
 	case code < 200 || code >= 300:
 		return status, fmt.Errorf("put applied profile: HTTP %d", code)
 	}
-	if len(body) > 0 && json.Unmarshal(body, &status) != nil {
+	if status, err = decodeAppliedStatus(body); err != nil {
 		return status, errors.New("put applied profile: invalid response")
 	}
 	return status, nil

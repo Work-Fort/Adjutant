@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Fail on a new outgoing WorkFort service call whose body is not a Proto type"
+set -euo pipefail
+export LC_ALL=C
+
+# Every call between WorkFort services has a Proto type (Proto
+# docs/service-calls.md), encoded only with the wire helpers. Adjutant calls
+# Hive, Flow and the webhook sinks over HTTP; it reaches Sharkfin and Nexus only
+# through their CLIs, with no JSON body.
+#
+# Every Go package that builds an HTTP request (http.NewRequest) is checked:
+#  - a package in external[] talks to something other than a WorkFort service
+#    (model providers, OAuth) and is skipped;
+#  - in every other package, a body may only come from wire.Marshal or
+#    wire.MarshalStandardWebhook. encoding/json writers (json.Marshal,
+#    json.NewEncoder) and direct protojson writers are refused, except the
+#    ones in allowed[], which predate the rule: the reader on the other side
+#    has not adopted the Proto type yet, so these writers switch later
+#    ("writers second"). Lower a count when you switch a writer; never raise
+#    one.
+#
+# A new package that builds requests is checked by default; add it to
+# external[] only when it never calls a WorkFort service.
+
+cd "$(dirname "$0")/../../.."
+
+declare -A external=(
+  [native/internal/auth]="OAuth and API-key checks with model providers"
+  [native/internal/llm]="model provider APIs"
+)
+
+# Files in a checked package whose JSON writers only write local files.
+declare -A local_files=(
+  [acp/internal/signin/keeper.go]="sign-in state and credential files on the share"
+)
+
+# file => number of hand-written writers it may have.
+declare -A allowed=(
+  # PUT /v1/agents/me/applied-profile (ReportAppliedProfileRequest)
+  [acp/internal/hive/applied.go]=1
+  [native/internal/hive/applied.go]=1
+  # PUT /v1/agents/me/handoff (PutHandoffRequest)
+  [acp/internal/hive/handoff.go]=1
+  [native/internal/hive/handoff.go]=1
+  # PUT /v1/catalog/accounts/{account}/models
+  [acp/internal/hive/models.go]=1
+  [native/internal/catalog/catalog.go]=2
+  # Sign-in request and state (SignInRequest, ReportSignInStateRequest)
+  [acp/internal/signin/hive.go]=1
+  [native/internal/hive/signin.go]=1
+)
+
+writers='json\.Marshal(Indent)?\(|json\.NewEncoder\(|protojson\.Marshal\(|protojson\.MarshalOptions\{'
+
+mapfile -t dirs < <(grep -rlE --include='*.go' 'http\.NewRequest' acp native | grep -v '_test\.go$' | xargs -n1 dirname | sort -u)
+if [ "${#dirs[@]}" -eq 0 ]; then
+  echo "::error::no package builds an HTTP request: the check is looking in the wrong place" >&2
+  exit 1
+fi
+
+failed=0
+checked=0
+for dir in "${dirs[@]}"; do
+  [ -n "${external[$dir]+x}" ] && continue
+  checked=$((checked + 1))
+  for file in "$dir"/*.go; do
+    case "$file" in *_test.go) continue ;; esac
+    [ -n "${local_files[$file]+x}" ] && continue
+    hits="$(grep -nE "$writers" "$file" || true)"
+    n=0
+    [ -n "$hits" ] && n="$(wc -l <<<"$hits")"
+    allow="${allowed[$file]:-0}"
+    if [ "$n" -gt "$allow" ]; then
+      echo "::error file=${file}::${file} writes ${n} body(ies) without the wire helpers (allowed: ${allow}). Encode service call bodies as a Proto type with wire.Marshal (Proto docs/service-calls.md):" >&2
+      while IFS= read -r hit; do echo "  ${hit}" >&2; done <<<"$hits"
+      failed=1
+    elif [ "$n" -lt "$allow" ]; then
+      echo "::error file=${file}::${file} has ${n} hand-written writer(s) but is allowed ${allow}: lower its count in .mise/tasks/check/service-types" >&2
+      failed=1
+    fi
+  done
+done
+
+for file in "${!allowed[@]}" "${!local_files[@]}"; do
+  if [ ! -f "$file" ]; then
+    echo "::error::${file} is listed but does not exist: remove it from .mise/tasks/check/service-types" >&2
+    failed=1
+  fi
+done
+
+if [ "$failed" -eq 0 ]; then
+  echo "service call bodies: ${checked} packages checked, $((${#dirs[@]} - checked)) external"
+fi
+exit "$failed"

@@ -12,7 +12,10 @@ import (
 	"net/url"
 	"strings"
 
+	hivev1 "github.com/Work-Fort/Proto/gen/go/workfort/hive/v1"
+
 	"github.com/Work-Fort/Adjutant/acp/internal/config"
+	"github.com/Work-Fort/Adjutant/acp/internal/protoread"
 )
 
 // CatalogModel is a model of an account in Hive's catalog.
@@ -154,20 +157,13 @@ type Account struct {
 	Kind string
 }
 
-type accountJSON struct {
+// legacyAccount is the key older Hive servers named the account by.
+type legacyAccount struct {
 	Account string `json:"account"`
-	Name    string `json:"name"`
-	Kind    string `json:"kind"`
 }
 
-func (a accountJSON) name() string {
-	if a.Account != "" {
-		return a.Account
-	}
-	return a.Name
-}
-
-// Accounts lists the accounts of the catalog.
+// Accounts lists the accounts of the catalog: a bare list (today) or a
+// ListProviderAccountsResponse, of workfort.hive.v1.ProviderAccount.
 func (c *CatalogClient) Accounts(ctx context.Context) ([]Account, error) {
 	body, err := c.do(ctx, http.MethodGet, "", nil)
 	if err != nil {
@@ -179,11 +175,17 @@ func (c *CatalogClient) Accounts(ctx context.Context) ([]Account, error) {
 	}
 	out := make([]Account, 0, len(items))
 	for _, item := range items {
-		var a accountJSON
-		if json.Unmarshal(item, &a) != nil || a.name() == "" {
+		var in hivev1.ProviderAccount
+		var legacy legacyAccount
+		_ = json.Unmarshal(item, &legacy)
+		name := legacy.Account
+		if _, err := protoread.Decode(item, &in); err == nil && name == "" {
+			name = in.GetName()
+		}
+		if name == "" {
 			return nil, fmt.Errorf("hive list accounts: malformed answer: an entry has no name")
 		}
-		out = append(out, Account{Name: a.name(), Kind: a.Kind})
+		out = append(out, Account{Name: name, Kind: in.GetKind()})
 	}
 	return out, nil
 }

@@ -546,3 +546,32 @@ func TestHealthHasCapability(t *testing.T) {
 		}
 	}
 }
+
+func TestListSchedulesOldAndNewFormat(t *testing.T) {
+	for name, body := range map[string]string{
+		// Flow's hand-written writer today: every field, numbers.
+		"old": `{"schedules":[{"id":"s1","agent_id":"a","name":"n","prompt":"p","enabled":true,"cron_expr":"","interval":"60s","run_at":null,"next_run_at":"2026-12-23T12:00:00Z","last_fired_at":null}]}`,
+		// The wire helpers: defaults left out.
+		"new": `{"schedules":[{"id":"s1","agent_id":"a","name":"n","prompt":"p","enabled":true,"interval":"60s","next_run_at":"2026-12-23T12:00:00Z"}]}`,
+		// A broken entry is left out, not a failure.
+		"broken": `{"schedules":[{"id":"s1","agent_id":"a","name":"n","prompt":"p","enabled":true,"interval":"60s","next_run_at":"2026-12-23T12:00:00Z"},{"id":"s2","enabled":"yes"}],"later":1}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(body))
+			}))
+			defer srv.Close()
+			c, err := flowclient.New(flowclient.Config{URL: srv.URL, Token: "tok"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			list, err := c.ListSchedules(context.Background(), true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(list) != 1 || list[0].GetId() != "s1" || !list[0].GetEnabled() || list[0].GetInterval().AsDuration() != time.Minute || list[0].GetRunAt() != nil {
+				t.Fatalf("got %v", list)
+			}
+		})
+	}
+}
