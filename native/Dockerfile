@@ -8,6 +8,11 @@ ARG SHARKFIN_IMAGE=ghcr.io/work-fort/sharkfin:v0.132.1
 ARG HIVE_IMAGE=ghcr.io/work-fort/hive:v0.74.0
 ARG COMBINE_IMAGE=ghcr.io/work-fort/combine:v0.31.2
 ARG FLOW_IMAGE=ghcr.io/work-fort/flow:v0.98.2
+# Brave's search CLI for `websearch` (MPL-2.0, unmodified release binary from
+# https://github.com/brave/brave-search-cli). Same in all Dockerfiles, too.
+ARG BX_VERSION=1.8.0
+ARG BX_SHA256_AMD64=212305787630a519506cfe7d4d33648c7f2b577cc58f2b3f6a702e852d621ea8
+ARG BX_SHA256_ARM64=1534cc2dc0ca0ef9b8b0e8fbf2f4aa912d5845ff6db2e6f6056b402cae6d3dee
 
 FROM --platform=$BUILDPLATFORM golang:1.26-bookworm AS build
 WORKDIR /src
@@ -83,7 +88,22 @@ COPY --from=flow     /usr/local/bin/flow       /usr/local/bin/flow
 # adjutant-openai is the deprecated former name, kept during the rename.
 RUN chmod 755 /usr/local/bin/adjutant-native /usr/local/bin/sharkfin /usr/local/bin/hive /usr/local/bin/combine /usr/local/bin/flow \
     && ln -s adjutant-native /usr/local/bin/adjutant \
+    && ln -s adjutant-native /usr/local/bin/websearch \
     && ln -s adjutant-native /usr/local/bin/adjutant-openai
+
+ARG TARGETARCH
+ARG BX_VERSION
+ARG BX_SHA256_AMD64
+ARG BX_SHA256_ARM64
+RUN set -eu; \
+    case "${TARGETARCH}" in \
+      amd64) sum="${BX_SHA256_AMD64}" ;; \
+      arm64) sum="${BX_SHA256_ARM64}" ;; \
+      *) echo "no bx release for ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL -o /usr/local/bin/bx "https://github.com/brave/brave-search-cli/releases/download/v${BX_VERSION}/bx-${BX_VERSION}-linux-${TARGETARCH}"; \
+    echo "${sum}  /usr/local/bin/bx" | sha256sum -c -; \
+    chmod 755 /usr/local/bin/bx
 
 # Non-root runtime user (numeric 1000:1000). Nexus parseNumericUser only
 # accepts a numeric UID:GID from the image config, so the USER line below must

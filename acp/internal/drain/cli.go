@@ -48,6 +48,7 @@ replaced. Every form returns immediately and prints the resulting state
 const seeAlso = `
 See also: adjutant skills list (built-in guides for agents)
           adjutant cron --help (reminders, repeating or one-time)
+          adjutant websearch --help (web search as JSON; also: websearch)
           adjutant check (one-shot provider test)
           adjutant version
 `

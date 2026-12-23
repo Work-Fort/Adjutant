@@ -165,8 +165,30 @@ adjutant skills show <name>   # the guide as Markdown
 | `adjutant-flow-worker` | Working as a [one-shot Flow worker](#flow-work-items) |
 | `adjutant-runtime` | Messages, restarts, `adjutant drain`, profile changes, `adjutant check` and the environment |
 | `adjutant-schedules` | [`adjutant cron`](#reminders-adjutant-cron) |
+| `adjutant-web-search` | [`websearch`](#web-search-websearch) |
 
 They are part of the binary and need no configuration, network or running runner, so they also work in one-shot workers. Exit codes: `0` done, `1` unknown guide, `2` usage error. The guides are the same as in [`adjutant-acp`](../acp/README.md#built-in-guides-adjutant-skills) except where the runners differ, plus `adjutant-background-jobs`. The files are in `internal/skills`; tests check that the commands and flags in them exist and that both copies stay the same.
+
+## Web search (`websearch`)
+
+The standard web search tool for agents (wi_821aa583). `websearch` (a link to the runner; `adjutant websearch` is the same) prints one JSON object whatever provider answers, and the same in [`adjutant-acp`](../acp/README.md#web-search-websearch):
+
+```sh
+websearch --count 5 --freshness pw --site go.dev 'net/http timeouts'
+# {"query":"net/http timeouts","provider":"brave","results":[{"rank":1,"title":"…","url":"https://…","snippet":"…","provider":"brave"}]}
+websearch --providers   # {"providers":[{"name":"brave","default":true,"ready":true}]}
+```
+
+On failure it prints `{"query","provider","results":[],"error":{"code","message"}}` and exits `1` provider error, `2` usage error, `77` key missing or rejected, `79` unreachable, `80` rate limit or quota, `81` provider tool missing, `82` timeout (the codes of [`--check`](#provider-test---check)). Field names follow the Proto JSON mapping, so the output stays the same when the generated Proto type replaces the local one.
+
+**Brave** (default, the only provider so far) runs Brave's own CLI [`bx`](https://github.com/brave/brave-search-cli) (MPL-2.0), pinned to v1.8.0 with checksums in the image (`BX_*` build args). Tested on that release: it reads `api_key` from the file given with `--config`, sends exactly one request per call (no retries, also not on `429`), never prints the key, and exits `2` before any request when the key is missing. It runs with stdin closed and without `BRAVE_SEARCH_*` variables, so the key comes only from a file and requests go only to Brave. `websearch` checks the key file before it starts `bx`, so `bx` never asks for a key. `bx`'s own messages are never passed on: they suggest `bx config show-key`, which prints the key. Results come from `bx web` (title, URL and description, with tags removed).
+
+The key file is a JSON object `{"api_key": "…"}`, mounted read-only and readable by the agent user (UID 1000), because `websearch` runs as the agent. The first file that exists is used:
+
+1. `$XDG_CONFIG_HOME/brave-search/config.json`, else `~/.config/brave-search/config.json` (`bx`'s own place; `/home/agent/.config/…` in the images)
+2. `/run/workfort-auth/brave-search/config.json`: a Brave Search tool account mounted like the other logins
+
+Never put the key in an environment variable, a compose file or a flag. Tool accounts in Hive and usage counting in Allot (wi_da5cff1e) are not wired in yet.
 
 ## Graceful drain (`adjutant drain`)
 

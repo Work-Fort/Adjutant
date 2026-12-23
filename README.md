@@ -41,6 +41,10 @@ All variants prefer **TLS 1.3 mTLS** (`ADJUTANT_TLS_CERT`, `ADJUTANT_TLS_KEY`, `
 
 Both runtimes have `adjutant cron` for reminders the agent sets for itself, repeating (`--every`, `--schedule`) or one-time (`--in`, `--at`), and `adjutant version` (or `--version`), which prints the runner's release. See [`native/README.md`](native/README.md#reminders-adjutant-cron) and [`acp/README.md`](acp/README.md#reminders-adjutant-cron).
 
+### Web search
+
+Both runtimes have `websearch` (also `adjutant websearch`), the standard web search tool for agents: one JSON result format for every provider, Brave (`bx`, bundled and pinned) first. The key is a read-only JSON file, never an environment variable. See [`acp/README.md`](acp/README.md#web-search-websearch) and `adjutant skills show adjutant-web-search`.
+
 ## Sharkfin card presses (ACP and native)
 
 A press appears in the sender header, before the original message text. For example:
@@ -64,7 +68,7 @@ mise run native:test           # run native unit tests
 mise run native:build          # build adjutant-native:local
 mise run acp:test              # run acp unit tests
 mise run acp:build             # build adjutant-acp:local
-mise run check:bundled-tools   # check that all images bundle the same Sharkfin, Hive, Combine and Flow
+mise run check:bundled-tools   # check that all images bundle the same Sharkfin, Hive, Combine, Flow and bx
 mise run check:image -- adjutant-acp:local   # print the bundled versions and test the state folders of a built image
 mise run check:no-vendor-tools -- adjutant-acp:local   # fail if any layer of a built image contains Claude Code, agy or Copilot
 mise run tools-updater:test    # run tools-updater offline tests

@@ -49,6 +49,7 @@ const seeAlso = `
 See also: adjutant skills list (built-in guides for agents)
           adjutant bg --help (background jobs, adjutant-native only)
           adjutant cron --help (reminders, repeating or one-time)
+          adjutant websearch --help (web search as JSON; also: websearch)
           adjutant check (one-shot provider test)
           adjutant version
 `
