@@ -72,9 +72,14 @@ func TestWorkerDeadlineFromEnv(t *testing.T) {
 
 // A turn of a persistent agent that runs past its budget is warned before its
 // next model call, stopped at the budget, and gets a last turn. Its messages
-// are not kept for a retry.
+// are not kept for a retry. ADJUTANT_MAX_TURNS is set out of reach so the
+// turn ends on its budget however fast the fake model loop runs.
 func TestTurnBudgetWarnsThenWrapsUp(t *testing.T) {
-	h := startDaemon(t, map[string]string{"ADJUTANT_TURN_BUDGET": "10s", "ADJUTANT_TURN_WRAPUP": "1s"})
+	h := startDaemon(t, map[string]string{
+		"ADJUTANT_TURN_BUDGET": "10s",
+		"ADJUTANT_TURN_WRAPUP": "1s",
+		"ADJUTANT_MAX_TURNS":   "100000",
+	})
 	h.mu.Lock()
 	h.toolLoop = true
 	h.mu.Unlock()
