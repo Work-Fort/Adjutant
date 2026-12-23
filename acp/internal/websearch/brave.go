@@ -63,6 +63,11 @@ func braveConfig(getenv func(string) string) string {
 	return braveAccountPath
 }
 
+// braveKeyHint says where a key goes today: a Hive tool binding, whose plain
+// key file sits in the auth share. The bx config.json paths are older.
+const braveKeyHint = "The preferred route is a Hive tool binding (" + BraveToolID + ") that grants the agent a Brave Search tool account; " +
+	"its plain key goes in $ADJUTANT_AUTH_SHARE_DIR/brave-search/api-key (default " + DefaultCredentialDir + "/brave-search/api-key)"
+
 // BraveToolID is the Hive tool ID of Brave Search tool accounts.
 const BraveToolID = "web-search.brave"
 
@@ -93,7 +98,7 @@ func (b brave) Ready(env Env) *Error {
 		return e
 	}
 	path := cred.Path
-	missing := &Error{Code: CodeNoKey, Message: "no Brave Search key: neither " + BraveConfigPath(env.Getenv) + " nor " + braveAccountPath + " is a readable file; the agent needs a Brave Search tool account"}
+	missing := &Error{Code: CodeNoKey, Message: "no Brave Search key: neither " + BraveConfigPath(env.Getenv) + " nor " + braveAccountPath + " is a readable file. " + braveKeyHint}
 	if cred.Hive {
 		if _, err := readPlainKey(path); err != nil {
 			return &Error{Code: CodeNoKey, Message: "no Brave Search key: " + path + ", named by the agent's Hive tool binding, is not a readable file with the key; no request was made"}

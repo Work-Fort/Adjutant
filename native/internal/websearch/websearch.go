@@ -68,8 +68,11 @@ outcome=... results=N" (tool_account_id is the agent's Hive tool account,
 
 With Hive the key comes from the agent's Hive tool binding for the tool
 (web-search.brave): the plain key in <auth share>/<ref>/api-key (default
-/run/workfort-auth/<ref>/api-key). Without a binding or that file websearch
-exits 77 and sends nothing.
+/run/workfort-auth/<ref>/api-key), for example
+$ADJUTANT_AUTH_SHARE_DIR/brave-search/api-key. Without a binding or that file
+websearch exits 77 and sends nothing. Without Hive (single host) it reads bx's
+older config.json: ~/.config/brave-search/config.json, else
+/run/workfort-auth/brave-search/config.json.
 
 Exit codes: 0 results (maybe none), 1 provider error, 2 usage error,
 77 key missing or rejected, 79 provider unreachable, 80 rate limit or
