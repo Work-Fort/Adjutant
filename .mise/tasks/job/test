@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Run one test suite the way a Nexus test job does: no ADJUTANT_/HIVE_/FLOW_/SHARKFIN_/CLAUDE_ env"
+#USAGE arg "<suite>" help="native, acp, native-root, acp-root, hold-race, lint or tools-updater"
+set -euo pipefail
+
+# One suite per job (#workfort#3201). Runs in ghcr.io/work-fort/adjutant-build
+# (build/Dockerfile) or on any host with the same tools; see README.md,
+# "Test jobs".
+
+usage() {
+  echo "usage: mise run job:test <suite>" >&2
+  echo "suites: native acp native-root acp-root hold-race lint tools-updater" >&2
+  exit 2
+}
+[ "$#" -eq 1 ] || usage
+suite="$1"
+
+# A job never sees a worker's identity or service settings, so neither does
+# this run. Only the names are printed, never the values.
+for name in $(compgen -e); do
+  case "${name}" in
+    ADJUTANT_* | HIVE_* | FLOW_* | SHARKFIN_* | CLAUDE_*)
+      echo "job:test: unsetting ${name}" >&2
+      unset "${name}"
+      ;;
+  esac
+done
+
+root="$(cd "$(dirname "$0")/../../.." && pwd)"
+tasks="${root}/.mise/tasks"
+tmp="$(mktemp -d)"
+trap 'rm -rf "${tmp}"' EXIT
+
+# Root tests: directly when already root (a root-only run), else sudo -n.
+as_root() {
+  if [ "$(id -u)" -eq 0 ]; then
+    "$@"
+  else
+    sudo -n "$@"
+  fi
+}
+
+# Compile one test binary and run a single test of it as root.
+root_test() {
+  local variant="$1" pkg="$2" test="$3"
+  (cd "${root}/${variant}" && go test -c -o "${tmp}/${variant}-${test}.test" "${pkg}")
+  chmod 0755 "${tmp}"
+  as_root "${tmp}/${variant}-${test}.test" -test.run "^${test}\$" -test.v
+}
+
+case "${suite}" in
+  native | acp)
+    bash "${tasks}/${suite}/test"
+    ;;
+  native-root)
+    root_test native ./internal/privdrop TestDropAllThreads
+    ;;
+  acp-root)
+    root_test acp ./internal/privdrop TestDropAllThreads
+    root_test acp ./internal/claudebackup TestToolUserCannotTouchBackup
+    ;;
+  hold-race)
+    bash "${tasks}/hold/race"
+    ;;
+  lint)
+    cd "${root}"
+    bash -n tools-updater/entrypoint.sh tools-updater/tools/*.sh tools-updater/lib/*.sh tools-updater/test_tools_updater.sh
+    shellcheck \
+      tools-updater/entrypoint.sh \
+      tools-updater/tools/*.sh \
+      tools-updater/lib/*.sh \
+      tools-updater/test_tools_updater.sh \
+      .mise/tasks/native/* \
+      .mise/tasks/acp/* \
+      .mise/tasks/tools-updater/* \
+      .mise/tasks/check/* \
+      .mise/tasks/job/*
+    bash "${tasks}/check/bundled-tools"
+    ;;
+  tools-updater)
+    "${root}/tools-updater/test_tools_updater.sh"
+    ;;
+  *)
+    usage
+    ;;
+esac
