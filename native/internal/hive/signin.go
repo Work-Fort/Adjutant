@@ -12,7 +12,10 @@ import (
 	"net/url"
 	"strings"
 
+	hivev1 "github.com/Work-Fort/Proto/gen/go/workfort/hive/v1"
+
 	"github.com/Work-Fort/Adjutant/native/internal/config"
+	"github.com/Work-Fort/Adjutant/native/internal/protoread"
 )
 
 // Sign-in states the keeper reports to Hive.
@@ -98,9 +101,11 @@ func (c *SignInClient) GetSealed(ctx context.Context) (sealed SealedSignIn, foun
 	if err != nil || status == http.StatusNoContent {
 		return SealedSignIn{}, false, err
 	}
-	if err := json.Unmarshal(body, &sealed); err != nil {
+	var in hivev1.SealedSignIn
+	if _, err := protoread.Decode(body, &in); err != nil {
 		return SealedSignIn{}, false, fmt.Errorf("hive get sealed: decode response: %w", err)
 	}
+	sealed = SealedSignIn{RequestID: in.GetRequestId(), Sealed: in.GetSealed()}
 	if sealed.RequestID == "" && sealed.Sealed == "" {
 		return SealedSignIn{}, false, nil
 	}
@@ -148,35 +153,33 @@ func (l *SignInLister) SignIns(ctx context.Context) ([]SignInAccount, error) {
 	return parseSignIns(body)
 }
 
-// parseSignIns reads the list, bare or as the field sign_ins, accounts or
-// items of an object. Its errors never quote the answer.
+// parseSignIns reads the list, bare or as the field sign_ins (Hive's
+// ListSignInsResponse), accounts or items of an object. Each entry is a
+// workfort.hive.v1.KeptSignIn; a field of an entry that does not decode is
+// left out. Its errors never quote the answer.
 func parseSignIns(body []byte) ([]SignInAccount, error) {
 	malformed := func(why string) ([]SignInAccount, error) {
 		return nil, fmt.Errorf("hive get sign-ins: malformed answer: %s", why)
 	}
-	raw := json.RawMessage(bytes.TrimSpace(body))
-	if bytes.HasPrefix(raw, []byte("{")) {
-		var object map[string]json.RawMessage
-		if json.Unmarshal(raw, &object) != nil {
-			return malformed("not JSON")
-		}
-		raw = nil
-		for _, key := range []string{"sign_ins", "accounts", "items"} {
-			if v, ok := object[key]; ok {
-				raw = v
-				break
-			}
-		}
-	}
-	if !bytes.HasPrefix(raw, []byte("[")) {
+	items, ok := protoread.List(body, "sign_ins", "accounts", "items")
+	if !ok {
 		return malformed("no list")
 	}
-	var accounts []SignInAccount
-	if json.Unmarshal(raw, &accounts) != nil {
-		return malformed("not a list of accounts")
-	}
+	accounts := make([]SignInAccount, 0, len(items))
 	seen := map[string]bool{}
-	for _, a := range accounts {
+	for _, item := range items {
+		var in hivev1.KeptSignIn
+		if _, err := protoread.Decode(item, &in); err != nil {
+			return malformed("not a list of accounts")
+		}
+		a := SignInAccount{
+			Account:       in.GetAccount(),
+			Kind:          in.GetKind(),
+			CredentialRef: in.GetCredentialRef(),
+			BaseURL:       in.GetBaseUrl(),
+			State:         in.GetState(),
+			Connected:     in.GetConnected(),
+		}
 		if a.Account == "" || a.Kind == "" {
 			return malformed("an entry has no account or kind")
 		}
@@ -184,6 +187,7 @@ func parseSignIns(body []byte) ([]SignInAccount, error) {
 			return malformed("an account is listed twice")
 		}
 		seen[a.Account] = true
+		accounts = append(accounts, a)
 	}
 	return accounts, nil
 }

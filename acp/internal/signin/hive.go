@@ -20,7 +20,10 @@ import (
 	"strings"
 	"time"
 
+	hivev1 "github.com/Work-Fort/Proto/gen/go/workfort/hive/v1"
+
 	"github.com/Work-Fort/Adjutant/acp/internal/config"
+	"github.com/Work-Fort/Adjutant/acp/internal/protoread"
 )
 
 const maxResponseBytes = 1 << 20
@@ -126,33 +129,33 @@ func (c *Client) SignIns(ctx context.Context) ([]Account, error) {
 	return parseAccounts(body)
 }
 
+// parseAccounts reads the list, bare or as the field sign_ins (Hive's
+// ListSignInsResponse), accounts or items of an object. Each entry is a
+// workfort.hive.v1.KeptSignIn; a field of an entry that does not decode is
+// left out. Its errors never quote the answer.
 func parseAccounts(body []byte) ([]Account, error) {
 	malformed := func(why string) ([]Account, error) {
 		return nil, fmt.Errorf("hive get sign-ins: malformed answer: %s", why)
 	}
-	raw := json.RawMessage(bytes.TrimSpace(body))
-	if bytes.HasPrefix(raw, []byte("{")) {
-		var object map[string]json.RawMessage
-		if json.Unmarshal(raw, &object) != nil {
-			return malformed("not JSON")
-		}
-		raw = nil
-		for _, key := range []string{"sign_ins", "accounts", "items"} {
-			if v, ok := object[key]; ok {
-				raw = v
-				break
-			}
-		}
-	}
-	if !bytes.HasPrefix(raw, []byte("[")) {
+	items, ok := protoread.List(body, "sign_ins", "accounts", "items")
+	if !ok {
 		return malformed("no list")
 	}
-	var list []Account
-	if json.Unmarshal(raw, &list) != nil {
-		return malformed("not a list of accounts")
-	}
+	list := make([]Account, 0, len(items))
 	seen := map[string]bool{}
-	for _, a := range list {
+	for _, item := range items {
+		var in hivev1.KeptSignIn
+		if _, err := protoread.Decode(item, &in); err != nil {
+			return malformed("not a list of accounts")
+		}
+		a := Account{
+			Account:       in.GetAccount(),
+			Kind:          in.GetKind(),
+			CredentialRef: in.GetCredentialRef(),
+			State:         in.GetState(),
+			Connected:     in.GetConnected(),
+			StartID:       in.GetStartId(),
+		}
 		if a.Account == "" || a.Kind == "" {
 			return malformed("an entry has no account or kind")
 		}
@@ -160,6 +163,7 @@ func parseAccounts(body []byte) ([]Account, error) {
 			return malformed("an account is listed twice")
 		}
 		seen[a.Account] = true
+		list = append(list, a)
 	}
 	return list, nil
 }
@@ -176,10 +180,11 @@ func (c *Client) GetSealed(ctx context.Context, account string) (Sealed, bool, e
 	if err != nil || status == http.StatusNoContent {
 		return Sealed{}, false, err
 	}
-	var s Sealed
-	if err := json.Unmarshal(body, &s); err != nil {
+	var in hivev1.SealedSignIn
+	if _, err := protoread.Decode(body, &in); err != nil {
 		return Sealed{}, false, fmt.Errorf("hive get sealed: malformed answer")
 	}
+	s := Sealed{RequestID: in.GetRequestId(), Sealed: in.GetSealed()}
 	if s.RequestID == "" && s.Sealed == "" {
 		return Sealed{}, false, nil
 	}

@@ -58,6 +58,9 @@ jobs:
       - name: Check that all images bundle the same tools
         run: bash .mise/tasks/check/bundled-tools
 
+      - name: Check that outgoing service calls use Proto types
+        run: bash .mise/tasks/check/service-types
+
       - name: Test tools-updater
         run: ./tools-updater/test_tools_updater.sh
 

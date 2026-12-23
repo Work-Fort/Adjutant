@@ -65,7 +65,7 @@ func (c *HandoffClient) Get(ctx context.Context) (note HandoffNote, found bool, 
 	case status != http.StatusOK:
 		return note, false, fmt.Errorf("get handoff note: HTTP %d", status)
 	}
-	if err := json.Unmarshal(body, &note); err != nil {
+	if note, err = decodeHandoff(body); err != nil {
 		return HandoffNote{}, false, errors.New("get handoff note: invalid response")
 	}
 	return note, true, nil
@@ -85,7 +85,7 @@ func (c *HandoffClient) Put(ctx context.Context, content string) (HandoffNote, e
 	if status < 200 || status >= 300 {
 		return note, fmt.Errorf("put handoff note: HTTP %d", status)
 	}
-	if err := json.Unmarshal(body, &note); err != nil {
+	if note, err = decodeHandoff(body); err != nil {
 		return HandoffNote{}, errors.New("put handoff note: invalid response")
 	}
 	return note, nil

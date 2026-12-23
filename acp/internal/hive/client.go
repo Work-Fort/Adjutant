@@ -218,8 +218,8 @@ func FetchMe(ctx context.Context, baseURL, token string, tlsCfg config.TLSConfig
 		return AgentInfo{}, err
 	}
 
-	var info AgentInfo
-	if err := json.Unmarshal(body, &info); err != nil {
+	info, err := decodeAgentInfo(body)
+	if err != nil {
 		return AgentInfo{}, fmt.Errorf("decode response: %w", err)
 	}
 	if err := checkRuntime(info.Runtime, expectedRuntimes); err != nil {
@@ -265,8 +265,8 @@ func FetchProvisioningFor(ctx context.Context, baseURL, token string, tlsCfg con
 		return ProvisioningResponse{}, err
 	}
 
-	var prov ProvisioningResponse
-	if err := json.Unmarshal(body, &prov); err != nil {
+	prov, err := decodeProvisioning(body)
+	if err != nil {
 		return ProvisioningResponse{}, fmt.Errorf("decode provisioning response: %w", err)
 	}
 	if err := checkRuntime(prov.Agent.Runtime, expectedRuntimes); err != nil {
