@@ -191,6 +191,16 @@ func TestAccountMount(t *testing.T) {
 	if code, resp, _, _ := run(env, "q"); code != ExitKey || !strings.Contains(resp.Error.Message, braveAccountPath) {
 		t.Fatalf("code %d, %+v", code, resp.Error)
 	}
+	// The message also names today's place for the key and the Hive route.
+	_, resp, _, _ := run(env, "q")
+	for _, want := range []string{"$ADJUTANT_AUTH_SHARE_DIR/brave-search/api-key", "/run/workfort-auth/brave-search/api-key", "Hive tool binding (web-search.brave)"} {
+		if !strings.Contains(resp.Error.Message, want) {
+			t.Errorf("key_missing message %q does not name %q", resp.Error.Message, want)
+		}
+	}
+	if !strings.Contains(usage, "$ADJUTANT_AUTH_SHARE_DIR/brave-search/api-key") {
+		t.Error("websearch --help does not name the api-key path")
+	}
 	if err := os.MkdirAll(filepath.Dir(braveAccountPath), 0o700); err != nil {
 		t.Fatal(err)
 	}
