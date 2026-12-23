@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/url"
 	"os"
@@ -61,6 +62,9 @@ type ProfileSettings struct {
 	// Raw for the same reason as MaxOutputTokens.
 	ReasoningEffort        json.RawMessage `json:"reasoning_effort,omitempty"`
 	CompactReasoningEffort json.RawMessage `json:"compact_reasoning_effort,omitempty"`
+	// TurnBudget bounds each turn of a persistent agent (ParseTurnBudget).
+	// Raw for the same reason as MaxOutputTokens.
+	TurnBudget json.RawMessage `json:"turn_budget,omitempty"`
 }
 
 // credentialRefPattern matches Hive's credential_ref contract (a bare file
@@ -183,6 +187,15 @@ func (c *Config) ApplyProfile(p *Profile) error {
 	}
 	if err := applyEffortSetting(&c.CompactReasoningEffort, "compact_reasoning_effort", s.CompactReasoningEffort); err != nil {
 		return err
+	}
+	c.TurnBudget = c.envTurnBudget
+	// Hive stores settings unchecked: an unreadable turn budget is logged and
+	// ignored (the env budget stays), as in the ACP runner, rather than
+	// stopping the agent.
+	if d, set, err := ParseTurnBudget(s.TurnBudget); err != nil {
+		slog.Warn("settings.turn_budget ignored: " + err.Error())
+	} else if set {
+		c.TurnBudget = d
 	}
 	if s.ExtraBody != nil {
 		if err := checkExtraBody(s.ExtraBody); err != nil {

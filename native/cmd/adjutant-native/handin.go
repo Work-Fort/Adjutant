@@ -283,6 +283,9 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt, model
 		wc.Template = tpl
 		startStep, prompt = wc.Item.CurrentStepID, worker.FormatPrompt(wc)
 		itemBranch, _ = wc.Item.Fields["combine_branch"].(string)
+		if err == nil {
+			cfg.WorkerTimeout = itemTimeout(cfg.WorkerTimeout, wc.Item, time.Now(), logf)
+		}
 	} else {
 		startStep, err = worker.CurrentStep(ctx, flowOpts)
 	}
@@ -304,6 +307,7 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt, model
 	defer limits.Cancel()
 	workCtx, warnCtx, warner := limits.Work, limits.Warn, limits.Warner
 	warner.NoGit = tpl.NoGit
+	prompt = strings.TrimRight(prompt, "\n") + "\n\n" + wrapup.DeadlineNote(warner.Deadline())
 	setNotice(func(completed int) string {
 		text := warner.Take()
 		if text != "" {

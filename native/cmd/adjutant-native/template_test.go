@@ -108,7 +108,7 @@ func TestWorkerTimeLimitWithoutGit(t *testing.T) {
 		}
 		waitCancel(r)
 	})
-	if code != 1 || len(w.prompts) != 3 || w.prompts[1] != warningNoGit || w.prompts[2] != wrapupNoGit {
+	if code != 1 || len(w.prompts) != 3 || !strings.HasPrefix(w.prompts[1], warningNoGit+" Finish by ") || w.prompts[2] != wrapupNoGit {
 		t.Fatalf("exit code %d, prompts %q; log:\n%s", code, w.prompts, logs)
 	}
 	if strings.Contains(logs, "wip ") || strings.Contains(logs, "No git push") {

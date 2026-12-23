@@ -69,7 +69,7 @@ case "$3 $4" in
 esac
 step=$(cat "$FAKE_DIR/step")
 if [ "$step" = down ]; then echo 'Error: API 503: unavailable' >&2; exit 1; fi
-echo '{"id":"wi_1","instance_id":"ins_1","title":"Widget","description":"Build the widget.","current_step_id":"'"$step"'"}'
+echo '{"id":"wi_1","instance_id":"ins_1","title":"Widget","description":"Build the widget.","current_step_id":"'"$step"'"'"${FAKE_FLOW_ITEM_EXTRA:-}"'}'
 `
 
 type oneShotWorker struct {
@@ -181,6 +181,7 @@ func runWorkerArgs(t *testing.T, args []string, env map[string]string, onTurn on
 	for k, v := range map[string]string{
 		"FAKE_DIR":                     w.dir,
 		"FLOW_WORK_ITEM_ID":            "wi_1",
+		"FAKE_FLOW_ITEM_EXTRA":         "",
 		"FLOW_URL":                     "", // no capability check against a real Flow
 		"FLOW_INSTANCE_ID":             "",
 		"FLOW_WORKING_STEP":            "",

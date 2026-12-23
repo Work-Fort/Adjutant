@@ -65,6 +65,7 @@ type daemonHarness struct {
 	fail      bool   // every request fails
 	failCode  int    // with this status instead of 400
 	failTool  bool   // requests with a tool result as last message get a 429
+	toolLoop  bool   // every request is answered with a short bash call
 }
 
 func startDaemon(t *testing.T, extraEnv map[string]string) *daemonHarness {
@@ -215,6 +216,13 @@ func (h *daemonHarness) complete(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	if strings.Contains(last, "ENV-TOOL") { // the bash tool saves its environment
 		bashToolCall(w, "env > "+shellQuote(filepath.Join(h.state, "bash.env")))
+		return
+	}
+	h.mu.Lock()
+	toolLoop := h.toolLoop
+	h.mu.Unlock()
+	if toolLoop {
+		bashToolCall(w, "sleep 0.1")
 		return
 	}
 	if strings.Contains(last, "USE-TOOL") {

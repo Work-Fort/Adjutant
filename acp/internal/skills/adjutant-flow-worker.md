@@ -55,7 +55,7 @@ Run commands in the foreground and wait for them. If background tasks still run 
 
 ## Time limit
 
-All turns together have 45 minutes (`ADJUTANT_WORKER_TIMEOUT`).
+All turns together have 45 minutes (`ADJUTANT_WORKER_TIMEOUT`), or less if the item's `time_budget` is shorter (its `due_at` is the release date, not a time limit). The `## Deadline` section of your first prompt says when: "Finish by <time>".
 
 1. **At 80 %** your turn is cancelled, and you are told in the same conversation how many minutes are left. Commit and push now, then go on. Hand in only if the work is done.
 2. **At the limit** your turn is cancelled, and you get one last turn of at most 5 minutes (`ADJUTANT_WORKER_WRAPUP`). Push what you have and say in one or two sentences what is left. Do not hand in.

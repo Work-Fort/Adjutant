@@ -1325,7 +1325,11 @@ func run() (exitCode int) {
 			state.Begin()
 			live.Progress()
 			models.TurnStarted()
-			err = activeClient.PromptWithSent(turnCtx, activeSessionID, promptText, cfg.IdleTurnTimeout, onSent)
+			sent := onSent // the warning and the last turn of the budget go after the burst
+			err = turnBudget(cfg).Run(turnCtx, promptText, func(ctx context.Context, text string) error {
+				defer func() { sent = nil }()
+				return activeClient.PromptWithSent(ctx, activeSessionID, text, cfg.IdleTurnTimeout, sent)
+			})
 			modelTurnEnded(models, activeClient, err)
 			live.Progress()
 			state.End()
@@ -1774,6 +1778,9 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 	tpl := cfg.FlowTemplate
 	wc.Template = tpl
 	itemPrompt := worker.FormatPrompt(wc)
+	cfg.WorkerTimeout = itemTimeout(cfg.WorkerTimeout, wc.Item, time.Now(), func(format string, args ...any) {
+		log.Printf("adjutant-acp: worker: "+format, args...)
+	})
 	log.Printf("adjutant-acp: worker: executing work item %s (instance=%s, step=%s, timeout=%s)", itemID, wc.Item.InstanceID, startStep, cfg.WorkerTimeout)
 	if follower != nil {
 		itemPrompt = watch.FollowerNote(follower.Identity()) + "\n\n" + itemPrompt
@@ -1882,6 +1889,7 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 	defer limits.Cancel()
 	workCtx, warnCtx, warner := limits.Work, limits.Warn, limits.Warner
 	warner.NoGit = tpl.NoGit
+	itemPrompt = strings.TrimRight(itemPrompt, "\n") + "\n\n" + wrapup.DeadlineNote(warner.Deadline())
 	turnCtx := func() context.Context {
 		if warner.Sent() {
 			return workCtx

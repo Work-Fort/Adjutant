@@ -287,3 +287,46 @@ func TestPending(t *testing.T) {
 		t.Fatal("pending without a repository")
 	}
 }
+
+func TestFinishBy(t *testing.T) {
+	at := time.Date(2026, 12, 23, 5, 30, 0, 0, time.FixedZone("x", -5*3600))
+	if got := FinishBy(at); got != "Finish by 2026-12-23T10:30:00Z." {
+		t.Fatalf("%q", got)
+	}
+	if got := DeadlineNote(at); !strings.HasPrefix(got, "## Deadline\n\nFinish by 2026-12-23T10:30:00Z. This worker is stopped at that time") {
+		t.Fatalf("%q", got)
+	}
+}
+
+func TestLimit(t *testing.T) {
+	start := time.Date(2026, 12, 23, 4, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name     string
+		limit    time.Duration
+		deadline time.Time
+		want     time.Duration
+	}{
+		{"no deadline", 45 * time.Minute, time.Time{}, 45 * time.Minute},
+		{"later deadline", 45 * time.Minute, start.Add(2 * time.Hour), 45 * time.Minute},
+		{"earlier deadline", 45 * time.Minute, start.Add(20 * time.Minute), 20 * time.Minute},
+		{"near deadline", 45 * time.Minute, start.Add(time.Minute), MinItemLimit},
+		{"past deadline", 45 * time.Minute, start.Add(-time.Hour), MinItemLimit},
+		{"short env limit", 2 * time.Minute, start.Add(time.Minute), 2 * time.Minute},
+	} {
+		if got := Limit(tc.limit, start, tc.deadline); got != tc.want {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestWarnerFinishBy(t *testing.T) {
+	start := time.Date(2026, 12, 23, 4, 0, 0, 0, time.UTC)
+	w := NewWarner(start, 10*time.Minute)
+	w.Now = func() time.Time { return start.Add(8 * time.Minute) }
+	if got, want := w.Take(), Warning(2*time.Minute)+" Finish by 2026-12-23T04:10:00Z."; got != want {
+		t.Fatalf("%q, want %q", got, want)
+	}
+	if got := w.Deadline(); !got.Equal(start.Add(10 * time.Minute)) {
+		t.Fatalf("deadline %v", got)
+	}
+}

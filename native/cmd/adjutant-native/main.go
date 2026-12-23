@@ -828,8 +828,10 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		started := time.Now()
 		state.Begin()
 		err := holdTurn(ctx, "turn", func(ctx context.Context) error {
-			_, err := runner.HandleBurst(ctx, turnText)
-			return err
+			return turnBudget(cfg, runner.SetNoticeFunc).Run(ctx, turnText, func(ctx context.Context, text string) error {
+				_, err := runner.HandleBurst(ctx, text)
+				return err
+			})
 		})
 		live.Progress()
 		state.End()

@@ -415,6 +415,15 @@ type Config struct {
 	// WorkerWrapup is the last turn after WorkerTimeout, to save the work;
 	// 0 turns it and the runner's own save off.
 	WorkerWrapup time.Duration
+	// TurnBudget bounds each turn of a persistent agent (ADJUTANT_TURN_BUDGET,
+	// or a Hive profile's settings.turn_budget, which wins); 0: no budget.
+	TurnBudget time.Duration
+	// TurnWrapup is the last turn after TurnBudget (ADJUTANT_TURN_WRAPUP,
+	// default 3m); 0: none.
+	TurnWrapup time.Duration
+	// envTurnBudget is ADJUTANT_TURN_BUDGET, which a profile without
+	// settings.turn_budget restores.
+	envTurnBudget time.Duration
 	// StopSaveTimeout limits the runner's save of the work left in the
 	// workspace when a worker is stopped (SIGTERM/SIGINT) before its hand-in
 	// (ADJUTANT_STOP_SAVE_TIMEOUT, default 45s); 0 turns that save off.
@@ -690,6 +699,8 @@ func parse(lookup func(string) (string, bool)) (Config, error) {
 		WorkerTimeout:     envDuration(getenv, "ADJUTANT_WORKER_TIMEOUT", 45*time.Minute),
 		WorkerTaskWait:    envDuration(getenv, "ADJUTANT_WORKER_TASK_WAIT", 10*time.Minute),
 		WorkerWrapup:      max(0, envDuration(getenv, "ADJUTANT_WORKER_WRAPUP", 5*time.Minute)),
+		TurnBudget:        max(0, envDuration(getenv, "ADJUTANT_TURN_BUDGET", 0)),
+		TurnWrapup:        max(0, envDuration(getenv, "ADJUTANT_TURN_WRAPUP", 3*time.Minute)),
 		StopSaveTimeout:   max(0, envDuration(getenv, "ADJUTANT_STOP_SAVE_TIMEOUT", 45*time.Second)),
 		WorkerRecord:      workrecord.Enabled(getenv(workrecord.EnvName)),
 
@@ -711,6 +722,7 @@ func parse(lookup func(string) (string, bool)) (Config, error) {
 	if cfg.LLMMaxRetries < 0 {
 		cfg.LLMMaxRetries = 0
 	}
+	cfg.envTurnBudget = cfg.TurnBudget
 	cfg.TLS = fallbackTLS
 	cfg.FlowTemplate, cfg.FlowTemplateErr = worker.LoadTemplate(getenv)
 	// Webhooks are fail-open: an invalid setting disables them (the runner

@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/Work-Fort/Adjutant/acp/internal/drain"
 )
@@ -132,9 +133,25 @@ func truncate(s string, n int) string {
 	return s[:n] + "…"
 }
 
+// TurnBudget returns settings.turn_budget of the profile (ParseTurnBudget).
+func (p *Profile) TurnBudget() (d time.Duration, set bool, err error) {
+	if p == nil || len(p.Settings) == 0 {
+		return 0, false, nil
+	}
+	var settings map[string]json.RawMessage
+	if json.Unmarshal(p.Settings, &settings) != nil {
+		return 0, false, nil
+	}
+	raw, ok := settings[TurnBudgetSetting]
+	if !ok {
+		return 0, false, nil
+	}
+	return ParseTurnBudget(raw)
+}
+
 // IgnoredKeys names the parts of the profile that this agent ignores:
-// the API-only ones, and settings.context_window and
-// settings.claude_code_version unless harness is Claude.
+// the API-only ones, settings.context_window and settings.claude_code_version
+// unless harness is Claude, and a settings.turn_budget that cannot be read.
 func (p *Profile) IgnoredKeys(harness string) []string {
 	if p == nil {
 		return nil
@@ -148,6 +165,11 @@ func (p *Profile) IgnoredKeys(harness string) []string {
 		return append(keys, "settings")
 	}
 	for k := range settings {
+		if k == TurnBudgetSetting {
+			if _, _, err := p.TurnBudget(); err == nil {
+				continue
+			}
+		}
 		if k == "context_window" && harness == HarnessClaude {
 			if w, _ := p.ContextWindow(); w > 0 {
 				continue
@@ -232,6 +254,10 @@ func (c *Config) ApplyProfile(p *Profile) error {
 	c.ClaudeContextWindow, c.ClaudeContextWindowRaised = 0, false
 	if harness == HarnessClaude {
 		c.ClaudeContextWindow, c.ClaudeContextWindowRaised = p.ContextWindow()
+	}
+	c.TurnBudget = c.envTurnBudget
+	if d, set, err := p.TurnBudget(); set && err == nil {
+		c.TurnBudget = d
 	}
 	c.FromProfile = true
 	return nil

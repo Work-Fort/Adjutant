@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -60,6 +61,45 @@ type WorkItem struct {
 	Priority      string         `json:"priority"`
 	Assignee      string         `json:"assignee"`
 	Fields        map[string]any `json:"fields"`
+	// DueAt is the item's due (release) date (RFC 3339), empty if it has none.
+	// It is shown in the prompt for context and is not a time limit.
+	DueAt string `json:"due_at,omitempty"`
+}
+
+// Deadline is when a worker that starts at start has to be done: start plus
+// the item's time_budget field, a duration ("90m", "1h30m") or a number of
+// minutes. It is zero if the item has none. due_at is the item's release date,
+// not a time limit, and is left out. ignored describes a time_budget that cannot
+// be read; it is left out too.
+func (it WorkItem) Deadline(start time.Time) (deadline time.Time, ignored []string) {
+	v, ok := it.Fields["time_budget"]
+	if !ok || v == nil {
+		return time.Time{}, nil
+	}
+	d, ok := timeBudget(v)
+	if !ok {
+		return time.Time{}, []string{fmt.Sprintf("time_budget %s is not a positive duration or number of minutes", fieldString(v))}
+	}
+	return start.Add(d), nil
+}
+
+// timeBudget reads a time_budget field: a duration or a number of minutes.
+func timeBudget(v any) (time.Duration, bool) {
+	var d time.Duration
+	switch t := v.(type) {
+	case float64:
+		d = time.Duration(t * float64(time.Minute))
+	case string:
+		s := strings.TrimSpace(t)
+		if f, err := strconv.ParseFloat(s, 64); err == nil {
+			d = time.Duration(f * float64(time.Minute))
+		} else if d, err = time.ParseDuration(s); err != nil {
+			return 0, false
+		}
+	default:
+		return 0, false
+	}
+	return d, d > 0
 }
 
 // Transition is one entry of `flow items history --json`.
@@ -267,6 +307,7 @@ func FormatPrompt(c Context) string {
 	row("Priority", it.Priority)
 	row("Current step", it.CurrentStepID)
 	row("Assignee", it.Assignee)
+	row("Due at", it.DueAt)
 
 	keys := make([]string, 0, len(it.Fields))
 	for k := range it.Fields {
