@@ -35,6 +35,12 @@ func setupIsolation() {
 	if exe, err := os.Executable(); err == nil {
 		selfExe = exe
 	}
+	backupState := strings.TrimSpace(os.Getenv("ADJUTANT_STATE_DIR"))
+	if backupState == "" {
+		backupState = "/state"
+	}
+	claudeBackupState = backupState
+	prepareClaudeBackupDir(backupState)
 	isolation = privdrop.Setup()
 	if isolation.Err != nil {
 		spawn.Block(isolation.Err)

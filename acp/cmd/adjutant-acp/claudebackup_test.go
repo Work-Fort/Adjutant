@@ -80,7 +80,7 @@ func TestClaudeBackupBeforeStart(t *testing.T) {
 		t.Fatalf("missing the unprotected note: %q", buf.String())
 	}
 	b.beforeStart(context.Background(), cfg)
-	copyPath := filepath.Join(cfg.StateDir, claudeBackupDir, "files", "projects", "-workspace", "s.jsonl")
+	copyPath := filepath.Join(cfg.StateDir, ".adjutant-backup", "claude", "files", "projects", "-workspace", "s.jsonl")
 	if got, err := os.ReadFile(copyPath); err != nil || string(got) != "{}\n" {
 		t.Fatalf("copy = %q, %v", got, err)
 	}

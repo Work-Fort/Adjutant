@@ -683,15 +683,17 @@ two ways (Claude harness only):
    `settings.json` and over `ADJUTANT_CLAUDE_SETTINGS_JSON`. It is never 0:
    Claude Code rejects 0, and older versions took it as "save no transcripts".
 2. **Backup.** The runner copies Claude's conversation files into
-   `<state>/claude-backup`, right before every start of Claude Code (at most
+   `<state>/.adjutant-backup/claude` on the state drive (so it survives image
+   updates and VM replacement), right before every start of Claude Code (at most
    30 s, so a turn never waits long; a cut pass goes on at the next one) and
-   every hour. With the privilege drop that is
-   `/var/lib/adjutant/state/claude-backup` (999:999, 0700): Claude Code and its
+   every hour. With the privilege drop the runner creates that folder as
+   999:999, 0700 while it is still root (`ADJUTANT_STATE_DIR`, default
+   `/state`), and the backup is off if it is not such a folder: Claude Code and its
    tools (UID 1000) can neither read nor change it, and the source is read by a
    helper running as UID 1000 (directories and files opened with
    `O_NOFOLLOW`, regular files only, 1 GiB per file). Without the drop the
-   backup is `$ADJUTANT_STATE_DIR/claude-backup`, and the runner logs once that
-   it is not protected from the binary.
+   backup is in the same place, and the runner logs once that it is not
+   protected from the binary.
 
 What is copied: `projects/` (the transcripts, `<project>/<session>.jsonl`),
 `history.jsonl`, `todos/` and `plans/`. Never `.credentials.json`,
@@ -703,7 +705,7 @@ otherwise gets a new copy, and the earlier one is kept as
 `<name>.prev-<UTC time>`. Unchanged files (same size and mtime) are skipped.
 
 ```
-claude-backup/
+.adjutant-backup/claude/
   index.json                        what each copy was made from (size, mtime, sha256)
   files/projects/<project>/<session>.jsonl
   files/projects/<project>/<session>.jsonl.prev-20261223T040535.000000000Z
@@ -714,7 +716,7 @@ claude-backup/
 back into Claude's folder for the tool user, then resume it:
 
 ```sh
-b=/var/lib/adjutant/state/claude-backup/files     # or $ADJUTANT_STATE_DIR/claude-backup/files
+b=/state/.adjutant-backup/claude/files            # $ADJUTANT_STATE_DIR/.adjutant-backup/claude/files
 c=/state/claude                                   # ADJUTANT_CLAUDE_CONFIG_DIR
 install -D -m 0600 -o 1000 -g 1000 "$b/projects/<project>/<session>.jsonl" "$c/projects/<project>/<session>.jsonl"
 CLAUDE_CONFIG_DIR=$c claude --resume <session>    # as UID 1000, in the project's folder

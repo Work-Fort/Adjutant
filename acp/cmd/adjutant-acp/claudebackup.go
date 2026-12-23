@@ -4,18 +4,69 @@ package main
 
 import (
 	"context"
+	"log"
+	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/Work-Fort/Adjutant/acp/internal/claudebackup"
 	"github.com/Work-Fort/Adjutant/acp/internal/config"
+	"github.com/Work-Fort/Adjutant/acp/internal/privdrop"
 )
 
+// claudeBackupState is the state drive (ADJUTANT_STATE_DIR before the drop
+// moved runner state); "" without a drop.
+var claudeBackupState string
+
+// prepareClaudeBackupDir runs as root before the drop: it creates
+// <state>/.adjutant-backup/claude as 999:999, 0700, so that the tool user
+// cannot read or change it. A symlink or other non-folder is left alone and
+// the backup stays off.
+func prepareClaudeBackupDir(state string) {
+	parent := filepath.Join(state, filepath.Dir(claudeBackupDir))
+	for _, d := range []string{parent, filepath.Join(state, claudeBackupDir)} {
+		if err := os.Mkdir(d, 0o700); err != nil && !os.IsExist(err) {
+			log.Printf("adjutant-acp: claude backup: create %s: %v", d, err)
+			return
+		}
+		info, err := os.Lstat(d)
+		if err != nil || !info.IsDir() {
+			log.Printf("adjutant-acp: claude backup: %s is not a folder", d)
+			return
+		}
+		if err := os.Lchown(d, privdrop.RunnerUID, privdrop.RunnerGID); err != nil {
+			log.Printf("adjutant-acp: claude backup: chown %s: %v", d, err)
+			return
+		}
+		if err := os.Chmod(d, 0o700); err != nil {
+			log.Printf("adjutant-acp: claude backup: chmod %s: %v", d, err)
+			return
+		}
+	}
+}
+
+// ownedPrivate reports whether dir and its parent are folders of this user
+// with mode 0700 (not symlinks).
+func ownedPrivate(dir string) bool {
+	for _, d := range []string{filepath.Dir(dir), dir} {
+		info, err := os.Lstat(d)
+		if err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+			return false
+		}
+		if st, ok := info.Sys().(*syscall.Stat_t); !ok || int(st.Uid) != os.Geteuid() {
+			return false
+		}
+	}
+	return true
+}
+
 const (
-	// claudeBackupDir is the backup of Claude Code's conversations in runner
-	// state (/var/lib/adjutant/state/claude-backup after the drop).
-	claudeBackupDir = "claude-backup"
+	// claudeBackupDir is the backup of Claude Code's conversations, on the
+	// state drive (so it survives image updates and VM replacement):
+	// <state>/.adjutant-backup/claude, 999:999 0700 after the drop.
+	claudeBackupDir = ".adjutant-backup/claude"
 	// claudeBackupInterval is the time between two passes besides the one
 	// before every start of Claude Code.
 	claudeBackupInterval = time.Hour
@@ -39,13 +90,21 @@ func newClaudeBackup(cfg config.Config, logf func(string, ...any)) *claudeBackup
 	if src == "" || state == "" {
 		return nil
 	}
+	dropped := isolation.Dropped && isolation.Err == nil && selfExe != ""
+	if dropped && claudeBackupState != "" {
+		state = claudeBackupState
+	}
 	dir := filepath.Join(state, claudeBackupDir)
+	if dropped && !ownedPrivate(dir) {
+		logf("claude backup: off, %s is not a 0700 folder of the runner", dir)
+		return nil
+	}
 	if within(dir, src) {
 		logf("claude backup: off, %s is inside CLAUDE_CONFIG_DIR, where Claude Code can change it", dir)
 		return nil
 	}
 	var source claudebackup.Source
-	if isolation.Dropped && isolation.Err == nil && selfExe != "" {
+	if dropped {
 		source = claudebackup.HelperSource{Root: src, Start: toolStarter}
 	} else {
 		source = claudebackup.DirSource{Root: src, Logf: logf}
