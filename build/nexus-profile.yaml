@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Nexus build profile for Adjutant's test jobs, for the infrastructure team to load
+# into the Fargate pool's daemon (`nexus config builds get`, merge this under
+# `profiles:`, `nexus config builds set`). Flow's instance `runtime` config
+# then lists `adjutant-test` in its allowed `job_profiles`.
+#
+# One suite per job (#workfort#3201): Flow queues one job per suite, e.g.
+#   nexus build adjutant-test <commit> --repo adjutant --param suite=native
+#
+# `image`, `vcpu` and the image's USER are what the Fargate pool reads; the
+# other keys are the standard builds profile fields (nexus config init). Pin
+# `image` to a release tag (or sha-<commit>), never `latest`.
+adjutant-test:
+  image: ghcr.io/work-fort/adjutant-build:v0.0.0   # set to the current release tag
+  vcpu: 4
+  memory_gib: 8
+  timeout_min: 30
+  repos:
+    adjutant: "https://github.com/Work-Fort/Adjutant.git"
+  repo_patterns: ['^https://github\.com/Work-Fort/Adjutant\.git$']
+  refs: ['^[A-Za-z0-9._/-]{1,200}$']   # branches and tags; a full commit id is always allowed
+  params:
+    suite:
+      values: [native, acp, native-root, acp-root, hold-race, lint, tools-updater]
+  steps:
+    - {name: test, argv: [mise, run, "job:test", "{suite}"]}
+  env:
+    MISE_TRUSTED_CONFIG_PATHS: "{workspace}"
+    GOCACHE: "{workspace}/.cache/go-build"

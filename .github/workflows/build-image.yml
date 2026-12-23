@@ -1,0 +1,156 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# ghcr.io/work-fort/adjutant-build: the image Adjutant's Nexus test jobs run in
+# (build/Dockerfile, README "Test jobs"). Built on a change to its inputs and,
+# called from release.yml, on every release.
+name: Build Image
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - mise.toml
+      - native/go.mod
+      - native/go.sum
+      - acp/go.mod
+      - acp/go.sum
+      - build/**
+      - .mise/tasks/job/**
+      - .github/workflows/build-image.yml
+  pull_request:
+    paths:
+      - mise.toml
+      - native/go.mod
+      - native/go.sum
+      - acp/go.mod
+      - acp/go.sum
+      - build/**
+      - .mise/tasks/job/**
+      - .github/workflows/build-image.yml
+  workflow_call:
+    inputs:
+      tag:
+        description: Release tag to publish (vX.Y.Z); also moves latest
+        required: true
+        type: string
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  IMAGE: ghcr.io/work-fort/adjutant-build
+
+jobs:
+  build:
+    name: Build (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-latest
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.tag || github.sha }}
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Build image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ./build/Dockerfile
+          platforms: ${{ matrix.platform }}
+          load: true
+          push: false
+          tags: adjutant-build:ci
+          cache-from: type=gha,scope=build-${{ matrix.platform }}
+          cache-to: type=gha,scope=build-${{ matrix.platform }},mode=max
+
+      - name: Smoke test (toolchain, sudo, lint and a root suite as a job runs them)
+        run: |
+          want="go$(sed -n 's/^go = "\(.*\)"$/\1/p' mise.toml)"
+          got="$(docker run --rm adjutant-build:ci go env GOVERSION)"
+          [ "$got" = "$want" ] || { echo "::error::image has $got, mise.toml pins $want"; exit 1; }
+          docker run --rm adjutant-build:ci bash -c 'shellcheck --version && sudo -n true && mise --version'
+          for suite in lint native-root; do
+            docker run --rm -v "$PWD:/src:ro" adjutant-build:ci \
+              bash -c 'cp -a /src "$HOME/w" && cd "$HOME/w" && mise run job:test '"$suite"
+          done
+
+      - uses: docker/login-action@v4
+        if: github.event_name != 'pull_request'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push by digest
+        id: push
+        if: github.event_name != 'pull_request'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ./build/Dockerfile
+          platforms: ${{ matrix.platform }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=build-${{ matrix.platform }}
+
+      - name: Export digest
+        if: github.event_name != 'pull_request'
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          mkdir -p "${{ runner.temp }}/digests"
+          touch "${{ runner.temp }}/digests/${DIGEST#sha256:}"
+
+      - uses: actions/upload-artifact@v4
+        if: github.event_name != 'pull_request'
+        with:
+          name: build-image-digests-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/digests/*
+          retention-days: 1
+
+  merge:
+    name: Manifest Merge
+    runs-on: ubuntu-latest
+    needs: build
+    if: github.event_name != 'pull_request'
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: build-image-digests-*
+          path: digests
+          merge-multiple: true
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/setup-buildx-action@v4
+
+      # Release: vX.Y.Z and latest. Change on master: master and sha-<commit>.
+      - name: Create multi-arch manifest list
+        env:
+          TAG: ${{ inputs.tag }}
+          SHA: ${{ github.sha }}
+        run: |
+          cd digests
+          refs=()
+          for f in *; do
+            refs+=("${IMAGE}@sha256:${f}")
+          done
+          if [ -n "${TAG}" ]; then
+            tags=(-t "${IMAGE}:${TAG}" -t "${IMAGE}:latest")
+          else
+            tags=(-t "${IMAGE}:master" -t "${IMAGE}:sha-${SHA:0:12}")
+          fi
+          docker buildx imagetools create "${tags[@]}" "${refs[@]}"

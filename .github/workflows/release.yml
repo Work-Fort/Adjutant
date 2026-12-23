@@ -206,6 +206,14 @@ jobs:
           fi
           docker buildx imagetools create "${tags[@]}" "${refs[@]}"
 
+  build-image:
+    name: Build image (adjutant-build)
+    needs: tag
+    if: needs.tag.outputs.should_release == 'true'
+    uses: ./.github/workflows/build-image.yml
+    with:
+      tag: ${{ needs.tag.outputs.new_tag }}
+
   release:
     name: Create GitHub Release
     runs-on: ubuntu-latest
@@ -231,6 +239,7 @@ jobs:
           docker pull ghcr.io/work-fort/adjutant-native:${TAG}
           docker pull ghcr.io/work-fort/adjutant-acp:${TAG}
           docker pull ghcr.io/work-fort/adjutant-tools-updater:${TAG}
+          docker pull ghcr.io/work-fort/adjutant-build:${TAG}   # test job image
           \`\`\`
 
           \`ghcr.io/work-fort/adjutant-openai:${TAG}\` is a deprecated alias of \`ghcr.io/work-fort/adjutant-native:${TAG}\` (same image), published until the rename is complete.

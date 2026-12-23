@@ -73,6 +73,7 @@ mise run check:image -- adjutant-acp:local   # print the bundled versions and te
 mise run check:no-vendor-tools -- adjutant-acp:local   # fail if any layer of a built image contains Claude Code, agy or Copilot
 mise run tools-updater:test    # run tools-updater offline tests
 mise run tools-updater:build   # build adjutant-tools-updater:local
+mise run job:test -- native    # run one suite the way a Nexus test job does (see Test jobs)
 ```
 
 `mise.toml` pins the Go toolchain (`mise install` fetches it). On hosts with less than 3 GiB of RAM, the Go test tasks
@@ -89,6 +90,48 @@ COMBINE_IMAGE=ghcr.io/work-fort/combine:v0.31.2 \
 FLOW_IMAGE=ghcr.io/work-fort/flow:v0.98.2 \
 mise run acp:build
 ```
+
+## Test jobs
+
+Builds and tests of worker changes run as Nexus build jobs on the Fargate pool (decision 0071 part 2), which only runs
+public `ghcr.io/work-fort/` images. Adjutant's is `ghcr.io/work-fort/adjutant-build`, built from
+[`build/Dockerfile`](build/Dockerfile). It holds:
+
+- Go at the version `mise.toml` pins (installed by mise into `/opt/mise`, linked to `/usr/local/go`), with
+  `GOTOOLCHAIN=local` and cgo on for `-race`;
+- the module cache of `native/go.mod` and `acp/go.mod`, warmed in `/opt/go/pkg/mod`;
+- mise, `shellcheck`, bash, git, gcc, jq, curl, node/npm, python3 and the other tools the test suites call;
+- a non-root user `builder` (UID 1001) with passwordless sudo, for the two root tests (`TestDropAllThreads`,
+  `TestToolUserCannotTouchBackup`). Run as root instead and the suites call them directly, without sudo.
+
+It holds no secrets and no Adjutant code: the job checks the repository out. `.github/workflows/build-image.yml` builds
+it for amd64 and arm64 on a change to `mise.toml`, a `go.mod`/`go.sum`, `build/` or `.mise/tasks/job/`
+(tags `master` and `sha-<commit>`), and on every release (tags `vX.Y.Z` and `latest`). Pull requests build and smoke-test
+it without pushing.
+
+A job runs one suite with `mise run job:test <suite>`, which first unsets every `ADJUTANT_*`, `HIVE_*`, `FLOW_*`,
+`SHARKFIN_*` and `CLAUDE_*` variable, so a suite runs the same on a worker as in a job:
+
+| Suite | Runs |
+| --- | --- |
+| `native`, `acp` | `go vet` and `go test -race` of the runtime |
+| `native-root`, `acp-root` | the root tests (privilege drop; for acp also the Claude backup) |
+| `hold-race` | the synthetic hold race suite (`mise run hold:race`) |
+| `lint` | `bash -n`, `shellcheck` and `check:bundled-tools` |
+| `tools-updater` | tools-updater's offline tests |
+
+Run a suite in the image locally:
+
+```sh
+docker build -f build/Dockerfile -t adjutant-build:local .
+docker run --rm -v "$PWD:/src:ro" adjutant-build:local \
+  bash -c 'cp -a /src ~/w && cd ~/w && mise run job:test native'
+```
+
+[`build/nexus-profile.yaml`](build/nexus-profile.yaml) is the Nexus build profile `adjutant-test`: 4 vCPU, 8 GiB, one
+`suite` parameter, and the image pinned to a release tag (never `latest`). The infrastructure team loads it into the
+pool's builds config, and Flow's instance `runtime` config lists `adjutant-test` in its allowed `job_profiles`. Flow then
+queues one job per suite, for example `nexus build adjutant-test <commit> --repo adjutant --param suite=native`.
 
 ## Running on Nexus
 
