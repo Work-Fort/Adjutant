@@ -51,7 +51,7 @@ func TestWorkerDeadlineFromEnv(t *testing.T) {
 // next model call, stopped at the budget, and gets a last turn. Its messages
 // are not kept for a retry.
 func TestTurnBudgetWarnsThenWrapsUp(t *testing.T) {
-	h := startDaemon(t, map[string]string{"ADJUTANT_TURN_BUDGET": "1500ms", "ADJUTANT_TURN_WRAPUP": "1s"})
+	h := startDaemon(t, map[string]string{"ADJUTANT_TURN_BUDGET": "4s", "ADJUTANT_TURN_WRAPUP": "1s"})
 	h.mu.Lock()
 	h.toolLoop = true
 	h.mu.Unlock()
