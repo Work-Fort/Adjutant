@@ -61,7 +61,7 @@ Minimal, container-native Go runtime (`CGO_ENABLED=0`) built on `registry.fedora
 | `FLOW_WORKER_OUTPUT` | no | `git` | Workers only: `git` (the result is a pushed branch) or `none` (there is no git repository for the item) |
 | `ADJUTANT_DISPATCH_PROFILE_JSON` | no | — | Workers only: the [dispatch profile](#dispatch-profile-workers) Flow chose for this work item, which replaces the Hive profile. Persistent runners ignore it |
 | `ADJUTANT_WORKER_TIMEOUT` | no | `45m` | Hard cap on all turns of a Flow worker together, lowered by the item's `time_budget` |
-| `ADJUTANT_TURN_BUDGET` | no | `0` (off) | Persistent runners: hard cap on each turn, with a warning at 80 % and a last turn (Hive `settings.turn_budget` overrides; an unusable value is a profile error). See [Turn budget](#turn-budget-of-a-persistent-agent) |
+| `ADJUTANT_TURN_BUDGET` | no | `0` (off) | Persistent runners: hard cap on each turn, with a warning at 80 % and a last turn (Hive `settings.turn_budget` overrides; an unusable value is ignored with a warning, `settings.turn_budget ignored: <reason>`, and this variable stays). See [Turn budget](#turn-budget-of-a-persistent-agent) |
 | `ADJUTANT_TURN_WRAPUP` | no | `3m` | Last turn after `ADJUTANT_TURN_BUDGET`; `0`: none |
 | `ADJUTANT_WORKER_TASK_WAIT` | no | `10m` | How long a Flow worker whose turn ended waits for background jobs before it reminds the agent to continue |
 | `ADJUTANT_MAX_TURNS` | no | `50` | Maximum model/tool iterations per burst, independent of the worker timeout. See [Time limit](#time-limit-warning-last-turn-and-saved-work) |

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/url"
 	"os"
@@ -188,8 +189,11 @@ func (c *Config) ApplyProfile(p *Profile) error {
 		return err
 	}
 	c.TurnBudget = c.envTurnBudget
+	// Hive stores settings unchecked: an unreadable turn budget is logged and
+	// ignored (the env budget stays), as in the ACP runner, rather than
+	// stopping the agent.
 	if d, set, err := ParseTurnBudget(s.TurnBudget); err != nil {
-		return fmt.Errorf("%w: %v", ErrProfile, err)
+		slog.Warn("settings.turn_budget ignored: " + err.Error())
 	} else if set {
 		c.TurnBudget = d
 	}

@@ -3,8 +3,9 @@
 package config
 
 import (
+	"bytes"
 	"encoding/json"
-	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -72,7 +73,45 @@ func TestApplyProfileTurnBudget(t *testing.T) {
 			t.Errorf("%s: budget %v, want %v", tc.settings, cfg.TurnBudget, tc.want)
 		}
 	}
-	if err := apply(`{"turn_budget":"soon"}`); !errors.Is(err, ErrProfile) || !strings.Contains(err.Error(), "settings.turn_budget") {
-		t.Fatalf("expected ErrProfile naming settings.turn_budget, got %v", err)
+}
+
+// Hive stores settings.turn_budget unchecked, so one that cannot be read is
+// logged and ignored: ApplyProfile succeeds and the env budget stays.
+func TestApplyProfileTurnBudgetUnreadable(t *testing.T) {
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	for _, env := range []string{"40m", ""} {
+		vars := map[string]string{
+			"ADJUTANT_OPENAI_BASE_URL": "http://x/v1",
+			"ADJUTANT_OPENAI_MODEL":    "m",
+		}
+		var want time.Duration
+		if env != "" {
+			vars["ADJUTANT_TURN_BUDGET"] = env
+			want = 40 * time.Minute
+		}
+		cfg, err := envLoader(vars)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, v := range []string{`"banana"`, `-5`, `"-5m"`, `{}`, `"soon"`} {
+			logs.Reset()
+			cfg.TurnBudget = time.Hour // a previous profile's budget
+			var p Profile
+			if err := json.Unmarshal([]byte(`{"settings":{"turn_budget":`+v+`}}`), &p); err != nil {
+				t.Fatal(err)
+			}
+			if err := cfg.ApplyProfile(&p); err != nil {
+				t.Errorf("env %q, %s: ApplyProfile: %v", env, v, err)
+			}
+			if cfg.TurnBudget != want {
+				t.Errorf("env %q, %s: budget %v, want %v", env, v, cfg.TurnBudget, want)
+			}
+			if !strings.Contains(logs.String(), "settings.turn_budget ignored: settings.turn_budget") {
+				t.Errorf("env %q, %s: no warning in %q", env, v, logs.String())
+			}
+		}
 	}
 }
