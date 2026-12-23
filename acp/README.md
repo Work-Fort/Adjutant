@@ -672,6 +672,57 @@ with no version, config, identity, paths or timing detail; a test pins that
 set. It is off unless `ADJUTANT_HEALTH_ADDR` is set, and that variable is never
 set on worker spawns. The webhook and cron surfaces open no TCP listener.
 
+## Claude conversations: kept and backed up
+
+Claude Code deletes transcripts older than `cleanupPeriodDays` (30 days by
+default) from `CLAUDE_CONFIG_DIR` whenever it starts. Adjutant protects them in
+two ways (Claude harness only):
+
+1. **Setting.** Before every start, `settings.json` gets
+   `"cleanupPeriodDays": 100000` (about 270 years). It wins over
+   `settings.json` and over `ADJUTANT_CLAUDE_SETTINGS_JSON`. It is never 0:
+   Claude Code rejects 0, and older versions took it as "save no transcripts".
+2. **Backup.** The runner copies Claude's conversation files into
+   `<state>/claude-backup`, right before every start of Claude Code (at most
+   30 s, so a turn never waits long; a cut pass goes on at the next one) and
+   every hour. With the privilege drop that is
+   `/var/lib/adjutant/state/claude-backup` (999:999, 0700): Claude Code and its
+   tools (UID 1000) can neither read nor change it, and the source is read by a
+   helper running as UID 1000 (directories and files opened with
+   `O_NOFOLLOW`, regular files only, 1 GiB per file). Without the drop the
+   backup is `$ADJUTANT_STATE_DIR/claude-backup`, and the runner logs once that
+   it is not protected from the binary.
+
+What is copied: `projects/` (the transcripts, `<project>/<session>.jsonl`),
+`history.jsonl`, `todos/` and `plans/`. Never `.credentials.json`,
+`settings.json` or anything else; symlinks are never followed.
+
+The backup only adds and updates. A file deleted from `CLAUDE_CONFIG_DIR` stays.
+A file that grew at its end replaces its copy. A file that shrank or changed
+otherwise gets a new copy, and the earlier one is kept as
+`<name>.prev-<UTC time>`. Unchanged files (same size and mtime) are skipped.
+
+```
+claude-backup/
+  index.json                        what each copy was made from (size, mtime, sha256)
+  files/projects/<project>/<session>.jsonl
+  files/projects/<project>/<session>.jsonl.prev-20261223T040535.000000000Z
+  files/history.jsonl
+```
+
+**Restore a conversation.** As the runner user (or root), copy the transcript
+back into Claude's folder for the tool user, then resume it:
+
+```sh
+b=/var/lib/adjutant/state/claude-backup/files     # or $ADJUTANT_STATE_DIR/claude-backup/files
+c=/state/claude                                   # ADJUTANT_CLAUDE_CONFIG_DIR
+install -D -m 0600 -o 1000 -g 1000 "$b/projects/<project>/<session>.jsonl" "$c/projects/<project>/<session>.jsonl"
+CLAUDE_CONFIG_DIR=$c claude --resume <session>    # as UID 1000, in the project's folder
+```
+
+To restore an earlier copy, copy the `.prev-<time>` file to the
+`<session>.jsonl` name instead.
+
 ## Building & Testing
 
 ```sh
