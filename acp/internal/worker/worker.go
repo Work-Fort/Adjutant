@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -60,6 +61,60 @@ type WorkItem struct {
 	Priority      string         `json:"priority"`
 	Assignee      string         `json:"assignee"`
 	Fields        map[string]any `json:"fields"`
+	// DueAt is the item's due date (RFC 3339), empty if it has none.
+	DueAt string `json:"due_at,omitempty"`
+}
+
+// Deadline is when the item has to be done, counted for a worker that starts at
+// start: its due_at (also read from the fields), or start plus its
+// time_budget field, whichever comes first. It is zero if the item has neither.
+// time_budget is a duration ("90m", "1h30m") or a number of minutes. ignored
+// describes values that cannot be read; they are left out.
+func (it WorkItem) Deadline(start time.Time) (deadline time.Time, ignored []string) {
+	earlier := func(t time.Time) {
+		if deadline.IsZero() || t.Before(deadline) {
+			deadline = t
+		}
+	}
+	due := strings.TrimSpace(it.DueAt)
+	if due == "" {
+		due, _ = it.Fields["due_at"].(string)
+		due = strings.TrimSpace(due)
+	}
+	if due != "" {
+		if t, err := time.Parse(time.RFC3339, due); err == nil {
+			earlier(t)
+		} else {
+			ignored = append(ignored, fmt.Sprintf("due_at %q is not an RFC 3339 time", due))
+		}
+	}
+	if v, ok := it.Fields["time_budget"]; ok && v != nil {
+		if d, ok := timeBudget(v); ok {
+			earlier(start.Add(d))
+		} else {
+			ignored = append(ignored, fmt.Sprintf("time_budget %s is not a positive duration or number of minutes", fieldString(v)))
+		}
+	}
+	return deadline, ignored
+}
+
+// timeBudget reads a time_budget field: a duration or a number of minutes.
+func timeBudget(v any) (time.Duration, bool) {
+	var d time.Duration
+	switch t := v.(type) {
+	case float64:
+		d = time.Duration(t * float64(time.Minute))
+	case string:
+		s := strings.TrimSpace(t)
+		if f, err := strconv.ParseFloat(s, 64); err == nil {
+			d = time.Duration(f * float64(time.Minute))
+		} else if d, err = time.ParseDuration(s); err != nil {
+			return 0, false
+		}
+	default:
+		return 0, false
+	}
+	return d, d > 0
 }
 
 // Transition is one entry of `flow items history --json`.
@@ -267,6 +322,7 @@ func FormatPrompt(c Context) string {
 	row("Priority", it.Priority)
 	row("Current step", it.CurrentStepID)
 	row("Assignee", it.Assignee)
+	row("Due at", it.DueAt)
 
 	keys := make([]string, 0, len(it.Fields))
 	for k := range it.Fields {

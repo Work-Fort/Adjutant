@@ -48,7 +48,7 @@ func TestWorkerWarnsBeforeNextModelCall(t *testing.T) {
 	if code != 0 || len(w.prompts) != 2 {
 		t.Fatalf("exit code %d after %d requests; log:\n%s", code, len(w.prompts), logs)
 	}
-	if w.prompts[1] != warningText {
+	if !strings.HasPrefix(w.prompts[1], warningText+" Finish by ") {
 		t.Fatalf("second request ends with %q", w.prompts[1])
 	}
 	if !strings.Contains(logs, "80% of the worker timeout (6s) passed; warning the agent") {
@@ -67,7 +67,7 @@ func TestWorkerWarningWithReminder(t *testing.T) {
 			waitCancel(r)
 		}
 	})
-	if len(w.prompts) != 2 || !strings.Contains(w.prompts[1], "reminder 1 of 5") || !strings.HasSuffix(w.prompts[1], warningText) {
+	if len(w.prompts) != 2 || !strings.Contains(w.prompts[1], "reminder 1 of 5") || !strings.Contains(w.prompts[1], warningText+" Finish by ") {
 		t.Fatalf("prompts %q; log:\n%s", w.prompts, logs)
 	}
 }

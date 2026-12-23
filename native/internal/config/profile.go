@@ -61,6 +61,9 @@ type ProfileSettings struct {
 	// Raw for the same reason as MaxOutputTokens.
 	ReasoningEffort        json.RawMessage `json:"reasoning_effort,omitempty"`
 	CompactReasoningEffort json.RawMessage `json:"compact_reasoning_effort,omitempty"`
+	// TurnBudget bounds each turn of a persistent agent (ParseTurnBudget).
+	// Raw for the same reason as MaxOutputTokens.
+	TurnBudget json.RawMessage `json:"turn_budget,omitempty"`
 }
 
 // credentialRefPattern matches Hive's credential_ref contract (a bare file
@@ -183,6 +186,12 @@ func (c *Config) ApplyProfile(p *Profile) error {
 	}
 	if err := applyEffortSetting(&c.CompactReasoningEffort, "compact_reasoning_effort", s.CompactReasoningEffort); err != nil {
 		return err
+	}
+	c.TurnBudget = c.envTurnBudget
+	if d, set, err := ParseTurnBudget(s.TurnBudget); err != nil {
+		return fmt.Errorf("%w: %v", ErrProfile, err)
+	} else if set {
+		c.TurnBudget = d
 	}
 	if s.ExtraBody != nil {
 		if err := checkExtraBody(s.ExtraBody); err != nil {

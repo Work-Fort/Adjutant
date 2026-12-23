@@ -27,7 +27,7 @@ func TestStartLimits(t *testing.T) {
 		check(nil, nil, false)
 		time.Sleep(1)
 		check(context.DeadlineExceeded, nil, true)
-		if got, want := l.Warner.Take(), Warning(2*time.Minute); got != want {
+		if got, want := l.Warner.Take(), Warning(2*time.Minute)+" "+FinishBy(l.Warner.Deadline()); got != want {
 			t.Fatalf("warning %q, want %q", got, want)
 		}
 		time.Sleep(2*time.Minute - 1)

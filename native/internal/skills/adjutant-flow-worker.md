@@ -55,7 +55,7 @@ For commands that take longer than a `bash` call allows, use `adjutant bg` and e
 
 ## Time limit
 
-All turns together have 45 minutes (`ADJUTANT_WORKER_TIMEOUT`).
+All turns together have 45 minutes (`ADJUTANT_WORKER_TIMEOUT`), or less if the item's `due_at` or `time_budget` comes earlier. The `## Deadline` section of your first prompt says when: "Finish by <time>".
 
 1. **At 80 %** you are told before your next step how many minutes are left. Your turn goes on. Commit and push now. Hand in only if the work is done.
 2. **At the limit** your turn is cancelled, and you get one last turn of at most 5 minutes (`ADJUTANT_WORKER_WRAPUP`). Push what you have and say in one or two sentences what is left. Do not hand in.

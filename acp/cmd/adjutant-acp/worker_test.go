@@ -202,7 +202,7 @@ case "$1 $2" in
       if [ "$(wc -l < "$FAKE_STEP_FILE.failed")" -ge "${FAKE_FLOW_RECOVERS_AFTER:-999}" ]; then echo stp_df_local_review > "$FAKE_STEP_FILE"; fi
       echo 'Error: API 403: forbidden' >&2; exit 1
     fi
-    echo '{"id":"wi_e2e","instance_id":"ins_e2e","title":"E2E item","description":"Build the widget.","current_step_id":"'"$step"'","priority":"high","fields":{"base_branch":"master","combine_branch":"feat/widget"}}'
+    echo '{"id":"wi_e2e","instance_id":"ins_e2e","title":"E2E item","description":"Build the widget.","current_step_id":"'"$step"'","priority":"high","fields":{"base_branch":"master","combine_branch":"feat/widget"}'"${FAKE_FLOW_ITEM_EXTRA:-}"'}'
     if [ -n "${FAKE_FLOW_HANDS_IN:-}" ]; then echo stp_df_local_review > "$FAKE_STEP_FILE"; fi ;;
   "items history") echo '[]' ;;
   "items comment")
@@ -249,6 +249,7 @@ func newWorkerHarness(t *testing.T, mode string, extraEnv map[string]string) wor
 		"FAKE_FLOW_FAIL":                   "",
 		"FAKE_FLOW_COMMENT_FAIL":           "",
 		"FAKE_FLOW_RECOVERS_AFTER":         "",
+		"FAKE_FLOW_ITEM_EXTRA":             "",
 		"FAKE_STEP_FILE":                   filepath.Join(root, "step"),
 		"ADJUTANT_ACP_MODE":                "claude-agent-acp",
 		config.DispatchProfileEnv:          "", // the tests can run in a Flow worker that has one

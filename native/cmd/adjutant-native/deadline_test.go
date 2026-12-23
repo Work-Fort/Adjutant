@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Work-Fort/Adjutant/native/internal/wrapup"
+)
+
+// The item's due_at caps the worker timeout, and the first prompt says when
+// the worker is stopped.
+func TestWorkerDeadlineFromItem(t *testing.T) {
+	due := time.Now().Add(20 * time.Minute).UTC().Truncate(time.Second)
+	limits := fakeWorkerLimits(t)
+	w, code, _, logs := runItemWorker(t, map[string]string{
+		"ADJUTANT_WORKER_TIMEOUT": "45m",
+		"FAKE_FLOW_ITEM_EXTRA":    `,"due_at":"` + due.Format(time.RFC3339) + `"`,
+	}, handInOn(1))
+	if code != 0 || len(w.prompts) != 1 {
+		t.Fatalf("exit code %d after %d requests; log:\n%s", code, len(w.prompts), logs)
+	}
+	if limits.limit <= 19*time.Minute || limits.limit > 20*time.Minute {
+		t.Fatalf("worker timeout %s, want the 20 minutes to due_at", limits.limit)
+	}
+	if !strings.Contains(logs, "is due at "+due.Format(time.RFC3339)+": the worker timeout is ") {
+		t.Errorf("log:\n%s", logs)
+	}
+	finish := "Finish by " + limits.start.Add(limits.limit).UTC().Format(time.RFC3339) + "."
+	if !strings.Contains(w.prompts[0], "## Deadline") || !strings.Contains(w.prompts[0], finish) {
+		t.Fatalf("first prompt without %q:\n%s", finish, w.prompts[0])
+	}
+}
+
+// Without due_at or time_budget the timeout of the environment applies.
+func TestWorkerDeadlineFromEnv(t *testing.T) {
+	limits := fakeWorkerLimits(t)
+	w, code, _, logs := runItemWorker(t, map[string]string{"ADJUTANT_WORKER_TIMEOUT": "45m"}, handInOn(1))
+	if code != 0 || len(w.prompts) != 1 || limits.limit != 45*time.Minute {
+		t.Fatalf("exit code %d after %d requests, limit %s; log:\n%s", code, len(w.prompts), limits.limit, logs)
+	}
+	if finish := "Finish by " + limits.start.Add(45*time.Minute).UTC().Format(time.RFC3339) + "."; !strings.Contains(w.prompts[0], finish) {
+		t.Fatalf("first prompt without %q:\n%s", finish, w.prompts[0])
+	}
+}
+
+// A turn of a persistent agent that runs past its budget is warned before its
+// next model call, stopped at the budget, and gets a last turn. Its messages
+// are not kept for a retry.
+func TestTurnBudgetWarnsThenWrapsUp(t *testing.T) {
+	h := startDaemon(t, map[string]string{"ADJUTANT_TURN_BUDGET": "1500ms", "ADJUTANT_TURN_WRAPUP": "1s"})
+	h.mu.Lock()
+	h.toolLoop = true
+	h.mu.Unlock()
+	h.deliver("1.msg", "long-task")
+	h.waitFor("the last turn", func() bool {
+		return slices.ContainsFunc(h.prompts(), func(p string) bool { return strings.Contains(p, wrapup.TurnWrapupPrompt) })
+	})
+	h.mu.Lock()
+	h.toolLoop = false
+	h.mu.Unlock()
+	h.waitFor("the end of the turn", func() bool { return h.turnsDone() == 1 })
+	prompts := h.prompts()
+	warnings := 0
+	for _, p := range prompts {
+		if strings.Contains(p, "left of this turn's budget; the turn is stopped at ") {
+			warnings++
+		}
+	}
+	if warnings != 1 {
+		t.Fatalf("%d warnings in %q", warnings, prompts)
+	}
+	if got := readFile(t, h.hookLog); !strings.Contains(got, "prompt_done ok") {
+		t.Errorf("hook log %q", got)
+	}
+	h.requireNothingLeft()
+	n := len(h.prompts())
+	time.Sleep(300 * time.Millisecond)
+	if len(h.prompts()) != n {
+		t.Fatal("the stopped turn was retried")
+	}
+	h.sigterm(5 * time.Second)
+}

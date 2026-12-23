@@ -61,6 +61,31 @@ func warning(left time.Duration, save string) string {
 	return fmt.Sprintf("About %d %s left before this worker is stopped. %s Hand in only if the work is done.", n, unit, save)
 }
 
+// FinishBy names the time the worker is stopped, as an ISO 8601 time in UTC.
+func FinishBy(deadline time.Time) string {
+	return "Finish by " + deadline.UTC().Format(time.RFC3339) + "."
+}
+
+// DeadlineNote is the part of the first prompt of a worker that says when it is
+// stopped.
+func DeadlineNote(deadline time.Time) string {
+	return "## Deadline\n\n" + FinishBy(deadline) + " This worker is stopped at that time, whatever its state: save your work as you go, and hand in only when the work is done.\n"
+}
+
+// MinItemLimit is the least time a worker gets when the deadline of its work
+// item is nearer, or has passed.
+const MinItemLimit = 5 * time.Minute
+
+// Limit is the time limit of a worker that starts at start: limit, or less if
+// the deadline of its work item comes earlier (zero: none), but at least
+// MinItemLimit unless limit is less.
+func Limit(limit time.Duration, start, deadline time.Time) time.Duration {
+	if deadline.IsZero() {
+		return limit
+	}
+	return min(limit, max(deadline.Sub(start), MinItemLimit))
+}
+
 // Warner gives the warning once, as soon as it is due. It is safe for
 // concurrent use.
 type Warner struct {
@@ -103,10 +128,13 @@ func (w *Warner) Take() string {
 	}
 	w.sent = true
 	if w.NoGit {
-		return WarningNoGit(w.deadline.Sub(now))
+		return WarningNoGit(w.deadline.Sub(now)) + " " + FinishBy(w.deadline)
 	}
-	return Warning(w.deadline.Sub(now))
+	return Warning(w.deadline.Sub(now)) + " " + FinishBy(w.deadline)
 }
+
+// Deadline is when the worker is stopped.
+func (w *Warner) Deadline() time.Time { return w.deadline }
 
 // Sent tells whether the warning was given.
 func (w *Warner) Sent() bool {
