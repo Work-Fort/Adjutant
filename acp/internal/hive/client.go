@@ -123,6 +123,10 @@ type ProvisioningResponse struct {
 	// config applies). It may carry base_url and credential_ref and must never
 	// reach Sharkfin or the system prompt.
 	Profile *config.Profile `json:"profile,omitempty"`
+	// ToolBindings are the tool accounts granted to the agent (Hive v0.100.0+),
+	// nil without a grant and with older Hive servers. They name where a tool
+	// finds its credential, never the credential itself.
+	ToolBindings ToolBindings `json:"tool_bindings,omitempty"`
 	// Handoff is the agent's note from before its last restart. It is not part
 	// of FormatProvisioning: it may only be shown until it was resumed once.
 	Handoff *HandoffNote `json:"handoff,omitempty"`

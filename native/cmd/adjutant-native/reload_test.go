@@ -285,7 +285,7 @@ func TestProfileReloaderCheck(t *testing.T) {
 
 func TestNewProfileReloaderNeedsHiveProfile(t *testing.T) {
 	for _, cfg := range []config.Config{{}, {HiveURL: "http://hive"}, {ProfileRevision: 2}} {
-		if newProfileReloader(context.Background(), cfg, &cfg, new(string), new([]string), nil, nil, nil, nil, nil, t.Logf) != nil {
+		if newProfileReloader(context.Background(), cfg, &cfg, new(string), new([]string), nil, nil, nil, nil, nil, nil, t.Logf) != nil {
 			t.Errorf("reloader for %+v", cfg)
 		}
 	}

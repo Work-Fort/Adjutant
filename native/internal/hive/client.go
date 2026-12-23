@@ -119,6 +119,10 @@ type ProvisioningResponse struct {
 	BasePrompts   []ProvisioningBasePrompt `json:"base_prompts"`
 	// ReferenceCounts is all zero with Hive servers older than v0.53.0.
 	ReferenceCounts ReferenceCounts `json:"reference_counts"`
+	// ToolBindings are the tool accounts granted to the agent (Hive v0.100.0+),
+	// nil without a grant and with older Hive servers. They name where a tool
+	// finds its credential, never the credential itself.
+	ToolBindings ToolBindings `json:"tool_bindings,omitempty"`
 	// Handoff is the agent's note from before its last restart. It is not part
 	// of FormatProvisioning: it may only be shown until it was resumed once.
 	Handoff *HandoffNote `json:"handoff,omitempty"`

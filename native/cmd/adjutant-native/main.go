@@ -386,6 +386,10 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 	// Export the canonical provider (Sharkfin agent metadata `provider`, see
 	// wi_85318dd0) to the bash tool; the prompt_done hook receives it too.
 	bashEnv = append(bashEnv, "ADJUTANT_PROVIDER="+cfg.Provider)
+	// The agent's Hive tool bindings, for websearch; a reload refreshes them.
+	var bindings toolBindings
+	bindings.Set(prov.ToolBindings)
+	bashEnv = append(bashEnv, bindings.Environ(cfg)...)
 	var author gitauthor.Author       // of a worker
 	var reporter *handinreport.Sender // posts a worker's hand-in report
 	if flowWorker {
@@ -668,7 +672,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 	// Hive learns which profile_revision runs here (fail-open, in the background).
 	applied := hive.NewAppliedReporter(cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, logf)
 	applied.Report(ctx, appliedProfile(cfg, model))
-	reloader := newProfileReloader(ctx, base, &cfg, &model, &bashEnv, runner, usage, ctl, publishMetadata, applied, logf)
+	reloader := newProfileReloader(ctx, base, &cfg, &model, &bashEnv, &bindings, runner, usage, ctl, publishMetadata, applied, logf)
 
 	var turnMu sync.Mutex
 	var turnActive bool

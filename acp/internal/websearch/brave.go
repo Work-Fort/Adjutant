@@ -53,8 +53,8 @@ func BraveConfigPath(getenv func(string) string) string {
 // braveAccountPath is BraveAccountPath outside tests.
 var braveAccountPath = BraveAccountPath
 
-// braveConfig is the key file that is used: bx's own place if a file is
-// there, else the mounted account.
+// braveConfig is the key file that is used without Hive: bx's own place if a
+// file is there, else the mounted account.
 func braveConfig(getenv func(string) string) string {
 	own := BraveConfigPath(getenv)
 	if _, err := os.Stat(own); err == nil {
@@ -63,14 +63,40 @@ func braveConfig(getenv func(string) string) string {
 	return braveAccountPath
 }
 
+// BraveToolID is the Hive tool ID of Brave Search tool accounts.
+const BraveToolID = "web-search.brave"
+
+// credential is the key file: from the agent's Hive tool binding when the
+// runner has Hive, else braveConfig.
+func (brave) credential(env Env) (toolCredential, *Error) {
+	cred, hive, e := boundCredential(env, BraveToolID)
+	if hive {
+		return cred, e
+	}
+	return toolCredential{Path: braveConfig(env.Getenv)}, nil
+}
+
+// Tool is the Hive tool ID and account that a search is counted on.
+func (b brave) Tool(env Env) (tool, account string) {
+	cred, _ := b.credential(env)
+	return BraveToolID, cred.AccountID
+}
+
 // Ready checks the key file and the tool. Without the key bx would ask for
 // it, so the file is checked first. The key itself is never shown.
 func (b brave) Ready(env Env) *Error {
 	if _, err := env.LookPath(BraveTool); err != nil {
 		return &Error{Code: CodeToolMissing, Message: "the brave provider needs " + BraveTool + " on PATH; it is not installed"}
 	}
-	path := braveConfig(env.Getenv)
+	cred, e := b.credential(env)
+	if e != nil {
+		return e
+	}
+	path := cred.Path
 	missing := &Error{Code: CodeNoKey, Message: "no Brave Search key: neither " + BraveConfigPath(env.Getenv) + " nor " + braveAccountPath + " is a readable file; the agent needs a Brave Search tool account"}
+	if cred.Hive {
+		missing = &Error{Code: CodeNoKey, Message: "no Brave Search key: " + path + ", named by the agent's Hive tool binding, is not a readable file; no request was made"}
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return missing
@@ -98,9 +124,13 @@ func (b brave) Ready(env Env) *Error {
 
 func (b brave) Search(ctx context.Context, env Env, q Query) ([]Result, *Error) {
 	// Whole seconds, at least 1, and bx stops before we do.
+	cred, e := b.credential(env)
+	if e != nil {
+		return nil, e // Ready checked it; the bindings did not change since
+	}
 	seconds := max(1, int(q.Timeout.Seconds()))
 	args := []string{"web",
-		"--config", braveConfig(env.Getenv),
+		"--config", cred.Path,
 		"--timeout", strconv.Itoa(seconds),
 		"--count", strconv.Itoa(q.Count),
 		"--result-filter", "web",

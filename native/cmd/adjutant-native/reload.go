@@ -14,6 +14,7 @@ import (
 	"github.com/Work-Fort/Adjutant/native/internal/loop"
 	"github.com/Work-Fort/Adjutant/native/internal/profileboot"
 	"github.com/Work-Fort/Adjutant/native/internal/usagelog"
+	"github.com/Work-Fort/Adjutant/native/internal/websearch"
 )
 
 // profileCheckTimeout bounds the Hive request before a turn.
@@ -105,11 +106,25 @@ func withProvider(env []string, provider string) []string {
 
 const providerEnvPrefix = "ADJUTANT_PROVIDER="
 
+// withBindings returns env with the tool binding variables replaced by
+// bindingEnv (websearch.BindingsEnviron).
+func withBindings(env, bindingEnv []string) []string {
+	out := make([]string, 0, len(env)+len(bindingEnv))
+	for _, kv := range env {
+		if strings.HasPrefix(kv, websearch.BindingsEnv+"=") || strings.HasPrefix(kv, websearch.CredentialDirEnv+"=") {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return append(out, bindingEnv...)
+}
+
 // newProfileReloader returns the reloader of a persistent runner that runs on
 // a Hive profile, else nil. A reload rebuilds the client and keeps the
-// conversation; it updates *cfg, *model and *bashEnv. Background jobs keep the
-// environment they were started with.
-func newProfileReloader(ctx context.Context, base config.Config, cfg *config.Config, model *string, bashEnv *[]string,
+// conversation; it updates *cfg, *model and *bashEnv, and refreshes the tool
+// bindings in bashEnv from Hive. Background jobs keep the environment they
+// were started with.
+func newProfileReloader(ctx context.Context, base config.Config, cfg *config.Config, model *string, bashEnv *[]string, bindings *toolBindings,
 	runner *loop.Runner, usage *usagelog.Log, ctl *drain.Controller, publishMetadata func(), applied *hive.AppliedReporter, logf func(string, ...any)) *profileReloader {
 	if cfg.HiveURL == "" || cfg.ProfileRevision <= 0 {
 		return nil
@@ -127,6 +142,10 @@ func newProfileReloader(ctx context.Context, base config.Config, cfg *config.Con
 				return err
 			}
 			env := withProvider(*bashEnv, next.Provider)
+			if bindings != nil {
+				bindings.Refresh(ctx, next)
+				env = withBindings(env, bindings.Environ(next))
+			}
 			runner.Reconfigure(client, nextModel, next, env)
 			usage.Retarget(next.Provider, next.Account, nextModel)
 			*cfg, *model, *bashEnv = next, nextModel, env
