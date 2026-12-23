@@ -65,6 +65,9 @@ type ProfileSettings struct {
 	// TurnBudget bounds each turn of a persistent agent (ParseTurnBudget).
 	// Raw for the same reason as MaxOutputTokens.
 	TurnBudget json.RawMessage `json:"turn_budget,omitempty"`
+	// SleepAfter is the idle time before a persistent agent goes to sleep
+	// (ParseSleepAfter). Raw for the same reason as MaxOutputTokens.
+	SleepAfter json.RawMessage `json:"sleep_after,omitempty"`
 }
 
 // credentialRefPattern matches Hive's credential_ref contract (a bare file
@@ -196,6 +199,13 @@ func (c *Config) ApplyProfile(p *Profile) error {
 		slog.Warn("settings.turn_budget ignored: " + err.Error())
 	} else if set {
 		c.TurnBudget = d
+	}
+	c.SleepAfter = c.envSleepAfter
+	// Read the same way as turn_budget.
+	if d, set, err := ParseSleepAfter(s.SleepAfter); err != nil {
+		slog.Warn("settings.sleep_after ignored: " + err.Error())
+	} else if set {
+		c.SleepAfter = d
 	}
 	if s.ExtraBody != nil {
 		if err := checkExtraBody(s.ExtraBody); err != nil {

@@ -38,6 +38,7 @@ import (
 	"github.com/Work-Fort/Adjutant/acp/internal/hold"
 	"github.com/Work-Fort/Adjutant/acp/internal/holdclient"
 	"github.com/Work-Fort/Adjutant/acp/internal/hook"
+	"github.com/Work-Fort/Adjutant/acp/internal/idle"
 	"github.com/Work-Fort/Adjutant/acp/internal/livez"
 	"github.com/Work-Fort/Adjutant/acp/internal/network"
 	"github.com/Work-Fort/Adjutant/acp/internal/privdrop"
@@ -259,9 +260,13 @@ func run() (exitCode int) {
 	// which then inherits ADB_VENDOR_KEYS and ANDROID_SERIAL.
 	device.Connect(ctx, device.Options{Logf: logf})
 
+	asleep.Store(false) // set only by this run going to sleep
 	webhooks = startWebhooks(cfg, logf)
 	setWebhookAgent(cfg.AgentName)
 	var beforeDrained func(context.Context) // set once the turn loop exists
+	// Flow's wake stream follows the drain through wakeGate, which keeps wakes
+	// coming during a sleep drain so that one cancels the sleep.
+	wakeGate := &idle.Gate{}
 	ctl := drain.NewController(drain.Options{
 		IdleTimeout:  cfg.DrainIdleTimeout,
 		AuthShareDir: cfg.AuthShareDir,
@@ -273,8 +278,12 @@ func run() (exitCode int) {
 		},
 		BackgroundTasks: runningBackgroundTasks,
 		Logf:            logf,
-		OnChange:        onStateChange,
+		OnChange: func(ch drain.Change) {
+			onStateChange(ch)
+			wakeGate.Notify()
+		},
 	})
+	wakeGate.Drain = ctl
 	defer stopWebhooks(ctl, cfg.Webhook.Timeout)
 	announceStart(ctl)
 	live.SetController(ctl)
@@ -1028,7 +1037,7 @@ func run() (exitCode int) {
 			waker := flowclient.NewWaker(flowclient.WakerOptions{
 				Client:  fc,
 				Notices: noticeInbox,
-				Gate:    ctl,
+				Gate:    wakeGate,
 				Logf:    logf,
 				Health:  cronHealth(ctl),
 			})
@@ -1148,8 +1157,17 @@ func run() (exitCode int) {
 	// --status --json` can report it as ready. With a profile it already runs.
 	nextStart := time.Now()
 	live.SetStuckAfter(stuckAfter(cfg))
+	// The runner goes to sleep after cfg.SleepAfter of idle waits in a row
+	// (idleWait: the last pass ended in one); anything else resets the time.
+	sleeper := idle.Timer{Logf: logf}
+	idleWait, sleeping := false, false
+	var sleptAfter time.Duration
 	for {
 		live.Progress()
+		if !idleWait {
+			sleeper.Busy()
+		}
+		idleWait = false
 		drainChanged := ctl.Changed()
 		if ctx.Err() != nil {
 			log.Printf("adjutant-acp: shutting down")
@@ -1165,7 +1183,11 @@ func run() (exitCode int) {
 			continue
 		}
 		if ctl.Active() {
-			ctl.Hold(ctx, func() error {
+			holdCtx, endHold := ctx, func() {}
+			if sleeping {
+				holdCtx, endHold = idle.Hold(ctx, ctl, logf, inbox.Notify(), noticeInbox.Notify())
+			}
+			ctl.Hold(holdCtx, func() error {
 				live.Progress()
 				err := errors.Join(inbox.Flush(), noticeInbox.Flush(), kept.Flush())
 				if err == nil {
@@ -1173,6 +1195,17 @@ func run() (exitCode int) {
 				}
 				return err
 			})
+			endHold()
+			if sleeping {
+				sleeping = false
+				wakeGate.Close()
+				if ctx.Err() == nil && idle.FallAsleep(ctl, wakeGate, logf, sleptAfter, func() string {
+					return inbox.Pending() + noticeInbox.Pending()
+				}) {
+					asleep.Store(true) // agent.state_changed: stopped, reason sleep
+					return idle.ExitCode
+				}
+			}
 			live.Progress()
 			stopped, usable := selfTurns.finish(ctx)
 			selfTurns = nil
@@ -1239,6 +1272,25 @@ func run() (exitCode int) {
 		notices := noticeInbox.Next()
 		if burst == "" && notices == "" && !resumeOnly && !retrying {
 			live.Idle()
+			idleWait = true
+			boot := ctl.Boot()
+			_, tasks, _ := ctl.BackgroundTasks()
+			due, recheck := sleeper.Observe(idle.Activity{
+				Queued:          client.SelfTurnPending(),
+				BackgroundTasks: tasks,
+				SignIn:          !boot.Ready || boot.AwaitingSignIn,
+			}, cfg.SleepAfter, idle.Never(cfg.WorkerMode(), flowclient.Enabled(os.Getenv), provGot.CanWake()))
+			if due {
+				sleptAfter, sleeping = sleeper.IdleFor(), true
+				log.Printf("adjutant-acp: sleep: idle for %s; draining to go to sleep", idle.Minutes(sleptAfter))
+				wakeGate.Open()
+				ctl.Request()
+				continue
+			}
+			var look <-chan time.Time
+			if recheck > 0 {
+				look = time.After(recheck)
+			}
 			select {
 			case <-ctx.Done():
 			case <-drainChanged:
@@ -1246,6 +1298,7 @@ func run() (exitCode int) {
 			case <-inbox.Notify():
 			case <-noticeInbox.Notify():
 			case <-startAgain:
+			case <-look:
 			}
 			continue
 		}

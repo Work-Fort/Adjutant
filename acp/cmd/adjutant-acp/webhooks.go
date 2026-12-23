@@ -12,6 +12,7 @@ import (
 	"github.com/Work-Fort/Adjutant/acp/internal/config"
 	"github.com/Work-Fort/Adjutant/acp/internal/drain"
 	"github.com/Work-Fort/Adjutant/acp/internal/hook"
+	"github.com/Work-Fort/Adjutant/acp/internal/idle"
 	"github.com/Work-Fort/Adjutant/acp/internal/profileboot"
 	"github.com/Work-Fort/Adjutant/acp/internal/webhook"
 )
@@ -28,6 +29,10 @@ var webhooks *webhook.Emitter
 
 // webhookAgent is the agent name reported in agent.state_changed events.
 var webhookAgent atomic.Pointer[string]
+
+// asleep is set when the runner exits to go to sleep: its last
+// agent.state_changed (state stopped) then has reason idle.Reason.
+var asleep atomic.Bool
 
 // turnSession is the session reported in turn.finished events.
 var turnSession atomic.Pointer[sessionInfo]
@@ -77,9 +82,13 @@ func stopWebhooks(ctl *drain.Controller, timeout time.Duration) {
 	if ctl != nil {
 		state, _ := ctl.Status()
 		boot, health := ctl.Report()
+		reason := "shutdown"
+		if asleep.Load() {
+			reason = idle.Reason
+		}
 		webhooks.AgentStateChanged(agentState(drain.Change{
 			Previous: state, State: state, Since: time.Now(), PreviousReady: boot.Ready,
-			Boot: boot, Health: health, Reason: "shutdown", At: time.Now(),
+			Boot: boot, Health: health, Reason: reason, At: time.Now(),
 		}, "stopped"))
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), min(2*max(timeout, time.Second), maxWebhookFlush))

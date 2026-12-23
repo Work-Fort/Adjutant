@@ -40,6 +40,9 @@ type AgentIdentity struct {
 	Provider string `json:"provider,omitempty"`
 	// Project is the name of the agent's project, empty when it has none.
 	Project string `json:"project,omitempty"`
+	// Wakeable is true when Hive keeps a wake spec for the agent, so that a
+	// Flow wake starts its stopped VM again (see ProvisioningResponse.CanWake).
+	Wakeable *bool `json:"wakeable,omitempty"`
 }
 
 // ProvisioningBasePrompt is a Hive base prompt profile (Hive v0.12.0+) that
@@ -128,6 +131,8 @@ type ProvisioningResponse struct {
 	Handoff *HandoffNote `json:"handoff,omitempty"`
 	// ShutdownHandoffPrompt asks the agent to write that note.
 	ShutdownHandoffPrompt string `json:"shutdown_handoff_prompt,omitempty"`
+	// Wakeable is true when Hive keeps a wake spec for the agent (see CanWake).
+	Wakeable *bool `json:"wakeable,omitempty"`
 
 	// The fields below echo how Hive composed the memory for the model the
 	// agent runs. They are all empty or zero with Hive servers that predate
@@ -138,6 +143,16 @@ type ProvisioningResponse struct {
 	MemoryBudgetTokens int          `json:"memory_budget_tokens,omitempty"`
 	MemoryTokens       int          `json:"memory_tokens,omitempty"`
 	ScaffoldDropped    DroppedCount `json:"scaffold_dropped,omitempty"`
+}
+
+// CanWake reports whether Hive says that the agent can be woken from a stopped
+// VM: "wakeable": true at the top level or in "agent". A Hive that does not
+// say so (older servers, or no wake spec) means no.
+func (p ProvisioningResponse) CanWake() bool {
+	if p.Wakeable != nil {
+		return *p.Wakeable
+	}
+	return p.Agent.Wakeable != nil && *p.Agent.Wakeable
 }
 
 // DroppedCount is how many scaffold parts Hive dropped. It reads either a

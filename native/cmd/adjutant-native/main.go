@@ -34,6 +34,7 @@ import (
 	"github.com/Work-Fort/Adjutant/native/internal/hold"
 	"github.com/Work-Fort/Adjutant/native/internal/holdclient"
 	"github.com/Work-Fort/Adjutant/native/internal/hook"
+	"github.com/Work-Fort/Adjutant/native/internal/idle"
 	"github.com/Work-Fort/Adjutant/native/internal/jobs"
 	"github.com/Work-Fort/Adjutant/native/internal/livez"
 	"github.com/Work-Fort/Adjutant/native/internal/llm"
@@ -274,7 +275,11 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 	// Workers of a project share one Sharkfin identity and can run on different
 	// models, so each would put its own model on the messages of the others.
 	var metadata *watch.MetadataPublisher // nil (does nothing) for workers and one-shot runs
+	asleep.Store(false)                   // set only by this run going to sleep
 	defer func() { stopWebhooks(ctl, cfg.Webhook.Timeout) }()
+	// Flow's wake stream follows the drain through wakeGate, which keeps wakes
+	// coming during a sleep drain so that one cancels the sleep.
+	wakeGate := &idle.Gate{}
 	if oneShot {
 		cfg, prov, code = resolveConfig(ctx, configCode, flowWorker)
 		if code == 0 {
@@ -301,8 +306,12 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 			},
 			BackgroundTasks: func() ([]drain.Task, bool) { return runningJobs(jobManager.Load()) },
 			Logf:            logf,
-			OnChange:        onStateChange,
+			OnChange: func(ch drain.Change) {
+				onStateChange(ch)
+				wakeGate.Notify()
+			},
 		})
+		wakeGate.Drain = ctl
 		announceStart(ctl)
 		live.SetController(ctl)
 		openDrain()
@@ -639,7 +648,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 			waker := flowclient.NewWaker(flowclient.WakerOptions{
 				Client:  fc,
 				Notices: noticeInbox,
-				Gate:    ctl,
+				Gate:    wakeGate,
 				Logf:    logf,
 				Health:  cronHealth(ctl),
 			})
@@ -728,8 +737,17 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 
 	notice := ""
 	live.SetStuckAfter(stuckAfter(cfg))
+	// The runner goes to sleep after cfg.SleepAfter of idle waits in a row
+	// (idleWait: the last pass ended in one); anything else resets the time.
+	sleeper := idle.Timer{Logf: logf}
+	idleWait, sleeping := false, false
+	var sleptAfter time.Duration
 	for {
 		live.Progress()
+		if !idleWait {
+			sleeper.Busy()
+		}
+		idleWait = false
 		drainChanged := ctl.Changed()
 		if ctx.Err() != nil {
 			log.Printf("adjutant-native: shutting down")
@@ -741,7 +759,11 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 			continue
 		}
 		if ctl.Active() {
-			ctl.Hold(ctx, func() error {
+			holdCtx, endHold := ctx, func() {}
+			if sleeping {
+				holdCtx, endHold = idle.Hold(ctx, ctl, logf, inbox.Notify(), noticeInbox.Notify(), steerInbox.Notify())
+			}
+			ctl.Hold(holdCtx, func() error {
 				live.Progress()
 				err := errors.Join(inbox.Flush(), noticeInbox.Flush(), kept.Flush())
 				if err == nil {
@@ -749,6 +771,17 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 				}
 				return err
 			})
+			endHold()
+			if sleeping {
+				sleeping = false
+				wakeGate.Close()
+				if ctx.Err() == nil && idle.FallAsleep(ctl, wakeGate, logf, sleptAfter, func() string {
+					return inbox.Pending() + noticeInbox.Pending() + steerInbox.Pending()
+				}) {
+					asleep.Store(true) // agent.state_changed: stopped, reason sleep
+					return idle.ExitCode
+				}
+			}
 			live.Progress()
 			if note.DrainEnded(ctx) {
 				notice = handoff.CancelledNotice
@@ -785,11 +818,31 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		notices := noticeInbox.Next()
 		if burst == "" && notices == "" && !resumeOnly && !retrying {
 			live.Idle()
+			idleWait = true
+			boot := ctl.Boot()
+			_, tasks, _ := ctl.BackgroundTasks()
+			due, recheck := sleeper.Observe(idle.Activity{
+				BackgroundTasks: tasks,
+				SignIn:          !boot.Ready || boot.AwaitingSignIn,
+				UrgentMention:   steerInbox.Pending() != "",
+			}, cfg.SleepAfter, idle.Never(oneShot, flowclient.Enabled(os.Getenv), prov.CanWake()))
+			if due {
+				sleptAfter, sleeping = sleeper.IdleFor(), true
+				log.Printf("adjutant-native: sleep: idle for %s; draining to go to sleep", idle.Minutes(sleptAfter))
+				wakeGate.Open()
+				ctl.Request()
+				continue
+			}
+			var look <-chan time.Time
+			if recheck > 0 {
+				look = time.After(recheck)
+			}
 			select {
 			case <-ctx.Done():
 			case <-drainChanged:
 			case <-inbox.Notify():
 			case <-noticeInbox.Notify():
+			case <-look:
 			}
 			continue
 		}
