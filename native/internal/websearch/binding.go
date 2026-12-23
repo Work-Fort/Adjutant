@@ -3,6 +3,8 @@
 package websearch
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"regexp"
@@ -40,9 +42,12 @@ func BindingsEnviron(hive bool, bindings []*hivev1.ToolBinding, dir string) []st
 		return nil
 	}
 	raw, err := protojson.MarshalOptions{UseProtoNames: true}.Marshal(&hivev1.ListToolBindingsResponse{Bindings: bindings})
-	if err != nil {
-		raw = []byte("{}") // fails every tool closed
+	var compact bytes.Buffer
+	if err != nil || json.Compact(&compact, raw) != nil {
+		compact.Reset()
+		compact.WriteString("{}") // fails every tool closed
 	}
+	raw = compact.Bytes() // protojson's spacing varies on purpose
 	if !filepath.IsAbs(dir) {
 		dir = DefaultCredentialDir
 	}
