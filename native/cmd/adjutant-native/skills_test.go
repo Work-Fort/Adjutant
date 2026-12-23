@@ -196,7 +196,7 @@ func TestSkillsNameRealCommands(t *testing.T) {
 		}
 		// A flag on its own, as in a table, belongs to any of the commands.
 		for _, flag := range bare {
-			if !slices.ContainsFunc([]string{"drain", "cron", "check", "bg"}, func(sub string) bool { return hasFlag(help(sub), flag) }) && !slices.Contains(otherFlags, flag) {
+			if !slices.ContainsFunc([]string{"drain", "cron", "check", "bg", "websearch"}, func(sub string) bool { return hasFlag(help(sub), flag) }) && !slices.Contains(otherFlags, flag) {
 				t.Errorf("%s: no adjutant command has the flag %s", name, flag)
 			}
 		}
