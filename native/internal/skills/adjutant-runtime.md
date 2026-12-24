@@ -69,8 +69,8 @@ adjutant drain --status --json   # the same with details
 | `error` | Why it cannot start; only there in that case |
 | `healthy` | Whether the agent gets work done |
 | `unhealthy_reason`, `unhealthy_since`, `unhealthy_detail` | Only if `healthy` is `false`; there is no detail for `starting` |
-| `auth_refs`, `secret_refs` | Names of the mounted credentials, never their contents |
-| `background_tasks`, `background_task_count` | Running background tasks as `{type,name}` (at most 20; the count is the full number). `[]` is none, a missing key is unknown. `drained` does not cover them: a restart ends them, so check before a rollout and come back later |
+| `auth_refs`, `secret_refs` | Names of the mounted credentials, never their contents; a missing key is none |
+| `background_tasks`, `background_task_count` | Running background tasks as `{type,name}` (at most 20; the count is the full number). A count of `0` is none (the list is then left out), a missing count is unknown. `drained` does not cover them: a restart ends them, so check before a rollout and come back later |
 
 | `unhealthy_reason` | Meaning |
 |---|---|
