@@ -1340,6 +1340,9 @@ func readPromptInput(path string, stdin io.Reader) (string, error) {
 
 func composeSystemPrompt(path string, headlessDefault bool, agentName string, prov hive.ProvisioningResponse, budget hive.MemoryBudget) string {
 	base := loadBootstrapPrompt(path, headlessDefault, agentName)
+	if prov.MemoryDisabled {
+		base = hive.StripMemoryGuidance(base)
+	}
 	formatted := hive.FormatProvisioning(prov, budget)
 	if formatted == "" {
 		return base

@@ -88,6 +88,8 @@ Because `agy` (`antigravity-cli`) and `claude-agent-acp` (via `@anthropic-ai/cla
 
 Hive does not send memory documents with `load: reference`. For each memory level that has some, the hydrated prompt ends that level's section with their number and the `hive memory search` command to find them. This line does not count toward the `ADJUTANT_HIVE_*_MEMORY_MAX_BYTES` budgets.
 
+When Hive turned memory off for the agent's team or project, provisioning carries `memory_disabled: true`. The hydrated prompt then has no memory sections and no reference document lines, and the runner drops every bootstrap line that names `hive memory`. Without the field, or with `false`, nothing changes.
+
 ### Agent environment
 
 The ACP agent, hooks and every tool they run start from an allowlist of the runner's environment, not the whole of it (`acp/internal/spawn`). A variable reaches the agent when its name is one of these, or starts with one of the prefixes:

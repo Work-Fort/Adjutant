@@ -122,6 +122,11 @@ type ProvisioningResponse struct {
 	BasePrompts   []ProvisioningBasePrompt `json:"base_prompts"`
 	// ReferenceCounts is all zero with Hive servers older than v0.53.0.
 	ReferenceCounts ReferenceCounts `json:"reference_counts"`
+	// MemoryDisabled is true when the agent's team or project turned Hive
+	// memory off: Hive then sends no memory at any level and refuses memory
+	// writes, so the prompt says nothing about memory. It is false with Hive
+	// servers that do not send it.
+	MemoryDisabled bool `json:"memory_disabled,omitempty"`
 	// Profile is the resolved effective profile, nil when none resolves (env
 	// config applies). It may carry base_url and credential_ref and must never
 	// reach Sharkfin or the system prompt.
