@@ -214,6 +214,16 @@ func TestKeepRules(t *testing.T) {
 		"sharkfin-watch.state": "12345\n",
 		"hold.json":            `{"held":false}`,
 	}
+	for _, data := range []string{"12345", "12345\nlast_reaction_id=9\n", "12345\r\nlast_reaction_id=9\r\n"} {
+		if !Keep("sharkfin-watch.state", []byte(data)) {
+			t.Errorf("sharkfin-watch.state=%q discarded", data)
+		}
+	}
+	for _, data := range []string{"", "12345\nlast_reaction_id=", "12345\nlast_reaction_id=x", "12345\nother=9", "12345\nlast_reaction_id=9\nextra", "12345\n\nlast_reaction_id=9"} {
+		if Keep("sharkfin-watch.state", []byte(data)) {
+			t.Errorf("sharkfin-watch.state=%q kept", data)
+		}
+	}
 	for name, data := range keep {
 		if !Keep(name, []byte(data)) {
 			t.Errorf("%s discarded", name)
