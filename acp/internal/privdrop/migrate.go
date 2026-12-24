@@ -24,7 +24,7 @@ var keepRules = map[string]func([]byte) bool{
 	"pending-messages.json":         validJSON,
 	"pending-steers.json":           validJSON,
 	"sharkfin-sender-metadata.json": validJSON,
-	"sharkfin-watch.state":          regexp.MustCompile(`^\s*[0-9]{1,20}\s*$`).Match,
+	"sharkfin-watch.state":          regexp.MustCompile(`^\s*[0-9]{1,20}(?:\r?\nlast_reaction_id=[0-9]{1,20})?\s*$`).Match,
 }
 
 func validJSON(b []byte) bool {

@@ -444,3 +444,37 @@ echo '{"type":"reaction_cursor","reaction_id":9}'
 		t.Fatalf("msgs %+v", msgs)
 	}
 }
+
+func TestParseCursor(t *testing.T) {
+	for data, want := range map[string]int64{
+		"12345":                           12345,
+		"12345\n":                         12345,
+		" 7 \n":                           7,
+		"12345\nlast_reaction_id=9\n":     12345,
+		"12345\r\nlast_reaction_id=9\r\n": 12345,
+		"0\nlast_reaction_id=0":           0,
+	} {
+		if got, ok := parseCursor(data); !ok || got != want {
+			t.Errorf("parseCursor(%q) = %d, %v; want %d, true", data, got, ok, want)
+		}
+	}
+	for _, data := range []string{
+		"", "x", "-1", "12345\nother=9", "12345\nlast_reaction_id=",
+		"12345\nlast_reaction_id=x", "12345\nlast_reaction_id=-1",
+		"12345\nlast_reaction_id=9\nextra", "last_reaction_id=9",
+	} {
+		if got, ok := parseCursor(data); ok {
+			t.Errorf("parseCursor(%q) = %d, true; want false", data, got)
+		}
+	}
+}
+
+func TestReadCursorTwoLineState(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, watchStateFile), []byte("12345\nlast_reaction_id=9\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := readCursor(dir); !ok || got != 12345 {
+		t.Fatalf("readCursor = %d, %v; want 12345, true", got, ok)
+	}
+}
