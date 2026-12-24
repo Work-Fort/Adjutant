@@ -35,21 +35,29 @@ type profileReloader struct {
 	// revision and must not block.
 	Skipped func(ctx context.Context)
 	// Switch hands the agent to the runtime a profile names when this
-	// runner does not serve it (handOff; nil: never). It does not return
-	// when it hands over.
+	// runner does not serve it (handOff; nil: never). It returns true when
+	// it handed over; Switched then reports true and the runner returns
+	// runtimeswitch.ExitCode from run.
 	Switch  func(runtime string) bool
 	Timeout time.Duration
 	Logf    func(string, ...any)
 
 	skipped  int64  // revision that cannot be applied in place
+	switched bool   // Switch handed the agent to the other runtime
 	fetchErr string // last logged fetch failure
+}
+
+// Switched reports whether Check handed the agent to the other runtime; the
+// runner then returns runtimeswitch.ExitCode from run.
+func (r *profileReloader) Switched() bool {
+	return r != nil && r.switched
 }
 
 // Check applies a new profile_revision, if Hive has one. It fails open: a
 // Hive that cannot be reached never delays a turn by more than Timeout. It
 // reports whether the runner switched to another profile.
 func (r *profileReloader) Check(ctx context.Context) bool {
-	if r == nil {
+	if r == nil || r.switched {
 		return false
 	}
 	timeout := r.Timeout
@@ -78,6 +86,7 @@ func (r *profileReloader) Check(ctx context.Context) bool {
 		return false
 	}
 	if r.Switch != nil && r.Switch(p.Runtime) {
+		r.switched = true
 		return false
 	}
 	if err := r.Apply(ctx, p); err != nil {

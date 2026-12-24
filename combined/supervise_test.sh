@@ -55,4 +55,32 @@ code=0; sh "$here/supervise.sh" >/dev/null 2>&1 || code=$?
 code=0; ADJUTANT_RUNTIME=bogus sh "$here/supervise.sh" >/dev/null 2>&1 || code=$?
 [ "$code" = 2 ] || fail "unknown runtime gave $code"
 
+# Without ADJUTANT_RUNTIME_SWITCH_FILE the file lives in the state directory
+# (/var/lib/adjutant is not writable here), with a 0700 directory, not in /tmp.
+cat > "$ADJUTANT_BIN_DIR/adjutant-native" <<'SH'
+#!/bin/sh
+echo "file=$ADJUTANT_RUNTIME_SWITCH_FILE"
+SH
+if [ ! -w /var/lib/adjutant ]; then
+  mkdir "$dir/state"
+  out="$(env -u ADJUTANT_RUNTIME_SWITCH_FILE ADJUTANT_STATE_DIR="$dir/state" sh "$here/supervise.sh" 2>&1)"
+  grep -q "^file=$dir/state/run/runtime-switch\.[0-9]*$" <<<"$out" || fail "switch file not in the state dir: $out"
+  [ "$(stat -c %a "$dir/state/run")" = 700 ] || fail "state run dir mode $(stat -c %a "$dir/state/run")"
+fi
+# Neither writable: TMPDIR.
+out="$(env -u ADJUTANT_RUNTIME_SWITCH_FILE ADJUTANT_STATE_DIR=/nonexistent/state TMPDIR="$dir" sh "$here/supervise.sh" 2>&1)"
+if [ ! -w /var/lib/adjutant ]; then
+  grep -q "^file=$dir/adjutant-runtime-switch\.[0-9]*$" <<<"$out" || fail "no TMPDIR fallback: $out"
+fi
+
+# runtime-tool: ADJUTANT_ACTIVE_RUNTIME, else ADJUTANT_RUNTIME, else native.
+tool="$dir/tool"
+sed "s#/usr/local/bin/#$ADJUTANT_BIN_DIR/#" "$here/runtime-tool.sh" > "$tool"
+printf '#!/bin/sh\necho native\n' > "$ADJUTANT_BIN_DIR/adjutant-native"
+printf '#!/bin/sh\necho acp\n' > "$ADJUTANT_BIN_DIR/adjutant-acp"
+[ "$(env -u ADJUTANT_RUNTIME -u ADJUTANT_ACTIVE_RUNTIME bash "$tool")" = native ] || fail "tool default"
+[ "$(env -u ADJUTANT_ACTIVE_RUNTIME ADJUTANT_RUNTIME=acp bash "$tool")" = acp ] || fail "tool ADJUTANT_RUNTIME=acp"
+[ "$(env -u ADJUTANT_ACTIVE_RUNTIME ADJUTANT_RUNTIME=adjutant-acp bash "$tool")" = acp ] || fail "tool ADJUTANT_RUNTIME=adjutant-acp"
+[ "$(ADJUTANT_ACTIVE_RUNTIME=adjutant-native ADJUTANT_RUNTIME=acp bash "$tool")" = native ] || fail "tool active wins"
+
 echo "supervise: OK"

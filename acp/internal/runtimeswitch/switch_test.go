@@ -47,6 +47,12 @@ func TestRequest(t *testing.T) {
 	if err != nil || string(b) != "adjutant-acp\n" {
 		t.Fatalf("file = %q, %v", b, err)
 	}
+	if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("mode = %v, %v", fi.Mode(), err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(filepath.Dir(path), ".runtime-switch-*")); len(left) != 0 {
+		t.Fatalf("temporary files left: %v", left)
+	}
 	if err := Request(getenv, "nope"); err == nil {
 		t.Fatal("unknown runtime accepted")
 	}

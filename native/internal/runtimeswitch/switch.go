@@ -15,6 +15,7 @@ package runtimeswitch
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -69,11 +70,22 @@ func Request(getenv func(string) string, runtime string) error {
 	if next == "" {
 		return fmt.Errorf("runtime %q is not in this image", runtime)
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, []byte(next+"\n"), 0o600); err != nil {
+	// An unpredictable sibling (O_EXCL, mode 0600) renamed into place: nobody
+	// can plant or swap the file the supervisor reads.
+	f, err := os.CreateTemp(filepath.Dir(path), ".runtime-switch-*")
+	if err != nil {
 		return fmt.Errorf("write %s: %w", FileEnv, err)
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	tmp := f.Name()
+	_, err = f.WriteString(next + "\n")
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp, path)
+	}
+	if err != nil {
+		_ = os.Remove(tmp)
 		return fmt.Errorf("write %s: %w", FileEnv, err)
 	}
 	return nil

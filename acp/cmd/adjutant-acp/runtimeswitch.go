@@ -11,15 +11,14 @@ import (
 	"github.com/Work-Fort/Adjutant/acp/internal/runtimeswitch"
 )
 
-// exitProcess is os.Exit, replaced in tests.
-var exitProcess = os.Exit
-
-// handOff hands the agent to the other runtime of the combined image when
-// runtime names it and the image's supervisor runs (runtimeswitch). It
-// returns false, and the runner goes on as before, otherwise or when the
-// request cannot be written. Each cleanup runs after the request is written
-// and before the runner exits, for example to stop a child process.
-func handOff(runtime string, cleanup ...func()) bool {
+// handOff asks the image's supervisor (runtimeswitch) to start the other
+// runtime of the combined image when runtime names it. It returns true when
+// the request is written; the caller then returns runtimeswitch.ExitCode from
+// run, so every deferred cleanup (the sharkfin watch child, the drain server,
+// webhooks, isolation teardown) runs before the other runner starts. It
+// returns false, and the runner goes on as before, when no supervisor runs,
+// runtime is this runner's own, or the request cannot be written.
+func handOff(runtime string) bool {
 	next := runtimeswitch.Target(os.Getenv, config.RuntimeName, runtime)
 	if next == "" {
 		return false
@@ -28,11 +27,7 @@ func handOff(runtime string, cleanup ...func()) bool {
 		log.Printf("adjutant-acp: the Hive profile names runtime %s, but the hand-over failed: %v", next, err)
 		return false
 	}
-	log.Printf("adjutant-acp: the Hive profile names runtime %s; handing over to it (exit %d)", next, runtimeswitch.ExitCode)
-	for _, f := range cleanup {
-		f()
-	}
-	exitProcess(runtimeswitch.ExitCode)
+	log.Printf("adjutant-acp: the Hive profile names runtime %s; handing over to it", next)
 	return true
 }
 

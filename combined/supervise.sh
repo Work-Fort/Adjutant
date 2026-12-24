@@ -43,8 +43,24 @@ if ! runtime=$(canonical "$runtime"); then
   exit 2
 fi
 
+# The switch file stays out of world-writable /tmp (wi_b3fc4cb1): the runner's
+# own directory, else the state directory, else (unit tests) TMPDIR.
+switch_dir() {
+  # $1: directory to create with mode 0700 when its parent is writable.
+  parent=$(dirname "$1")
+  [ -d "$parent" ] && [ -w "$parent" ] || return 1
+  (umask 077 && mkdir -p "$1") 2>/dev/null || return 1
+  [ -w "$1" ]
+}
 if [ -z "${ADJUTANT_RUNTIME_SWITCH_FILE:-}" ]; then
-  ADJUTANT_RUNTIME_SWITCH_FILE="${TMPDIR:-/tmp}/adjutant-runtime-switch.$$"
+  state_dir=${ADJUTANT_STATE_DIR:-/state}
+  if switch_dir /var/lib/adjutant/tmp; then
+    ADJUTANT_RUNTIME_SWITCH_FILE=/var/lib/adjutant/tmp/runtime-switch.$$
+  elif switch_dir "$state_dir/run"; then
+    ADJUTANT_RUNTIME_SWITCH_FILE=$state_dir/run/runtime-switch.$$
+  else
+    ADJUTANT_RUNTIME_SWITCH_FILE=${TMPDIR:-/tmp}/adjutant-runtime-switch.$$
+  fi
 fi
 export ADJUTANT_RUNTIME_SWITCH_FILE
 rm -f "$ADJUTANT_RUNTIME_SWITCH_FILE"

@@ -242,10 +242,12 @@ runtime in `ADJUTANT_RUNTIME` (default `adjutant-native`). When the Hive profile
 runner hands over to it, on Docker and Nexus alike, without an image swap or a Hive replacement:
 
 - **At boot:** a runner that finds a profile (or agent record) for the other runtime writes it to
-  `ADJUTANT_RUNTIME_SWITCH_FILE` and exits 75; the supervisor starts the other runner, which boots from the same
-  profile and reports its `applied_profile_revision`.
+  `ADJUTANT_RUNTIME_SWITCH_FILE`, shuts down as on any stop and exits 75; the supervisor starts the other
+  runner, which boots from the same profile and reports its `applied_profile_revision`. Unless it is set, the
+  supervisor keeps that file in `/var/lib/adjutant/tmp`, else in `$ADJUTANT_STATE_DIR/run` (`/state/run`), never
+  in `/tmp` while either is writable.
 - **Saved with `apply_immediately: false`:** at the next turn boundary, also before a retry during a
-  provider-limit (402/429) backoff. Before handing over, the runner saves a handoff note in Hive, which the
+  provider-limit (402/429) backoff, and while an `adjutant-acp` session cannot start. Before handing over, the runner saves a handoff note in Hive, which the
   other runtime resumes from: written by the agent, or, by `adjutant-native` during a backoff, a transcript of
   the latest messages it writes without a model call. `adjutant-acp` cannot write a note during a backoff (the
   conversation lives in the agent) and switches without one.
@@ -253,7 +255,8 @@ runner hands over to it, on Docker and Nexus alike, without an image swap or a H
   boots on the new runtime.
 
 After a switch the supervisor drops `ADJUTANT_EXPECTED_RUNTIME` (a pin from the per-runtime image), sets
-`ADJUTANT_ACTIVE_RUNTIME` for the `adjutant` and `websearch` commands, and points `ADJUTANT_BOOTSTRAP_FILE` at
+`ADJUTANT_ACTIVE_RUNTIME` for the `adjutant` and `websearch` commands (commands run with `docker exec` or
+Nexus exec, which do not inherit it, fall back to `ADJUTANT_RUNTIME`), and points `ADJUTANT_BOOTSTRAP_FILE` at
 that runtime's bootstrap unless it is set. It gives up after `ADJUTANT_RUNTIME_SWITCH_MAX` (5) switches in a row
 that each lasted under 30 seconds.
 

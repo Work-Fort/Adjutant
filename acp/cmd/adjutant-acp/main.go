@@ -1061,7 +1061,7 @@ func run() (exitCode int) {
 					return p.ShutdownHandoffPrompt, err
 				}, handoffTurn)
 			}
-			return handOff(runtime, closeSession)
+			return handOff(runtime)
 		}
 	}
 	// With FLOW_URL set, Flow keeps the schedules and sends their firings as
@@ -1262,6 +1262,11 @@ func run() (exitCode int) {
 		var startAgain <-chan time.Time
 		if boot := ctl.Boot(); !boot.Ready {
 			if !time.Now().Before(nextStart) {
+				// An agent whose session cannot start (sign-in or provider
+				// error) can still be moved to the other runtime.
+				if reloader.Check(ctx); reloader.Switched() {
+					return runtimeswitch.ExitCode
+				}
 				if err := ensureSession(); err != nil && ctx.Err() == nil {
 					log.Printf("adjutant-acp: session start failed (next attempt in %s): %v", sessionRetryInterval, err)
 					ctl.SetBoot(drain.Boot{
@@ -1343,7 +1348,9 @@ func run() (exitCode int) {
 		}
 
 		// A profile saved in Hive with apply_immediately: false applies here.
-		reloader.Check(ctx)
+		if reloader.Check(ctx); reloader.Switched() {
+			return runtimeswitch.ExitCode
+		}
 
 		changed, syncErr := syncWorkerCredentials(cfg, creds)
 		if syncErr != nil {

@@ -28,9 +28,17 @@ func TestProfileReloaderSwitchesRuntime(t *testing.T) {
 	if r.Check(context.Background()) {
 		t.Fatal("Check reported an in-place switch")
 	}
-	if applies != 0 || len(switched) != 1 || switched[0] != "other" {
-		t.Fatalf("applies=%d switched=%v", applies, switched)
+	if applies != 0 || len(switched) != 1 || switched[0] != "other" || !r.Switched() {
+		t.Fatalf("applies=%d switched=%v Switched=%v", applies, switched, r.Switched())
 	}
+	// After a hand-over nothing else is checked or applied.
+	if r.Check(context.Background()) || len(switched) != 1 || applies != 0 {
+		t.Fatalf("checked again after the hand-over: applies=%d switched=%v", applies, switched)
+	}
+	if (*profileReloader)(nil).Switched() {
+		t.Fatal("nil reloader switched")
+	}
+	r = &profileReloader{Fetch: r.Fetch, Applied: r.Applied, Apply: r.Apply, Logf: t.Logf}
 	r.Switch = func(string) bool { return false }
 	if !r.Check(context.Background()) || applies != 1 {
 		t.Fatalf("same-runtime profile not applied in place (applies=%d)", applies)
@@ -42,23 +50,21 @@ func TestHandOff(t *testing.T) {
 	if config.RuntimeName == runtimeswitch.Native {
 		other = runtimeswitch.ACP
 	}
-	var code = -1
-	exitProcess = func(c int) { code = c }
-	defer func() { exitProcess = os.Exit }()
 
 	t.Setenv(runtimeswitch.FileEnv, "")
-	if handOff(other) || code != -1 {
+	if handOff(other) {
 		t.Fatal("handed over without a supervisor")
 	}
 
 	path := filepath.Join(t.TempDir(), "next")
 	t.Setenv(runtimeswitch.FileEnv, path)
-	if handOff(config.RuntimeName) || code != -1 {
+	if handOff(config.RuntimeName) {
 		t.Fatal("handed over to its own runtime")
 	}
-	cleaned := false
-	if !handOff(other, func() { cleaned = true }) || code != runtimeswitch.ExitCode || !cleaned {
-		t.Fatalf("no hand-over: code=%d cleaned=%v", code, cleaned)
+	// handOff returns (run then returns ExitCode and its defers run); it
+	// never exits the process itself.
+	if !handOff(other) {
+		t.Fatal("no hand-over")
 	}
 	if b, _ := os.ReadFile(path); string(b) != other+"\n" {
 		t.Fatalf("switch file = %q", b)

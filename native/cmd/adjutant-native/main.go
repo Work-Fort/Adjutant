@@ -879,7 +879,9 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		}
 
 		// A profile saved in Hive with apply_immediately: false applies here.
-		reloader.Check(ctx)
+		if reloader.Check(ctx); reloader.Switched() {
+			return runtimeswitch.ExitCode
+		}
 
 		turnMu.Lock()
 		turnActive = true
