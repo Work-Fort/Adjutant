@@ -12,6 +12,7 @@ import (
 	"github.com/Work-Fort/Adjutant/native/internal/drain"
 	"github.com/Work-Fort/Adjutant/native/internal/hive"
 	"github.com/Work-Fort/Adjutant/native/internal/profileboot"
+	"github.com/Work-Fort/Adjutant/native/internal/runtimeswitch"
 	"github.com/Work-Fort/Adjutant/native/internal/watch"
 	"github.com/Work-Fort/Adjutant/native/internal/worker"
 )
@@ -57,7 +58,9 @@ func dispatchExitCode(err error) int {
 // applyProfileOrWait applies the profile in prov to base. While that fails, it
 // keeps trying with the latest profile from Hive. Without a profile, an
 // invalid config returns a non-zero exit code. It also returns when ctx ends.
-// onFailure is called after each failed attempt.
+// onFailure is called after each failed attempt. When Hive names the other
+// runtime of the combined image, it hands over and returns
+// runtimeswitch.ExitCode.
 func applyProfileOrWait(ctx context.Context, base config.Config, prov hive.ProvisioningResponse, ctl *drain.Controller, onFailure func(), logf func(string, ...any)) (config.Config, hive.ProvisioningResponse, int) {
 	agentName := base.AgentName
 	if prov.Agent.Name != "" {
@@ -86,6 +89,9 @@ func applyProfileOrWait(ctx context.Context, base config.Config, prov hive.Provi
 	}
 
 	for {
+		if handOff(provisionedRuntime(prov)) {
+			return base, prov, runtimeswitch.ExitCode
+		}
 		cfg, err := applyConfig(base, prov.Profile)
 		if err == nil {
 			return cfg, prov, 0
@@ -102,6 +108,9 @@ func applyProfileOrWait(ctx context.Context, base config.Config, prov hive.Provi
 		latest, err := fetchProvisioning(ctx, base, 2, hive.ProvisioningQuery{})
 		switch {
 		case errors.Is(err, hive.ErrRuntimeMismatch):
+			if handOff(provisionedRuntime(latest)) {
+				return base, latest, runtimeswitch.ExitCode
+			}
 			log.Printf("adjutant-native: hive bootstrap failed: %v", err)
 			return cfg, prov, 2
 		case err != nil:

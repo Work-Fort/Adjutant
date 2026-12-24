@@ -251,6 +251,8 @@ runner hands over to it, on Docker and Nexus alike, without an image swap or a H
   runner, which boots from the same profile and reports its `applied_profile_revision`. Unless it is set, the
   supervisor keeps that file in `/var/lib/adjutant/tmp`, else in `$ADJUTANT_STATE_DIR/run` (`/state/run`), never
   in `/tmp` while either is writable.
+- **While a persistent agent waits at boot for a usable profile** (for example a missing sign-in or key): as soon
+  as Hive names the other runtime, in the same way.
 - **Dispatched workers:** the runtime of the [dispatch profile](../native/README.md#dispatch-profile-workers)
   decides, not the Hive profile's. A worker on the other runtime hands over before it reads Hive.
 - **Provider test (`--check`):** a runner whose dispatch or Hive profile names the other runtime hands over

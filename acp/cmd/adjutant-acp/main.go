@@ -336,7 +336,8 @@ func run() (exitCode int) {
 	booting := true
 	defer func() {
 		// A drained runner does not exit on its own, also if a boot step fails.
-		if booting && exitCode != 0 && !ctl.WaitRunning(ctx) {
+		// A hand-over is no failure: the supervisor must see its exit code.
+		if booting && exitCode != 0 && exitCode != runtimeswitch.ExitCode && !ctl.WaitRunning(ctx) {
 			log.Printf("adjutant-acp: shutting down")
 			exitCode = 0
 		}
@@ -816,6 +817,9 @@ func run() (exitCode int) {
 		}
 		sent := runQuery()
 		latest, err := fetchProvisioning(ctx, base, 2, sent)
+		if (err == nil || errors.Is(err, hive.ErrRuntimeMismatch)) && !cfg.Dispatched && handOff(provisionedRuntime(latest)) {
+			return runtimeswitch.ExitCode
+		}
 		switch {
 		case errors.Is(err, hive.ErrRuntimeMismatch):
 			log.Printf("adjutant-acp: hive bootstrap failed: %v", err)

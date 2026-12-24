@@ -324,13 +324,17 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		endBoot = ctl.HoldBoot(ctx)
 		defer func() {
 			// A drained runner does not exit on its own, also if a boot step fails.
-			if booting && code != 0 && !ctl.WaitRunning(ctx) {
+			// A hand-over is no failure: the supervisor must see its exit code.
+			if booting && code != 0 && code != runtimeswitch.ExitCode && !ctl.WaitRunning(ctx) {
 				log.Printf("adjutant-native: shutting down")
 				code = 0
 			}
 		}()
 		base = cfg
 		prov, code = bootstrapFromHive(ctx, cfg)
+		if code == 0 && handOff(provisionedRuntime(prov)) {
+			return runtimeswitch.ExitCode
+		}
 		if code == 0 {
 			reportState() // idle, also while a profile cannot be used
 			metadata = &watch.MetadataPublisher{SharkfinBin: cfg.SharkfinBin, Logf: logf}
