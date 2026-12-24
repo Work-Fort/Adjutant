@@ -23,9 +23,9 @@ websearch --providers                      # which providers are set up
    "snippet": "Package http provides HTTP client and server ...", "provider": "brave"}]}
 ```
 
-- `results` is in the provider's order; `rank` starts at 1. An empty list means nothing was found, not an error.
+- `results` is in the provider's order; `rank` starts at 1. When nothing was found `results` is left out: that is not an error.
 - `snippet` is plain text and may be missing. It is a short extract, not the page: open the `url` (for example with `curl -sL`) before you rely on details.
-- Pick results with `jq`, for example `websearch 'q' | jq -r '.results[] | "\(.rank) \(.url)"'`.
+- Pick results with `jq`, for example `websearch 'q' | jq -r '.results[]? | "\(.rank) \(.url)"'`. Write `.results[]?`, not `.results[]`, so no results don't fail jq. The same holds for `.providers[]?` in `websearch --providers`.
 
 ## Flags
 
@@ -42,7 +42,7 @@ Put the query last and quote it. If it starts with `-`, write `--` before it.
 
 ## When it fails
 
-You get `{"query", "provider", "results": [], "error": {"code", "message"}}`, a short line on stderr and a non-zero exit code:
+You get `{"query", "provider", "error": {"code", "message"}}` (no `results`), a short line on stderr and a non-zero exit code:
 
 | Exit | `error.code` | What to do |
 |---|---|---|
