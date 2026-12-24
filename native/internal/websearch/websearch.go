@@ -14,7 +14,6 @@ package websearch
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -25,6 +24,10 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	adjutantv1 "github.com/Work-Fort/Proto/gen/go/workfort/adjutant/v1"
+	"github.com/Work-Fort/Proto/wire"
+	"google.golang.org/protobuf/proto"
 )
 
 // Command is the subcommand of adjutant, and the name of the symlink, that
@@ -43,18 +46,21 @@ const (
 const usage = `Usage: websearch [flags] [--] <query>
 
 Searches the web and prints one JSON object on stdout, the same shape for
-every provider:
+every provider (workfort.adjutant.v1.WebSearchResponse):
 
   {"query": "...", "provider": "brave",
    "results": [{"rank": 1, "title": "...", "url": "https://...",
                 "snippet": "...", "provider": "brave"}]}
 
-On failure it prints {"query", "provider", "error": {"code", "message"}}
-instead and exits non-zero. Messages never contain the provider's key.
+"results" is left out when nothing was found, so read it with jq as
+'.results[]?'. On failure it prints {"query", "provider", "error": {"code",
+"message"}} instead and exits non-zero. Messages never contain the
+provider's key.
 
 Flags:
   --provider NAME   search provider (default brave); see --providers
   --providers       list the providers and whether each is set up, as JSON
+                    (workfort.adjutant.v1.WebSearchProviders)
   --count N         results to return, 1-20 (default 10)
   --freshness F     only recent pages: pd (day), pw (week), pm (month),
                     py (year)
@@ -118,29 +124,21 @@ var exitFor = map[string]int{
 	CodeBadResponse:   ExitFailed,
 }
 
-// Response is what websearch prints. Field names are those of the Proto JSON
-// mapping, so the output stays the same when the generated Proto type
-// (workfort.adjutant.v1 web search result) replaces this one.
-type Response struct {
-	Query    string   `json:"query"`
-	Provider string   `json:"provider"`
-	Results  []Result `json:"results"`
-	Error    *Error   `json:"error,omitempty"`
-}
-
 // Result is one search result. Rank starts at 1, in the provider's order.
+// websearch prints it as a workfort.adjutant.v1.WebSearchResult.
 type Result struct {
-	Rank     int32  `json:"rank"`
-	Title    string `json:"title"`
-	URL      string `json:"url"`
-	Snippet  string `json:"snippet,omitempty"`
-	Provider string `json:"provider"`
+	Rank     int32
+	Title    string
+	URL      string
+	Snippet  string
+	Provider string
 }
 
 // Error is a failure, with one of the Code* values and a fixed message.
+// websearch prints it as a workfort.adjutant.v1.WebSearchError.
 type Error struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
+	Code    string
+	Message string
 }
 
 func (e *Error) Error() string { return e.Code + ": " + e.Message }
@@ -210,7 +208,7 @@ func RunCLI(args []string, env Env, stdout, stderr io.Writer) int {
 
 	q := Query{}
 	fail := func(e *Error) int {
-		writeJSON(stdout, Response{Query: q.Text, Provider: *providerName, Results: []Result{}, Error: e})
+		writeJSON(stdout, response(q.Text, *providerName, nil, e))
 		fmt.Fprintf(stderr, "websearch: %s\n", e.Message)
 		if e.Code == CodeUsage {
 			fmt.Fprint(stderr, "\n"+usage)
@@ -240,18 +238,11 @@ func RunCLI(args []string, env Env, stdout, stderr io.Writer) int {
 		if fs.NArg() > 0 {
 			return usageErr("--providers takes no query")
 		}
-		type status struct {
-			Name    string `json:"name"`
-			Default bool   `json:"default"`
-			Ready   bool   `json:"ready"`
-			Error   *Error `json:"error,omitempty"`
-		}
-		var out struct {
-			Providers []status `json:"providers"`
-		}
+		out := &adjutantv1.WebSearchProviders{}
 		for i, p := range Providers {
 			e := p.Ready(env)
-			out.Providers = append(out.Providers, status{Name: p.Name(), Default: i == 0, Ready: e == nil, Error: e})
+			out.Providers = append(out.Providers, &adjutantv1.WebSearchProvider{
+				Name: p.Name(), Default: proto.Bool(i == 0), Ready: proto.Bool(e == nil), Error: e.proto()})
 		}
 		writeJSON(stdout, out)
 		return ExitOK
@@ -290,10 +281,7 @@ func RunCLI(args []string, env Env, stdout, stderr io.Writer) int {
 	if e != nil {
 		return fail(e)
 	}
-	if results == nil {
-		results = []Result{}
-	}
-	writeJSON(stdout, Response{Query: q.Text, Provider: p.Name(), Results: results})
+	writeJSON(stdout, response(q.Text, p.Name(), results, nil))
 	return ExitOK
 }
 
@@ -325,10 +313,31 @@ func logUsage(stderr io.Writer, p Provider, env Env, results []Result, e *Error)
 		p.Name(), tool, account, outcome, len(results))
 }
 
-func writeJSON(w io.Writer, v any) {
-	enc := json.NewEncoder(w)
-	enc.SetEscapeHTML(false)
-	_ = enc.Encode(v)
+// response is the output of one search: results, or the failure e.
+func response(query, provider string, results []Result, e *Error) *adjutantv1.WebSearchResponse {
+	r := &adjutantv1.WebSearchResponse{Query: proto.String(query), Provider: proto.String(provider), Error: e.proto()}
+	for _, res := range results {
+		r.Results = append(r.Results, &adjutantv1.WebSearchResult{
+			Rank: res.Rank, Title: proto.String(res.Title), Url: res.URL, Snippet: res.Snippet, Provider: res.Provider})
+	}
+	return r
+}
+
+func (e *Error) proto() *adjutantv1.WebSearchError {
+	if e == nil {
+		return nil
+	}
+	return &adjutantv1.WebSearchError{Code: e.Code, Message: e.Message}
+}
+
+// writeJSON prints m as one line of snake_case ProtoJSON (Proto's wire
+// helpers). Empty lists, such as no results, are left out.
+func writeJSON(w io.Writer, m proto.Message) {
+	b, err := wire.Marshal(m)
+	if err != nil {
+		b = []byte(`{"error":{"code":"` + CodeBadResponse + `","message":"could not encode the output"}}`)
+	}
+	_, _ = w.Write(append(b, '\n'))
 }
 
 // Dispatch runs websearch when args (os.Args) call it, as `websearch ...`

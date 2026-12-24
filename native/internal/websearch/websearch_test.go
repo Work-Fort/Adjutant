@@ -5,7 +5,6 @@ package websearch
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -13,6 +12,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	adjutantv1 "github.com/Work-Fort/Proto/gen/go/workfort/adjutant/v1"
+	"github.com/Work-Fort/Proto/wire"
+	"google.golang.org/protobuf/proto"
 )
 
 const testKey = "BSAtestkey0123456789"
@@ -65,10 +68,11 @@ func testEnv(t *testing.T, bin, key string) (Env, string) {
 	}, cfg
 }
 
-func run(env Env, args ...string) (code int, resp Response, stdout, stderr string) {
+func run(env Env, args ...string) (code int, resp *adjutantv1.WebSearchResponse, stdout, stderr string) {
 	var out, errOut bytes.Buffer
 	code = RunCLI(args, env, &out, &errOut)
-	_ = json.Unmarshal(out.Bytes(), &resp)
+	resp = &adjutantv1.WebSearchResponse{}
+	_ = wire.Unmarshal(out.Bytes(), resp)
 	return code, resp, out.String(), errOut.String()
 }
 
@@ -84,19 +88,15 @@ func TestBraveSearch(t *testing.T) {
 	t.Setenv("BRAVE_SEARCH_API_KEY", "from-env")
 	t.Setenv("BRAVE_SEARCH_BASE_URL", "https://elsewhere.invalid")
 
-	code, resp, stdout, stderr := run(env, "--count", "2", "--freshness", "pw", "--site", "go.dev", "--site", "golang.org", "--", "-go", "language")
+	code, _, stdout, stderr := run(env, "--count", "2", "--freshness", "pw", "--site", "go.dev", "--site", "golang.org", "--", "-go", "language")
 	if code != ExitOK || stderr != "websearch: usage provider=brave tool=web-search.brave tool_account_id=none scope=invocation outcome=ok results=2\n" {
 		t.Fatalf("code %d, stderr %q", code, stderr)
 	}
-	want := Response{Query: "-go language", Provider: "brave", Results: []Result{
-		{Rank: 1, Title: "The Go Programming Language", URL: "https://go.dev/", Snippet: "Go is & fast", Provider: "brave"},
-		{Rank: 2, Title: "A Tour of Go", URL: "https://go.dev/tour/", Snippet: "Learn", Provider: "brave"},
-	}}
-	if got, _ := json.Marshal(resp); string(got) != mustJSON(t, want) {
-		t.Errorf("got %s\nwant %s", got, mustJSON(t, want))
-	}
-	if strings.Count(stdout, "\n") != 1 {
-		t.Errorf("want one JSON line, got %q", stdout)
+	want := `{"query":"-go language","provider":"brave","results":[` +
+		`{"rank":1,"title":"The Go Programming Language","url":"https://go.dev/","snippet":"Go is & fast","provider":"brave"},` +
+		`{"rank":2,"title":"A Tour of Go","url":"https://go.dev/tour/","snippet":"Learn","provider":"brave"}]}` + "\n"
+	if stdout != want {
+		t.Errorf("got  %s\nwant %s", stdout, want)
 	}
 
 	args, _ := os.ReadFile(argsFile)
@@ -114,7 +114,7 @@ func TestEmptyAnswer(t *testing.T) {
 	bin, _, _ := fakeBx(t, `echo '{"type":"search"}'`)
 	env, _ := testEnv(t, bin, `{"api_key":"`+testKey+`"}`)
 	code, _, stdout, _ := run(env, "nothing")
-	if code != ExitOK || strings.TrimSpace(stdout) != `{"query":"nothing","provider":"brave","results":[]}` {
+	if code != ExitOK || stdout != `{"query":"nothing","provider":"brave"}`+"\n" {
 		t.Errorf("code %d, stdout %s", code, stdout)
 	}
 }
@@ -140,7 +140,7 @@ func TestBraveFailures(t *testing.T) {
 		bin, _, _ := fakeBx(t, tc.script)
 		env, _ := testEnv(t, bin, `{"api_key":"`+testKey+`"}`)
 		code, resp, stdout, stderr := run(env, "q")
-		if code != tc.code || resp.Error == nil || resp.Error.Code != tc.error || resp.Results == nil {
+		if code != tc.code || resp.Error == nil || resp.Error.Code != tc.error || strings.Contains(stdout, `"results"`) {
 			t.Errorf("%s: code %d, stdout %s", tc.script, code, stdout)
 		}
 		if strings.Contains(stdout+stderr, testKey) || strings.Contains(stdout+stderr, "show-key") {
@@ -269,11 +269,41 @@ func TestUsage(t *testing.T) {
 	}
 }
 
-func mustJSON(t *testing.T, v any) string {
-	t.Helper()
-	b, err := json.Marshal(v)
-	if err != nil {
-		t.Fatal(err)
+// The output is Proto's WebSearchResponse and WebSearchProviders, written
+// with the wire helpers: empty lists and empty snippets are left out, the
+// query, provider and title are kept even when empty.
+func TestResponseJSON(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		m    proto.Message
+		want string
+	}{
+		{"no results", response("q", "brave", nil, nil), `{"query":"q","provider":"brave"}`},
+		{"empty results", response("", "brave", []Result{}, nil), `{"query":"","provider":"brave"}`},
+		{"results", response("q", "brave", []Result{
+			{Rank: 1, Title: "<b>A</b> & B", URL: "https://a.example/?x=1&y=2", Snippet: "s", Provider: "brave"},
+			{Rank: 2, URL: "https://b.example/", Provider: "brave"},
+		}, nil), `{"query":"q","provider":"brave","results":[` +
+			`{"rank":1,"title":"<b>A</b> & B","url":"https://a.example/?x=1&y=2","snippet":"s","provider":"brave"},` +
+			`{"rank":2,"title":"","url":"https://b.example/","provider":"brave"}]}`},
+		{"error", response("q", "brave", nil, &Error{Code: CodeTimeout, Message: "late"}),
+			`{"query":"q","provider":"brave","error":{"code":"timeout","message":"late"}}`},
+		{"no providers", &adjutantv1.WebSearchProviders{}, `{}`},
+		{"providers", &adjutantv1.WebSearchProviders{Providers: []*adjutantv1.WebSearchProvider{
+			{Name: "brave", Default: proto.Bool(true), Ready: proto.Bool(true)},
+			{Name: "other", Default: proto.Bool(false), Ready: proto.Bool(false), Error: (&Error{Code: CodeNoKey, Message: "m"}).proto()},
+		}}, `{"providers":[{"name":"brave","default":true,"ready":true},` +
+			`{"name":"other","default":false,"ready":false,"error":{"code":"key_missing","message":"m"}}]}`},
+	} {
+		var out bytes.Buffer
+		writeJSON(&out, tc.m)
+		if out.String() != tc.want+"\n" {
+			t.Errorf("%s: got  %s\nwant %s", tc.name, out.String(), tc.want)
+		}
 	}
-	return string(b)
+	// jq's '.results[]?' reads both: a missing list is no results.
+	var empty adjutantv1.WebSearchResponse
+	if err := wire.Unmarshal([]byte(`{"query":"q","provider":"brave"}`), &empty); err != nil || len(empty.GetResults()) != 0 {
+		t.Errorf("empty: %v %v", err, empty.GetResults())
+	}
 }
