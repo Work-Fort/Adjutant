@@ -97,6 +97,8 @@ Minimal, container-native Go runtime (`CGO_ENABLED=0`) built on `registry.fedora
 
 Hive does not send memory documents with `load: reference`. For each memory level that has some, the hydrated prompt ends that level's section with their number and the `hive memory search` command to find them. This line does not count toward the `ADJUTANT_HIVE_*_MEMORY_MAX_BYTES` budgets.
 
+When Hive turned memory off for the agent's team or project, provisioning carries `memory_disabled: true`. The hydrated prompt then has no memory sections and no reference document lines, and the runner drops every bootstrap line that names `hive memory`. Without the field, or with `false`, nothing changes.
+
 ## Background jobs (`adjutant bg`)
 
 Lets the agent start a long command and be woken by its result, instead of blocking a turn or polling. There is no extra model tool: the agent calls the CLI from `bash`, and the CLI talks to the runner over the [drain control socket](#graceful-drain-adjutant-drain).

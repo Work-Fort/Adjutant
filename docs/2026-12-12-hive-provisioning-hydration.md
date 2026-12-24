@@ -37,6 +37,8 @@ JSON decoding matches Hive's wire schema verbatim (`agent` (including optional `
 
 Hive `v0.53.0`+ leaves documents with `load: reference` out and sends their number per level in `reference_counts` (`org`, `team`, `project`, `memory`). A count above 0 adds a last line to that level's section, outside its byte budget, with the `hive memory search <words> --level <level>` command. The section is then rendered even without other documents.
 
+Hive sends `memory_disabled: true` when memory is off for the agent's team or project (Hive wi_22a222cb). `FormatProvisioning` then renders no memory sections and no reference document lines, and both runtimes pass the bootstrap prompt through `hive.StripMemoryGuidance`, which drops every line naming `hive memory`. A missing or `false` field changes nothing.
+
 Both runtimes compose:
 
 ```text

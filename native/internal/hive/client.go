@@ -122,6 +122,11 @@ type ProvisioningResponse struct {
 	BasePrompts   []ProvisioningBasePrompt `json:"base_prompts"`
 	// ReferenceCounts is all zero with Hive servers older than v0.53.0.
 	ReferenceCounts ReferenceCounts `json:"reference_counts"`
+	// MemoryDisabled is true when the agent's team or project turned Hive
+	// memory off: Hive then sends no memory at any level and refuses memory
+	// writes, so the prompt says nothing about memory. It is false with Hive
+	// servers that do not send it.
+	MemoryDisabled bool `json:"memory_disabled,omitempty"`
 	// ToolBindings are the tool accounts granted to the agent (Hive v0.100.0+),
 	// nil without a grant and with older Hive servers. They name where a tool
 	// finds its credential, never the credential itself.

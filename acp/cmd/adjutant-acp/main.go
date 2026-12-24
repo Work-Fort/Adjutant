@@ -2510,6 +2510,9 @@ func syncWorkerCredentials(cfg config.Config, tracker *auth.SyncTracker) (bool, 
 
 func composeBootstrapPrompt(path, agentName string, prov hive.ProvisioningResponse, budget hive.MemoryBudget) string {
 	base := loadBootstrapPrompt(path, agentName)
+	if prov.MemoryDisabled {
+		base = hive.StripMemoryGuidance(base)
+	}
 	formatted := hive.FormatProvisioning(prov, budget)
 	if formatted == "" {
 		return base
