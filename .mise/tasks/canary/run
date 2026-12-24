@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Run the isolation canary suite (design wi_b3fc4cb1 §9) as root in a disposable environment"
+#USAGE arg "<variant>" help="native or acp"
+#USAGE arg "[break]" help="empty for the real run, or env/nodrop for a deliberately broken build that must fail"
+#
+# Runs one canary harness as root: it drops privileges with the runner's own
+# code, plants synthetic markers and runs canary/probe.sh from every tool
+# position of that runtime. Only ever run it in a disposable container or Nexus
+# job VM: the probe reads every process's environment and fds.
+#
+# Environment: CANARY_DISPOSABLE=1 (required), CANARY_IMAGE_DIGEST and
+# CANARY_LAUNCH_POLICY (report keys), CANARY_OUT (report path, default
+# ./canary-report-<variant>.json).
+set -euo pipefail
+
+variant="${1:-}"
+mode="${2:-}"
+case "${variant}" in native | acp) ;; *) echo "usage: canary:run <native|acp> [env|nodrop]" >&2; exit 2 ;; esac
+root="$(cd "$(dirname "$0")/../../.." && pwd)"
+out="${CANARY_OUT:-${PWD}/canary-report-${variant}.json}"
+
+if [ "$(id -u)" -ne 0 ]; then
+  echo "canary:run must run as root inside a disposable container or job VM" >&2
+  exit 2
+fi
+if [ "${CANARY_DISPOSABLE:-}" != 1 ]; then
+  echo "canary:run reads every process's secrets; set CANARY_DISPOSABLE=1 to confirm this is a disposable environment" >&2
+  exit 2
+fi
+
+# A directory UID 1000 can read and execute but not write.
+dir="$(mktemp -d /opt/adjutant-canary.XXXXXX)"
+trap 'rm -rf "${dir}"' EXIT
+CANARY_DIST="${dir}" bash "${root}/.mise/tasks/canary/build" >/dev/null
+
+set +e
+"${dir}/adjutant-canary-${variant}" -probe "${dir}/probe.sh" -workspace "${CANARY_WORKSPACE:-/tmp/canary-workspace-${variant}}" -out "${out}" -break "${mode}" >/dev/null
+rc=$?
+set -e
+if [ -s "${out}" ]; then
+  jq -r '.checks[] | select(.pass | not) | "FAIL \(.name) \(.detail)"' "${out}" | head -50 >&2
+  jq -c '{image, image_digest, kernel, launch_policy, break, pass, recorded}' "${out}"
+fi
+
+if [ -z "${mode}" ]; then
+  exit "${rc}"
+fi
+# A broken build must fail.
+if [ "${rc}" -eq 0 ]; then
+  echo "canary:run: broken build '${mode}' passed; the suite does not detect it" >&2
+  exit 1
+fi
+echo "canary:run: broken build '${mode}' failed as expected" >&2
