@@ -116,7 +116,7 @@ func RunCLI(args []string, getenv func(string) string, stdout, stderr io.Writer)
 	case *cancel:
 		action = actionCancel
 	}
-	resp, err := call(SocketPath(getenv), action)
+	resp, err := call(ClientSocketPaths(getenv), action)
 	if err != nil {
 		fmt.Fprintf(stderr, "adjutant drain: %v\n", err)
 		return 1

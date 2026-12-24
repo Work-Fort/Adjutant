@@ -114,6 +114,11 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "models" {
 		os.Exit(runModels(os.Args[2:], os.Stdout))
 	}
+	// `drain` is a pure socket client: it must never drop privileges or migrate
+	// state, also when exec'd as root (it finds the runner's socket by itself).
+	if len(os.Args) > 1 && os.Args[1] == "drain" {
+		os.Exit(drain.RunCLI(os.Args[2:], os.Getenv, os.Stdout, os.Stderr))
+	}
 	setupIsolation()
 	if len(os.Args) > 1 && os.Args[1] == check.Command {
 		os.Args = append([]string{os.Args[0], "--" + check.Command}, os.Args[2:]...)
