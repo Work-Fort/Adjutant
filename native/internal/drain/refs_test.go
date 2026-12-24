@@ -121,13 +121,14 @@ func TestStatusJSONRefsLive(t *testing.T) {
 	}
 	defer srv.Close()
 
-	// Before the agent is ready and with nothing mounted: explicit empty lists.
+	// Before the agent is ready and with nothing mounted: both keys are left out,
+	// which Hive reads as none mounted.
 	code, out, errOut := c.run("--status", "--json")
 	if code != 0 {
 		t.Fatalf("code=%d err=%q", code, errOut)
 	}
-	if !strings.Contains(out, `"auth_refs":[]`) || !strings.Contains(out, `"secret_refs":[]`) {
-		t.Fatalf("missing explicit empty refs: %s", out)
+	if strings.Contains(out, "auth_refs") || strings.Contains(out, "secret_refs") {
+		t.Fatalf("refs reported with nothing mounted: %s", out)
 	}
 
 	// Mounted after start: seen without a restart.
@@ -149,7 +150,7 @@ func TestStatusJSONRefsLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, out, _ = c.run("--status", "--json")
-	if !strings.Contains(out, `"auth_refs":[]`) || !strings.Contains(out, `"secret_refs":[]`) {
+	if strings.Contains(out, "auth_refs") || strings.Contains(out, "secret_refs") {
 		t.Fatalf("removed refs still reported: %s", out)
 	}
 }

@@ -243,7 +243,7 @@ func statusJSON(t *testing.T) map[string]any {
 func TestDrainStatusListsBackgroundTasks(t *testing.T) {
 	h := startDaemon(t, map[string]string{"ADJUTANT_ACP_MODE": "claude", "ANTHROPIC_API_KEY": "test"})
 	h.work()
-	if got := statusJSON(t); got["background_task_count"] != float64(0) || len(got["background_tasks"].([]any)) != 0 {
+	if got := statusJSON(t); got["background_task_count"] != float64(0) || got["background_tasks"] != nil {
 		t.Fatalf("no tasks: %v", got)
 	}
 	long := strings.Repeat("x", 500)

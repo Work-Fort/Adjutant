@@ -3,14 +3,19 @@
 package drain
 
 import (
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"path/filepath"
 	"strings"
 	"time"
+
+	adjutantv1 "github.com/Work-Fort/Proto/gen/go/workfort/adjutant/v1"
+	"github.com/Work-Fort/Proto/wire"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 // MultiCallName is the runtime-independent name every image links to its runner binary.
@@ -30,18 +35,21 @@ replaced. Every form returns immediately and prints the resulting state
              not start) and healthy (the agent gets work done). If healthy
              is false, also unhealthy_reason (starting, start_failed,
              sign_in, provider_limit, prompt_failed, watch_stalled or
-             cron_failed), unhealthy_since and unhealthy_detail. Always
-             also auth_refs and secret_refs: the names (never the
-             contents) of the credential refs mounted right now under ADJUTANT_AUTH_SHARE_DIR (folders with at least
-             one non-empty file) and ADJUTANT_SECRETS_DIR (non-empty files)
-             Also background_tasks, a list of {"type","name"} of the
-             background tasks running now (names on one line, cut to 200
-             characters; at most 20) and background_task_count, the full
-             number, always together with the list, when the runner can tell: [] means none, a missing key
-             means unknown (the agent does not report tasks, no session yet,
-             or an older runner). A drain does not wait for background tasks
-             and a restart ends them: check with --status --json BEFORE
-             draining, and come back later if any run.
+             cron_failed), unhealthy_since and unhealthy_detail. Also
+             auth_refs and secret_refs: the names (never the contents) of
+             the credential refs mounted right now under
+             ADJUTANT_AUTH_SHARE_DIR (folders with at least one non-empty
+             file) and ADJUTANT_SECRETS_DIR (non-empty files); a missing
+             key means none.
+             Also background_task_count, the number of background tasks
+             running now, when the runner can tell: 0 means none, a missing
+             key means unknown. If any run, also background_tasks, a list
+             of {"type","name"} (names on one line, cut to 200 characters;
+             at most 20). Unknown is: the agent does not report tasks, no
+             session yet, or an older runner. A drain does not wait for
+             background tasks and a restart ends them: check with
+             --status --json BEFORE draining, and come back later if any
+             run.
 `
 
 // seeAlso follows usage in every help text.
@@ -54,19 +62,39 @@ See also: adjutant skills list (built-in guides for agents)
           adjutant version
 `
 
-// statusJSON is the output of --json.
-type statusJSON struct {
-	State           State     `json:"state"`
-	Since           time.Time `json:"since,omitzero"`
-	ProfileRevision int64     `json:"profile_revision"`
-	Ready           bool      `json:"ready"`
-	Error           string    `json:"error,omitempty"`
-	Health
-	AuthRefs   []string `json:"auth_refs"`
-	SecretRefs []string `json:"secret_refs"`
-	// Present only if the runner can tell; see usage.
-	BackgroundTasks     *[]Task `json:"background_tasks,omitempty"`
-	BackgroundTaskCount *int    `json:"background_task_count,omitempty"`
+// statusMessage converts resp to the output of --json. The wire helpers leave
+// empty lists out, so a reader takes a missing ref list as none mounted, and
+// whether the background tasks are known from their count.
+func statusMessage(resp response) *adjutantv1.DrainStatus {
+	out := &adjutantv1.DrainStatus{
+		State:           string(resp.State),
+		Since:           timestamp(resp.Since),
+		ProfileRevision: proto.Uint32(uint32(min(max(resp.ProfileRevision, 0), math.MaxUint32))),
+		Ready:           proto.Bool(resp.Ready),
+		Error:           resp.BootError,
+		Healthy:         proto.Bool(resp.Health.Healthy),
+		UnhealthyReason: string(resp.Health.Reason),
+		UnhealthySince:  timestamp(resp.Health.Since),
+		UnhealthyDetail: resp.Health.Detail,
+		AuthRefs:        resp.AuthRefs,
+		SecretRefs:      resp.SecretRefs,
+	}
+	if resp.TasksKnown {
+		for _, t := range resp.BackgroundTasks {
+			out.BackgroundTasks = append(out.BackgroundTasks, &adjutantv1.DrainBackgroundTask{Type: t.Type, Name: t.Name})
+		}
+		n := max(resp.BackgroundTaskCount, len(resp.BackgroundTasks))
+		out.BackgroundTaskCount = proto.Int32(int32(min(n, math.MaxInt32)))
+	}
+	return out
+}
+
+// timestamp returns nil, which leaves the key out, for the zero time.
+func timestamp(t time.Time) *timestamppb.Timestamp {
+	if t.IsZero() {
+		return nil
+	}
+	return timestamppb.New(t)
 }
 
 // Dispatch handles `drain` for argv. handled is false when argv should start
@@ -123,29 +151,12 @@ func RunCLI(args []string, getenv func(string) string, stdout, stderr io.Writer)
 		return 1
 	}
 	if *asJSON {
-		// Never null: absent keys mean an older runner, [] means none mounted.
-		authRefs, secretRefs := resp.AuthRefs, resp.SecretRefs
-		if authRefs == nil {
-			authRefs = []string{}
+		data, err := wire.Marshal(statusMessage(resp))
+		if err != nil {
+			fmt.Fprintf(stderr, "adjutant drain: %v\n", err)
+			return 1
 		}
-		if secretRefs == nil {
-			secretRefs = []string{}
-		}
-		out := statusJSON{
-			State: resp.State, Since: resp.Since, ProfileRevision: resp.ProfileRevision,
-			Ready: resp.Ready, Error: resp.BootError, Health: resp.Health,
-			AuthRefs: authRefs, SecretRefs: secretRefs,
-		}
-		if resp.TasksKnown {
-			tasks := resp.BackgroundTasks
-			if tasks == nil {
-				tasks = []Task{}
-			}
-			out.BackgroundTasks = &tasks
-			n := max(resp.BackgroundTaskCount, len(tasks))
-			out.BackgroundTaskCount = &n
-		}
-		_ = json.NewEncoder(stdout).Encode(out)
+		fmt.Fprintf(stdout, "%s\n", data)
 	} else {
 		fmt.Fprintln(stdout, resp.State)
 	}
