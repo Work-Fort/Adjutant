@@ -83,7 +83,7 @@ func TestWatchCardPress(t *testing.T) {
 			if err := json.Unmarshal([]byte(frame), &m); err != nil {
 				t.Fatal(err)
 			}
-			if m.action.ID == 0 || m.action.MessageID != 1 || m.action.Seq != 1 {
+			if m.action.GetActionId() == 0 || m.action.GetMessageId() != 1 || m.action.GetSeq() != 1 {
 				t.Fatalf("action not read from Notification.metadata: %+v", m.action)
 			}
 			burst := formatBurst(frame)
@@ -114,7 +114,7 @@ func TestWatchTypedPressIsOrdinary(t *testing.T) {
 	if err := json.Unmarshal([]byte(frame), &m); err != nil {
 		t.Fatal(err)
 	}
-	if got := formatBurst(frame); got != want || m.action.ID != 0 || strings.Contains(FormatMessages("asker", "", []Message{m}, 0, false), "pressed") {
+	if got := formatBurst(frame); got != want || m.action != nil || strings.Contains(FormatMessages("asker", "", []Message{m}, 0, false), "pressed") {
 		t.Fatalf("typed text read as a press: %s", got)
 	}
 	if !IsUrgentHumanMention(want, "asker", "") {
@@ -130,7 +130,7 @@ func TestWatchCardFallback(t *testing.T) {
 		`"action_id":2`:      `"action_id":2.5`,
 		`"seq":1,`:           `"seq":0,`,
 		`"name":"say"`:       `"name":" "`,
-		`"revision":1`:       `"revision":"1"`,
+		`"revision":1`:       `"revision":-1`,
 		`"message_id":1,`:    ``,
 	} {
 		if !strings.Contains(frame, old) {
@@ -138,6 +138,28 @@ func TestWatchCardFallback(t *testing.T) {
 		}
 		if got := formatBurst(strings.Replace(frame, old, replacement, 1)); got != "[#design#3] kazw (user): @asker [card #design#1, action 2] Ship it" {
 			t.Errorf("%s: %s", old, got)
+		}
+	}
+}
+
+// Proto JSON writes int64 as a string, so IDs may arrive either way. Both must
+// keep every digit: 9007199254740993 does not fit a float64.
+func TestWatchCardIDForms(t *testing.T) {
+	frame := cardFrame(t, "watch-live-bound")
+	for _, ids := range []string{
+		`"action_id":9007199254740993,"message_id":9007199254740995`,
+		`"action_id":"9007199254740993","message_id":"9007199254740995"`,
+	} {
+		got := strings.Replace(frame, `"action_id":2,"message_id":1`, ids, 1)
+		if got == frame {
+			t.Fatal("fixture lacks the IDs")
+		}
+		var m Message
+		if err := json.Unmarshal([]byte(got), &m); err != nil {
+			t.Fatal(err)
+		}
+		if m.action.GetActionId() != 9007199254740993 || m.action.GetMessageId() != 9007199254740995 || !strings.Contains(m.press(), "sharkfin card action 9007199254740993)") {
+			t.Errorf("%s: read as %v", ids, m.action)
 		}
 	}
 }
