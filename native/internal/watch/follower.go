@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Adjutant/native/internal/spawn"
+	sharkfinv1 "github.com/Work-Fort/Proto/gen/go/workfort/sharkfin/v1"
 )
 
 // Limits of the worker's follower.
@@ -88,7 +89,8 @@ func WorkerIdentity(getenv func(string) string, dirs ...string) (name, source st
 
 // Message is a Sharkfin message for the worker.
 type Message struct {
-	action      cardAction
+	action *sharkfinv1.A2UICardAction // nil unless a card press
+
 	ID          int64  `json:"id"`
 	Seq         int64  `json:"seq"`
 	Channel     string `json:"channel"`
