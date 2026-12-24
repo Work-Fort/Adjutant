@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Test the image privilege check: clean roots pass, planted setuid/setgid binaries and other problems fail"
+set -euo pipefail
+
+cd "$(dirname "$0")/../../.."
+bash -n scripts/check-image-privileges.sh scripts/test-check-image-privileges.sh
+exec scripts/test-check-image-privileges.sh

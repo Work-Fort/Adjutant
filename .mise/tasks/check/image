@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-#MISE description="Smoke test a built runtime image: bundled tool versions and state folders"
+#MISE description="Smoke test a built runtime image: bundled tool versions, state folders and privileges"
 #USAGE arg "<image>" help="image to test, e.g. adjutant-acp:local"
 set -euo pipefail
 
 image="${1:-${usage_image:?usage: check/image <image>}}"
+here="$(cd "$(dirname "$0")/../../.." && pwd)"
 
 # shellcheck disable=SC2016 # expanded in the container
 script='
@@ -45,7 +46,39 @@ script='
   echo "tools folders OK"
 '
 
+# Tools run as the agent user, so the folder checks run as 1000:1000.
 echo "== ${image}"
-docker run --rm --entrypoint bash "$image" -c "$script"
+docker run --rm --user 1000:1000 --entrypoint bash "$image" -c "$script"
 echo "== ${image} with new volumes on the state folders"
-docker run --rm -v /state/claude -v /state/gemini -v /state/copilot -v /opt/workfort/tools --entrypoint bash "$image" -c "$script"
+docker run --rm --user 1000:1000 -v /state/claude -v /state/gemini -v /state/copilot -v /opt/workfort/tools --entrypoint bash "$image" -c "$script"
+
+# Design wi_b3fc4cb1 (section 8, amendment 3): the image starts as root, has
+# no setuid/setgid or file-capability binaries, no sudo/su/newuidmap/newgidmap,
+# agent (1000) is in no group with adjutant (999), and nothing the runner uses
+# is writable by 1000. scripts/test-check-image-privileges.sh tests the check.
+echo "== ${image} privileges"
+user="$(docker image inspect --format '{{.Config.User}}' "$image")"
+case "$user" in
+  0 | 0:0) echo "image user ${user} OK" ;;
+  *) echo "image user is '${user}', expected 0" >&2; exit 1 ;;
+esac
+docker run --rm --user 0 --network none \
+  -v "${here}/scripts/check-image-privileges.sh:/tmp/check-image-privileges.sh:ro" \
+  --entrypoint bash "$image" /tmp/check-image-privileges.sh /
+
+# Until the runner drops privileges itself, the start step must run it as
+# 1000:1000 with no groups, no capabilities and no_new_privs.
+# shellcheck disable=SC2016 # expanded in the container
+got="$(docker run --rm --network none --entrypoint /usr/local/bin/catatonit "$image" -- \
+  /usr/libexec/adjutant/start sh -c 'echo "$(id -u):$(id -g):$(id -G)"; grep -E "^(CapPrm|CapEff|CapBnd|CapAmb|NoNewPrivs):" /proc/self/status | tr -s "\t " " "')"
+want='1000:1000:1000
+CapPrm: 0000000000000000
+CapEff: 0000000000000000
+CapBnd: 0000000000000000
+CapAmb: 0000000000000000
+NoNewPrivs: 1'
+if [ "$got" != "$want" ]; then
+  printf 'start step runs the runner as:\n%s\nexpected:\n%s\n' "$got" "$want" >&2
+  exit 1
+fi
+echo "start step OK (runner as 1000:1000, no caps, no_new_privs)"

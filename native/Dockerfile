@@ -50,6 +50,7 @@ RUN microdnf install -y --nodocs --setopt=install_weak_deps=0 \
       gzip \
       iproute \
       jq \
+      libcap \
       lsof \
       openssh-clients \
       patch \
@@ -58,6 +59,7 @@ RUN microdnf install -y --nodocs --setopt=install_weak_deps=0 \
       sed \
       tar \
       unzip \
+      util-linux \
       which \
       xz \
       yq \
@@ -105,15 +107,24 @@ RUN set -eu; \
     echo "${sum}  /usr/local/bin/bx" | sha256sum -c -; \
     chmod 755 /usr/local/bin/bx
 
-# Non-root runtime user (numeric 1000:1000). Nexus parseNumericUser only
-# accepts a numeric UID:GID from the image config, so the USER line below must
-# stay numeric. fedora-minimal ships without shadow-utils, so the passwd/group
-# entries are appended idempotently instead of via useradd/groupadd.
+# Two users (design wi_b3fc4cb1): adjutant 999:999 for the runner, HOME
+# /var/lib/adjutant (0700), and agent 1000:1000 for every tool. agent is in no
+# group of adjutant (checked by check/image). fedora-minimal ships without
+# shadow-utils, so the passwd/group entries are appended idempotently instead
+# of via useradd/groupadd.
 #
 # /state/claude, /state/gemini and /state/copilot exist so that Docker gives a
 # new named volume mounted there to this user; without the folder, the volume
 # belongs to root.
 RUN set -eu; \
+    if ! grep -q '^adjutant:' /etc/group; then \
+      ! awk -F: '$3 == 999 { found = 1 } END { exit !found }' /etc/group || { echo "GID 999 already taken" >&2; exit 1; }; \
+      echo 'adjutant:x:999:' >> /etc/group; \
+    fi; \
+    if ! grep -q '^adjutant:' /etc/passwd; then \
+      ! awk -F: '$3 == 999 { found = 1 } END { exit !found }' /etc/passwd || { echo "UID 999 already taken" >&2; exit 1; }; \
+      echo 'adjutant:x:999:999:Adjutant runner:/var/lib/adjutant:/sbin/nologin' >> /etc/passwd; \
+    fi; \
     if ! grep -q '^agent:' /etc/group; then \
       ! awk -F: '$3 == 1000 { found = 1 } END { exit !found }' /etc/group || { echo "GID 1000 already taken" >&2; exit 1; }; \
       echo 'agent:x:1000:' >> /etc/group; \
@@ -122,14 +133,29 @@ RUN set -eu; \
       ! awk -F: '$3 == 1000 { found = 1 } END { exit !found }' /etc/passwd || { echo "UID 1000 already taken" >&2; exit 1; }; \
       echo 'agent:x:1000:1000:Adjutant agent:/home/agent:/bin/bash' >> /etc/passwd; \
     fi; \
-    mkdir -p /etc/adjutant /home/agent /state/claude /state/gemini /state/copilot /workspace /opt/workfort/tools/bin; \
+    mkdir -p /etc/adjutant /var/lib/adjutant /home/agent /state/claude /state/gemini /state/copilot /workspace /opt/workfort/tools/bin; \
     chown 1000:1000 /home/agent /state /state/claude /state/gemini /state/copilot /workspace /opt/workfort/tools /opt/workfort/tools/bin; \
     chmod 0755 /home/agent /state /workspace /etc/adjutant; \
-    chmod 0700 /state/claude /state/gemini /state/copilot
+    chown 999:999 /var/lib/adjutant; \
+    chmod 0700 /state/claude /state/gemini /state/copilot /var/lib/adjutant
 COPY bootstrap.md /etc/adjutant/bootstrap.md
+COPY --chmod=0755 start.sh /usr/libexec/adjutant/start
 RUN chmod 0644 /etc/adjutant/bootstrap.md
 
-USER 1000:1000
+# No way back to root for tools: remove sudo, su and newuidmap/newgidmap,
+# clear every setuid/setgid bit and every file capability (design wi_b3fc4cb1
+# section 8, amendment 3). check/image fails if any of them come back.
+RUN set -eu; \
+    rm -f /usr/bin/sudo /usr/sbin/sudo /usr/bin/su /usr/sbin/su /usr/bin/newuidmap /usr/bin/newgidmap /usr/sbin/newuidmap /usr/sbin/newgidmap; \
+    find / -xdev -perm /6000 ! -type l -exec chmod ug-s {} +; \
+    find / -xdev -type f -print0 | xargs -0 -r getcap | awk '{ print $1 }' | while read -r f; do setcap -r "$f"; done; \
+    test -z "$(find / -xdev -perm /6000 ! -type l)"; \
+    test -z "$(find / -xdev -type f -print0 | xargs -0 -r getcap)"
+
+# The image starts as root (numeric USER 0: Nexus parseNumericUser accepts only
+# a numeric UID[:GID]). catatonit is PID 1 as root; nothing secret goes in its
+# environment or arguments. Worker VMs need allow_root (docs/deployment.md).
+USER 0
 
 WORKDIR /workspace
-ENTRYPOINT ["/usr/local/bin/catatonit", "--", "/usr/local/bin/adjutant-native"]
+ENTRYPOINT ["/usr/local/bin/catatonit", "--", "/usr/libexec/adjutant/start", "/usr/local/bin/adjutant-native"]

@@ -53,13 +53,22 @@ jobs:
             .mise/tasks/acp/* \
             .mise/tasks/tools-updater/* \
             .mise/tasks/check/* \
-            .mise/tasks/job/*
+            .mise/tasks/job/* \
+            scripts/*.sh \
+            acp/start.sh \
+            native/start.sh
 
       - name: Check that all images bundle the same tools
         run: bash .mise/tasks/check/bundled-tools
 
       - name: Check that outgoing service calls use Proto types
         run: bash .mise/tasks/check/service-types
+
+      - name: Test the image privilege check
+        run: bash .mise/tasks/check/image-privileges-test
+
+      - name: Check that the start step is the same in all images
+        run: cmp acp/start.sh native/start.sh
 
       - name: Test tools-updater
         run: ./tools-updater/test_tools_updater.sh
@@ -154,6 +163,6 @@ jobs:
       - name: Check that no layer contains vendor programs
         run: bash .mise/tasks/check/no-vendor-tools adjutant-${{ matrix.variant }}:ci
 
-      - name: Smoke test bundled tools and state folders
+      - name: Smoke test bundled tools, state folders and privileges
         if: matrix.variant != 'tools-updater'
         run: bash .mise/tasks/check/image adjutant-${{ matrix.variant }}:ci
