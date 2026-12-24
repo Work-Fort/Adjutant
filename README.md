@@ -10,6 +10,7 @@ An *adjutant* is whatever is running inside an agent VM: the thing that holds th
 |---|---|---|---|
 | [`native/`](native/) | `ghcr.io/work-fort/adjutant-native` (deprecated alias `ghcr.io/work-fort/adjutant-openai`) | active | Static Go loop for OpenAI-compatible, Google Gemini, Anthropic Messages and ChatGPT/Responses endpoints + Bash tools + KV-preserving self-compaction + `sharkfin watch`. |
 | [`acp/`](acp/) | `ghcr.io/work-fort/adjutant-acp` | active | Minimal Go ACP supervisor for `agy acp`, `claude-agent-acp`, and generic stdio ACP agents + Bash tools + `pending-auth` gate. |
+| [`combined/`](combined/) | `ghcr.io/work-fort/adjutant` | active | Both runtimes in one image, started by a small supervisor that runs the runtime the Hive profile names and switches between `adjutant-native` and `adjutant-acp` when a saved profile changes the runtime, with no image swap or Hive replacement (see [docs/deployment.md](docs/deployment.md#switching-runtimes)). |
 | [`tools-updater/`](tools-updater/) | `ghcr.io/work-fort/adjutant-tools-updater` | active | Proprietary-free helper that installs/updates external agent CLIs (`claude`, `agy`, `claude-agent-acp`) into a shared `/opt/workfort/tools` volume. |
 
 Each variant has its own `README.md` with image-specific details. The core runtime contract is shared — see below.

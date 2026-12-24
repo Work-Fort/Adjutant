@@ -44,6 +44,7 @@ import (
 	"github.com/Work-Fort/Adjutant/acp/internal/privdrop"
 	"github.com/Work-Fort/Adjutant/acp/internal/profileboot"
 	"github.com/Work-Fort/Adjutant/acp/internal/retry"
+	"github.com/Work-Fort/Adjutant/acp/internal/runtimeswitch"
 	"github.com/Work-Fort/Adjutant/acp/internal/skills"
 	"github.com/Work-Fort/Adjutant/acp/internal/spawn"
 	"github.com/Work-Fort/Adjutant/acp/internal/watch"
@@ -340,11 +341,17 @@ func run() (exitCode int) {
 	if cfg.HiveURL != "" {
 		prov, err = fetchProvisioning(ctx, base, cfg.HiveRetryAttempts, hive.ProvisioningQuery{})
 		if err != nil {
+			if errors.Is(err, hive.ErrRuntimeMismatch) && !cfg.Dispatched && handOff(provisionedRuntime(prov)) {
+				return runtimeswitch.ExitCode
+			}
 			log.Printf("adjutant-acp: hive bootstrap failed: %v", err)
 			if errors.Is(err, hive.ErrRuntimeMismatch) {
 				return 2
 			}
 			return 1
+		}
+		if !cfg.Dispatched && handOff(provisionedRuntime(prov)) {
+			return runtimeswitch.ExitCode
 		}
 		bindings.Set(prov.ToolBindings)
 		if prov.Agent.Name != "" {
@@ -1035,6 +1042,28 @@ func run() (exitCode int) {
 			return p.ShutdownHandoffPrompt, err
 		}, handoffTurn)
 	}
+	if reloader != nil {
+		// Before a runtime switch, the live session writes a handoff note,
+		// which the other runtime resumes from. During a provider-limit
+		// backoff no turn can succeed and the note is skipped; the other
+		// runtime starts from its bootstrap.
+		reloader.Switch = func(runtime string) bool {
+			if runtimeswitch.Target(os.Getenv, config.RuntimeName, runtime) == "" {
+				return false
+			}
+			switch {
+			case cfg.HandoffTimeout <= 0, holdGate.Closed():
+			case kept.Blocked():
+				log.Printf("adjutant-acp: waiting to retry an interrupted turn; switching runtime without a handoff note")
+			default:
+				note.Save(ctx, client != nil && sentBootstrap, func(ctx context.Context) (string, error) {
+					p, err := fetchProvisioning(ctx, base, 2, runQuery())
+					return p.ShutdownHandoffPrompt, err
+				}, handoffTurn)
+			}
+			return handOff(runtime)
+		}
+	}
 	// With FLOW_URL set, Flow keeps the schedules and sends their firings as
 	// wakes over an outbound stream; the local timer does not run.
 	var schedules *cron.Manager
@@ -1233,6 +1262,11 @@ func run() (exitCode int) {
 		var startAgain <-chan time.Time
 		if boot := ctl.Boot(); !boot.Ready {
 			if !time.Now().Before(nextStart) {
+				// An agent whose session cannot start (sign-in or provider
+				// error) can still be moved to the other runtime.
+				if reloader.Check(ctx); reloader.Switched() {
+					return runtimeswitch.ExitCode
+				}
 				if err := ensureSession(); err != nil && ctx.Err() == nil {
 					log.Printf("adjutant-acp: session start failed (next attempt in %s): %v", sessionRetryInterval, err)
 					ctl.SetBoot(drain.Boot{
@@ -1314,7 +1348,9 @@ func run() (exitCode int) {
 		}
 
 		// A profile saved in Hive with apply_immediately: false applies here.
-		reloader.Check(ctx)
+		if reloader.Check(ctx); reloader.Switched() {
+			return runtimeswitch.ExitCode
+		}
 
 		changed, syncErr := syncWorkerCredentials(cfg, creds)
 		if syncErr != nil {
