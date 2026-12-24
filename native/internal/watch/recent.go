@@ -290,6 +290,10 @@ func (r *Recent) replayRange(ctx context.Context, since, end int64) ([]recentMes
 	cmd.WaitDelay = 500 * time.Millisecond
 	cmd.Stderr = &stderr
 	cmd.Stdout = &lineWriter{line: func(line []byte) {
+		switch frameType(line) {
+		case frameReaction, frameReactionCursor:
+			return // not a delivered message
+		}
 		var m recentMessage
 		if bad || json.Unmarshal(line, &m) != nil || m.Channel == "" {
 			bad = true

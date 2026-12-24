@@ -428,3 +428,19 @@ func TestRecentSwitchedOff(t *testing.T) {
 		}
 	}
 }
+
+func TestRecentReplayIgnoresReactionFrames(t *testing.T) {
+	f := newRecentFixture(t)
+	f.write("replay.sh", `echo '{"type":"reaction","reaction_id":9,"target_id":501,"target_seq":42,"emoji":"👍","from":"kaz","from_type":"user","channel":"dev"}'
+echo '{"type":"reaction_cursor","reaction_id":9}'
+`)
+	f.delivered(recentMessage{ID: 5, Channel: "dev"}, recentMessage{ID: 7, Channel: "dev"})
+	r := &Recent{opts: f.opts}
+	msgs, err := r.replayRange(context.Background(), 0, 7)
+	if err != nil {
+		t.Fatalf("replayRange: %v", err)
+	}
+	if len(msgs) != 2 || msgs[0].ID != 5 || msgs[1].ID != 7 {
+		t.Fatalf("msgs %+v", msgs)
+	}
+}
