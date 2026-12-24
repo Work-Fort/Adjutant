@@ -23,6 +23,18 @@ func formatBurst(out string) string {
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
+		switch frameType([]byte(line)) {
+		case frameReactionCursor:
+			continue // cursor bookkeeping, nothing for the agent
+		case frameReaction:
+			var r reaction
+			if json.Unmarshal([]byte(line), &r) != nil || r.Channel == "" {
+				skipped++
+			} else {
+				lines = append(lines, r.line())
+			}
+			continue
+		}
 		var m Message
 		if json.Unmarshal([]byte(line), &m) != nil {
 			if match := senderHeader.FindStringSubmatch(line); match != nil && match[4] == ": " {

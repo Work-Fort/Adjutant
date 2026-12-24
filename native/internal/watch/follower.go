@@ -282,6 +282,10 @@ func (f *Follower) receive(line []byte) {
 	if len(line) == 0 {
 		return
 	}
+	switch frameType(line) {
+	case frameReaction, frameReactionCursor:
+		return // not messages; they never move lastID
+	}
 	var m Message
 	err := json.Unmarshal(line, &m)
 	f.mu.Lock()
