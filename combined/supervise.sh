@@ -8,7 +8,8 @@
 #
 #   supervise [default-runtime] [args...]
 #
-# The first runner is ADJUTANT_RUNTIME, else default-runtime (adjutant-native).
+# The first runner is ADJUTANT_RUNTIME, else default-runtime, else adjutant-acp
+# if ADJUTANT_ACP_MODE names an ACP agent, else adjutant-native.
 # A runner that sees a profile naming the other runtime, at boot or at a turn
 # boundary, writes that runtime to ADJUTANT_RUNTIME_SWITCH_FILE and exits 75
 # (internal/runtimeswitch); the runner then started boots from the same Hive
@@ -33,6 +34,9 @@ canonical() {
 }
 
 default=adjutant-native
+if [ -n "${ADJUTANT_ACP_MODE:-}" ]; then
+  default=adjutant-acp
+fi
 if [ "$#" -gt 0 ] && canonical "$1" >/dev/null 2>&1; then
   default=$1
   shift

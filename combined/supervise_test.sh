@@ -9,6 +9,8 @@ dir="$(mktemp -d)"
 trap 'rm -rf "$dir"' EXIT
 export ADJUTANT_BIN_DIR="$dir/bin" COUNT="$dir/count"
 mkdir -p "$ADJUTANT_BIN_DIR"
+# What the worker running these tests has: the tests set their own.
+unset ADJUTANT_RUNTIME ADJUTANT_ACTIVE_RUNTIME ADJUTANT_ACP_MODE ADJUTANT_RUNTIME_SWITCH_FILE
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
 # native hands over to acp once, acp hands back, native then exits 3.
@@ -37,6 +39,31 @@ grep -q 'switching from adjutant-acp to adjutant-native' <<<"$out" || fail "no s
 rm -f "$COUNT"
 out="$(ADJUTANT_RUNTIME=acp sh "$here/supervise.sh" 2>&1)" || true
 [[ "${out%%$'\n'*}" == acp* ]] || fail "ADJUTANT_RUNTIME=acp did not start acp first: $out"
+
+# Without it, ADJUTANT_ACP_MODE starts acp; ADJUTANT_RUNTIME and the runtime
+# argument win.
+first() { rm -f "$COUNT"; out="$("$@" 2>&1)" || true; out="${out%%$'\n'*}"; }
+first env ADJUTANT_ACP_MODE=claude sh "$here/supervise.sh" --flag
+[[ "$out" == "acp --flag "* ]] || fail "ADJUTANT_ACP_MODE=claude did not start acp first: $out"
+first env ADJUTANT_ACP_MODE=claude ADJUTANT_RUNTIME=native sh "$here/supervise.sh"
+[[ "$out" == native* ]] || fail "ADJUTANT_RUNTIME=native did not win over ADJUTANT_ACP_MODE: $out"
+first env ADJUTANT_ACP_MODE=claude sh "$here/supervise.sh" adjutant-native
+[[ "$out" == native* ]] || fail "the runtime argument did not win over ADJUTANT_ACP_MODE: $out"
+first env ADJUTANT_ACP_MODE= sh "$here/supervise.sh"
+[[ "$out" == native* ]] || fail "an empty ADJUTANT_ACP_MODE did not start native: $out"
+
+# A check that is handed over prints only the report of the second runtime.
+cat > "$ADJUTANT_BIN_DIR/adjutant-native" <<'SH'
+#!/bin/sh
+echo acp > "$ADJUTANT_RUNTIME_SWITCH_FILE"; exit 75
+SH
+mv "$ADJUTANT_BIN_DIR/adjutant-acp" "$dir/acp.bak"
+printf '#!/bin/sh\necho "report $*"\nexit 77\n' > "$ADJUTANT_BIN_DIR/adjutant-acp"
+chmod +x "$ADJUTANT_BIN_DIR/adjutant-acp"
+code=0
+out="$(sh "$here/supervise.sh" --check 2>/dev/null)" || code=$?
+[ "$code" = 77 ] && [ "$out" = "report --check" ] || fail "handed-over check: exit $code, stdout: $out"
+mv "$dir/acp.bak" "$ADJUTANT_BIN_DIR/adjutant-acp"
 
 # Endless back-and-forth gives up.
 cat > "$ADJUTANT_BIN_DIR/adjutant-native" <<'SH'
@@ -73,7 +100,8 @@ if [ ! -w /var/lib/adjutant ]; then
   grep -q "^file=$dir/adjutant-runtime-switch\.[0-9]*$" <<<"$out" || fail "no TMPDIR fallback: $out"
 fi
 
-# runtime-tool: ADJUTANT_ACTIVE_RUNTIME, else ADJUTANT_RUNTIME, else native.
+# runtime-tool: ADJUTANT_ACTIVE_RUNTIME, else ADJUTANT_RUNTIME, else acp with
+# ADJUTANT_ACP_MODE, else native.
 tool="$dir/tool"
 sed "s#/usr/local/bin/#$ADJUTANT_BIN_DIR/#" "$here/runtime-tool.sh" > "$tool"
 printf '#!/bin/sh\necho native\n' > "$ADJUTANT_BIN_DIR/adjutant-native"
@@ -82,5 +110,7 @@ printf '#!/bin/sh\necho acp\n' > "$ADJUTANT_BIN_DIR/adjutant-acp"
 [ "$(env -u ADJUTANT_ACTIVE_RUNTIME ADJUTANT_RUNTIME=acp bash "$tool")" = acp ] || fail "tool ADJUTANT_RUNTIME=acp"
 [ "$(env -u ADJUTANT_ACTIVE_RUNTIME ADJUTANT_RUNTIME=adjutant-acp bash "$tool")" = acp ] || fail "tool ADJUTANT_RUNTIME=adjutant-acp"
 [ "$(ADJUTANT_ACTIVE_RUNTIME=adjutant-native ADJUTANT_RUNTIME=acp bash "$tool")" = native ] || fail "tool active wins"
+[ "$(ADJUTANT_ACP_MODE=claude bash "$tool")" = acp ] || fail "tool ADJUTANT_ACP_MODE"
+[ "$(ADJUTANT_ACP_MODE=claude ADJUTANT_RUNTIME=native bash "$tool")" = native ] || fail "tool ADJUTANT_RUNTIME wins over ADJUTANT_ACP_MODE"
 
 echo "supervise: OK"

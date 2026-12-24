@@ -990,7 +990,8 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 // exit status (2 = configuration error, do not restart-loop); exitCode gives
 // the one of a configuration error. A worker's dispatch profile
 // (ADJUTANT_DISPATCH_PROFILE_JSON) replaces the Hive profile; if it cannot be
-// used, the code is 2, or worker.ExitSignIn for a missing secret.
+// used, the code is 2, or worker.ExitSignIn for a missing secret. The code is
+// runtimeswitch.ExitCode after a hand-over to the other runtime.
 func resolveConfig(ctx context.Context, exitCode func(error) int, worker bool) (config.Config, hive.ProvisioningResponse, int) {
 	return resolveConfigOpts(ctx, exitCode, worker, false)
 }
@@ -1000,6 +1001,12 @@ func resolveConfig(ctx context.Context, exitCode func(error) int, worker bool) (
 // env config instead of failing.
 func resolveConfigOpts(ctx context.Context, exitCode func(error) int, worker, allowNonAgent bool) (config.Config, hive.ProvisioningResponse, int) {
 	var prov hive.ProvisioningResponse
+	// The dispatch profile decides the runtime of a worker, not the Hive
+	// profile. The env config may be for the other runtime only, so this comes
+	// before it is read.
+	if worker && handOff(config.DispatchRuntime(os.Getenv(config.DispatchProfileEnv))) {
+		return config.Config{}, prov, runtimeswitch.ExitCode
+	}
 	base, code := loadConfig(exitCode)
 	if code != 0 {
 		return base, prov, code

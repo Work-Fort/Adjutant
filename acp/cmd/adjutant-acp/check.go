@@ -24,6 +24,7 @@ import (
 	"github.com/Work-Fort/Adjutant/acp/internal/drain"
 	"github.com/Work-Fort/Adjutant/acp/internal/hive"
 	"github.com/Work-Fort/Adjutant/acp/internal/network"
+	"github.com/Work-Fort/Adjutant/acp/internal/runtimeswitch"
 )
 
 const (
@@ -55,6 +56,9 @@ func runCheck(timeout time.Duration, stdout io.Writer) int {
 	// One tracker for the profile's credentials and the sign-in retry.
 	creds := auth.NewSyncTracker()
 	cfg, err := resolveCheck(ctx, creds)
+	if errors.Is(err, errHandedOver) {
+		return runtimeswitch.ExitCode // the other runtime prints the report
+	}
 	model := checkModel(cfg)
 	if err == nil {
 		model, err = checkAgent(ctx, cfg, creds, model, closeTime)
@@ -86,9 +90,18 @@ var (
 	errCheckNoReply = errors.New("the agent ended the turn without an answer")
 )
 
+// errHandedOver ends a check without a report: the supervisor starts the check
+// of the other runtime (handOff).
+var errHandedOver = errors.New("handed over to the other runtime")
+
 // resolveCheck resolves the configuration as for a worker. Also with an error,
-// the result holds what is known of it.
+// the result holds what is known of it. A profile for the other runtime of the
+// combined image gives errHandedOver.
 func resolveCheck(ctx context.Context, creds *auth.SyncTracker) (config.Config, error) {
+	rawDispatch := os.Getenv(config.DispatchProfileEnv)
+	if handOff(config.DispatchRuntime(rawDispatch)) {
+		return config.Config{}, errHandedOver
+	}
 	lookup := check.Lookup(os.LookupEnv)
 	cfg, err := config.LoadFromLookup(lookup)
 	var noKey error
@@ -99,15 +112,27 @@ func resolveCheck(ctx context.Context, creds *auth.SyncTracker) (config.Config, 
 	if err != nil {
 		return cfg, &configError{err}
 	}
-	if cfg.HiveURL == "" {
-		return cfg, noKey
+	dispatch, err := config.ParseDispatchProfile(rawDispatch, cfg.ExpectedRuntimes...)
+	if err != nil {
+		return cfg, &configError{err}
 	}
-	prov, err := fetchProvisioning(ctx, cfg, min(cfg.HiveRetryAttempts, checkHiveAttempts), hive.ProvisioningQuery{})
-	switch {
-	case errors.Is(err, hive.ErrRuntimeMismatch):
-		return cfg, &configError{fmt.Errorf("hive bootstrap failed: %w", err)}
-	case err != nil:
-		return cfg, &localError{fmt.Errorf("hive bootstrap failed: %w", err)}
+	cfg.Dispatched = dispatch != nil
+	var prov hive.ProvisioningResponse
+	if cfg.HiveURL != "" {
+		prov, err = fetchProvisioning(ctx, cfg, min(cfg.HiveRetryAttempts, checkHiveAttempts), hive.ProvisioningQuery{})
+		mismatch := errors.Is(err, hive.ErrRuntimeMismatch)
+		if (err == nil || mismatch) && dispatch == nil && handOff(provisionedRuntime(prov)) {
+			return cfg, errHandedOver
+		}
+		switch {
+		case mismatch:
+			return cfg, &configError{fmt.Errorf("hive bootstrap failed: %w", err)}
+		case err != nil:
+			return cfg, &localError{fmt.Errorf("hive bootstrap failed: %w", err)}
+		}
+	}
+	if dispatch != nil {
+		prov.Profile = dispatch
 	}
 	if prov.Profile == nil || noKey != nil {
 		return cfg, noKey

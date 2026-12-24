@@ -510,7 +510,7 @@ With multi-account routing, Flow picks the account of each worker and passes its
 
 - It replaces the Hive profile. Hive provisioning is still fetched (with `HIVE_URL`) for base prompts, role instructions and memory, and the runtime of the Hive agent record and its profile do not matter, so a worker can run on this image for an agent whose static profile is for another runtime. It also works without `HIVE_URL`.
 - `runtime` may be empty, `adjutant-acp` or one of the Hive runtimes this runner accepts (`ADJUTANT_EXPECTED_RUNTIME`, by default `acp` and the names of the agent of `ADJUTANT_ACP_MODE`).
-- It fails closed: the worker never falls back to the Hive profile or the env config (another account), never waits for a new profile revision, and Hive refreshes never replace it. A profile that cannot be used ends the worker with `2`; a missing sign-in file of the account with `77`, after the usual 30-second wait.
+- It fails closed: the worker never falls back to the Hive profile or the env config (another account), never waits for a new profile revision, and Hive refreshes never replace it. A profile that cannot be used ends the worker with `2` (in the combined image, a profile for the other runtime [hands over to it](../docs/deployment.md#switching-runtimes) instead); a missing sign-in file of the account with `77`, after the usual 30-second wait.
 
 A worker waits at most 30 seconds in total for a sign-in file that is missing or empty (`ADJUTANT_AUTH_SENTINEL` or its default, a shared credential file, or the sign-in of a [Hive profile](#hive-profile)), and then exits `77`. That covers a file that is being replaced, but not a sign-out: workers that share a sign-in folder all end. `SIGTERM` during the wait gives `0`. Persistent agents wait without a limit.
 
@@ -598,7 +598,7 @@ The agent's own log (stderr) and provider errors go to the worker's log, too, be
 docker run --rm <same options as for a worker> ghcr.io/work-fort/adjutant-acp:<version> --check
 ```
 
-It uses the same environment as a worker, with the Hive profile if `HIVE_URL` is set. Flow, Sharkfin and Git are not needed: their variables can be set and are ignored, and so are the other `HIVE_*` variables without `HIVE_URL`. The prompt uses no tools, and requests for a permission are refused.
+It uses the same environment as a worker, with the [dispatch profile](#dispatch-profile-workers) if there is one, else the Hive profile if `HIVE_URL` is set. In the combined image, a profile for the other runtime [starts that runtime's test](../docs/deployment.md#switching-runtimes). Flow, Sharkfin and Git are not needed: their variables can be set and are ignored, and so are the other `HIVE_*` variables without `HIVE_URL`. The prompt uses no tools, and requests for a permission are refused.
 
 One JSON line goes to stdout, for example `{"result":"ok","provider":"anthropic","harness":"claude-agent-acp","model":"claude-opus-5-5"}`. `provider`, `harness` and `model` are `""` if the configuration does not tell them. The log on stderr gives the reason in words. Neither contains provider output, the base URL or a secret.
 
