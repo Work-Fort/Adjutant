@@ -228,6 +228,10 @@ func run() (exitCode int) {
 		cfg.AuthKeeper = true
 	}
 	cfg.ApplyWorkerOverrides(*workItemFlag, *flowInstanceFlag)
+	// The dispatch profile decides the runtime of a worker, not the Hive profile.
+	if cfg.WorkerMode() && !cfg.AuthKeeper && handOff(config.DispatchRuntime(os.Getenv(config.DispatchProfileEnv))) {
+		return runtimeswitch.ExitCode
+	}
 	// A worker's dispatch profile replaces the agent's Hive profile. An unusable
 	// one never falls back to Hive's profile or the env config.
 	dispatch, err := dispatchProfile(cfg, os.Getenv)

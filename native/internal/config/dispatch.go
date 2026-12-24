@@ -49,3 +49,17 @@ func ParseDispatchProfile(raw string, runtimes ...string) (*Profile, error) {
 	}
 	return &p, nil
 }
+
+// DispatchRuntime returns the runtime that raw, the value of
+// DispatchProfileEnv, names, or "" if it names none or is not valid JSON. The
+// combined image hands over to that runtime before ParseDispatchProfile, which
+// refuses the profile of another runtime.
+func DispatchRuntime(raw string) string {
+	var p struct {
+		Runtime string `json:"runtime"`
+	}
+	if json.Unmarshal([]byte(raw), &p) != nil {
+		return ""
+	}
+	return strings.TrimSpace(p.Runtime)
+}

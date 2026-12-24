@@ -24,10 +24,10 @@ func handOff(runtime string) bool {
 		return false
 	}
 	if err := runtimeswitch.Request(os.Getenv, next); err != nil {
-		log.Printf("adjutant-native: the Hive profile names runtime %s, but the hand-over failed: %v", next, err)
+		log.Printf("adjutant-native: the profile or environment names runtime %s, but the hand-over failed: %v", next, err)
 		return false
 	}
-	log.Printf("adjutant-native: the Hive profile names runtime %s; handing over to it", next)
+	log.Printf("adjutant-native: the profile or environment names runtime %s; handing over to it", next)
 	return true
 }
 

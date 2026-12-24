@@ -242,7 +242,8 @@ image's supervisor. Hive decides from it whether a profile may switch the agent'
 
 `ghcr.io/work-fort/adjutant` (built from `combined/Dockerfile`, `mise run combined:build`) holds both
 `adjutant-native` and `adjutant-acp`. Its entrypoint, `/usr/libexec/adjutant/supervise`, starts the
-runtime in `ADJUTANT_RUNTIME` (default `adjutant-native`). When the Hive profile names the other runtime, the
+runtime in `ADJUTANT_RUNTIME` (default `adjutant-acp` if `ADJUTANT_ACP_MODE` is set, else `adjutant-native`).
+When the Hive profile names the other runtime, the
 runner hands over to it, on Docker and Nexus alike, without an image swap or a Hive replacement:
 
 - **At boot:** a runner that finds a profile (or agent record) for the other runtime writes it to
@@ -250,6 +251,11 @@ runner hands over to it, on Docker and Nexus alike, without an image swap or a H
   runner, which boots from the same profile and reports its `applied_profile_revision`. Unless it is set, the
   supervisor keeps that file in `/var/lib/adjutant/tmp`, else in `$ADJUTANT_STATE_DIR/run` (`/state/run`), never
   in `/tmp` while either is writable.
+- **Dispatched workers:** the runtime of the [dispatch profile](../native/README.md#dispatch-profile-workers)
+  decides, not the Hive profile's. A worker on the other runtime hands over before it reads Hive.
+- **Provider test (`--check`):** a runner whose dispatch or Hive profile names the other runtime hands over
+  without printing a report, so stdout has only the report of the runtime that ran the test. `adjutant-native`
+  also hands over when `ADJUTANT_ACP_MODE` is set, there is no `HIVE_URL` and no provider is configured for it.
 - **Saved with `apply_immediately: false`:** at the next turn boundary, also before a retry during a
   provider-limit (402/429) backoff, and while an `adjutant-acp` session cannot start. Before handing over, the runner saves a handoff note in Hive, which the
   other runtime resumes from: written by the agent, or, by `adjutant-native` during a backoff, a transcript of
@@ -260,7 +266,7 @@ runner hands over to it, on Docker and Nexus alike, without an image swap or a H
 
 After a switch the supervisor drops `ADJUTANT_EXPECTED_RUNTIME` (a pin from the per-runtime image), sets
 `ADJUTANT_ACTIVE_RUNTIME` for the `adjutant` and `websearch` commands (commands run with `docker exec` or
-Nexus exec, which do not inherit it, fall back to `ADJUTANT_RUNTIME`), and points `ADJUTANT_BOOTSTRAP_FILE` at
+Nexus exec, which do not inherit it, fall back to the default above), and points `ADJUTANT_BOOTSTRAP_FILE` at
 that runtime's bootstrap unless it is set. It gives up after `ADJUTANT_RUNTIME_SWITCH_MAX` (5) switches in a row
 that each lasted under 30 seconds.
 

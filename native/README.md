@@ -728,7 +728,7 @@ With multi-account routing, Flow picks the account of each worker and passes its
 
 - It replaces the Hive profile. Hive provisioning is still fetched (with `HIVE_URL`) for base prompts, role instructions and memory, and the runtime of the Hive agent record and its profile do not matter, so a worker can run on this image for an agent whose static profile is for another runtime. It also works without `HIVE_URL`.
 - `runtime` may be empty, `adjutant-native`, `native`, `adjutant-openai`, `openai` or `ADJUTANT_EXPECTED_RUNTIME`.
-- It fails closed: the worker never falls back to the Hive profile or the env config (another account). Invalid JSON, an empty profile, another runtime, an invalid `credential_ref`, an unknown provider or harness, or any other configuration error gives `2`; a missing or empty secret file (`ADJUTANT_SECRETS_DIR/<credential_ref>`) gives `77`.
+- It fails closed: the worker never falls back to the Hive profile or the env config (another account). Invalid JSON, an empty profile, another runtime, an invalid `credential_ref`, an unknown provider or harness, or any other configuration error gives `2` (in the combined image, a profile for the other runtime [hands over to it](../docs/deployment.md#switching-runtimes) instead); a missing or empty secret file (`ADJUTANT_SECRETS_DIR/<credential_ref>`) gives `77`.
 
 The last log line says which.
 
@@ -806,7 +806,7 @@ Nothing else that a worker prints has the agent's text: its last answer does not
 docker run --rm <same options as for a worker> ghcr.io/work-fort/adjutant-native:<version> --check
 ```
 
-It uses the same environment as a worker, with the Hive profile if `HIVE_URL` is set. Flow, Sharkfin and Git are not needed: their variables can be set and are ignored, and so are the other `HIVE_*` variables without `HIVE_URL`. The request goes through the same client as at runtime, with the same tools, reasoning settings and output limit, so a model without tool support or a refused setting gives `failed` if the endpoint rejects it. Tool calls are not run. An answer cut off by the output limit is `ok`.
+It uses the same environment as a worker, with the [dispatch profile](#dispatch-profile-workers) if there is one, else the Hive profile if `HIVE_URL` is set. In the combined image, a profile for the other runtime [starts that runtime's test](../docs/deployment.md#switching-runtimes). Flow, Sharkfin and Git are not needed: their variables can be set and are ignored, and so are the other `HIVE_*` variables without `HIVE_URL`. The request goes through the same client as at runtime, with the same tools, reasoning settings and output limit, so a model without tool support or a refused setting gives `failed` if the endpoint rejects it. Tool calls are not run. An answer cut off by the output limit is `ok`.
 
 One JSON line goes to stdout, for example `{"result":"ok","provider":"openai-compatible","harness":"openai-loop","model":"qwen3"}`. `provider`, `harness` and `model` are `""` if the configuration does not tell them. The log on stderr gives the reason in words. Neither contains provider output, the base URL or a secret.
 

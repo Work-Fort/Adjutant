@@ -179,6 +179,7 @@ RUN set -eu; \
 USER 0
 
 WORKDIR /workspace
-# ADJUTANT_RUNTIME picks the first runner (default adjutant-native); a runner
+# ADJUTANT_RUNTIME picks the first runner (default adjutant-acp with
+# ADJUTANT_ACP_MODE, else adjutant-native); a runner
 # that sees a profile naming the other runtime hands over at once.
 ENTRYPOINT ["/usr/local/bin/catatonit", "--", "/usr/libexec/adjutant/start", "/usr/libexec/adjutant/supervise"]
