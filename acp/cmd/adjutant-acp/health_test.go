@@ -93,10 +93,7 @@ func TestHealthSignIn(t *testing.T) {
 	// The next session starts, but only the completed turn counts.
 	h.hold()
 	h.setFake("fail", "")
-	time.Sleep(300 * time.Millisecond) // the next retry starts and is held
-	if len(h.prompts()) != h.turnsDone()+1 {
-		t.Fatal("no retry in progress")
-	}
+	h.waitFor("retry in progress", func() bool { return len(h.prompts()) == h.turnsDone()+1 })
 	if s := h.requireHealth(drain.ReasonSignIn); !s.Since.Equal(first.Since) {
 		t.Errorf("since moved from %s to %s", first.Since, s.Since)
 	}
