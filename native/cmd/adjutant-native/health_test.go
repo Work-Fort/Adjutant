@@ -69,10 +69,12 @@ func TestHealthSignIn(t *testing.T) {
 	h.waitFor("a retry", func() bool { return h.countPrompts("held") > 0 })
 	h.hold()
 	h.failWith(0)
-	time.Sleep(300 * time.Millisecond) // the next retry starts and is held
-	if len(h.prompts()) != h.turnsDone()+1 {
-		t.Fatal("no retry in progress")
-	}
+	// The next retry starts and is held. A request that was already in
+	// flight when failWith(0) ran still fails and is not held, so wait for a
+	// held request and for every other turn to be done.
+	h.waitFor("retry in progress", func() bool {
+		return h.heldRequests() > 0 && len(h.prompts()) == h.turnsDone()+1
+	})
 	if s := h.requireHealth(drain.ReasonSignIn); !s.Since.Equal(first.Since) {
 		t.Errorf("since moved from %s to %s", first.Since, s.Since)
 	}

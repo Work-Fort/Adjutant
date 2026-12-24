@@ -60,6 +60,7 @@ type daemonHarness struct {
 	systems   []string // system prompt of each request
 	convs     []string // all messages of each request
 	gate      chan struct{}
+	gated     int    // requests that reached a gate set by hold
 	agentNote string // saved to Hive when asked for a handoff note
 	summary   string // answer to summary requests
 	fail      bool   // every request fails
@@ -207,6 +208,9 @@ func (h *daemonHarness) complete(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if gate != nil {
+		h.mu.Lock()
+		h.gated++
+		h.mu.Unlock()
 		select {
 		case <-gate:
 		case <-r.Context().Done():
@@ -245,6 +249,13 @@ func (h *daemonHarness) release() {
 		close(h.gate)
 		h.gate = nil
 	}
+}
+
+// heldRequests counts the requests that reached a gate set by hold.
+func (h *daemonHarness) heldRequests() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.gated
 }
 
 func (h *daemonHarness) prompts() []string {
