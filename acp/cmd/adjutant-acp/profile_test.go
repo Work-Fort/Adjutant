@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -54,6 +55,7 @@ done
 type profileHive struct {
 	mu      sync.Mutex
 	profile string // JSON
+	runtime string // of the agent record; empty: acp
 	fetches int
 	reports []string // applied-profile reports: "<revision> <harness> <model>"
 }
@@ -128,7 +130,7 @@ func newProfileDaemon(t *testing.T, profile string, env map[string]string) *prof
 			return
 		}
 		p.fetches++
-		fmt.Fprintf(w, `{"agent":{"id":"widget-dev","name":"Widget Dev","runtime":"acp"},"profile":%s}`, p.profile)
+		fmt.Fprintf(w, `{"agent":{"id":"widget-dev","name":"Widget Dev","runtime":%q},"profile":%s}`, cmp.Or(p.runtime, "acp"), p.profile)
 	}))
 	t.Cleanup(srv.Close)
 
