@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -799,4 +800,38 @@ func truncateOutput(s string, maxBytes int) string {
 	half := maxBytes / 2
 	omitted := len(s) - (half * 2)
 	return s[:half] + fmt.Sprintf("\n... [truncated %d bytes] ...\n", omitted) + s[len(s)-half:]
+}
+
+// TranscriptForHandoff renders the latest user and assistant messages as
+// plain text of at most maxBytes (if > 0), newest kept, without asking the
+// model. It hands the conversation over when the provider cannot answer, such
+// as during a provider-limit backoff before a runtime switch (wi_740014f0).
+func (r *Runner) TranscriptForHandoff(maxBytes int) string {
+	const header = "Conversation so far (latest messages, written by the runner because the provider could not summarize it):\n"
+	var parts []string
+	size := len(header)
+	for i := len(r.history) - 1; i > 0; i-- { // history[0] is the system prompt
+		m := r.history[i]
+		text := strings.TrimSpace(m.Content)
+		if text == "" || (m.Role != "user" && m.Role != "assistant") {
+			continue
+		}
+		part := "\n[" + m.Role + "]\n" + text + "\n"
+		if maxBytes > 0 && size+len(part) > maxBytes {
+			if len(parts) == 0 {
+				room := maxBytes - size - len("\n["+m.Role+"]\n…\n")
+				if room > 0 {
+					parts = append(parts, "\n["+m.Role+"]\n…"+strings.ToValidUTF8(text[len(text)-room:], "")+"\n")
+				}
+			}
+			break
+		}
+		parts = append(parts, part)
+		size += len(part)
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	slices.Reverse(parts)
+	return header + strings.Join(parts, "")
 }

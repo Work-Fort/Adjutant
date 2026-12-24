@@ -233,3 +233,30 @@ VMs created from pre-`1000:1000` images need a one-time fix before switching ima
 1. Update `nexus vm env` so it no longer sets `HOME=/root` or puts `/root/.local/share/mise/shims` on `PATH`. Drop those overrides (the image defaults apply) or set `HOME=/home/agent` and `/home/agent/.local/share/mise/shims`.
 2. Run a one-time `chown -R 1000:1000` on existing `root:root` subtrees inside the VM's `-state` and `-workspace` drives (for example `/state/claude`, `/state/gemini`, cloned repositories under `/workspace`). Run it as root from the host or a one-off `USER 0` exec, because the new runtime user cannot take ownership of root-owned files.
 3. Move or re-run anything that wrote under `/root` (such as `mise` installs in `/root/.local/share/mise`) into `/home/agent`, or reinstall it under the new `HOME`.
+
+## Switching runtimes
+
+`ghcr.io/work-fort/adjutant` (built from `combined/Dockerfile`, `mise run combined:build`) holds both
+`adjutant-native` and `adjutant-acp`. Its entrypoint, `/usr/libexec/adjutant/supervise`, starts the
+runtime in `ADJUTANT_RUNTIME` (default `adjutant-native`). When the Hive profile names the other runtime, the
+runner hands over to it, on Docker and Nexus alike, without an image swap or a Hive replacement:
+
+- **At boot:** a runner that finds a profile (or agent record) for the other runtime writes it to
+  `ADJUTANT_RUNTIME_SWITCH_FILE` and exits 75; the supervisor starts the other runner, which boots from the same
+  profile and reports its `applied_profile_revision`.
+- **Saved with `apply_immediately: false`:** at the next turn boundary, also before a retry during a
+  provider-limit (402/429) backoff. Before handing over, the runner saves a handoff note in Hive, which the
+  other runtime resumes from: written by the agent, or, by `adjutant-native` during a backoff, a transcript of
+  the latest messages it writes without a model call. `adjutant-acp` cannot write a note during a backoff (the
+  conversation lives in the agent) and switches without one.
+- **Saved with `apply_immediately: true`:** Hive replaces or restarts the agent as before; the new runner
+  boots on the new runtime.
+
+After a switch the supervisor drops `ADJUTANT_EXPECTED_RUNTIME` (a pin from the per-runtime image), sets
+`ADJUTANT_ACTIVE_RUNTIME` for the `adjutant` and `websearch` commands, and points `ADJUTANT_BOOTSTRAP_FILE` at
+that runtime's bootstrap unless it is set. It gives up after `ADJUTANT_RUNTIME_SWITCH_MAX` (5) switches in a row
+that each lasted under 30 seconds.
+
+`ghcr.io/work-fort/adjutant-native` and `ghcr.io/work-fort/adjutant-acp` are still published unchanged. They
+cannot switch: they refuse a profile for the other runtime, as before. Move an agent to
+`ghcr.io/work-fort/adjutant` (with `ADJUTANT_RUNTIME` set to its current runtime) to make it switchable.

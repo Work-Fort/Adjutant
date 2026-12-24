@@ -43,6 +43,7 @@ import (
 	"github.com/Work-Fort/Adjutant/native/internal/privdrop"
 	"github.com/Work-Fort/Adjutant/native/internal/profileboot"
 	"github.com/Work-Fort/Adjutant/native/internal/retry"
+	"github.com/Work-Fort/Adjutant/native/internal/runtimeswitch"
 	"github.com/Work-Fort/Adjutant/native/internal/shell"
 	"github.com/Work-Fort/Adjutant/native/internal/skills"
 	"github.com/Work-Fort/Adjutant/native/internal/spawn"
@@ -682,6 +683,32 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 	applied := hive.NewAppliedReporter(cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, logf)
 	applied.Report(ctx, appliedProfile(cfg, model))
 	reloader := newProfileReloader(ctx, base, &cfg, &model, &bashEnv, &bindings, runner, usage, ctl, publishMetadata, applied, logf)
+	if reloader != nil {
+		// Before a runtime switch, hand the conversation over as a handoff
+		// note, which the other runtime resumes from: written by the agent, or
+		// during a provider-limit backoff, when no model call can succeed, as
+		// a transcript the runner writes itself.
+		reloader.Switch = func(runtime string) bool {
+			if runtimeswitch.Target(os.Getenv, config.RuntimeName, runtime) == "" {
+				return false
+			}
+			turn := handoffTurn
+			if kept.Blocked() || cfg.HandoffTimeout <= 0 {
+				turn = func(context.Context, string) func(context.Context) (string, error) {
+					return func(context.Context) (string, error) {
+						return runner.TranscriptForHandoff(hive.MaxHandoffBytes), nil
+					}
+				}
+			}
+			if !holdGate.Closed() {
+				note.Save(ctx, answered, func(ctx context.Context) (string, error) {
+					p, err := fetchProvisioning(ctx, cfg, 2, hive.ProvisioningQuery{Model: model})
+					return p.ShutdownHandoffPrompt, err
+				}, turn)
+			}
+			return handOff(runtime)
+		}
+	}
 
 	var turnMu sync.Mutex
 	var turnActive bool
@@ -987,6 +1014,9 @@ func resolveConfigOpts(ctx context.Context, exitCode func(error) int, worker, al
 		prov.Profile = dispatch
 		log.Printf("adjutant-native: worker: using the dispatch profile (account=%s, provider=%s, model=%s) instead of the Hive profile", dispatch.Account, dispatch.Provider, dispatch.Model)
 	}
+	if dispatch == nil && handOff(provisionedRuntime(prov)) {
+		return base, prov, runtimeswitch.ExitCode
+	}
 	cfg, err := applyConfig(base, prov.Profile)
 	if err != nil {
 		if dispatch != nil {
@@ -1027,6 +1057,9 @@ func bootstrapFromHiveOpts(ctx context.Context, cfg config.Config, allowNonAgent
 		if allowNonAgent && hive.IsNotAgentError(err) && !errors.Is(err, hive.ErrRuntimeMismatch) {
 			log.Printf("adjutant-native: this Hive identity is not a registered agent (%v); using the env config without a Hive profile", err)
 			return hive.ProvisioningResponse{}, 0
+		}
+		if errors.Is(err, hive.ErrRuntimeMismatch) && !cfg.Dispatched && handOff(provisionedRuntime(prov)) {
+			return prov, runtimeswitch.ExitCode
 		}
 		log.Printf("adjutant-native: hive bootstrap failed: %v", err)
 		if errors.Is(err, hive.ErrRuntimeMismatch) {

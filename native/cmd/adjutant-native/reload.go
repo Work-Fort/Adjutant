@@ -37,6 +37,10 @@ type profileReloader struct {
 	// refused a revision (nil: nobody is told). It is called once per skipped
 	// revision and must not block.
 	Skipped func(ctx context.Context)
+	// Switch hands the agent to the runtime a profile names when this
+	// runner does not serve it (handOff; nil: never). It does not return
+	// when it hands over.
+	Switch  func(runtime string) bool
 	Timeout time.Duration
 	Logf    func(string, ...any)
 
@@ -74,6 +78,9 @@ func (r *profileReloader) Check(ctx context.Context) bool {
 	}
 	revision, applied := p.ProfileRevision, r.Applied()
 	if revision == applied || revision == r.skipped {
+		return false
+	}
+	if r.Switch != nil && r.Switch(p.Runtime) {
 		return false
 	}
 	if err := r.Apply(ctx, p); err != nil {
