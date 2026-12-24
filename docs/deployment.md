@@ -236,6 +236,10 @@ VMs created from pre-`1000:1000` images need a one-time fix before switching ima
 
 ## Switching runtimes
 
+Every applied-profile report to Hive lists `runtimes`, the runtimes the runner serves without a new image, in
+Hive's names: `["adjutant-acp"]` or `["adjutant-native"]` from a per-runtime image, both under the combined
+image's supervisor. Hive decides from it whether a profile may switch the agent's runtime.
+
 `ghcr.io/work-fort/adjutant` (built from `combined/Dockerfile`, `mise run combined:build`) holds both
 `adjutant-native` and `adjutant-acp`. Its entrypoint, `/usr/libexec/adjutant/supervise`, starts the
 runtime in `ADJUTANT_RUNTIME` (default `adjutant-native`). When the Hive profile names the other runtime, the

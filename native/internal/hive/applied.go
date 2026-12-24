@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -29,6 +30,16 @@ type AppliedProfile struct {
 	Runtime                string `json:"runtime,omitempty"`
 	Harness                string `json:"harness,omitempty"`
 	Model                  string `json:"model,omitempty"`
+	// Runtimes are the runtimes the runner can serve without a new image,
+	// in Hive's names (adjutant-acp, adjutant-native). Hive decides from them
+	// whether the agent may switch runtime.
+	Runtimes []string `json:"runtimes,omitempty"`
+}
+
+// Equal reports whether a and b are the same report.
+func (a AppliedProfile) Equal(b AppliedProfile) bool {
+	return a.AppliedProfileRevision == b.AppliedProfileRevision && a.Runtime == b.Runtime &&
+		a.Harness == b.Harness && a.Model == b.Model && slices.Equal(a.Runtimes, b.Runtimes)
 }
 
 // AppliedProfileStatus is Hive's answer to an applied-profile report.
@@ -153,7 +164,7 @@ func (r *AppliedReporter) Wait() {
 func (r *AppliedReporter) send(ctx context.Context, applied AppliedProfile, force bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.unsupported || r.sent != nil && (!force && *r.sent == applied || r.sent.AppliedProfileRevision > applied.AppliedProfileRevision) {
+	if r.unsupported || r.sent != nil && (!force && r.sent.Equal(applied) || r.sent.AppliedProfileRevision > applied.AppliedProfileRevision) {
 		return
 	}
 	timeout := r.Timeout

@@ -42,11 +42,11 @@ func TestAppliedProfilePut(t *testing.T) {
 		}
 		_, _ = fmt.Fprint(w, `{"agent_id":"a1","applied_profile_revision":7,"applied_runtime":"adjutant-acp","applied_harness":"agy","applied_model":"m","applied_at":"2026-12-18T15:00:00Z","profile_revision":7,"in_sync":true}`)
 	})
-	status, err := c.Put(context.Background(), AppliedProfile{AppliedProfileRevision: 7, Runtime: "adjutant-acp", Harness: "agy", Model: "m"})
+	status, err := c.Put(context.Background(), AppliedProfile{AppliedProfileRevision: 7, Runtime: "adjutant-acp", Harness: "agy", Model: "m", Runtimes: []string{"adjutant-acp"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]any{"applied_profile_revision": float64(7), "runtime": "adjutant-acp", "harness": "agy", "model": "m"}
+	want := map[string]any{"applied_profile_revision": float64(7), "runtime": "adjutant-acp", "harness": "agy", "model": "m", "runtimes": []any{"adjutant-acp"}}
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("request = %v, want %v", got, want)
 	}
@@ -219,5 +219,27 @@ func TestAppliedReporterFailOpen(t *testing.T) {
 func TestNewAppliedReporterWithoutHive(t *testing.T) {
 	if NewAppliedReporter("", "", config.TLSConfig{}, t.Logf) != nil {
 		t.Fatal("reporter without a Hive URL")
+	}
+}
+
+// A report whose runtimes changed is a new report, not a duplicate.
+func TestAppliedReporterRuntimesChange(t *testing.T) {
+	var sent []AppliedProfile
+	r := &AppliedReporter{
+		Put: func(_ context.Context, a AppliedProfile) (AppliedProfileStatus, error) {
+			sent = append(sent, a)
+			return AppliedProfileStatus{InSync: true}, nil
+		},
+		Logf: t.Logf,
+	}
+	ctx := context.Background()
+	r.Report(ctx, AppliedProfile{AppliedProfileRevision: 2, Runtimes: []string{"adjutant-acp"}})
+	r.Wait()
+	r.Report(ctx, AppliedProfile{AppliedProfileRevision: 2, Runtimes: []string{"adjutant-acp"}})
+	r.Wait()
+	r.Report(ctx, AppliedProfile{AppliedProfileRevision: 2, Runtimes: []string{"adjutant-acp", "other"}})
+	r.Wait()
+	if len(sent) != 2 {
+		t.Fatalf("sent %d reports, want 2: %+v", len(sent), sent)
 	}
 }

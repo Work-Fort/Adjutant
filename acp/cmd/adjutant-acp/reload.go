@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/Work-Fort/Adjutant/acp/internal/config"
 	"github.com/Work-Fort/Adjutant/acp/internal/hive"
 	"github.com/Work-Fort/Adjutant/acp/internal/profileboot"
+	"github.com/Work-Fort/Adjutant/acp/internal/runtimeswitch"
 )
 
 // profileCheckTimeout bounds the Hive request before a turn.
@@ -107,6 +109,7 @@ func appliedProfile(cfg config.Config) hive.AppliedProfile {
 	return hive.AppliedProfile{
 		AppliedProfileRevision: cfg.ProfileRevision,
 		Runtime:                config.RuntimeName,
+		Runtimes:               runtimeswitch.Served(os.Getenv, config.RuntimeName),
 		Harness:                cfg.ACPMode,
 		Model:                  cfg.Model,
 	}

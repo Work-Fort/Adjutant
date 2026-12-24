@@ -59,6 +59,26 @@ func Target(getenv func(string) string, self, runtime string) string {
 	return next
 }
 
+// Served returns the canonical runtimes the runner self serves, for Hive's
+// applied-profile report: both runtimes of the combined image when its
+// supervisor runs (getenv(FileEnv) is set), else only self.
+func Served(getenv func(string) string, self string) []string {
+	own := Canonical(self)
+	if own == "" {
+		own = strings.TrimSpace(self)
+	}
+	if strings.TrimSpace(getenv(FileEnv)) == "" {
+		return []string{own}
+	}
+	switch own {
+	case ACP:
+		return []string{ACP, Native}
+	case Native:
+		return []string{Native, ACP}
+	}
+	return []string{own}
+}
+
 // Request writes runtime to the supervisor's file. The caller then exits with
 // ExitCode.
 func Request(getenv func(string) string, runtime string) error {
