@@ -5,6 +5,7 @@ package runtimeswitch
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -58,5 +59,31 @@ func TestRequest(t *testing.T) {
 	}
 	if err := Request(func(string) string { return "" }, "acp"); err == nil {
 		t.Fatal("request without supervisor accepted")
+	}
+}
+
+func TestServed(t *testing.T) {
+	none := func(string) string { return "" }
+	sup := func(k string) string {
+		if k == FileEnv {
+			return "/run/adjutant/runtime"
+		}
+		return ""
+	}
+	for _, tc := range []struct {
+		getenv func(string) string
+		self   string
+		want   []string
+	}{
+		{none, ACP, []string{ACP}},
+		{none, Native, []string{Native}},
+		{none, "adjutant-openai", []string{Native}},
+		{sup, ACP, []string{ACP, Native}},
+		{sup, Native, []string{Native, ACP}},
+		{sup, "custom", []string{"custom"}},
+	} {
+		if got := Served(tc.getenv, tc.self); !slices.Equal(got, tc.want) {
+			t.Errorf("Served(%q) = %v, want %v", tc.self, got, tc.want)
+		}
 	}
 }

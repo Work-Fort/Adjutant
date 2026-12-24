@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/Work-Fort/Adjutant/native/internal/hive"
 	"github.com/Work-Fort/Adjutant/native/internal/loop"
 	"github.com/Work-Fort/Adjutant/native/internal/profileboot"
+	"github.com/Work-Fort/Adjutant/native/internal/runtimeswitch"
 	"github.com/Work-Fort/Adjutant/native/internal/usagelog"
 	"github.com/Work-Fort/Adjutant/native/internal/websearch"
 )
@@ -110,6 +112,7 @@ func appliedProfile(cfg config.Config, model string) hive.AppliedProfile {
 	return hive.AppliedProfile{
 		AppliedProfileRevision: cfg.ProfileRevision,
 		Runtime:                config.RuntimeName,
+		Runtimes:               runtimeswitch.Served(os.Getenv, config.RuntimeName),
 		Harness:                cfg.Harness,
 		Model:                  model,
 	}
