@@ -281,6 +281,9 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt, model
 			trace.Start("native", cfg.Provider, model, wc.Item.Title+"\n"+wc.Item.Description)
 		}
 		wc.Template = tpl
+		if err == nil {
+			wc.Attachments, wc.AttachmentsUnavailable = itemAttachments(ctx, wc.Item.ID, logf)
+		}
 		startStep, prompt = wc.Item.CurrentStepID, worker.FormatPrompt(wc)
 		itemBranch, _ = wc.Item.Fields["combine_branch"].(string)
 		if err == nil {

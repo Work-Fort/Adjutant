@@ -1840,6 +1840,9 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 	flowOpts.WorkItemID = itemID
 	tpl := cfg.FlowTemplate
 	wc.Template = tpl
+	wc.Attachments, wc.AttachmentsUnavailable = itemAttachments(ctx, itemID, func(format string, args ...any) {
+		log.Printf("adjutant-acp: worker: "+format, args...)
+	})
 	itemPrompt := worker.FormatPrompt(wc)
 	cfg.WorkerTimeout = itemTimeout(cfg.WorkerTimeout, wc.Item, time.Now(), func(format string, args ...any) {
 		log.Printf("adjutant-acp: worker: "+format, args...)

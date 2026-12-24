@@ -685,7 +685,7 @@ When `ADJUTANT_BOOTSTRAP_FILE` is unset in `--prompt-file` mode, `adjutant-nativ
 
 With `FLOW_WORK_ITEM_ID` set, the runner is a one-shot worker for that work item, with or without `--prompt-file`. Flow's `spawn_worker` sets only the variables, so nothing else is needed:
 
-- **Without `--prompt-file`**, it fetches the item with the bundled `flow` CLI (`flow items get`, and if available `flow items history` and `flow instances get`) and makes it the prompt. The prompt, the bootstrap prompt and the fetch are the same as in `adjutant-acp`. `ADJUTANT_BOOTSTRAP_FILE` is not used. With `HIVE_URL`, Hive provisioning follows the bootstrap prompt.
+- **Without `--prompt-file`**, it fetches the item with the bundled `flow` CLI (`flow items get`, and if available `flow items history` and `flow instances get`), lists its attachments with its Flow client (fail open, as in `adjutant-acp`), and makes it the prompt. The prompt, the bootstrap prompt and the fetch are the same as in `adjutant-acp`. `ADJUTANT_BOOTSTRAP_FILE` is not used. With `HIVE_URL`, Hive provisioning follows the bootstrap prompt.
 - **With `--prompt-file`**, that file is the prompt, with the bootstrap prompt described above. Unlike without a work item, the final response is not printed to stdout; the [record of the work](#record-of-the-work) has it.
 
 Sharkfin is optional: the worker reports its [turn state](#turn-state-in-sharkfin), and follows the mentions of its Sharkfin identity and its direct messages. It claims no handle, uses no saved watch state and publishes no metadata.
