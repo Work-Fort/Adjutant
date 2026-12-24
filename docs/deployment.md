@@ -179,9 +179,24 @@ For each VM:
 - **Health alerting:** a monitor that polls `adjutant drain --status --json` (or consumes `agent.state_changed` with `reason=health_changed`) should know every `unhealthy_reason`: `starting`, `start_failed`, `sign_in`, `provider_limit`, `prompt_failed`, `watch_stalled` (the runner's Sharkfin watch loop has failed for 1 minute) and `cron_failed` (schedules or Flow wakes do not reach the agent). The last two are runner conditions, reported only while the agent is otherwise healthy; see [acp/README.md](../acp/README.md#graceful-drain-adjutant-drain) and [native/README.md](../native/README.md#graceful-drain-adjutant-drain). There is no `/metrics` endpoint.
 - **Before a rollout:** `adjutant drain --status --json` lists the running background tasks (`background_tasks`, `background_task_count`; a missing key means the runner cannot tell). `drained` does not cover them and the replacement ends them: check first, and come back later if any run. `agent.state_changed` carries only `metadata.background_task_count`.
 
-## Non-Root Runtime User (`USER 1000:1000`)
+## Runtime Users (`adjutant` 999, `agent` 1000)
 
-All three base images (`adjutant-acp`, `adjutant-native`, `adjutant-tools-updater`) run as the numeric user `USER 1000:1000` by default, with `HOME=/home/agent`. No process in these containers runs as `uid 0`, and files they create on Nexus drives are owned `1000:1000` rather than `root:root`.
+`adjutant-acp` and `adjutant-native` start as root (`USER 0`) and split into two users (design wi_b3fc4cb1 rev 2 with amendment 3). `adjutant-tools-updater` still runs as `USER 1000:1000`.
+
+| User | UID:GID | HOME | Runs |
+|---|---|---|---|
+| `adjutant` | `999:999` | `/var/lib/adjutant` (`0700`, owner `999`) | the runner, once it drops privileges itself |
+| `agent` | `1000:1000` | `/home/agent` | every tool, the ACP agent, git on the checkout |
+
+- **Start:** `catatonit` is PID 1 as root. Nothing secret goes in its environment or arguments. It starts `/usr/libexec/adjutant/start`, which for now runs the runner as `agent` (`1000:1000`, no supplementary groups, no capabilities, empty bounding set, `no_new_privs`), as before this change. So no Adjutant process keeps root yet. When the runner learns to drop to `999` itself (wi_b3fc4cb1 build item 2), the start step hands it root instead. A start with `--user 1000:1000` still works and runs the runner unchanged.
+- **No way back to root:** the images contain no setuid or setgid files, no file capabilities, and no `sudo`, `su`, `newuidmap` or `newgidmap`. `agent` is in no group with `adjutant`, and nothing on the runner `PATH` (`/usr/local/bin:/usr/bin:/bin`), no runner binary, and no runner config (`/etc/adjutant`) or library directory is writable by `1000`. `mise run check:image <image>` checks all of this in CI, and `mise run check:image-privileges-test` tests the check (it must fail on a planted setuid binary).
+- **Exec:** Nexus `Exec`, `ExecStream` and `ExecConsole` copy `spec.Process`, so a `nexus vm exec` into these images runs as root. Pass the user (`1000:1000`) when the command does tool work, so files in `/workspace` and `/state` keep their owner.
+- **Worker VMs:** worker VM specs for these images must set `allow_root: true` with `allow_root_reason: "Adjutant runner drops to UID 999 and runs tools as UID 1000; wi_b3fc4cb1"`. Nexus supports the setting since wi_827a4af4, and Flow passes it for the workers it starts since wi_362ecf52.
+- **Out of scope for v1:** VMs with `nested_containers`. That launch policy clears `no_new_privs` and ships a setuid `newuidmap`, so it is a separate launch policy and stays `unverified` in Flow until it has its own canary run.
+
+### Agent user (`1000:1000`)
+
+Tools keep the numeric user `1000:1000`, with `HOME=/home/agent`, so files they create on Nexus drives are owned `1000:1000` rather than `root:root`.
 
 - **Identity:** `agent:x:1000:1000:Adjutant agent:/home/agent:/bin/bash` in `/etc/passwd` and `agent:x:1000:` in `/etc/group`, so `id -un`, `ssh`, `git`, `mise`, `go`, and `npm` resolve UID/GID `1000` cleanly. `fedora-minimal:45` has no `shadow-utils`, so the entries are appended idempotently (the build fails if UID or GID `1000` is already taken by another name).
 - **Why numeric:** Nexus (`internal/infra/containerd/spec.go`, `parseNumericUser`) reads the image config `User` without mounting the rootfs and accepts only numeric `UID` or `UID:GID`. A named `USER agent` fails container creation, and a bare `USER 1000` leaves the GID at `0`. `Exec`, `ExecStream`, and `ExecConsole` copy `spec.Process`, and `Recreate` re-reads the image `User`, so `1000:1000` applies on start, exec, and recreate. This matches Nexus drive subvolumes, `*-secrets/client.key` (`0600`), and `/srv/workfort/auth*` (`0700`), which are owned by host `1000:1000`.
@@ -197,17 +212,17 @@ All three base images (`adjutant-acp`, `adjutant-native`, `adjutant-tools-update
 
 ### Agents that need extra tools
 
-The published images are generic. If an agent needs more tools (a browser, media tools, a language toolchain), build a local image `FROM` a generic release. Switch to `USER 0` for the installs and end with `USER 1000:1000`:
+The published images are generic. If an agent needs more tools (a browser, media tools, a language toolchain), build a local image `FROM` a generic release. Install as `USER 0`. For `adjutant-acp` and `adjutant-native`, end with `USER 0` (the start step drops to the agent user); for `adjutant-tools-updater`, end with `USER 1000:1000`. Don't add setuid or setgid files or file capabilities, and rerun `mise run check:image` on the local image:
 
 ```dockerfile
 FROM ghcr.io/work-fort/adjutant-acp:<tag>
 USER 0
 RUN microdnf install -y --nodocs <packages> && microdnf clean all
 COPY some-tool /usr/local/bin/some-tool
-USER 1000:1000
+RUN find / -xdev -perm /6000 ! -type l -exec chmod ug-s {} +
 ```
 
-- **User:** always end with `USER 1000:1000` (numeric, with the GID), never `USER agent` or `USER 1000`.
+- **User:** always numeric: `USER 0` for `adjutant-acp` and `adjutant-native`, `USER 1000:1000` (with the GID) for `adjutant-tools-updater`; never `USER agent` or `USER 1000`.
 - **Updates:** use a fixed release tag, and rebuild the local image for each new Adjutant release.
 - **`adjutant-acp-media`:** this variant with headless Chromium and media tools was removed. `v0.37.1` is the last release that includes it. Published images stay available but get no updates.
 
