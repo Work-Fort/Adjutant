@@ -18,7 +18,7 @@ func TestSameAsACP(t *testing.T) {
 	}
 	for _, name := range []string{
 		"flowclient/trace.go", "flowclient/trace_test.go",
-		"flowclient/client.go", "flowclient/schedules.go", "flowclient/wakes.go", "flowclient/flowclient_test.go",
+		"flowclient/client.go", "flowclient/schedules.go", "flowclient/attachments.go", "flowclient/attachments_test.go", "flowclient/wakes.go", "flowclient/flowclient_test.go",
 		"flowclient/flowtest/flowtest.go", "flowclient/reload_test.go", "cron/flow.go", "cron/flow_test.go",
 		"clientcert/clientcert.go", "clientcert/clientcert_test.go", "tlstest/mtls.go",
 		"holdclient/holdclient.go", "holdclient/holdclient_test.go",
