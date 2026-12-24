@@ -60,7 +60,7 @@ type daemonHarness struct {
 	systems   []string // system prompt of each request
 	convs     []string // all messages of each request
 	gate      chan struct{}
-	gated     int // requests that reached a gate set by hold
+	gated     int    // requests that reached a gate set by hold
 	agentNote string // saved to Hive when asked for a handoff note
 	summary   string // answer to summary requests
 	fail      bool   // every request fails
