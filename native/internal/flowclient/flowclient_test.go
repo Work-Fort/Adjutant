@@ -236,9 +236,11 @@ func TestWakerScheduleMentionManual(t *testing.T) {
 	n := &inbox{}
 	startWaker(t, s, n, nil)
 
-	s.AddWake(t, flowtest.Wake("wk_1", "schedule", "check CI\nand report"))
+	schedule := flowtest.Wake("wk_1", "schedule", "check CI\nand report")
+	manual := flowtest.Wake("wk_3", "manual", "look at the queue")
+	s.AddWake(t, schedule)
 	s.AddWake(t, flowtest.Wake("wk_2", "mention", ""))
-	s.AddWake(t, flowtest.Wake("wk_3", "manual", "look at the queue"))
+	s.AddWake(t, manual)
 	s.AddWake(t, flowtest.Wake("wk_4", "manual", ""))
 	eventually(t, "four acks", func() bool { return len(s.Acks()) == 4 })
 	if got := s.Acks(); !slices.Equal(got, []string{"wk_1", "wk_2", "wk_3", "wk_4"}) {
@@ -248,11 +250,11 @@ func TestWakerScheduleMentionManual(t *testing.T) {
 	if len(notices) != 2 {
 		t.Fatalf("notices = %q", notices)
 	}
-	if !strings.HasPrefix(notices[0], flowclient.WakeNoticePrefix("wk_1")) || !strings.Contains(notices[0], "| check CI\n| and report\n") ||
+	if !strings.HasPrefix(notices[0], flowclient.WakeNoticePrefix(schedule)) || !strings.Contains(notices[0], "| check CI\n| and report\n") ||
 		!strings.Contains(notices[0], "Schedule: sch_0001") || !strings.Contains(notices[0], "Name: standup") {
 		t.Fatalf("schedule notice = %q", notices[0])
 	}
-	if !strings.HasPrefix(notices[1], flowclient.WakeNoticePrefix("wk_3")) || !strings.Contains(notices[1], "Reason: manual\n") {
+	if !strings.HasPrefix(notices[1], flowclient.WakeNoticePrefix(manual)) || !strings.Contains(notices[1], "Reason: manual\n") {
 		t.Fatalf("manual notice = %q", notices[1])
 	}
 }
@@ -284,14 +286,28 @@ func TestWakerPersistBeforeAck(t *testing.T) {
 }
 
 func TestWakerDedupeAcrossRestart(t *testing.T) {
-	s := flowtest.New(t)
-	// Saved by a previous runner that crashed before the ack.
-	n := &inbox{notices: []string{flowclient.WakeNotice(flowtest.Wake("wk_1", "schedule", "p"), time.Now())}}
-	s.AddWake(t, flowtest.Wake("wk_1", "schedule", "p"))
-	startWaker(t, s, n, nil)
-	eventually(t, "ack", func() bool { return len(s.Acks()) == 1 })
-	if got := len(n.list()); got != 1 {
-		t.Fatalf("notices = %d, want 1", got)
+	// What a runner from before the reason-dependent headings saved.
+	const legacy = "[Scheduled reminder from Flow. You set it with `adjutant cron` (or it was sent to wake you); it is not a message from a user.]\nWake: wk_1\n"
+	for _, reason := range []string{"schedule", "manual", "sudo_request", "work", ""} {
+		wake := flowtest.Wake("wk_1", reason, "p")
+		for name, saved := range map[string]string{
+			"current": flowclient.WakeNotice(wake, time.Now()),
+			"legacy":  legacy + "Your saved prompt:\n| p\n",
+		} {
+			t.Run(reason+"/"+name, func(t *testing.T) {
+				s := flowtest.New(t)
+				// Saved by a previous runner that crashed before the ack.
+				n := &inbox{notices: []string{saved}}
+				s.AddWake(t, wake)
+				// Another wake is not taken for the saved one.
+				s.AddWake(t, flowtest.Wake("wk_10", reason, "p"))
+				startWaker(t, s, n, nil)
+				eventually(t, "acks", func() bool { return len(s.Acks()) == 2 })
+				if got := n.list(); len(got) != 2 || got[0] != saved || !strings.Contains(got[1], "Wake: wk_10\n") {
+					t.Fatalf("notices = %q, want the saved one and wk_10", got)
+				}
+			})
+		}
 	}
 }
 
@@ -406,6 +422,26 @@ func TestDeliverable(t *testing.T) {
 	} {
 		if got := flowclient.Deliverable(flowtest.Wake("w", tc.reason, tc.prompt)); got != tc.want {
 			t.Errorf("%s/%q = %v", tc.reason, tc.prompt, got)
+		}
+	}
+}
+
+func TestWakeNoticeHeading(t *testing.T) {
+	const (
+		scheduled = "[Scheduled reminder from Flow. You set it with `adjutant cron`; it is not a message from a user.]\n"
+		neutral   = "[Wake from Flow. This is a system wake notice; it is not a message from a user.]\n"
+	)
+	for _, tc := range []struct{ reason, header, reasonLine, prompt string }{
+		{"schedule", scheduled, "", "Your saved prompt:\n| one\n| two\n"},
+		{"manual", neutral, "Reason: manual\n", "Prompt:\n| one\n| two\n"},
+		{"sudo_request", neutral, "Reason: sudo_request\n", "Prompt:\n| one\n| two\n"},
+		{"work", neutral, "Reason: work\n", "Prompt:\n| one\n| two\n"},
+		{"", neutral, "", "Prompt:\n| one\n| two\n"},
+	} {
+		w := &flowv1.AgentWake{WakeId: "wk_1", Reason: tc.reason, Prompt: "one\r\ntwo"}
+		want := tc.header + "Wake: wk_1\n" + tc.reasonLine + tc.prompt
+		if got := flowclient.WakeNotice(w, time.Now()); got != want {
+			t.Errorf("reason %q:\n%s\nwant:\n%s", tc.reason, got, want)
 		}
 	}
 }
