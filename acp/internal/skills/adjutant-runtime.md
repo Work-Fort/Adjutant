@@ -83,7 +83,7 @@ adjutant drain --status --json   # the same with details
 | `sign_in` | The provider refused the credentials, or the runner waits for the sign-in file |
 | `provider_limit` | Rate limit, used-up quota or credit, or an overloaded provider |
 | `prompt_failed` | 3 prompts in a row failed, the last one for another reason, such as a time limit |
-| `watch_stalled` | The runner has not been able to follow Sharkfin for 1 minute, so no messages reach you |
+| `watch_stalled` | The runner has not been able to follow Sharkfin for 1 minute, so no messages reach you, or it cannot save its place in Sharkfin (messages still reach you): check disk space and quota of the state directory |
 | `cron_failed` | Schedules do not reach you: they could not be loaded or saved, the timer is stuck, or the connection to Flow has been down for 2 minutes |
 
 A refused sign-in counts at once, a provider limit usually only after 3 failed prompts in a row. A completed turn clears the reasons about the agent, but not `watch_stalled` and `cron_failed`, which end when their cause does.
