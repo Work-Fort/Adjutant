@@ -9,8 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -398,30 +396,12 @@ func (r *Recent) call(ctx context.Context, out any, args ...string) error {
 // readCursor returns the ID of the last message `sharkfin watch` delivered.
 // Without a cursor, it delivers only messages sent after it started.
 func readCursor(stateDir string) (int64, bool) {
-	data, err := os.ReadFile(filepath.Join(stateDir, watchStateFile))
-	if err != nil {
-		return 0, false
-	}
-	return parseCursor(string(data))
+	c, ok := readWatchState(stateDir)
+	return c.msgID, ok
 }
 
-// parseCursor reads the message ID on the first line of a watch state file.
-// Sharkfin may add a second line, last_reaction_id=<N>, when reaction wakes
-// are active; it is checked but not used here. Anything else is malformed.
+// parseCursor returns the message ID in the contents of a watch state file.
 func parseCursor(data string) (int64, bool) {
-	first, rest, _ := strings.Cut(strings.TrimSpace(data), "\n")
-	id, err := strconv.ParseInt(strings.TrimSpace(first), 10, 64)
-	if err != nil || id < 0 {
-		return 0, false
-	}
-	if rest = strings.TrimSpace(rest); rest != "" {
-		n, ok := strings.CutPrefix(rest, "last_reaction_id=")
-		if !ok {
-			return 0, false
-		}
-		if _, err := strconv.ParseUint(n, 10, 64); err != nil || strings.HasPrefix(n, "+") {
-			return 0, false
-		}
-	}
-	return id, true
+	id, _, ok := parseWatchState(data)
+	return id, ok
 }

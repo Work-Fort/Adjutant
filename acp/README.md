@@ -262,7 +262,7 @@ When `healthy` is `false`:
   | `sign_in` | The provider refused the credentials, or an agent without a [Hive profile](#hive-profile) waits for its sign-in file (`ADJUTANT_AUTH_SENTINEL`) |
   | `provider_limit` | Rate limit, used-up quota or credit, or overload |
   | `prompt_failed` | Prompts fail for any other reason, including idle and prompt timeouts |
-  | `watch_stalled` | The runner's `sharkfin watch` loop has failed for 1 minute in a row (cannot connect, refused, exits at once), so no Sharkfin messages reach the agent. Cleared once a watch runs for 1 minute without failing or returns messages |
+  | `watch_stalled` | The runner's `sharkfin watch` loop has failed for 1 minute in a row (cannot connect, refused, exits at once), so no Sharkfin messages reach the agent. Cleared once a watch runs for 1 minute without failing or returns messages. Also reported at once when `sharkfin-watch.state` cannot be saved (such as on a full disk or quota); messages still arrive once each, and it clears when the file is saved again |
   | `cron_failed` | [Schedules](#reminders-adjutant-cron) do not reach the agent: the saved schedules could not be loaded or saved (a firing may repeat after a restart), or the schedule timer has not run for 3 minutes. With `FLOW_URL`: the Flow wake stream has been down for 2 minutes, or a wake could not be saved. Cleared once that is over |
 
 - `unhealthy_since`: when it became unhealthy. Further failures do not move it.

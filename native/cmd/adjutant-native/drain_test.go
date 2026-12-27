@@ -24,7 +24,8 @@ import (
 
 // fakeSharkfin delivers each file dropped into $FAKE_SPOOL once, like the real
 // cursor does. A *.hold message is printed and then held in the burst window
-// until SIGTERM.
+// until SIGTERM. Each message gets the next global ID, saved in the state file
+// before it is printed. A replay without a state file has nothing to return.
 const fakeSharkfin = `#!/usr/bin/env bash
 case "$1 $2" in
   "watch list" | "handle list") cat "$FAKE_RECENT/$1-list.json" 2>/dev/null || echo '[]'; exit 0 ;;
@@ -35,10 +36,14 @@ if [ "$1" = send ]; then echo "$2: $(cat)" >> "$FAKE_STATE_LOG.sent"; exit 0; fi
 if [ "$1" = set-state ]; then shift; echo "$*" >> "$FAKE_STATE_LOG"; exit 0; fi
 if [ "$1" = metadata ]; then echo "$4" >> "$FAKE_STATE_LOG.metadata"; [ ! -e "$FAKE_STATE_LOG.fail" ]; exit; fi
 trap 'exit 0' TERM
+case "$*" in *--no-state*) exit 0 ;; esac
+state="$*"; state=${state#*--state-file }; state=${state%% --*}
 while :; do
   for f in "$FAKE_SPOOL"/*.msg "$FAKE_SPOOL"/*.hold; do
     [ -f "$f" ] || continue
-    cat "$f"; rm "$f"
+    id=$(head -n 1 "$state" 2>/dev/null); id=$((${id:-0} + 1))
+    echo "$id" > "$state"
+    sed -E '1s/"id": *"[0-9]+"/"id":"'"$id"'"/' "$f"; rm "$f"
     case "$f" in *.msg) exit 0 ;; esac
     touch "$FAKE_SPOOL/held"
   done
