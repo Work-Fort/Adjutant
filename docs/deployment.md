@@ -139,15 +139,25 @@ curl -i http://<vm-address>:17990/livez
 
 See [acp/README.md](../acp/README.md#liveness-endpoint-livez) and [native/README.md](../native/README.md#liveness-endpoint-livez) for the exact rules.
 
-## Leased Phone (`NEXUS_DEVICE_ADB`)
+## Lent Phones (`adb`)
 
-Both images ship `adb` (Fedora `android-tools`). When Nexus forwards a leased phone into the VM or container, it sets `NEXUS_DEVICE_ADB=<gateway>:<port>` (raw ADB TCP transport) and may share a read-only key at `/run/workfort-adb/adbkey`. At startup the runner:
+Both images ship `adb` (Fedora `android-tools`). Nexus can lend a phone to a VM at any time, also while the VM runs, and take it back. The runner follows this by itself; the VM and the agent are not restarted.
 
-- sets `ADB_VENDOR_KEYS=/run/workfort-adb/adbkey` if that file exists and the variable is not already set, so the phone is approved only once;
-- runs `adb connect $NEXUS_DEVICE_ADB` (10 seconds per attempt, at most 3 attempts) and logs the result;
-- after a successful connect, sets `ANDROID_SERIAL=$NEXUS_DEVICE_ADB` unless it is already set.
+**Snapshot file:** Nexus keeps the phones lent to the VM in `/run/nexus/remote-devices/endpoints.json` (Proto `workfort.nexus.v1.RemoteDeviceEndpointSnapshot`). The runner reads it at startup, every 2 seconds, and when a lease expires. It then:
 
-The agent inherits all three variables, so plain `adb` commands reach the phone. A failed connect is not fatal: the agent starts without the phone. Leasing, the tunnel and authorization belong to Nexus, Scope and Hive.
+- runs `adb connect` for each lent phone, and tries again later (at most a minute apart) if that fails;
+- runs `adb disconnect` when a phone is no longer lent. It never disconnects an address that you connected yourself;
+- sets `NEXUS_DEVICE_ADB` and `ANDROID_SERIAL` when exactly one phone is lent and connected, and removes them otherwise. An `ANDROID_SERIAL` you set yourself is kept.
+
+A missing or invalid snapshot means that no phone is lent. One bad `adb` entry makes the whole snapshot invalid; entries of other kinds and unknown fields are ignored, so a newer Nexus can add fields. `ADJUTANT_REMOTE_DEVICES_FILE` changes the path, for tests.
+
+**VMs without the snapshot file:** the runner connects once at startup to the phone in `NEXUS_DEVICE_ADB=<gateway>:<port>` (10 seconds per attempt, at most 3 attempts). As soon as a snapshot file appears, only the snapshot counts.
+
+**Key:** if `/run/workfort-adb/adbkey` exists, the runner sets `ADB_VENDOR_KEYS` to it unless the variable is already set, so a phone is approved only once. If the key appears after startup, the runner restarts the `adb` server once before the next connect. That also drops connections you made yourself.
+
+**Running processes:** a program gets the variables when it starts. `adjutant-native` starts each command with the current values. In `adjutant-acp` the coding agent keeps the values from its own start until its next restart, but the `adb` server is shared, so `adb devices` always shows the current phones.
+
+The `adb` server listens on the VM's loopback address only. A failed connect is not fatal. Leasing, the tunnel and authorization belong to Nexus, Scope and Hive.
 
 ## Rolling Updates (`adjutant drain`)
 

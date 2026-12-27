@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Package device connects the agent to a phone that Nexus forwards into the VM
-// or container. Nexus sets NEXUS_DEVICE_ADB to the ADB TCP address of the
-// leased phone and may share an ADB key at /run/workfort-adb/adbkey. The
-// runner then runs `adb connect` once at startup; programs it starts inherit
-// the variables set here. The package is the same in adjutant-native and
-// adjutant-acp.
+// Package device connects adb to the phones that Nexus lends to the VM or
+// container. Nexus lists them in a snapshot file that it keeps current while
+// the VM runs (watch.go); without that file, NEXUS_DEVICE_ADB holds the ADB TCP
+// address of one phone at startup. Nexus may also share an ADB key at
+// /run/workfort-adb/adbkey. Programs the runner starts inherit the variables
+// set here. The package is the same in adjutant-native and adjutant-acp.
 package device
 
 import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"strings"
@@ -29,6 +30,10 @@ const (
 	VendorKeysEnv = "ADB_VENDOR_KEYS"
 	// SerialEnv selects the phone for adb when it is connected.
 	SerialEnv = "ANDROID_SERIAL"
+
+	// serverSocket keeps the adb server on the VM's loopback address, whatever
+	// the runner's environment says. adb does not accept 127.0.0.1 here.
+	serverSocket = "ADB_SERVER_SOCKET=tcp:localhost:5037"
 )
 
 // Defaults for Connect.
@@ -38,14 +43,18 @@ const (
 	DefaultRetryDelay     = 2 * time.Second
 )
 
-// Options are the parts of the environment Connect uses; zero values use the
+// Options are the parts of the environment this package uses; zero values use the
 // real ones.
 type Options struct {
 	Getenv         func(string) string
 	Setenv         func(key, value string) error
+	Unsetenv       func(key string) error
+	Now            func() time.Time
 	Stat           func(string) (os.FileInfo, error)
 	ADB            string // adb binary, "adb" if empty
 	KeyFile        string // KeyFile if empty
+	File           string // $ADJUTANT_REMOTE_DEVICES_FILE or SnapshotFile if empty
+	Poll           time.Duration
 	Attempts       int
 	AttemptTimeout time.Duration
 	RetryDelay     time.Duration
@@ -58,6 +67,21 @@ func (o *Options) defaults() {
 	}
 	if o.Setenv == nil {
 		o.Setenv = os.Setenv
+	}
+	if o.Unsetenv == nil {
+		o.Unsetenv = os.Unsetenv
+	}
+	if o.Now == nil {
+		o.Now = time.Now
+	}
+	if o.File == "" {
+		o.File = o.Getenv(SnapshotFileEnv)
+	}
+	if o.File == "" {
+		o.File = SnapshotFile
+	}
+	if o.Poll <= 0 {
+		o.Poll = DefaultPoll
 	}
 	if o.Stat == nil {
 		o.Stat = os.Stat
@@ -82,6 +106,19 @@ func (o *Options) defaults() {
 	}
 }
 
+// useKey points adb at the shared key if the file is there, and reports whether
+// it is.
+func (o *Options) useKey() bool {
+	fi, err := o.Stat(o.KeyFile)
+	if err != nil || fi.IsDir() {
+		return false
+	}
+	if err := o.Setenv(VendorKeysEnv, o.KeyFile); err != nil {
+		o.Logf("device: cannot set %s: %v", VendorKeysEnv, err)
+	}
+	return true
+}
+
 // Connect connects adb to the phone named by NEXUS_DEVICE_ADB, if any. It sets
 // ADB_VENDOR_KEYS to the shared key first (adb reads it when its server
 // starts), and ANDROID_SERIAL after a successful connect; it never replaces a
@@ -94,18 +131,14 @@ func Connect(ctx context.Context, o Options) bool {
 		return false
 	}
 	if o.Getenv(VendorKeysEnv) == "" {
-		if fi, err := o.Stat(o.KeyFile); err == nil && !fi.IsDir() {
-			if err := o.Setenv(VendorKeysEnv, o.KeyFile); err != nil {
-				o.Logf("device: cannot set %s: %v", VendorKeysEnv, err)
-			}
-		}
+		o.useKey()
 	}
 	if _, err := exec.LookPath(o.ADB); err != nil {
 		o.Logf("device: %s=%s is set but adb is not installed; continuing without the phone", AddrEnv, addr)
 		return false
 	}
 	for attempt := 1; attempt <= o.Attempts; attempt++ {
-		out, err := connectOnce(ctx, o.ADB, addr, o.AttemptTimeout)
+		out, err := connectOnce(ctx, o, addr)
 		if err == nil {
 			o.Logf("device: adb connected to %s: %s", addr, out)
 			if o.Getenv(SerialEnv) == "" {
@@ -133,18 +166,31 @@ func Connect(ctx context.Context, o Options) bool {
 
 // connectOnce runs `adb connect addr`. adb exits 0 on some failures, so its
 // output must also say it connected.
-func connectOnce(ctx context.Context, adb, addr string, timeout time.Duration) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+func connectOnce(ctx context.Context, o Options, addr string) (string, error) {
+	text, err := runADB(ctx, o, "connect", addr)
+	if err == nil && !connected(text) {
+		if text == "" {
+			text = "no output"
+		}
+		err = errors.New(text)
+	}
+	return text, err
+}
+
+// runADB runs one adb command, without a shell, and returns its output as one
+// line. The error includes the output.
+func runADB(ctx context.Context, o Options, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, o.AttemptTimeout)
 	defer cancel()
-	cmd, err := spawn.Runner(ctx, adb, []string{"connect", addr}, spawn.Options{})
+	cmd, err := spawn.Runner(ctx, o.ADB, args, spawn.Options{Env: []string{serverSocket}})
 	if err != nil {
 		return "", err
 	}
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out
-	// `adb connect` may start the adb server, which keeps running; do not wait
-	// for it to close inherited output.
+	// adb may start its server, which keeps running; do not wait for it to
+	// close inherited output.
 	cmd.WaitDelay = time.Second
 	err = cmd.Run()
 	if errors.Is(err, exec.ErrWaitDelay) {
@@ -152,21 +198,12 @@ func connectOnce(ctx context.Context, adb, addr string, timeout time.Duration) (
 	}
 	text := oneLine(out.String())
 	if ctx.Err() == context.DeadlineExceeded {
-		return text, errors.New("timed out after " + timeout.String())
+		return text, errors.New("timed out after " + o.AttemptTimeout.String())
 	}
-	if err != nil {
-		if text != "" {
-			return text, errors.New(err.Error() + ": " + text)
-		}
-		return text, err
+	if err != nil && text != "" {
+		err = fmt.Errorf("%w: %s", err, text)
 	}
-	if !connected(text) {
-		if text == "" {
-			text = "no output"
-		}
-		return text, errors.New(text)
-	}
-	return text, nil
+	return text, err
 }
 
 // connected reports whether adb's output says it is connected.

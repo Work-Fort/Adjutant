@@ -266,9 +266,10 @@ func run() (exitCode int) {
 	if !cfg.WorkerMode() {
 		defer livez.Serve(cfg.HealthAddr, &live, logf).Close()
 	}
-	// A phone Nexus forwards into the VM: connect adb before the agent starts,
+	// Phones Nexus lends to the VM: connect adb before the agent starts,
 	// which then inherits ADB_VENDOR_KEYS and ANDROID_SERIAL.
-	device.Connect(ctx, device.Options{Logf: logf})
+	// Phones lent or taken back later are followed in the background.
+	device.Start(ctx, device.Options{Logf: logf})
 
 	asleep.Store(false) // set only by this run going to sleep
 	webhooks = startWebhooks(cfg, logf)
