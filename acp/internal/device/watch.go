@@ -19,7 +19,7 @@ import (
 	"time"
 
 	nexusv1 "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
-	"google.golang.org/protobuf/encoding/protojson"
+	"github.com/Work-Fort/Proto/wire"
 )
 
 const (
@@ -348,10 +348,11 @@ type snapshot struct {
 }
 
 // parseSnapshot decodes and checks a snapshot. One bad adb entry makes the
-// whole snapshot invalid; entries of other kinds are ignored.
+// whole snapshot invalid; entries of other kinds are ignored. Unknown fields are
+// ignored too, so that a newer Nexus can add some without disconnecting phones.
 func parseSnapshot(data []byte, now time.Time) (*snapshot, error) {
 	var msg nexusv1.RemoteDeviceEndpointSnapshot
-	if err := protojson.Unmarshal(data, &msg); err != nil {
+	if err := wire.Unmarshal(data, &msg); err != nil {
 		return nil, err
 	}
 	if msg.GetRevision() == 0 {

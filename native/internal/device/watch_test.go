@@ -264,7 +264,7 @@ func TestInvalidSnapshotDisconnects(t *testing.T) {
 		"no revision":     `{"endpoints":[` + lent(phoneA) + `]}`,
 		"corrupt":         `{"revision":"2","endpoints":[`,
 		"empty file":      "",
-		"unknown field":   `{"revision":"2","extra":1,"endpoints":[` + lent(phoneA) + `]}`,
+		"wrong type":      `{"revision":"2","endpoints":"` + phoneA + `"}`,
 		"too large":       snap(2, lent(phoneA)) + strings.Repeat(" ", maxSnapshotSize),
 		"flag":            snap(2, lent("--help")),
 		"flag with port":  snap(2, lent("-a:5555")),
@@ -322,6 +322,19 @@ func TestUnknownKindIsIgnored(t *testing.T) {
 	l.write(snap(1, `{"leaseId":"x","kind":"usbip","endpoint":"anything"}`, lent(phoneA)))
 	l.boot()
 	l.want(phoneA, phoneA)
+}
+
+// A newer Nexus may add fields, at the top or in an entry.
+func TestUnknownFieldsAreIgnored(t *testing.T) {
+	l := newLab(t, nil)
+	l.write(snap(1, lent(phoneA)))
+	w := l.boot()
+	l.want(phoneA, phoneA)
+
+	l.write(`{"revision":"2","extra":{"a":[1]},"endpoints":[` +
+		`{"leaseId":"new","kind":"adb","endpoint":"` + phoneB + `","extra":"x"}]}`)
+	steps(w)
+	l.want(phoneB, phoneB)
 }
 
 func TestExpiry(t *testing.T) {

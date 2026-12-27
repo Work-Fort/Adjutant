@@ -149,7 +149,7 @@ Both images ship `adb` (Fedora `android-tools`). Nexus can lend a phone to a VM 
 - runs `adb disconnect` when a phone is no longer lent. It never disconnects an address that you connected yourself;
 - sets `NEXUS_DEVICE_ADB` and `ANDROID_SERIAL` when exactly one phone is lent and connected, and removes them otherwise. An `ANDROID_SERIAL` you set yourself is kept.
 
-A missing or invalid snapshot means that no phone is lent. One bad `adb` entry makes the whole snapshot invalid; entries of other kinds are ignored. `ADJUTANT_REMOTE_DEVICES_FILE` changes the path, for tests.
+A missing or invalid snapshot means that no phone is lent. One bad `adb` entry makes the whole snapshot invalid; entries of other kinds and unknown fields are ignored, so a newer Nexus can add fields. `ADJUTANT_REMOTE_DEVICES_FILE` changes the path, for tests.
 
 **VMs without the snapshot file:** the runner connects once at startup to the phone in `NEXUS_DEVICE_ADB=<gateway>:<port>` (10 seconds per attempt, at most 3 attempts). As soon as a snapshot file appears, only the snapshot counts.
 
