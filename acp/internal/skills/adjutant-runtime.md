@@ -135,6 +135,6 @@ Variables you can meet. Changing one in your shell does not change the runner. A
 | `SHARKFIN_SENDER_METADATA_FILE` | In workers: the `sharkfin` CLI reads it by itself |
 | `ADJUTANT_HANDIN_SOCKET` | In workers: used by the runner's command guard |
 | `GIT_ASKPASS`, `GIT_SSH_COMMAND` | Git signs in with them. Do not replace them |
-| `NEXUS_DEVICE_ADB`, `ANDROID_SERIAL` | A phone is attached; use `adb` normally |
+| `NEXUS_DEVICE_ADB`, `ANDROID_SERIAL` | One phone is attached; use `adb` normally. Phones can come and go: `adb devices` lists the current ones |
 
 Your name is on the `Agent identity:` line of your instructions. Some variables hold credentials or paths to them: never print the whole environment.

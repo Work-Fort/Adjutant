@@ -222,9 +222,10 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 	if !oneShot {
 		defer livez.Serve(strings.TrimSpace(os.Getenv(livez.AddrEnv)), &live, logf).Close()
 	}
-	// A phone Nexus forwards into the VM: connect adb before the agent starts;
+	// Phones Nexus lends to the VM: connect adb before the agent starts;
 	// the bash tool then inherits ADB_VENDOR_KEYS and ANDROID_SERIAL.
-	device.Connect(ctx, device.Options{Logf: logf})
+	// Phones lent or taken back later are followed in the background.
+	device.Start(ctx, device.Options{Logf: logf})
 
 	var (
 		cfg  config.Config
