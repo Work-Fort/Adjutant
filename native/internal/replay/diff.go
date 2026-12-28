@@ -10,10 +10,10 @@ type TurnInputDiff struct {
 	StepIndex        int      `json:"step_index"`
 	TurnIndex        int      `json:"turn_index"`
 	Kind             string   `json:"kind"`
-	CSystemDocRevs   []string `json:"c_system_doc_revs"`
-	DSystemDocRevs   []string `json:"d_system_doc_revs"`
-	CReminderDocRevs []string `json:"c_user_reminder_doc_revs"`
-	DReminderDocRevs []string `json:"d_user_reminder_doc_revs"`
+	CSystemDocRevs   []string `json:"c_active_policy_revs"`
+	DSystemDocRevs   []string `json:"d_active_policy_revs"`
+	CReminderDocRevs []string `json:"c_user_reminder_revs"`
+	DReminderDocRevs []string `json:"d_user_reminder_revs"`
 	SystemOnlyInC    []string `json:"system_only_in_c"`
 	SystemOnlyInD    []string `json:"system_only_in_d"`
 	ReminderOnlyInC  []string `json:"reminder_only_in_c"`

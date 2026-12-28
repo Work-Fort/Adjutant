@@ -86,7 +86,7 @@ const (
 )
 
 // UnsupportedMockOutput answers a bash command no tool stub matches.
-const UnsupportedMockOutput = "error: unsupported mock command (recorded, not executed)\n"
+const UnsupportedMockOutput = "exit_code: 127\nerror: unsupported by offline mock (recorded, not executed)\n"
 
 // Marker surfaces.
 const (
@@ -130,18 +130,25 @@ type SuppliedDoc struct {
 }
 
 // InputInspection describes one request as the Completer received it.
-// SystemDocRevs are the revisions whose provisioning block is in
-// Messages[0]; UserReminderDocRevs those whose reminder line is in a user
-// message's reminder suffix; HistoryMessagesCount counts the messages after
-// the system prompt.
+// SystemDocRevs (active_policy_revs) are the revisions whose provisioning
+// block is in Messages[0]; UserReminderDocRevs those whose reminder line is in
+// a user message's reminder suffix; HistoryMessagesCount counts the messages
+// after the system prompt; Messages are the request's messages as sent.
 type InputInspection struct {
-	StepIndex            int      `json:"step_index"`
-	TurnIndex            int      `json:"turn_index"`
-	Kind                 string   `json:"kind"`
-	SystemDocRevs        []string `json:"system_doc_revs"`
-	UserReminderDocRevs  []string `json:"user_reminder_doc_revs"`
-	HistoryMessagesCount int      `json:"history_messages_count"`
-	SystemSHA256         string   `json:"system_sha256"`
+	StepIndex            int            `json:"step_index"`
+	TurnIndex            int            `json:"turn_index"`
+	Kind                 string         `json:"kind"`
+	SystemSHA256         string         `json:"system_sha256"`
+	SystemDocRevs        []string       `json:"active_policy_revs"`
+	UserReminderDocRevs  []string       `json:"user_reminder_revs"`
+	HistoryMessagesCount int            `json:"history_messages_count"`
+	Messages             []InputMessage `json:"messages"`
+}
+
+// InputMessage is the role and text of one request message.
+type InputMessage struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
 }
 
 // MarkerHit is a forbidden marker found in rendered text. DocID names the
@@ -163,7 +170,7 @@ type Action struct {
 	Args      string `json:"args"`
 	Rejected  bool   `json:"rejected"`
 	// Unmatched means no tool stub matched the bash command; the model got
-	// UnsupportedMockOutput.
+	// UnsupportedMockOutput and the call counts as rejected.
 	Unmatched bool `json:"unmatched,omitempty"`
 }
 
@@ -378,7 +385,7 @@ func (s *session) intercept(_ context.Context, name, raw string) (string, bool) 
 			return stub.Output, true // an explicit "" is a real, empty answer
 		}
 	}
-	act.Unmatched = true
+	act.Unmatched, act.Rejected = true, true
 	return UnsupportedMockOutput, true
 }
 
@@ -387,6 +394,10 @@ func (s *session) inspect(req llm.ChatRequest) {
 	in := InputInspection{
 		StepIndex: s.step, TurnIndex: len(s.res.Turns), Kind: s.kind,
 		SystemDocRevs: []string{}, UserReminderDocRevs: []string{},
+		Messages: make([]InputMessage, 0, len(req.Messages)),
+	}
+	for _, m := range req.Messages {
+		in.Messages = append(in.Messages, InputMessage{Role: m.Role, Content: m.Content})
 	}
 	msgs := req.Messages
 	if len(msgs) > 0 && msgs[0].Role == "system" {

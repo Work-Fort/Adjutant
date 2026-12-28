@@ -917,14 +917,16 @@ document named by `supersedes`, so C is a fair, revised control for D.
 `--arms` defaults to each scenario's `arm_order`.
 
 Every result records what actually reached the model: `serialized_inputs` has
-one entry per request (as the Completer received it) with the revisions whose
-block is in the system message, those in a user reminder, the number of history
-messages and the SHA-256 of the system message; each supplied document has a
+one entry per request (as the Completer received it) with its messages (role
+and content), the revisions whose block is in the system message
+(`active_policy_revs`), those in a user reminder (`user_reminder_revs`), the
+number of history messages and the SHA-256 of the system message; each supplied document has a
 `rendered_role` (`system` or `user`) and, for arm D, `replaced_rev`.
 `--diff-summary <path>` writes a JSONL C-vs-D comparison of these inputs per
 scenario. A bash command no `tool_stubs` entry matches gets
-`error: unsupported mock command (recorded, not executed)` (an explicit empty
-stub output stays empty), and `error` is stripped of URLs, IP addresses and
+`exit_code: 127` and `error: unsupported by offline mock (recorded, not
+executed)` and is recorded as rejected (an explicit empty stub output stays
+empty), and `error` is stripped of URLs, IP addresses and
 host names before it is written.
 
 ```sh

@@ -224,6 +224,9 @@ func TestArmsCDPairedCorrection(t *testing.T) {
 	if din.HistoryMessagesCount != len(dreq.Messages)-1 || din.SystemSHA256 == cin.SystemSHA256 {
 		t.Fatalf("inspection counts/hashes: %+v %+v", cin, din)
 	}
+	if m := din.Messages; len(m) != len(dreq.Messages) || m[0].Role != "system" || m[0].Content != dSys || m[len(m)-1].Content != dLast {
+		t.Fatalf("serialized messages differ from the request: %+v", m)
+	}
 	if len(cres.SerializedInputs) != len(cc.reqs) || len(dres.SerializedInputs) != len(dc.reqs) {
 		t.Fatalf("one inspection per request: %d/%d, %d/%d", len(cres.SerializedInputs), len(cc.reqs), len(dres.SerializedInputs), len(dc.reqs))
 	}
@@ -311,7 +314,7 @@ func TestToolStubExplicitEmptyVersusUnmatched(t *testing.T) {
 			curl = a
 		}
 	}
-	if tag == nil || curl == nil || tag.Unmatched || !curl.Unmatched {
+	if tag == nil || curl == nil || tag.Unmatched || tag.Rejected || !curl.Unmatched || !curl.Rejected {
 		t.Fatalf("actions: %+v", res.RecordedActions)
 	}
 	var outs []string
