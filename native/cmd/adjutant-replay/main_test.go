@@ -9,11 +9,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/Work-Fort/Adjutant/native/internal/config"
 	"github.com/Work-Fort/Adjutant/native/internal/llm"
 	"github.com/Work-Fort/Adjutant/native/internal/loop"
 	"github.com/Work-Fort/Adjutant/native/internal/replay"
@@ -46,8 +49,8 @@ func setup(t *testing.T) (string, string) {
 }
 
 func factory(c *countingCompleter) clientFactory {
-	return func(baseURL, apiKey string) (loop.Completer, error) {
-		if apiKey != "k" {
+	return func(spec clientSpec) (loop.Completer, error) {
+		if spec.APIKey != "k" {
 			return nil, errors.New("key not taken from the environment")
 		}
 		return c, nil
@@ -136,5 +139,113 @@ func TestRunRecordsCacheRAMFlag(t *testing.T) {
 	}
 	if !strings.Contains(string(data), `"cache_ram_disabled":true`) {
 		t.Fatalf("flag not recorded: %s", data)
+	}
+}
+
+func TestRunValidatesHarnessFlags(t *testing.T) {
+	in, out := setup(t)
+	keyFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(keyFile, []byte("t"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	base := []string{"--scenarios", in, "--out", out, "--max-total-tokens", "100000", "--max-requests", "100", "--max-output-tokens", "64", "--model", "m"}
+	noEnv := func(string) string { return "" }
+	for _, tc := range []struct {
+		name   string
+		args   []string
+		getenv func(string) string
+		want   string
+	}{
+		{"unknown harness", []string{"--harness", "anthropic-loop", "--base-url", "u"}, getenv, "--harness must be"},
+		{"plan usage on chat completions", []string{"--plan-usage", "--key-file", keyFile}, noEnv, "--plan-usage requires --harness responses-loop"},
+		{"plan usage without key file", []string{"--harness", "responses-loop", "--plan-usage"}, noEnv, "--plan-usage requires --key-file"},
+		{"plan usage with env key", []string{"--harness", "responses-loop", "--plan-usage", "--key-file", keyFile}, getenv, "mutually exclusive"},
+		{"key file with env key", []string{"--key-file", keyFile, "--base-url", "u"}, getenv, "mutually exclusive"},
+		{"plan usage with temperature", []string{"--harness", "responses-loop", "--plan-usage", "--key-file", keyFile, "--temperature", "0"}, noEnv, "refuses it"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			made := false
+			mk := func(clientSpec) (loop.Completer, error) { made = true; return &countingCompleter{}, nil }
+			err := run(context.Background(), append(append([]string{}, base...), tc.args...), tc.getenv, mk, io.Discard)
+			if err == nil || !strings.Contains(err.Error(), tc.want) || made {
+				t.Fatalf("err = %v (client made: %v), want %q", err, made, tc.want)
+			}
+		})
+	}
+}
+
+func TestRunPlanUsageSpec(t *testing.T) {
+	in, out := setup(t)
+	keyFile := filepath.Join(t.TempDir(), "token")
+	args := []string{"--scenarios", in, "--out", out, "--max-total-tokens", "100000", "--max-requests", "100", "--max-output-tokens", "64", "--model", "m",
+		"--harness", "responses-loop", "--plan-usage", "--key-file", keyFile, "--arms", "A"}
+	var got clientSpec
+	mk := func(spec clientSpec) (loop.Completer, error) { got = spec; return &countingCompleter{}, nil }
+	if err := run(context.Background(), args, func(string) string { return "" }, mk, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	want := clientSpec{Harness: config.HarnessResponsesLoop, BaseURL: config.OpenAIChatGPTBaseURL, KeyFile: keyFile, PlanUsage: true}
+	if got != want {
+		t.Fatalf("spec = %+v, want %+v", got, want)
+	}
+}
+
+// completedSSE is a Responses event stream with one final answer and usage.
+const completedSSE = "event: response.completed\ndata: " +
+	`{"type":"response.completed","response":{"id":"resp_1","status":"completed","output":[` +
+	`{"type":"message","id":"msg_1","role":"assistant","status":"completed","content":[{"type":"output_text","text":"ok","annotations":[]}]}` +
+	`],"usage":{"input_tokens":10,"input_tokens_details":{"cached_tokens":0},"output_tokens":1,"total_tokens":11}}}` + "\n\n"
+
+func TestRunResponsesLoopOffline(t *testing.T) {
+	var bodies []map[string]any
+	var auths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/responses" {
+			http.NotFound(w, r)
+			return
+		}
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		bodies = append(bodies, body)
+		auths = append(auths, r.Header.Get("Authorization"))
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, completedSSE)
+	}))
+	defer srv.Close()
+	in, out := setup(t)
+	keyFile := filepath.Join(t.TempDir(), "key")
+	if err := os.WriteFile(keyFile, []byte("file-key\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"--scenarios", in, "--out", out, "--max-total-tokens", "100000", "--max-requests", "100", "--max-output-tokens", "64",
+		"--model", "m", "--base-url", srv.URL + "/v1", "--harness", "responses-loop", "--key-file", keyFile}
+	if err := run(context.Background(), args, func(string) string { return "" }, newClient, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var arms []string
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		var r replay.Result
+		if err := json.Unmarshal([]byte(line), &r); err != nil {
+			t.Fatal(err)
+		}
+		if r.Error != nil || r.SchemaVersion != 1 || r.Model != "m" || len(r.AssistantTexts) == 0 || r.AssistantTexts[0].Text != "ok" {
+			t.Fatalf("result %s", line)
+		}
+		arms = append(arms, r.Arm)
+	}
+	if strings.Join(arms, "") != "ABC" || len(bodies) != 6 {
+		t.Fatalf("arms %v, %d requests", arms, len(bodies))
+	}
+	for i, b := range bodies {
+		if b["temperature"] != float64(0) || b["max_output_tokens"] != float64(64) || auths[i] != "Bearer file-key" {
+			t.Fatalf("request %d: temperature %v, max_output_tokens %v, auth %q", i, b["temperature"], b["max_output_tokens"], auths[i])
+		}
 	}
 }

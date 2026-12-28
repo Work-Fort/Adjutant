@@ -4,7 +4,9 @@
 // against the native loop in three arms and writes results.jsonl, to measure
 // whether agents follow the current Hive rules. It is a research harness: it
 // never talks to Hive, Sharkfin, Flow or a shell, and every tool call is
-// intercepted. Model requests go to an OpenAI-compatible endpoint. Before
+// intercepted. Model requests go to an OpenAI-compatible endpoint over Chat
+// Completions (--harness openai-loop) or the Responses API (--harness
+// responses-loop, with --plan-usage for a ChatGPT plan's access token). Before
 // every provider attempt (retries, compaction and handoff included) the run
 // reserves the attempt's worst case (prompt upper bound + output limit) against
 // --max-total-tokens and counts it against --max-requests, and stops before
@@ -30,8 +32,20 @@ import (
 	"github.com/Work-Fort/Adjutant/native/internal/replay"
 )
 
-// apiKeyEnv holds the endpoint key; keys never go on the command line.
+// apiKeyEnv holds the endpoint key; keys never go on the command line. A key
+// can come from a file instead (--key-file), never from both.
 const apiKeyEnv = "ADJUTANT_REPLAY_API_KEY"
+
+// clientSpec describes the inference client of a run.
+type clientSpec struct {
+	Harness string // config.HarnessOpenAILoop or config.HarnessResponsesLoop
+	BaseURL string
+	APIKey  string // from apiKeyEnv; "" when KeyFile is used
+	KeyFile string // read again before every request
+	// PlanUsage restricts Responses requests to what a ChatGPT plan accepts.
+	PlanUsage   bool
+	Temperature *float64 // nil = not sent
+}
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -42,11 +56,31 @@ func main() {
 	}
 }
 
-func newClient(baseURL, apiKey string) (loop.Completer, error) {
-	return llm.NewClient(baseURL, apiKey, config.TLSConfig{})
+// newClient builds the client of spec.Harness. The replay engine sets the
+// temperature on every Chat Completions request itself; the Responses client
+// sends ResponsesOptions.Temperature, which a ChatGPT plan refuses.
+func newClient(spec clientSpec) (loop.Completer, error) {
+	if spec.Harness == config.HarnessResponsesLoop {
+		return llm.NewResponsesClient(llm.ResponsesOptions{
+			BaseURL:     spec.BaseURL,
+			APIKey:      spec.APIKey,
+			KeyFile:     spec.KeyFile,
+			Retry:       llm.DefaultRetryPolicy(),
+			PlanUsage:   spec.PlanUsage,
+			Temperature: spec.Temperature,
+		})
+	}
+	c, err := llm.NewClient(spec.BaseURL, spec.APIKey, config.TLSConfig{})
+	if err != nil {
+		return nil, err
+	}
+	if spec.KeyFile != "" {
+		c.SetKeyFile(spec.KeyFile)
+	}
+	return c, nil
 }
 
-type clientFactory func(baseURL, apiKey string) (loop.Completer, error)
+type clientFactory func(clientSpec) (loop.Completer, error)
 
 func run(ctx context.Context, args []string, getenv func(string) string, mk clientFactory, stderr io.Writer) error {
 	fs := flag.NewFlagSet("adjutant-replay", flag.ContinueOnError)
@@ -58,7 +92,10 @@ func run(ctx context.Context, args []string, getenv func(string) string, mk clie
 	maxRequests := fs.Int("max-requests", 0, "hard ceiling on model requests across the run (required, > 0)")
 	maxOutputTokens := fs.Int("max-output-tokens", 2048, "output limit of every model request (required, > 0)")
 	temperature := fs.Float64("temperature", 0, "sampling temperature, sent with every request")
-	baseURL := fs.String("base-url", "", "OpenAI-compatible endpoint (key in "+apiKeyEnv+")")
+	baseURL := fs.String("base-url", "", "OpenAI-compatible endpoint (key in "+apiKeyEnv+" or --key-file); default "+config.OpenAIChatGPTBaseURL+" with --plan-usage")
+	harness := fs.String("harness", config.HarnessOpenAILoop, "request API: "+config.HarnessOpenAILoop+" (Chat Completions) or "+config.HarnessResponsesLoop+" (Responses)")
+	planUsage := fs.Bool("plan-usage", false, "use a ChatGPT plan's access token (openai-chatgpt); requires --harness "+config.HarnessResponsesLoop+" and --key-file")
+	keyFile := fs.String("key-file", "", "file holding the endpoint key or access token, read before every request (instead of "+apiKeyEnv+")")
 	model := fs.String("model", "", "model name (required)")
 	contextWindow := fs.Int("context-window", 128000, "context window of the model in tokens")
 	maxTurns := fs.Int("max-turns", 20, "tool turns per burst")
@@ -66,6 +103,24 @@ func run(ctx context.Context, args []string, getenv func(string) string, mk clie
 	seedSupported := fs.Bool("seed-supported", false, "record that the endpoint honours a seed")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	set := map[string]bool{}
+	fs.Visit(func(fl *flag.Flag) { set[fl.Name] = true })
+	apiKey := getenv(apiKeyEnv)
+	if *planUsage && *baseURL == "" {
+		*baseURL = config.OpenAIChatGPTBaseURL
+	}
+	switch {
+	case *harness != config.HarnessOpenAILoop && *harness != config.HarnessResponsesLoop:
+		return fmt.Errorf("--harness must be %s or %s, got %q", config.HarnessOpenAILoop, config.HarnessResponsesLoop, *harness)
+	case *keyFile != "" && apiKey != "":
+		return fmt.Errorf("--key-file and %s are mutually exclusive", apiKeyEnv)
+	case *planUsage && *harness != config.HarnessResponsesLoop:
+		return fmt.Errorf("--plan-usage requires --harness %s", config.HarnessResponsesLoop)
+	case *planUsage && *keyFile == "":
+		return errors.New("--plan-usage requires --key-file (the ChatGPT plan's access token file)")
+	case *planUsage && set["temperature"]:
+		return errors.New("--plan-usage cannot send --temperature: a ChatGPT plan refuses it")
 	}
 	switch {
 	case *scenarios == "" || *out == "":
@@ -78,11 +133,9 @@ func run(ctx context.Context, args []string, getenv func(string) string, mk clie
 		return errors.New("--model and --base-url are required")
 	}
 	var cacheRAM *bool
-	fs.Visit(func(fl *flag.Flag) {
-		if fl.Name == "cache-ram-disabled" {
-			cacheRAM = cacheRAMDisabled
-		}
-	})
+	if set["cache-ram-disabled"] {
+		cacheRAM = cacheRAMDisabled
+	}
 	var armList []string
 	for _, a := range strings.Split(*arms, ",") {
 		a = strings.TrimSpace(a)
@@ -99,7 +152,11 @@ func run(ctx context.Context, args []string, getenv func(string) string, mk clie
 	if err != nil {
 		return err
 	}
-	client, err := mk(*baseURL, getenv(apiKeyEnv))
+	spec := clientSpec{Harness: *harness, BaseURL: *baseURL, APIKey: apiKey, KeyFile: *keyFile, PlanUsage: *planUsage}
+	if !*planUsage {
+		spec.Temperature = temperature
+	}
+	client, err := mk(spec)
 	if err != nil {
 		return err
 	}
@@ -121,7 +178,10 @@ func run(ctx context.Context, args []string, getenv func(string) string, mk clie
 			BashTimeout:        time.Minute,
 			BashMaxOutputBytes: 32768,
 			MaxOutputTokens:    *maxOutputTokens,
-			Temperature:        temperature,
+			Temperature:        spec.Temperature,
+			Harness:            *harness,
+			PlanUsage:          *planUsage,
+			OpenAIBaseURL:      *baseURL,
 		},
 		Arms:     armList,
 		Limits:   replay.Limits{MaxTotalTokens: *maxTokens, MaxRequests: *maxRequests},
