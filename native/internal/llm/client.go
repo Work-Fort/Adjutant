@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Adjutant/native/internal/config"
+	"github.com/Work-Fort/Adjutant/native/internal/network"
 )
 
 // ErrContextOverflow indicates the inference endpoint rejected the prompt for exceeding context length.
@@ -137,7 +138,10 @@ type ChatResponse struct {
 
 // Client talks to an OpenAI-compatible /chat/completions endpoint.
 type Client struct {
-	baseURL    string
+	baseURL string
+	// vsock marks a vsock:// client: no extra_body and no provider-specific
+	// opaque data (extra_content) go over the isolated transport.
+	vsock      bool
 	cred       credential
 	provider   string
 	httpClient *http.Client
@@ -179,12 +183,16 @@ func (c *Client) SetSampling(temperature, topP *float64) {
 
 // NewClient constructs a Client for baseURL (e.g., https://host/v1).
 func NewClient(baseURL, apiKey string, tlsCfg config.TLSConfig) (*Client, error) {
-	httpClient, err := newHTTPClient(tlsCfg)
+	httpClient, endpoint, err := newHTTPClient(baseURL, tlsCfg)
 	if err != nil {
 		return nil, err
 	}
+	if network.IsVsockURL(baseURL) && apiKey != "" {
+		return nil, errVsockKeyed
+	}
 	c := &Client{
-		baseURL:      strings.TrimRight(baseURL, "/"),
+		baseURL:      endpoint,
+		vsock:        network.IsVsockURL(baseURL),
 		cred:         credential{key: apiKey},
 		httpClient:   httpClient,
 		provider:     ProviderOpenAICompatible,
@@ -195,13 +203,30 @@ func NewClient(baseURL, apiKey string, tlsCfg config.TLSConfig) (*Client, error)
 	return c, nil
 }
 
-func newHTTPClient(tlsCfg config.TLSConfig) (*http.Client, error) {
+// newHTTPClient returns the HTTP client for baseURL and the base URL to send
+// requests to. A vsock:// base URL gets the isolated vsock transport
+// (network.VsockClient) and network.VsockBaseURL; it never uses TLS or a proxy.
+func newHTTPClient(baseURL string, tlsCfg config.TLSConfig) (*http.Client, string, error) {
+	if network.IsVsockURL(baseURL) {
+		port, err := network.ParseVsockURL(baseURL)
+		if err != nil {
+			return nil, "", err
+		}
+		return newVsockClient(port, RequestTimeout), network.VsockBaseURL, nil
+	}
 	transport, err := config.ProviderTransport(tlsCfg)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	return &http.Client{Transport: transport, Timeout: RequestTimeout}, nil
+	return &http.Client{Transport: transport, Timeout: RequestTimeout}, strings.TrimRight(baseURL, "/"), nil
 }
+
+// newVsockClient builds the vsock HTTP client; tests replace it.
+var newVsockClient = network.VsockClient
+
+// errVsockKeyed refuses a credential with a vsock:// base URL: the host side
+// holds the credentials, never the guest.
+var errVsockKeyed = errors.New("a vsock:// base URL is keyless: the credentials stay on the host")
 
 // RequestTimeout bounds one HTTP request to the provider, with its response.
 const RequestTimeout = 10 * time.Minute
@@ -257,6 +282,10 @@ func (c *Client) Complete(ctx context.Context, req ChatRequest) (ChatResponse, e
 	c.setReasoning(&req)
 	c.setOutputLimit(&req)
 	extraBody := c.requestExtraBody()
+	if c.vsock {
+		extraBody = nil
+		req.Messages = stripExtraContent(req.Messages)
+	}
 	payload, err := MergeExtraBody(req, extraBody)
 	if err != nil {
 		return ChatResponse{}, fmt.Errorf("marshal chat request: %w", err)
@@ -600,4 +629,23 @@ type sseChunk struct {
 			ExtraContent     json.RawMessage `json:"extra_content"`
 		} `json:"delta"`
 	} `json:"choices"`
+}
+
+// stripExtraContent returns msgs without the provider-specific opaque
+// extra_content of messages and tool calls. msgs itself is not changed.
+func stripExtraContent(msgs []Message) []Message {
+	out := make([]Message, len(msgs))
+	for i, m := range msgs {
+		m.ExtraContent = nil
+		if len(m.ToolCalls) > 0 {
+			calls := make([]ToolCall, len(m.ToolCalls))
+			for j, tc := range m.ToolCalls {
+				tc.ExtraContent = nil
+				calls[j] = tc
+			}
+			m.ToolCalls = calls
+		}
+		out[i] = m
+	}
+	return out
 }

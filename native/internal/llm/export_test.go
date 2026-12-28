@@ -3,8 +3,10 @@
 package llm
 
 import (
+	"encoding/json"
 	"net/http"
 	"strings"
+	"time"
 )
 
 // SetTransport lets tests answer requests for real provider hosts.
@@ -19,4 +21,20 @@ func HasEncryptedReasoning(m Message) bool {
 		}
 	}
 	return false
+}
+
+// SetVsockClient replaces the vsock HTTP client constructor until the test ends.
+func SetVsockClient(t interface{ Cleanup(func()) }, f func(port uint32, timeout time.Duration) *http.Client) {
+	old := newVsockClient
+	newVsockClient = f
+	t.Cleanup(func() { newVsockClient = old })
+}
+
+// NativeItems returns raw Responses output items as a Message.Native value.
+func NativeItems(raw ...string) any {
+	items := make(responseItems, len(raw))
+	for i, r := range raw {
+		items[i] = json.RawMessage(r)
+	}
+	return items
 }

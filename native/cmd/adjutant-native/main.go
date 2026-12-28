@@ -165,6 +165,16 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		log.Printf("adjutant-native: unexpected positional arguments: %v", fs.Args())
 		return usageError()
 	}
+	// A vsock:// base URL is only for a standalone isolated --prompt-file
+	// run: refuse every other mode before anything reaches the network.
+	// It reads only the environment, before any file, device or network.
+	if err := config.CheckVsockRun(os.Environ(), *promptFile != "" && !*checkFlag && !*authKeeperFlag); err != nil {
+		log.Printf("adjutant-native: config error: %v", err)
+		return usageError()
+	}
+	if config.UsesVsock(os.Environ()) {
+		return runVsockPrompt(*promptFile, stdin, stdout)
+	}
 	if *checkFlag {
 		if *checkTimeout <= 0 {
 			log.Printf("adjutant-native: --check-timeout must be positive")

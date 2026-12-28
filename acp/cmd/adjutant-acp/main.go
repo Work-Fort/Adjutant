@@ -96,6 +96,12 @@ const (
 )
 
 func main() {
+	// The vsock transport is for isolated standalone adjutant-native runs
+	// only: refuse it before any agent, network or helper starts.
+	if name := vsockBaseURLSet(os.Getenv); name != "" {
+		fmt.Fprintf(os.Stderr, "adjutant-acp: %s uses vsock://, which only a standalone adjutant-native --prompt-file run may use\n", name)
+		os.Exit(2)
+	}
 	privdrop.RunHelper(os.Args)     // the teardown reaper and the old-state reader exit here
 	claudebackup.RunHelper(os.Args) // the reader of Claude's conversations for the backup exits here
 	if code, ok := websearch.Dispatch(os.Args, websearchCommand, os.Stdout, os.Stderr); ok {

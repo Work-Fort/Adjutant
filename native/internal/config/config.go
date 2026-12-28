@@ -282,7 +282,8 @@ type Config struct {
 	ExtraBody   map[string]json.RawMessage
 	Temperature *float64
 	TopP        *float64
-	// MaxOutputTokens is Hive settings.max_output_tokens (0 = unset). The loop
+	// MaxOutputTokens is Hive settings.max_output_tokens or
+	// ADJUTANT_MAX_OUTPUT_TOKENS (0 = unset); a vsock:// run requires it. The loop
 	// lowers it per request so prompt and output fit ContextWindow together.
 	MaxOutputTokens int
 	// LocalMode (ADJUTANT_LOCAL_MODE) enables the loopback base-URL rewrite to
@@ -558,6 +559,12 @@ func parse(lookup func(string) (string, bool)) (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("ADJUTANT_EXTRA_BODY: %w", err)
 	}
+	var maxOutputTokens int
+	if v := strings.TrimSpace(getenv("ADJUTANT_MAX_OUTPUT_TOKENS")); v != "" {
+		if maxOutputTokens, err = strconv.Atoi(v); err != nil || maxOutputTokens <= 0 {
+			return Config{}, errors.New("ADJUTANT_MAX_OUTPUT_TOKENS must be a positive integer")
+		}
+	}
 	promptCache, err := envBool(getenv, "ADJUTANT_ANTHROPIC_PROMPT_CACHE", true)
 	if err != nil {
 		return Config{}, err
@@ -630,6 +637,7 @@ func parse(lookup func(string) (string, bool)) (Config, error) {
 		SecretsDir:           envString(getenv, "ADJUTANT_SECRETS_DIR", defaultSecretsDir),
 		AuthShareDir:         envString(getenv, "ADJUTANT_AUTH_SHARE_DIR", defaultAuthShareDir),
 		ExtraBody:            extraBody,
+		MaxOutputTokens:      maxOutputTokens,
 		LocalMode:            localMode,
 		AnthropicAuthScheme:  authScheme,
 		AnthropicMaxTokens:   envInt(getenv, "ADJUTANT_ANTHROPIC_MAX_TOKENS", 64000),
@@ -760,6 +768,12 @@ func (c *Config) Finalize() error {
 	if c.OpenAIBaseURL == "" {
 		return errors.New("ADJUTANT_OPENAI_BASE_URL is required")
 	}
+	if network.IsVsockURL(c.OpenAIBaseURL) {
+		if err := c.finalizeVsock(); err != nil {
+			return err
+		}
+		return c.checkLimits()
+	}
 	if err := ValidateBaseURL(c.OpenAIBaseURL); err != nil {
 		return err
 	}
@@ -790,6 +804,11 @@ func (c *Config) Finalize() error {
 			return keyError{errors.New("ADJUTANT_PROVIDER=anthropic requires ADJUTANT_ANTHROPIC_API_KEY_FILE (or a credential_ref) with the default base URL; only a custom gateway base URL may be keyless")}
 		}
 	}
+	return c.checkLimits()
+}
+
+// checkLimits validates the context settings.
+func (c *Config) checkLimits() error {
 	if c.CompactThreshold <= 0 || c.CompactThreshold > 1 {
 		return fmt.Errorf("ADJUTANT_COMPACT_THRESHOLD must be in (0, 1], got %v", c.CompactThreshold)
 	}

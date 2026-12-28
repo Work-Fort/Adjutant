@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Adjutant/native/internal/config"
+	"github.com/Work-Fort/Adjutant/native/internal/network"
 )
 
 // maxResponseEventBytes bounds one event: the last one repeats the whole
@@ -67,16 +68,26 @@ type ResponsesOptions struct {
 type ResponsesClient struct {
 	opts       ResponsesOptions
 	httpClient *http.Client
+	// vsock marks a vsock:// client: no extra_body and no raw output-item
+	// replay go over the isolated transport.
+	vsock bool
 }
 
 // NewResponsesClient constructs a ResponsesClient.
 func NewResponsesClient(o ResponsesOptions) (*ResponsesClient, error) {
-	httpClient, err := newHTTPClient(o.TLS)
+	httpClient, endpoint, err := newHTTPClient(o.BaseURL, o.TLS)
 	if err != nil {
 		return nil, err
 	}
-	o.BaseURL = strings.TrimRight(o.BaseURL, "/")
-	return &ResponsesClient{opts: o, httpClient: httpClient}, nil
+	if network.IsVsockURL(o.BaseURL) && (o.APIKey != "" || o.KeyFile != "" || o.PlanUsage) {
+		return nil, errVsockKeyed
+	}
+	vsock := network.IsVsockURL(o.BaseURL)
+	if vsock {
+		o.ExtraBody = nil
+	}
+	o.BaseURL = endpoint
+	return &ResponsesClient{opts: o, httpClient: httpClient, vsock: vsock}, nil
 }
 
 // responseItems are the output items of one response, in order (Message.Native).
@@ -155,7 +166,9 @@ func (c *ResponsesClient) Complete(ctx context.Context, req ChatRequest) (ChatRe
 }
 
 func (c *ResponsesClient) requestBody(req ChatRequest) (map[string]any, error) {
-	input := responsesInput(req.Messages)
+	// A vsock:// run never replays a provider's raw output items: it sends
+	// only structured message, function_call and function_call_output items.
+	input := responsesInput(req.Messages, !c.vsock)
 	body := map[string]any{
 		"model":  req.Model,
 		"stream": true,
@@ -243,7 +256,7 @@ func (c *ResponsesClient) addExtraBody(body map[string]any, effort string) error
 // responsesInput maps the history onto input items. The system prompt is a
 // developer message, not `instructions`: newer models append those after the
 // input, where they are never cached, and plan usage rejects system messages.
-func responsesInput(msgs []Message) []any {
+func responsesInput(msgs []Message, replayNative bool) []any {
 	input := make([]any, 0, len(msgs))
 	for _, m := range msgs {
 		switch m.Role {
@@ -252,7 +265,7 @@ func responsesInput(msgs []Message) []any {
 		case "tool":
 			input = append(input, responsesFunctionOutput{"function_call_output", m.ToolCallID, responsesOutput(m)})
 		case "assistant":
-			if items, ok := m.Native.(responseItems); ok {
+			if items, ok := m.Native.(responseItems); ok && replayNative {
 				for _, item := range items {
 					input = append(input, item)
 				}
