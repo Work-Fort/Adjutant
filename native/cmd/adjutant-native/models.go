@@ -49,7 +49,7 @@ func runModels(args []string, stdout io.Writer) int {
 		log.Printf("adjutant-native models: --interval must be 0 or at least 1m")
 		return 2
 	}
-	if err := config.CheckVsockRun(os.LookupEnv, false); err != nil {
+	if err := config.CheckVsockRun(os.Environ(), false); err != nil {
 		log.Printf("adjutant-native models: config error: %v", err)
 		return 2
 	}

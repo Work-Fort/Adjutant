@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -128,6 +129,137 @@ func TestVsockTransportHasNoProxyOrHTTP2(t *testing.T) {
 	}
 	if tr.ForceAttemptHTTP2 || tr.TLSNextProto == nil {
 		t.Error("HTTP/2 is possible")
+	}
+	if !tr.DisableKeepAlives {
+		t.Error("keep-alives are on: a late or idle connection could be reused")
+	}
+}
+
+// closeConn records whether it was closed.
+type closeConn struct {
+	net.Conn
+	closed atomic.Bool
+}
+
+func (c *closeConn) Close() error { c.closed.Store(true); return c.Conn.Close() }
+
+// TestVsockCancelDuringDial cancels a POST while the dial blocks: the dial
+// context ends at once, the connection the dial hands over late is closed,
+// and the next request dials afresh.
+func TestVsockCancelDuringDial(t *testing.T) {
+	serve, served := pipeServer(t, func(_ *http.Request, c net.Conn) {
+		_, _ = io.WriteString(c, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+	})
+	dialling := make(chan struct{})
+	dialCancelled := make(chan time.Time, 1)
+	var late *closeConn
+	lateDone := make(chan struct{})
+	var dials atomic.Int32
+	dial := func(ctx context.Context, cid, port uint32) (net.Conn, error) {
+		if dials.Add(1) > 1 {
+			return serve(ctx, cid, port)
+		}
+		close(dialling)
+		<-ctx.Done()
+		dialCancelled <- time.Now()
+		// The connect completes anyway, after the request gave up.
+		client, server := net.Pipe()
+		go func() { _, _ = io.Copy(io.Discard, server) }()
+		late = &closeConn{Conn: client}
+		close(lateDone)
+		return late, nil
+	}
+	c := VsockClientDialer(4000, 0, dial)
+	ctx, cancel := context.WithCancel(context.Background())
+	errc := make(chan error, 1)
+	go func() {
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, VsockBaseURL+"/chat/completions", strings.NewReader("{}"))
+		resp, err := c.Do(req)
+		if resp != nil {
+			resp.Body.Close()
+		}
+		errc <- err
+	}()
+	<-dialling
+	cancelled := time.Now()
+	cancel()
+	select {
+	case at := <-dialCancelled:
+		if d := at.Sub(cancelled); d > 50*time.Millisecond {
+			t.Errorf("dial context ended %v after the cancel", d)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the dial context was not cancelled")
+	}
+	if err := <-errc; !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v; want context.Canceled", err)
+	}
+	select {
+	case <-lateDone:
+	case <-time.After(time.Second):
+		t.Fatal("the dial did not return")
+	}
+	deadline := time.Now().Add(time.Second)
+	for !late.closed.Load() && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if !late.closed.Load() {
+		t.Fatal("the late connection was not closed")
+	}
+	resp, err := c.Post(VsockBaseURL+"/chat/completions", "application/json", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatalf("next request: %v", err)
+	}
+	resp.Body.Close()
+	if n := served.Load(); n != 1 {
+		t.Fatalf("next request used %d fresh dials; want 1", n)
+	}
+}
+
+// TestVsockDialTimeout stalls the dial: the finite dial timeout ends it
+// promptly although the request has no deadline.
+func TestVsockDialTimeout(t *testing.T) {
+	old := vsockDialTimeout
+	vsockDialTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { vsockDialTimeout = old })
+	ended := make(chan struct{})
+	dial := func(ctx context.Context, _, _ uint32) (net.Conn, error) {
+		<-ctx.Done()
+		close(ended)
+		return nil, ctx.Err()
+	}
+	c := VsockClientDialer(4000, 0, dial)
+	start := time.Now()
+	resp, err := c.Post(VsockBaseURL+"/chat/completions", "application/json", strings.NewReader("{}"))
+	if resp != nil {
+		resp.Body.Close()
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v; want context.DeadlineExceeded", err)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("took %v", d)
+	}
+	<-ended
+}
+
+// TestDialVsockCancelled cancels the real AF_VSOCK dial: it returns the
+// context error at once and leaves no socket behind.
+func TestDialVsockCancelled(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("AF_VSOCK is only supported on Linux")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	start := time.Now()
+	if conn, err := dialVsock(ctx, VsockHostCID, 65000); err == nil {
+		conn.Close()
+		t.Fatal("a cancelled dial connected")
+	} else if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v; want context.Canceled", err)
+	}
+	if d := time.Since(start); d > 50*time.Millisecond {
+		t.Fatalf("took %v", d)
 	}
 }
 

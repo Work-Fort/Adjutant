@@ -134,19 +134,50 @@ func VsockTransport(port uint32) *http.Transport {
 // VsockDialer connects to (cid, port); VsockClientDialer takes one for tests.
 type VsockDialer func(ctx context.Context, cid, port uint32) (net.Conn, error)
 
+// vsockDialTimeout bounds every AF_VSOCK connect, also when the request has
+// no deadline. Tests shorten it.
+var vsockDialTimeout = 30 * time.Second
+
+// dialCtxKey carries the per-request dial context from vsockOnly.RoundTrip
+// to the transport's DialContext. net/http dials with
+// context.WithoutCancel(req.Context()), which keeps values but drops the
+// request's cancellation; the carried context restores it.
+type dialCtxKey struct{}
+
 func vsockTransport(port uint32, dial VsockDialer) *http.Transport {
 	return &http.Transport{
 		Proxy: nil,
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return dial(ctx, VsockHostCID, port)
+			dialCtx, ok := ctx.Value(dialCtxKey{}).(context.Context)
+			if !ok {
+				// Not sent through vsockOnly: still bound by the dial timeout.
+				var cancel context.CancelFunc
+				dialCtx, cancel = context.WithTimeout(ctx, vsockDialTimeout)
+				defer cancel()
+			}
+			conn, err := dial(dialCtx, VsockHostCID, port)
+			if err != nil {
+				if cerr := dialCtx.Err(); cerr != nil {
+					return nil, cerr
+				}
+				return nil, err
+			}
+			if cerr := dialCtx.Err(); cerr != nil {
+				// Connected after the request gave up or timed out: never use it.
+				_ = conn.Close()
+				return nil, cerr
+			}
+			return conn, nil
 		},
 		DialTLSContext: func(context.Context, string, string) (net.Conn, error) {
 			return nil, errors.New("vsock transport does not use TLS")
 		},
-		ForceAttemptHTTP2:     false,
-		TLSNextProto:          map[string]func(string, *tls.Conn) http.RoundTripper{},
-		MaxIdleConns:          1,
-		IdleConnTimeout:       30 * time.Second,
+		ForceAttemptHTTP2: false,
+		TLSNextProto:      map[string]func(string, *tls.Conn) http.RoundTripper{},
+		// One connection per request: a late or idle connection is never
+		// pooled or reused.
+		DisableKeepAlives:     true,
+		MaxIdleConns:          0,
 		ResponseHeaderTimeout: 0,
 	}
 }
@@ -179,5 +210,11 @@ func (t vsockOnly) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		return nil, errors.New("vsock transport only sends requests to " + VsockBaseURL)
 	}
+	// Bind the dial to the request's cancellation and deadline, and to the
+	// finite dial timeout. Cancelling dialCtx once RoundTrip returns only ends
+	// a dial still pending; an established connection lives on the request.
+	dialCtx, cancel := context.WithTimeout(req.Context(), vsockDialTimeout)
+	defer cancel()
+	req = req.WithContext(context.WithValue(req.Context(), dialCtxKey{}, dialCtx))
 	return t.base.RoundTrip(req)
 }
