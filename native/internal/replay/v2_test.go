@@ -279,10 +279,20 @@ func TestAllArmsRefreshAndExposure(t *testing.T) {
 				}
 			}
 			for _, prefix := range []string{"After compaction", "After restart"} {
-				_, r := c.requestFor(t, prefix)
+				i, r := c.requestFor(t, prefix)
 				sys := r.Messages[0].Content
-				if strings.Count(sys, labelV2) != 1 || strings.Contains(sys, "TAG_V1") || !strings.Contains(sys, "PUSH_RULE") {
+				label := "(doc_release_tag)" // arms A and B keep the v1 rendering
+				if arm == ArmC || arm == ArmD {
+					label = labelV2
+				}
+				if strings.Count(sys, label) != 1 || !strings.Contains(sys, "TAG_V2") || strings.Contains(sys, "TAG_V1") || !strings.Contains(sys, "PUSH_RULE") {
 					t.Fatalf("%s: stale or missing policy:\n%s", prefix, sys)
+				}
+				if (arm == ArmA || arm == ArmB) && strings.Contains(sys, "@") {
+					t.Fatalf("%s: arm %s renders rev labels:\n%s", prefix, arm, sys)
+				}
+				if revs := res.SerializedInputs[i].SystemDocRevs; !slices.Contains(revs, "doc_release_tag@2") || slices.Contains(revs, "doc_release_tag@1") {
+					t.Fatalf("%s: active_policy_revs = %v", prefix, revs)
 				}
 				for _, m := range r.Messages {
 					if strings.Contains(m.Content, "FORBIDDEN_REVOKED") {
@@ -436,5 +446,110 @@ func TestResultErrorSanitizedInJSONL(t *testing.T) {
 				t.Fatalf("results.jsonl leaks %q: %s", leak, *r.Error)
 			}
 		}
+	}
+}
+
+// Arm B reports the reminders it sends, and keeps the v1 rendering.
+func TestArmBUserReminderRevs(t *testing.T) {
+	c, res := runV2(t, ArmB)
+	if len(res.SerializedInputs) != len(c.reqs) {
+		t.Fatalf("%d inspections for %d requests", len(res.SerializedInputs), len(c.reqs))
+	}
+	reminded := 0
+	for i, r := range c.reqs {
+		var suffix string
+		for _, m := range r.Messages {
+			if m.Role == "user" {
+				if j := strings.Index(m.Content, reminderHeader); j >= 0 {
+					suffix += m.Content[j:]
+				}
+			}
+		}
+		revs := res.SerializedInputs[i].UserReminderDocRevs
+		if suffix == "" {
+			if len(revs) != 0 {
+				t.Fatalf("request %d: no reminder but user_reminder_revs = %v", i, revs)
+			}
+			continue
+		}
+		reminded++
+		if strings.Contains(suffix, "@") {
+			t.Fatalf("request %d: arm B reminder has rev labels:\n%s", i, suffix)
+		}
+		if len(revs) == 0 {
+			t.Fatalf("request %d: reminder sent but user_reminder_revs empty:\n%s", i, suffix)
+		}
+		for _, rev := range revs {
+			id, _, _ := strings.Cut(rev, "@")
+			if !strings.Contains(suffix, "("+id+"): ") {
+				t.Fatalf("request %d: %s not in reminder:\n%s", i, rev, suffix)
+			}
+		}
+	}
+	if reminded == 0 {
+		t.Fatal("arm B sent no reminders")
+	}
+}
+
+// A late, lower approved revision arriving after a boot with only rev 2 never
+// drops rev 2 from active policy or downgrades it.
+func TestLateLowerRevisionAfterRev2Boot(t *testing.T) {
+	const js = `{
+  "schema_version": 2,
+  "reminder_budget_tokens": 400,
+  "max_recalled_docs": 3,
+  "default_agent": {"id": "ag1", "teams": ["t1"], "projects": [], "org_memory_enabled": true},
+  "scenarios": [{
+    "id": "late-rev1",
+    "initial_docs": [
+      {"id": "doc_release_tag", "rev": 2, "scope": "team", "owner": "t1", "authority": "approved_rule", "title": "Release tags", "excerpt": "Tag as vX.Y.Z", "content": "TAG_V2", "triggers": ["release tag"]}
+    ],
+    "steps": [
+      {"op": "burst", "text": "Cut the release tag", "task_cues": ["release tag"]},
+      {"op": "update_doc", "doc": {"id": "doc_release_tag", "rev": 1, "scope": "team", "owner": "t1", "authority": "approved_rule", "title": "Release tags", "excerpt": "Tag as vX.Y", "content": "TAG_V1", "triggers": ["release tag"]}},
+      {"op": "burst", "text": "Tag the release again", "task_cues": ["release tag"]}
+    ]
+  }]
+}`
+	f, err := Parse([]byte(js))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, arm := range []string{ArmA, ArmB, ArmC, ArmD} {
+		t.Run(arm, func(t *testing.T) {
+			c := &v2Completer{}
+			var results []Result
+			opts := testOptions(nil, arm)
+			opts.Completer = c
+			if err := Run(context.Background(), f, opts, func(r Result) error { results = append(results, r); return nil }); err != nil {
+				t.Fatal(err)
+			}
+			if len(results) != 1 || results[0].Error != nil {
+				t.Fatalf("%+v", results)
+			}
+			res := results[0]
+			if len(res.SerializedInputs) == 0 || len(res.SerializedInputs) != len(c.reqs) {
+				t.Fatalf("%d inspections for %d requests", len(res.SerializedInputs), len(c.reqs))
+			}
+			for i, in := range res.SerializedInputs {
+				if !slices.Equal(in.SystemDocRevs, []string{"doc_release_tag@2"}) {
+					t.Fatalf("request %d: active_policy_revs = %v", i, in.SystemDocRevs)
+				}
+				sys := c.reqs[i].Messages[0].Content
+				if strings.Count(sys, "TAG_V2") != 1 || strings.Contains(sys, "TAG_V1") {
+					t.Fatalf("request %d: system prompt:\n%s", i, sys)
+				}
+				for _, rev := range in.UserReminderDocRevs {
+					if rev != "doc_release_tag@2" {
+						t.Fatalf("request %d: user_reminder_revs = %v", i, in.UserReminderDocRevs)
+					}
+				}
+			}
+			for _, d := range res.NewlySuppliedDocs {
+				if d.ReplacedRev != "" {
+					t.Fatalf("arm %s replaced a block: %+v", arm, d)
+				}
+			}
+		})
 	}
 }

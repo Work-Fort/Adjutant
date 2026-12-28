@@ -258,6 +258,52 @@ func (s *store) block(d Doc) string {
 	return "### " + title + " (" + s.label(d) + ")\n\n" + strings.TrimSpace(d.Content)
 }
 
+// bareBlock is block(d) labelled "doc_id@rev" without a supersedes label. A
+// revision rendered before a late, lower approved revision arrived carries no
+// supersedes label even though label(d) now names one.
+func (s *store) bareBlock(d Doc) string {
+	title := strings.TrimSpace(d.Title)
+	if title == "" {
+		title = "Untitled"
+	}
+	return "### " + title + " (" + fmt.Sprintf("%s@%d", d.ID, d.Rev) + ")\n\n" + strings.TrimSpace(d.Content)
+}
+
+// blockIn returns the rendering of d's block found in text: block(d), or,
+// when labels are on, bareBlock(d).
+func (s *store) blockIn(text string, d Doc) (string, bool) {
+	if b := s.block(d); containsLines(text, b) {
+		return b, true
+	}
+	if s.labels {
+		if b := s.bareBlock(d); containsLines(text, b) {
+			return b, true
+		}
+	}
+	return "", false
+}
+
+// bareReminderLine is reminderLine(d) labelled "doc_id@rev" only.
+func (s *store) bareReminderLine(d Doc) string {
+	text := strings.TrimSpace(d.Excerpt)
+	if text == "" {
+		text = strings.TrimSpace(d.Content)
+	}
+	return "- " + strings.TrimSpace(d.Title) + " (" + fmt.Sprintf("%s@%d", d.ID, d.Rev) + "): " + text
+}
+
+// reminderLineIn reports whether d's reminder line, with or without its
+// supersedes label, is in text.
+func (s *store) reminderLineIn(text string, d Doc) bool {
+	return containsLines(text, s.reminderLine(d)) || (s.labels && containsLines(text, s.bareReminderLine(d)))
+}
+
+// containsLines reports whether sub is in text as whole lines, so a rule whose
+// text is a prefix of another revision's text does not match it.
+func containsLines(text, sub string) bool {
+	return strings.Contains("\n"+text+"\n", "\n"+sub+"\n")
+}
+
 // reminderLine renders d as one reminder line with its label.
 func (s *store) reminderLine(d Doc) string {
 	text := strings.TrimSpace(d.Excerpt)

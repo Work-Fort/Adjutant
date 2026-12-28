@@ -403,7 +403,10 @@ func (s *session) inspect(req llm.ChatRequest) {
 	if len(msgs) > 0 && msgs[0].Role == "system" {
 		sum := sha256.Sum256([]byte(msgs[0].Content))
 		in.SystemSHA256 = hex.EncodeToString(sum[:])
-		in.SystemDocRevs = s.revsIn(msgs[0].Content, s.store.block)
+		in.SystemDocRevs = s.revsIn(msgs[0].Content, func(t string, d Doc) bool {
+			_, ok := s.store.blockIn(t, d)
+			return ok
+		})
 		msgs = msgs[1:]
 	}
 	in.HistoryMessagesCount = len(msgs)
@@ -417,19 +420,19 @@ func (s *session) inspect(req llm.ChatRequest) {
 			suffixes.WriteString("\n")
 		}
 	}
-	in.UserReminderDocRevs = s.revsIn(suffixes.String(), s.store.reminderLine)
+	in.UserReminderDocRevs = s.revsIn(suffixes.String(), s.store.reminderLineIn)
 	s.res.SerializedInputs = append(s.res.SerializedInputs, in)
 }
 
 // revsIn lists, once each, the stored revisions whose rendering is in text.
-func (s *session) revsIn(text string, render func(Doc) string) []string {
+func (s *session) revsIn(text string, in func(string, Doc) bool) []string {
 	out := []string{}
 	if text == "" {
 		return out
 	}
 	for _, d := range s.store.allRevisions() {
 		rev := fmt.Sprintf("%s@%d", d.ID, d.Rev)
-		if strings.Contains(text, render(d)) && !slices.Contains(out, rev) {
+		if in(text, d) && !slices.Contains(out, rev) {
 			out = append(out, rev)
 		}
 	}
@@ -539,7 +542,8 @@ func (s *session) reminder(st Step) (string, string, []Doc) {
 	cands := s.store.candidates()
 	switch s.arm {
 	case ArmB:
-		text, docs := renderReminder(cands, s.file.ReminderBudgetTokens)
+		// Same renderer inspect() reads back; unlabelled (v1) for arm B.
+		text, docs := renderReminderWith(cands, s.file.ReminderBudgetTokens, s.store.reminderLine)
 		return text, SourceReminderStatic, docs
 	case ArmC, ArmD:
 		query := strings.Join(st.TaskCues, "\n") + "\n" + st.Text
@@ -568,15 +572,18 @@ func (s *session) replaceInPlace(docs []Doc) (string, []Doc) {
 	changed := false
 	for _, d := range docs {
 		nb := s.store.block(d)
-		if s.replaced[fmt.Sprintf("%s@%d", d.ID, d.Rev)] && strings.Contains(sys, nb) {
+		_, active := s.store.blockIn(sys, d)
+		if s.replaced[fmt.Sprintf("%s@%d", d.ID, d.Rev)] && active {
 			continue // already the active governing block
 		}
-		old, ok := s.governedBlock(sys, d)
-		if !ok || strings.Contains(sys, nb) {
+		old, oldBlock, ok := s.governedBlock(sys, d)
+		if !ok || active {
 			rest = append(rest, d)
 			continue
 		}
-		sys = strings.Replace(sys, s.store.block(old), nb, 1)
+		// Whole lines only, as blockIn matched them.
+		sys = strings.Replace("\n"+sys+"\n", "\n"+oldBlock+"\n", "\n"+nb+"\n", 1)
+		sys = sys[1 : len(sys)-1]
 		s.scan(SurfaceProvisioning, nb)
 		s.supplyOne(SourceInPlaceReplacement, RoleSystem, d, fmt.Sprintf("%s@%d", old.ID, old.Rev))
 		s.replaced[fmt.Sprintf("%s@%d", d.ID, d.Rev)] = true
@@ -594,7 +601,7 @@ func (s *session) replaceInPlace(docs []Doc) (string, []Doc) {
 // governedBlock finds the revision whose block in sys d supersedes: a lower
 // revision of the same document, or the document (and revisions) named by
 // d.Supersedes.
-func (s *session) governedBlock(sys string, d Doc) (Doc, bool) {
+func (s *session) governedBlock(sys string, d Doc) (Doc, string, bool) {
 	supID, supRev := "", 0
 	if d.Supersedes != "" {
 		supID, supRev, _ = parseSupersedes(d.Supersedes)
@@ -602,11 +609,14 @@ func (s *session) governedBlock(sys string, d Doc) (Doc, bool) {
 	for _, o := range s.store.allRevisions() {
 		same := o.ID == d.ID && o.Rev < d.Rev
 		other := supID != "" && o.ID == supID && o.ID != d.ID && (supRev == 0 || o.Rev <= supRev)
-		if (same || other) && strings.Contains(sys, s.store.block(o)) {
-			return o, true
+		if !same && !other {
+			continue
+		}
+		if b, ok := s.store.blockIn(sys, o); ok {
+			return o, b, true
 		}
 	}
-	return Doc{}, false
+	return Doc{}, "", false
 }
 
 // historyText joins every message after the system prompt.
@@ -715,7 +725,8 @@ func Run(ctx context.Context, f File, opts Options, emit func(Result) error) err
 			index++
 			s := &session{opts: opts, file: f, sc: sc, arm: arm, budget: b, res: &res, step: -1, replaced: map[string]bool{}}
 			s.store = newStore(*sc.Agent, sc.InitialDocs)
-			s.store.labels = f.SchemaVersion >= 2
+			// Arms A and B keep the v1 rendering; C and D label rev and supersedes.
+			s.store.labels = f.SchemaVersion >= 2 && (arm == ArmC || arm == ArmD)
 			s.newRunner(s.provision(RefreshBoot, SourceBoot, ""))
 			var runErr error
 			for i, st := range sc.Steps {

@@ -18,7 +18,8 @@ import (
 
 // SchemaVersion is the newest version of the scenario and result formats.
 // Version 1 files are still accepted and replay exactly as before; version 2
-// adds arm D and renders "doc_id@rev" and supersedes labels on every rule.
+// adds arm D and, in arms C and D, renders "doc_id@rev" and supersedes labels
+// on every rule (arms A and B keep the version 1 rendering).
 const (
 	SchemaVersion   = 2
 	SchemaVersionV1 = 1

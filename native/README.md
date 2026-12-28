@@ -910,10 +910,13 @@ answers every tool call before dispatch (stubbed `bash`, rejected
   edit, advisory mark, agent note or stale revision never replaces anything.
 
 Schema v1 files replay exactly as before (default `arm_order` `A`, `B`, `C`).
-Schema v2 adds arm D (default `arm_order` `A`, `B`, `C`, `D`) and labels every
-rule in the system prompt and in reminders with `doc_id@rev`, plus
-`supersedes <doc_id@rev>` when it replaces an earlier approved revision or the
-document named by `supersedes`, so C is a fair, revised control for D.
+Schema v2 adds arm D (default `arm_order` `A`, `B`, `C`, `D`). In arms C and
+D, every rule in the system prompt and in reminders is labelled `doc_id@rev`,
+plus `supersedes <doc_id@rev>` when it replaces an earlier approved revision or
+the document named by `supersedes`, so C is a fair, revised control for D.
+Arms A and B keep the schema v1 rendering (`doc_id` only). The recorded
+revisions match whole rendered lines, with or without the supersedes label, so
+a later, lower revision never drops a block already rendered.
 `--arms` defaults to each scenario's `arm_order`.
 
 Every result records what actually reached the model: `serialized_inputs` has
