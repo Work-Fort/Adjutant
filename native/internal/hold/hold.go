@@ -27,13 +27,6 @@ import (
 	"sync"
 	"syscall"
 	"time"
-
-	adjutantv1 "github.com/Work-Fort/Proto/gen/go/workfort/adjutant/v1"
-	commonv1 "github.com/Work-Fort/Proto/gen/go/workfort/common/v1"
-	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
-	"google.golang.org/protobuf/proto"
-
-	"github.com/Work-Fort/Adjutant/native/internal/holdclient"
 )
 
 // DefaultDeadline bounds each cancellation step.
@@ -42,6 +35,45 @@ const DefaultDeadline = 5 * time.Second
 // ErrLatched is returned for anything asked of a latched Gate.
 var ErrLatched = errors.New("hold: admission is closed by a Flow hold")
 
+// Kinds of an Attempt.
+const (
+	AttemptWorker = "worker" // a one-shot worker's spawn attempt
+	AttemptAgent  = "agent"  // one incarnation of a persistent runner
+)
+
+// Attempt names the run of a runner that a hold is for. The zero value names
+// none.
+type Attempt struct {
+	Kind string // AttemptWorker, AttemptAgent or ""
+	// SpawnAttemptID and VMID are set for AttemptWorker.
+	SpawnAttemptID string
+	VMID           string
+	// IncarnationID is set for AttemptAgent.
+	IncarnationID string
+}
+
+// Interrupt is a hold that latches the gate.
+type Interrupt struct {
+	HoldID     string
+	Generation uint32
+	Attempt    Attempt
+	Reason     string
+}
+
+// ref is the hold's ID and generation, zero for nil.
+func (in *Interrupt) ref() (id string, gen uint32) {
+	if in == nil {
+		return "", 0
+	}
+	return in.HoldID, in.Generation
+}
+
+// Release ends the hold with the same ID and generation.
+type Release struct {
+	HoldID     string
+	Generation uint32
+}
+
 // Canceller stops one piece of in-flight work. It must return by ctx's deadline.
 type Canceller func(ctx context.Context) error
 
@@ -49,7 +81,7 @@ type Canceller func(ctx context.Context) error
 type Gate struct {
 	mu        sync.Mutex
 	closed    bool
-	interrupt *adjutantv1.RunnerInterrupt
+	interrupt *Interrupt
 	latched   chan struct{}
 	released  chan struct{} // closed when a matching release reopens the gate
 	unknown   bool          // latched by a corrupt state file: no hold known yet
@@ -131,7 +163,7 @@ func (g *Gate) Latched() <-chan struct{} {
 }
 
 // Interrupt is the hold that latched the gate, or nil.
-func (g *Gate) Interrupt() *adjutantv1.RunnerInterrupt {
+func (g *Gate) Interrupt() *Interrupt {
 	if g == nil {
 		return nil
 	}
@@ -140,7 +172,8 @@ func (g *Gate) Interrupt() *adjutantv1.RunnerInterrupt {
 	if g.interrupt == nil {
 		return nil
 	}
-	return proto.Clone(g.interrupt).(*adjutantv1.RunnerInterrupt)
+	in := *g.interrupt
+	return &in
 }
 
 // Start starts cmd in a process group of its own and tracks it until done is
@@ -241,7 +274,8 @@ func (r Report) Partial() bool { return len(r.Failed) > 0 || len(r.Survivors) > 
 // Latch closes admission at once, then runs every canceller together, each
 // within the deadline, and then kills the tracked process trees within the
 // deadline: at most twice the deadline in all. A second Latch does nothing.
-func (g *Gate) Latch(ctx context.Context, in *adjutantv1.RunnerInterrupt) Report {
+func (g *Gate) Latch(ctx context.Context, in *Interrupt) Report {
+	id, gen := in.ref()
 	g.mu.Lock()
 	if g.closed {
 		g.adoptLocked(in)
@@ -259,7 +293,8 @@ func (g *Gate) Latch(ctx context.Context, in *adjutantv1.RunnerInterrupt) Report
 	g.closed = !brokenLatch
 	g.released = make(chan struct{})
 	if in != nil {
-		g.interrupt = proto.Clone(in).(*adjutantv1.RunnerInterrupt)
+		held := *in
+		g.interrupt = &held
 	}
 	close(g.latched)
 	cancels := make([]named, 0, len(g.cancels))
@@ -273,7 +308,7 @@ func (g *Gate) Latch(ctx context.Context, in *adjutantv1.RunnerInterrupt) Report
 	}
 	g.mu.Unlock()
 	g.logf("hold: admission closed (hold %s generation %d); cancelling %d task(s) and %d process group(s)",
-		in.GetHoldId(), in.GetGeneration(), len(cancels), len(pids))
+		id, gen, len(cancels), len(pids))
 
 	// Note the trees now: closing an agent orphans tools that left its
 	// process group, and an orphan is no longer a descendant.
@@ -281,7 +316,7 @@ func (g *Gate) Latch(ctx context.Context, in *adjutantv1.RunnerInterrupt) Report
 
 	rep := Report{Latched: true}
 	if stateErr != nil {
-		g.logf("hold: could not store hold %s: %v", in.GetHoldId(), stateErr)
+		g.logf("hold: could not store hold %s: %v", id, stateErr)
 		rep.Failed = append(rep.Failed, "hold state")
 	}
 	var mu sync.Mutex
@@ -325,32 +360,6 @@ func (g *Gate) runCanceller(ctx context.Context, c named) error {
 	case <-ctx.Done():
 		g.logf("hold: cancelling %s: missed the %s deadline", c.name, g.deadline)
 		return ctx.Err()
-	}
-}
-
-// Handler returns the hold client's delivery callback. A hold whose attempt
-// is own latches the gate, and so does one that the gate already holds by its
-// hold_id (stored before a restart, for the old incarnation) or that names the
-// hold of a corrupt state file; holds for other attempts are logged and left
-// alone. A release reopens the gate only when its hold_id and generation
-// match (Release). onLatch, if set, receives the report.
-func (g *Gate) Handler(own *commonv1.AgentAttempt, onLatch func(*adjutantv1.RunnerInterrupt, Report)) func(context.Context, holdclient.Event) {
-	return func(ctx context.Context, ev holdclient.Event) {
-		switch {
-		case ev.Kind == holdclient.KindRelease && ev.Release != nil:
-			g.Release(ev.Release)
-			return
-		case ev.Kind != holdclient.KindHold || ev.Interrupt == nil:
-			return
-		}
-		if !proto.Equal(ev.Interrupt.GetAttempt(), own) && !g.holding(ev.Interrupt.GetHoldId()) {
-			g.logf("hold: ignored hold %s: not for this attempt", ev.Interrupt.GetHoldId())
-			return
-		}
-		rep := g.Latch(ctx, ev.Interrupt)
-		if rep.Latched && onLatch != nil {
-			onLatch(ev.Interrupt, rep)
-		}
 	}
 }
 
@@ -493,20 +502,21 @@ func (g *Gate) Refusal() string {
 // adoptLocked takes in as the hold of an already latched gate when it differs
 // from the one known (a corrupt state file, or a new generation), and stores
 // it, so that its release reopens the gate.
-func (g *Gate) adoptLocked(in *adjutantv1.RunnerInterrupt) {
-	if in == nil || in.GetHoldId() == "" {
+func (g *Gate) adoptLocked(in *Interrupt) {
+	if in == nil || in.HoldID == "" {
 		return
 	}
 	cur := g.interrupt
-	if !g.unknown && cur != nil && cur.GetHoldId() == in.GetHoldId() && cur.GetGeneration() >= in.GetGeneration() {
+	if !g.unknown && cur != nil && cur.HoldID == in.HoldID && cur.Generation >= in.Generation {
 		return
 	}
 	if err := g.store.Save(in); err != nil {
-		g.logf("hold: could not store hold %s: %v", in.GetHoldId(), err)
+		g.logf("hold: could not store hold %s: %v", in.HoldID, err)
 	}
-	g.interrupt = proto.Clone(in).(*adjutantv1.RunnerInterrupt)
+	held := *in
+	g.interrupt = &held
 	g.unknown = false
-	g.logf("hold: latched gate now held by hold %s generation %d", in.GetHoldId(), in.GetGeneration())
+	g.logf("hold: latched gate now held by hold %s generation %d", in.HoldID, in.Generation)
 }
 
 // Restore latches the gate at boot, before anything is admitted, when the
@@ -533,10 +543,8 @@ func (g *Gate) Restore() Report {
 		rep.Reason = ReasonCorruptState
 		g.logf("hold: %s: %v; holding until Flow names the hold and releases it", g.store.Path(), err)
 	} else {
-		g.interrupt = &adjutantv1.RunnerInterrupt{
-			HoldId: st.GetHoldId(), Generation: st.GetGeneration(), Attempt: st.GetAttempt(),
-		}
-		g.logf("hold: stored hold %s generation %d latched at boot", st.GetHoldId(), st.GetGeneration())
+		g.interrupt = st
+		g.logf("hold: stored hold %s generation %d latched at boot", st.HoldID, st.Generation)
 	}
 	close(g.latched)
 	g.mu.Unlock()
@@ -548,7 +556,7 @@ func (g *Gate) Restore() Report {
 // incarnation). Anything else is ignored. It clears the stored hold. The
 // interrupted turn is never resumed: waiters get ErrReleased and the next
 // start is fresh.
-func (g *Gate) Release(rel *adjutantv1.RunnerRelease) bool {
+func (g *Gate) Release(rel *Release) bool {
 	if g == nil || rel == nil {
 		return false
 	}
@@ -559,11 +567,11 @@ func (g *Gate) Release(rel *adjutantv1.RunnerRelease) bool {
 	case !g.closed:
 		return false
 	case g.unknown || cur == nil:
-		g.logf("hold: ignored release of %s generation %d: the hold is not known", rel.GetHoldId(), rel.GetGeneration())
+		g.logf("hold: ignored release of %s generation %d: the hold is not known", rel.HoldID, rel.Generation)
 		return false
-	case rel.GetHoldId() != cur.GetHoldId() || rel.GetGeneration() != cur.GetGeneration():
+	case rel.HoldID != cur.HoldID || rel.Generation != cur.Generation:
 		g.logf("hold: ignored release of %s generation %d: holding %s generation %d",
-			rel.GetHoldId(), rel.GetGeneration(), cur.GetHoldId(), cur.GetGeneration())
+			rel.HoldID, rel.Generation, cur.HoldID, cur.Generation)
 		return false
 	}
 	if err := g.store.Clear(); err != nil {
@@ -574,7 +582,7 @@ func (g *Gate) Release(rel *adjutantv1.RunnerRelease) bool {
 	g.interrupt = nil
 	g.latched = make(chan struct{})
 	close(g.released)
-	g.logf("hold: released hold %s generation %d; admission is open", rel.GetHoldId(), rel.GetGeneration())
+	g.logf("hold: released hold %s generation %d; admission is open", rel.HoldID, rel.Generation)
 	return true
 }
 
@@ -616,7 +624,7 @@ func (g *Gate) Released() <-chan struct{} {
 
 // Held is the hold that latched the gate, for the hold client to follow its
 // release after a restart; nil when open or the hold is not known.
-func (g *Gate) Held() *flowv1.Hold {
+func (g *Gate) Held() *Interrupt {
 	if g == nil {
 		return nil
 	}
@@ -625,11 +633,8 @@ func (g *Gate) Held() *flowv1.Hold {
 	if !g.closed || g.unknown || g.interrupt == nil {
 		return nil
 	}
-	return &flowv1.Hold{
-		HoldId:     g.interrupt.GetHoldId(),
-		Generation: g.interrupt.GetGeneration(),
-		Attempt:    proto.Clone(g.interrupt.GetAttempt()).(*commonv1.AgentAttempt),
-	}
+	in := *g.interrupt
+	return &in
 }
 
 // holding reports whether the gate is latched by hold id, or by a hold not
@@ -637,5 +642,6 @@ func (g *Gate) Held() *flowv1.Hold {
 func (g *Gate) holding(id string) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return g.closed && (g.unknown || g.interrupt.GetHoldId() == id)
+	held, _ := g.interrupt.ref()
+	return g.closed && (g.unknown || held == id)
 }

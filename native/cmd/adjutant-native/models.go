@@ -20,6 +20,7 @@ import (
 	"github.com/Work-Fort/Adjutant/native/internal/anthropic"
 	"github.com/Work-Fort/Adjutant/native/internal/catalog"
 	"github.com/Work-Fort/Adjutant/native/internal/config"
+	"github.com/Work-Fort/Adjutant/native/internal/hive"
 	"github.com/Work-Fort/Adjutant/native/internal/llm"
 	"github.com/Work-Fort/Adjutant/native/internal/network"
 )
@@ -162,7 +163,7 @@ func modelsRound(ctx context.Context, cfg config.Config, account string, push, a
 	if !complete {
 		log.Printf("adjutant-native models: the model list is not whole (cut off or more pages): pushing without complete")
 	}
-	if err := catalog.PushList(ctx, cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, account, kept, complete); err != nil {
+	if err := hive.PushModels(ctx, cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, account, kept, complete); err != nil {
 		return err
 	}
 	log.Printf("adjutant-native models: pushed %d model(s) for account %s (complete=%t)", len(kept), account, complete)
@@ -194,7 +195,7 @@ func discoverModels(ctx context.Context, cfg config.Config) ([]catalog.Model, bo
 		if err != nil {
 			return nil, false, err
 		}
-		return catalog.ListAnthropicWhole(ctx, c.API())
+		return c.ListModels(ctx)
 	}
 	transport, err := config.ProviderTransport(cfg.OpenAITLS)
 	if err != nil {

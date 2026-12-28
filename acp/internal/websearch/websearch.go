@@ -24,10 +24,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-
-	adjutantv1 "github.com/Work-Fort/Proto/gen/go/workfort/adjutant/v1"
-	"github.com/Work-Fort/Proto/wire"
-	"google.golang.org/protobuf/proto"
 )
 
 // Command is the subcommand of adjutant, and the name of the symlink, that
@@ -160,6 +156,21 @@ type Env struct {
 	Command func(ctx context.Context, name string, args ...string) *exec.Cmd
 }
 
+// ToolBinding is one tool account that Hive grants the agent. It names where
+// the credential is, never the credential.
+type ToolBinding struct {
+	Tool          string
+	ToolAccountID string
+	// CredentialSource is nil when Hive names none.
+	CredentialSource *ToolCredentialSource
+}
+
+// ToolCredentialSource is where the credential of a ToolBinding is.
+type ToolCredentialSource struct {
+	Kind string
+	Ref  string
+}
+
 // Provider is one search backend.
 type Provider interface {
 	Name() string
@@ -208,7 +219,7 @@ func RunCLI(args []string, env Env, stdout, stderr io.Writer) int {
 
 	q := Query{}
 	fail := func(e *Error) int {
-		writeJSON(stdout, response(q.Text, *providerName, nil, e))
+		writeResponse(stdout, q.Text, *providerName, nil, e)
 		fmt.Fprintf(stderr, "websearch: %s\n", e.Message)
 		if e.Code == CodeUsage {
 			fmt.Fprint(stderr, "\n"+usage)
@@ -238,13 +249,7 @@ func RunCLI(args []string, env Env, stdout, stderr io.Writer) int {
 		if fs.NArg() > 0 {
 			return usageErr("--providers takes no query")
 		}
-		out := &adjutantv1.WebSearchProviders{}
-		for i, p := range Providers {
-			e := p.Ready(env)
-			out.Providers = append(out.Providers, &adjutantv1.WebSearchProvider{
-				Name: p.Name(), Default: proto.Bool(i == 0), Ready: proto.Bool(e == nil), Error: e.proto()})
-		}
-		writeJSON(stdout, out)
+		writeProviders(stdout, env)
 		return ExitOK
 	}
 
@@ -281,7 +286,7 @@ func RunCLI(args []string, env Env, stdout, stderr io.Writer) int {
 	if e != nil {
 		return fail(e)
 	}
-	writeJSON(stdout, response(q.Text, p.Name(), results, nil))
+	writeResponse(stdout, q.Text, p.Name(), results, nil)
 	return ExitOK
 }
 
@@ -311,33 +316,6 @@ func logUsage(stderr io.Writer, p Provider, env Env, results []Result, e *Error)
 	}
 	fmt.Fprintf(stderr, "websearch: usage provider=%s tool=%s tool_account_id=%s scope=invocation outcome=%s results=%d\n",
 		p.Name(), tool, account, outcome, len(results))
-}
-
-// response is the output of one search: results, or the failure e.
-func response(query, provider string, results []Result, e *Error) *adjutantv1.WebSearchResponse {
-	r := &adjutantv1.WebSearchResponse{Query: proto.String(query), Provider: proto.String(provider), Error: e.proto()}
-	for _, res := range results {
-		r.Results = append(r.Results, &adjutantv1.WebSearchResult{
-			Rank: res.Rank, Title: proto.String(res.Title), Url: res.URL, Snippet: res.Snippet, Provider: res.Provider})
-	}
-	return r
-}
-
-func (e *Error) proto() *adjutantv1.WebSearchError {
-	if e == nil {
-		return nil
-	}
-	return &adjutantv1.WebSearchError{Code: e.Code, Message: e.Message}
-}
-
-// writeJSON prints m as one line of snake_case ProtoJSON (Proto's wire
-// helpers). Empty lists, such as no results, are left out.
-func writeJSON(w io.Writer, m proto.Message) {
-	b, err := wire.Marshal(m)
-	if err != nil {
-		b = []byte(`{"error":{"code":"` + CodeBadResponse + `","message":"could not encode the output"}}`)
-	}
-	_, _ = w.Write(append(b, '\n'))
 }
 
 // Dispatch runs websearch when args (os.Args) call it, as `websearch ...`

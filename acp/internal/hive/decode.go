@@ -116,9 +116,7 @@ func decodeProvisioning(body []byte) (ProvisioningResponse, error) {
 			Org: int(rc.GetOrg()), Team: int(rc.GetTeam()), Project: int(rc.GetProject()), Agent: int(rc.GetMemory()),
 		}
 	}
-	if tb := in.GetToolBindings(); len(tb) > 0 {
-		out.ToolBindings = ToolBindings(tb)
-	}
+	out.ToolBindings = toolBindings(in.GetToolBindings())
 	if h := in.GetHandoff(); h != nil {
 		out.Handoff = &HandoffNote{Content: h.GetContent(), UpdatedAt: rawStamp(legacy.Handoff, h.GetUpdatedAt())}
 	}

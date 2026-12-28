@@ -19,7 +19,7 @@ type FollowOptions struct {
 	Logf   func(string, ...any)
 	// OnLatch, if set, receives the report of each latch after it was
 	// reported to Flow.
-	OnLatch func(*adjutantv1.RunnerInterrupt, Report)
+	OnLatch func(*Interrupt, Report)
 	// MinBackoff and MaxBackoff bound the waits after errors of the hold
 	// client and the acks; AckAttempts bounds the tries of one ack. Zero keeps
 	// the holdclient defaults (tests shorten them).
@@ -37,14 +37,14 @@ type Follower struct {
 	client  *holdclient.Client
 	rep     *holdclient.Reporter
 	handle  func(context.Context, holdclient.Event)
-	onLatch func(*adjutantv1.RunnerInterrupt, Report)
+	onLatch func(*Interrupt, Report)
 	done    chan struct{}
 }
 
 // Follow starts the Flow hold client and its status reporter from the
 // environment and latches g on a hold of the runner's own attempt, until ctx
 // ends. It returns false, after logging why, when holds are off.
-func Follow(ctx context.Context, g *Gate, getenv func(string) string, logf func(string, ...any), onLatch func(*adjutantv1.RunnerInterrupt, Report)) bool {
+func Follow(ctx context.Context, g *Gate, getenv func(string) string, logf func(string, ...any), onLatch func(*Interrupt, Report)) bool {
 	return Start(ctx, g, FollowOptions{Getenv: getenv, Logf: logf, OnLatch: onLatch}) != nil
 }
 
@@ -77,7 +77,7 @@ func Start(ctx context.Context, g *Gate, opts FollowOptions) *Follower {
 	}
 	f.handle = g.Handler(cfg.Attempt, f.latched)
 	// A hold stored before a restart: follow its release straight away.
-	f.client.Resume(g.Held())
+	f.client.Resume(heldProto(g.Held()))
 	go func() {
 		defer close(f.done)
 		defer f.rep.Close()
@@ -123,12 +123,12 @@ func (f *Follower) Deliver(ctx context.Context, ev holdclient.Event) {
 
 // latched reports the outcome of a latch: quiesced when every local cancel
 // was confirmed, partial with the count still unconfirmed otherwise.
-func (f *Follower) latched(in *adjutantv1.RunnerInterrupt, rep Report) {
+func (f *Follower) latched(in *Interrupt, rep Report) {
 	if rep.Partial() {
-		f.rep.Partial(in.GetHoldId(), in.GetGeneration(), holdclient.ReasonCleanupTimeout,
+		f.rep.Partial(in.HoldID, in.Generation, holdclient.ReasonCleanupTimeout,
 			len(rep.Failed)+len(rep.Survivors))
 	} else {
-		f.rep.Quiesced(in.GetHoldId(), in.GetGeneration())
+		f.rep.Quiesced(in.HoldID, in.Generation)
 	}
 	if f.onLatch != nil {
 		f.onLatch(in, rep)
@@ -139,7 +139,7 @@ func (f *Follower) latched(in *adjutantv1.RunnerInterrupt, rep Report) {
 // refuses for the old attempt; the Gate decides (by hold_id).
 func (f *Follower) heldAfterRestart(in *adjutantv1.RunnerInterrupt) bool {
 	h := f.gate.Held()
-	return h != nil && h.GetHoldId() == in.GetHoldId()
+	return h != nil && h.HoldID == in.GetHoldId()
 }
 
 // Turn runs one turn that a hold cancels, as the runners do. While latched it

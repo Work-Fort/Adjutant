@@ -45,9 +45,9 @@ declare -A allowed=(
   [native/internal/hive/handoff.go]=1
   # PUT /v1/catalog/accounts/{account}/models
   [acp/internal/hive/models.go]=1
-  [native/internal/catalog/catalog.go]=2
+  [native/internal/hive/catalog.go]=2
   # Sign-in request and state (SignInRequest, ReportSignInStateRequest)
-  [acp/internal/signin/hive.go]=1
+  [acp/internal/hive/signin.go]=1
   [native/internal/hive/signin.go]=1
 )
 

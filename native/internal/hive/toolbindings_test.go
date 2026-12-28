@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Adjutant/native/internal/config"
+	"github.com/Work-Fort/Adjutant/native/internal/websearch"
 )
 
 func TestProvisioningToolBindings(t *testing.T) {
@@ -28,10 +29,10 @@ func TestProvisioningToolBindings(t *testing.T) {
 		t.Fatalf("want 2 bindings (the bad one left out), got %v", prov.ToolBindings)
 	}
 	b := prov.ToolBindings[0]
-	if b.GetTool() != "web-search.brave" || b.GetToolAccountId() != "tac_0123456789abcdef" || b.GetCredentialSource().GetKind() != "file" || b.GetCredentialSource().GetRef() != "brave" {
+	if b.Tool != "web-search.brave" || b.ToolAccountID != "tac_0123456789abcdef" || b.CredentialSource == nil || *b.CredentialSource != (websearch.ToolCredentialSource{Kind: "file", Ref: "brave"}) {
 		t.Errorf("binding %v", b)
 	}
-	if prov.ToolBindings[1].GetToolAccountId() != "tac_camel" {
+	if prov.ToolBindings[1].ToolAccountID != "tac_camel" {
 		t.Errorf("camelCase binding %v", prov.ToolBindings[1])
 	}
 }
@@ -57,7 +58,7 @@ func TestFetchToolBindings(t *testing.T) {
 	}))
 	defer srv.Close()
 	got, err := FetchToolBindings(context.Background(), srv.URL, "tok", config.TLSConfig{}, 1, time.Millisecond)
-	if err != nil || len(got) != 1 || got[0].GetToolAccountId() != "tac_1" {
+	if err != nil || len(got) != 1 || got[0].ToolAccountID != "tac_1" {
 		t.Fatalf("got %v, %v", got, err)
 	}
 	if _, err := FetchToolBindings(context.Background(), srv.URL, "other", config.TLSConfig{}, 1, time.Millisecond); err == nil {

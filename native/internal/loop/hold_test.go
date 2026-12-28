@@ -11,8 +11,6 @@ import (
 	"testing"
 	"time"
 
-	adjutantv1 "github.com/Work-Fort/Proto/gen/go/workfort/adjutant/v1"
-
 	"github.com/Work-Fort/Adjutant/native/internal/hold"
 	"github.com/Work-Fort/Adjutant/native/internal/shell"
 )
@@ -42,7 +40,7 @@ func TestHoldKillsLongBashToolWithDescendantsAndRefusesNext(t *testing.T) {
 			}
 		}
 	}
-	g.Latch(context.Background(), &adjutantv1.RunnerInterrupt{HoldId: "hld_1", Generation: 1})
+	g.Latch(context.Background(), &hold.Interrupt{HoldID: "hld_1", Generation: 1})
 	select {
 	case <-out:
 	case <-time.After(5 * time.Second):

@@ -17,8 +17,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
 )
 
 // ExitSignIn is the exit code of a worker that stopped because the provider
@@ -130,6 +128,16 @@ type Instance struct {
 	IntegrationConfigs []Integration `json:"integration_configs"`
 }
 
+// Attachment is one file attached to a work item. It has no field for Flow's
+// signed links, so they cannot reach a prompt, a log or a report.
+type Attachment struct {
+	ID          string
+	WorkItemID  string
+	Filename    string
+	ContentType string
+	SizeBytes   int64
+}
+
 // Context is everything the worker knows about its assignment.
 type Context struct {
 	Item     WorkItem
@@ -140,7 +148,7 @@ type Context struct {
 	// Attachments are the files attached to the item, without signed links.
 	// FetchContext leaves them empty; the runner reads them with its Flow
 	// client (flowclient.ItemAttachmentsFromEnv).
-	Attachments []*flowv1.WorkItemAttachment
+	Attachments []Attachment
 	// AttachmentsUnavailable tells that the attachment list could not be read.
 	// The prompt then says so, and the worker goes ahead (fail open).
 	AttachmentsUnavailable bool

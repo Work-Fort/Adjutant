@@ -8,14 +8,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	hivev1 "github.com/Work-Fort/Proto/gen/go/workfort/hive/v1"
 )
 
 // hiveEnv is testEnv (with a key in bx's own place, which Hive mode must not
 // use) plus the variables the runner sets with Hive: the bindings and a
 // credential folder. It returns the folder.
-func hiveEnv(t *testing.T, bin string, bindings []*hivev1.ToolBinding) (Env, string) {
+func hiveEnv(t *testing.T, bin string, bindings []ToolBinding) (Env, string) {
 	t.Helper()
 	env, _ := testEnv(t, bin, `{"api_key":"`+testKey+`"}`)
 	dir := t.TempDir()
@@ -47,16 +45,16 @@ func writeKey(t *testing.T, dir, ref, key string) string {
 	return path
 }
 
-func braveBinding(kind, ref string) *hivev1.ToolBinding {
-	return &hivev1.ToolBinding{
+func braveBinding(kind, ref string) ToolBinding {
+	return ToolBinding{
 		Tool:             BraveToolID,
-		ToolAccountId:    "tac_0123456789abcdef",
-		CredentialSource: &hivev1.ToolCredentialSource{Kind: kind, Ref: ref},
+		ToolAccountID:    "tac_0123456789abcdef",
+		CredentialSource: &ToolCredentialSource{Kind: kind, Ref: ref},
 	}
 }
 
 func TestBindingsEnviron(t *testing.T) {
-	if got := BindingsEnviron(false, []*hivev1.ToolBinding{braveBinding("file", "brave")}, "/x"); got != nil {
+	if got := BindingsEnviron(false, []ToolBinding{braveBinding("file", "brave")}, "/x"); got != nil {
 		t.Errorf("without Hive: %q", got)
 	}
 	got := BindingsEnviron(true, nil, "relative")
@@ -64,7 +62,7 @@ func TestBindingsEnviron(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("got %q, want %q", got, want)
 	}
-	got = BindingsEnviron(true, []*hivev1.ToolBinding{braveBinding("file", "brave")}, "/run/x")
+	got = BindingsEnviron(true, []ToolBinding{braveBinding("file", "brave")}, "/run/x")
 	if !strings.Contains(got[0], `"tool_account_id":"tac_0123456789abcdef"`) || !strings.Contains(got[0], `"credential_source":{"kind":"file","ref":"brave"}`) {
 		t.Errorf("bindings JSON %q", got[0])
 	}
@@ -72,8 +70,8 @@ func TestBindingsEnviron(t *testing.T) {
 
 func TestHiveBindingPresent(t *testing.T) {
 	bin, argsFile, _ := fakeBx(t, "cp \"$3\" \"$(dirname \"$0\")/config\"; cat <<'EOF'\n"+braveAnswer+"\nEOF")
-	other := &hivev1.ToolBinding{Tool: "web-search.other", ToolAccountId: "tac_other", CredentialSource: &hivev1.ToolCredentialSource{Kind: "file", Ref: "other"}}
-	env, dir := hiveEnv(t, bin, []*hivev1.ToolBinding{other, braveBinding("file", "brave-search")})
+	other := ToolBinding{Tool: "web-search.other", ToolAccountID: "tac_other", CredentialSource: &ToolCredentialSource{Kind: "file", Ref: "other"}}
+	env, dir := hiveEnv(t, bin, []ToolBinding{other, braveBinding("file", "brave-search")})
 	writeKey(t, dir, "brave-search", "  "+testKey+"\n")
 	code, resp, _, stderr := run(env, "go")
 	if code != ExitOK || len(resp.Results) != 3 {
@@ -106,7 +104,7 @@ func TestHiveBindingPresent(t *testing.T) {
 // runs, no usage line, and the key in bx's own place is not used.
 func TestHiveBindingFailsClosed(t *testing.T) {
 	for name, tc := range map[string]struct {
-		bindings []*hivev1.ToolBinding
+		bindings []ToolBinding
 		raw      string // replaces the bindings JSON when set
 		file     string // ref folder whose api-key to create
 		key      string // its content, default testKey
@@ -114,20 +112,20 @@ func TestHiveBindingFailsClosed(t *testing.T) {
 		want     string
 	}{
 		"absent":         {bindings: nil, want: "grants this agent no web-search.brave tool account"},
-		"other tool":     {bindings: []*hivev1.ToolBinding{{Tool: "web-search.other", CredentialSource: &hivev1.ToolCredentialSource{Kind: "file", Ref: "brave"}}}, file: "brave", want: "no web-search.brave tool account"},
-		"unknown kind":   {bindings: []*hivev1.ToolBinding{braveBinding("vault", "brave")}, file: "brave", want: `kind "vault"`},
-		"no source":      {bindings: []*hivev1.ToolBinding{{Tool: BraveToolID, ToolAccountId: "tac_x"}}, want: `kind ""`},
-		"missing file":   {bindings: []*hivev1.ToolBinding{braveBinding("file", "brave")}, want: "is not a readable file"},
-		"bad ref slash":  {bindings: []*hivev1.ToolBinding{braveBinding("file", "sub/brave")}, want: "not a bare name"},
-		"bad ref abs":    {bindings: []*hivev1.ToolBinding{braveBinding("file", "/etc/passwd")}, want: "not a bare name"},
-		"bad ref dotdot": {bindings: []*hivev1.ToolBinding{braveBinding("file", "..")}, want: "not a bare name"},
-		"bad ref dots":   {bindings: []*hivev1.ToolBinding{braveBinding("file", "a..b")}, want: "not a bare name"},
-		"bad ref bslash": {bindings: []*hivev1.ToolBinding{braveBinding("file", `a\b`)}, want: "not a bare name"},
-		"bad ref upper":  {bindings: []*hivev1.ToolBinding{braveBinding("file", "Brave")}, want: "not a bare name"},
-		"empty key":      {bindings: []*hivev1.ToolBinding{braveBinding("file", "brave")}, file: "brave", key: " \n", want: "is not a readable file"},
-		"two lines":      {bindings: []*hivev1.ToolBinding{braveBinding("file", "brave")}, file: "brave", key: "a\nb", want: "is not a readable file"},
-		"folder no key":  {bindings: []*hivev1.ToolBinding{braveBinding("file", "brave")}, dirOnly: "brave", want: "is not a readable file"},
-		"empty ref":      {bindings: []*hivev1.ToolBinding{braveBinding("file", "")}, want: "not a bare name"},
+		"other tool":     {bindings: []ToolBinding{{Tool: "web-search.other", CredentialSource: &ToolCredentialSource{Kind: "file", Ref: "brave"}}}, file: "brave", want: "no web-search.brave tool account"},
+		"unknown kind":   {bindings: []ToolBinding{braveBinding("vault", "brave")}, file: "brave", want: `kind "vault"`},
+		"no source":      {bindings: []ToolBinding{{Tool: BraveToolID, ToolAccountID: "tac_x"}}, want: `kind ""`},
+		"missing file":   {bindings: []ToolBinding{braveBinding("file", "brave")}, want: "is not a readable file"},
+		"bad ref slash":  {bindings: []ToolBinding{braveBinding("file", "sub/brave")}, want: "not a bare name"},
+		"bad ref abs":    {bindings: []ToolBinding{braveBinding("file", "/etc/passwd")}, want: "not a bare name"},
+		"bad ref dotdot": {bindings: []ToolBinding{braveBinding("file", "..")}, want: "not a bare name"},
+		"bad ref dots":   {bindings: []ToolBinding{braveBinding("file", "a..b")}, want: "not a bare name"},
+		"bad ref bslash": {bindings: []ToolBinding{braveBinding("file", `a\b`)}, want: "not a bare name"},
+		"bad ref upper":  {bindings: []ToolBinding{braveBinding("file", "Brave")}, want: "not a bare name"},
+		"empty key":      {bindings: []ToolBinding{braveBinding("file", "brave")}, file: "brave", key: " \n", want: "is not a readable file"},
+		"two lines":      {bindings: []ToolBinding{braveBinding("file", "brave")}, file: "brave", key: "a\nb", want: "is not a readable file"},
+		"folder no key":  {bindings: []ToolBinding{braveBinding("file", "brave")}, dirOnly: "brave", want: "is not a readable file"},
+		"empty ref":      {bindings: []ToolBinding{braveBinding("file", "")}, want: "not a bare name"},
 		"unreadable":     {raw: "not json", want: "not readable"},
 	} {
 		t.Run(name, func(t *testing.T) {

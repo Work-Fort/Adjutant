@@ -16,6 +16,7 @@ import (
 	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
 
 	"github.com/Work-Fort/Adjutant/native/internal/protoread"
+	"github.com/Work-Fort/Adjutant/native/internal/worker"
 )
 
 // AttachmentsTimeout bounds the attachment list read at the start of a worker.
@@ -32,10 +33,10 @@ var ErrAttachmentsResponse = errors.New("the answer is neither a list of attachm
 // wrapper; both are read. Elements are decoded with the generated Proto type;
 // an element that is not an object is left out and counted in the log.
 //
-// The signed links (url, download_url, url_expires_at) are cleared from every
+// The signed links (url, download_url, url_expires_at) are left out of every
 // attachment, so they cannot reach a prompt, a log or a report. Errors carry
 // only the status code, never Flow's answer.
-func (c *Client) ListItemAttachments(ctx context.Context, itemID string) ([]*flowv1.WorkItemAttachment, error) {
+func (c *Client) ListItemAttachments(ctx context.Context, itemID string) ([]worker.Attachment, error) {
 	path := "/v1/items/" + url.PathEscape(itemID) + "/attachments"
 	data, err := c.do(ctx, http.MethodGet, path, nil, nil, http.StatusOK)
 	if err != nil {
@@ -49,12 +50,12 @@ func (c *Client) ListItemAttachments(ctx context.Context, itemID string) ([]*flo
 }
 
 // DecodeAttachments reads an attachment list answer for ListItemAttachments.
-func DecodeAttachments(data []byte) ([]*flowv1.WorkItemAttachment, error) {
+func DecodeAttachments(data []byte) ([]worker.Attachment, error) {
 	raw, ok := protoread.List(data, "attachments")
 	if !ok && !emptyWrapper(data) {
 		return nil, fmt.Errorf("flow: list attachments: %w", ErrAttachmentsResponse)
 	}
-	out := make([]*flowv1.WorkItemAttachment, 0, len(raw))
+	out := make([]worker.Attachment, 0, len(raw))
 	skipped := 0
 	for _, r := range raw {
 		a := &flowv1.WorkItemAttachment{}
@@ -62,8 +63,10 @@ func DecodeAttachments(data []byte) ([]*flowv1.WorkItemAttachment, error) {
 			skipped++
 			continue
 		}
-		a.Url, a.DownloadUrl, a.UrlExpiresAt = "", "", nil
-		out = append(out, a)
+		out = append(out, worker.Attachment{
+			ID: a.GetId(), WorkItemID: a.GetWorkItemId(), Filename: a.GetFilename(),
+			ContentType: a.GetContentType(), SizeBytes: a.GetSizeBytes(),
+		})
 	}
 	if skipped > 0 {
 		log.Printf("flow: attachments: left out %d list entries that are not objects", skipped)
@@ -88,7 +91,7 @@ func emptyWrapper(data []byte) bool {
 
 // ItemAttachmentsFromEnv lists a work item's attachments with the Flow client
 // of the environment (ConfigFromEnv), within AttachmentsTimeout.
-func ItemAttachmentsFromEnv(ctx context.Context, getenv func(string) string, itemID string) ([]*flowv1.WorkItemAttachment, error) {
+func ItemAttachmentsFromEnv(ctx context.Context, getenv func(string) string, itemID string) ([]worker.Attachment, error) {
 	if !Enabled(getenv) {
 		return nil, errors.New("flow: FLOW_URL is not set")
 	}

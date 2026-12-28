@@ -7,8 +7,6 @@ import (
 	"log"
 	"sync/atomic"
 
-	hivev1 "github.com/Work-Fort/Proto/gen/go/workfort/hive/v1"
-
 	"github.com/Work-Fort/Adjutant/acp/internal/config"
 	"github.com/Work-Fort/Adjutant/acp/internal/hive"
 	"github.com/Work-Fort/Adjutant/acp/internal/websearch"
@@ -19,14 +17,14 @@ import (
 // provisioning response and, on a profile reload, from
 // GET /v1/agents/me/tool-bindings.
 type toolBindings struct {
-	p atomic.Pointer[[]*hivev1.ToolBinding]
+	p atomic.Pointer[[]websearch.ToolBinding]
 }
 
 // Set replaces the bindings (nil: none, every bound tool fails closed).
-func (t *toolBindings) Set(b []*hivev1.ToolBinding) { t.p.Store(&b) }
+func (t *toolBindings) Set(b []websearch.ToolBinding) { t.p.Store(&b) }
 
 // Get returns the bindings.
-func (t *toolBindings) Get() []*hivev1.ToolBinding {
+func (t *toolBindings) Get() []websearch.ToolBinding {
 	if b := t.p.Load(); b != nil {
 		return *b
 	}

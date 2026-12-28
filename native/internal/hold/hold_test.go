@@ -70,7 +70,7 @@ func TestAdmissionRefusedWhileLatched(t *testing.T) {
 			t.Fatalf("open gate refused %s: %v", what, err)
 		}
 	}
-	g.Latch(context.Background(), interrupt())
+	g.Latch(context.Background(), hold.InterruptFromProto(interrupt()))
 	for _, what := range []string{"inbox", "cron", "retry", "profile reload", "warmup", "background start", "hand-in", "requeue"} {
 		if !errors.Is(g.Admit(what), hold.ErrLatched) {
 			t.Errorf("latched gate admitted %s", what)
@@ -81,7 +81,7 @@ func TestAdmissionRefusedWhileLatched(t *testing.T) {
 	default:
 		t.Error("Latched() not closed")
 	}
-	if g.Interrupt().GetHoldId() != "hld_1" {
+	if g.Interrupt().HoldID != "hld_1" {
 		t.Error("interrupt not kept")
 	}
 }
@@ -93,7 +93,7 @@ func TestLatchBeforeCancel(t *testing.T) {
 		closedFirst.Store(g.Closed() && errors.Is(g.Admit("inbox"), hold.ErrLatched))
 		return nil
 	})
-	g.Latch(context.Background(), interrupt())
+	g.Latch(context.Background(), hold.InterruptFromProto(interrupt()))
 	if !closedFirst.Load() {
 		t.Fatal("canceller ran before admission closed")
 	}
@@ -111,7 +111,7 @@ func TestBlockedModel(t *testing.T) {
 		select {}
 	})
 	start := time.Now()
-	rep := g.Latch(context.Background(), interrupt())
+	rep := g.Latch(context.Background(), hold.InterruptFromProto(interrupt()))
 	if took := time.Since(start); took > 3*time.Second {
 		t.Fatalf("Latch took %s, want within the deadline", took)
 	}
@@ -136,7 +136,7 @@ func TestLongToolWithDescendants(t *testing.T) {
 	defer done()
 	go func() { _ = cmd.Wait() }()
 	all := pids(t, out, 5)
-	rep := g.Latch(context.Background(), interrupt())
+	rep := g.Latch(context.Background(), hold.InterruptFromProto(interrupt()))
 	if len(rep.Survivors) != 0 {
 		t.Fatalf("survivors: %v", rep.Survivors)
 	}
@@ -163,7 +163,7 @@ func TestBackgroundJob(t *testing.T) {
 	exited := make(chan struct{})
 	go func() { _ = cmd.Wait(); close(exited) }()
 	all := pids(t, out, 2)
-	g.Latch(context.Background(), interrupt())
+	g.Latch(context.Background(), hold.InterruptFromProto(interrupt()))
 	select {
 	case <-exited:
 	case <-time.After(3 * time.Second):
@@ -178,7 +178,7 @@ func TestBackgroundJob(t *testing.T) {
 
 func TestToolLaunchRefusedAfterLatch(t *testing.T) {
 	g := newGate(t)
-	g.Latch(context.Background(), interrupt())
+	g.Latch(context.Background(), hold.InterruptFromProto(interrupt()))
 	cmd := exec.Command("sh", "-c", "exit 0")
 	if _, err := g.Start(cmd, "bash tool"); !errors.Is(err, hold.ErrLatched) {
 		t.Fatalf("Start = %v, want ErrLatched", err)
@@ -197,7 +197,7 @@ func TestTrackAfterLatchKills(t *testing.T) {
 	}
 	exited := make(chan struct{})
 	go func() { _ = cmd.Wait(); close(exited) }()
-	g.Latch(context.Background(), interrupt())
+	g.Latch(context.Background(), hold.InterruptFromProto(interrupt()))
 	if _, err := g.Track(cmd.Process.Pid, "acp agent"); !errors.Is(err, hold.ErrLatched) {
 		t.Fatalf("Track = %v", err)
 	}
@@ -210,7 +210,7 @@ func TestTrackAfterLatchKills(t *testing.T) {
 
 func TestOnCancelAfterLatchRunsAtOnce(t *testing.T) {
 	g := newGate(t)
-	g.Latch(context.Background(), interrupt())
+	g.Latch(context.Background(), hold.InterruptFromProto(interrupt()))
 	ran := make(chan struct{})
 	if _, err := g.OnCancel("turn", func(context.Context) error { close(ran); return nil }); !errors.Is(err, hold.ErrLatched) {
 		t.Fatalf("OnCancel = %v", err)
@@ -226,13 +226,13 @@ func TestRemovedCancellerNotRun(t *testing.T) {
 	g := newGate(t)
 	remove, _ := g.OnCancel("turn", func(context.Context) error { t.Error("removed canceller ran"); return nil })
 	remove()
-	g.Latch(context.Background(), interrupt())
+	g.Latch(context.Background(), hold.InterruptFromProto(interrupt()))
 }
 
 func TestHandlerOwnAttemptOnly(t *testing.T) {
 	g := newGate(t)
 	var reports atomic.Int32
-	h := g.Handler(own, func(*adjutantv1.RunnerInterrupt, hold.Report) { reports.Add(1) })
+	h := g.Handler(own, func(*hold.Interrupt, hold.Report) { reports.Add(1) })
 	other := &adjutantv1.RunnerInterrupt{HoldId: "hld_2", Generation: 1, Attempt: holdclient.WorkerAttempt("spa_old", "vm_1")}
 	h(context.Background(), holdclient.Event{Kind: holdclient.KindHold, Hold: &flowv1.Hold{}, Interrupt: other})
 	if g.Closed() {

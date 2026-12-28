@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
+	"github.com/Work-Fort/Adjutant/native/internal/worker"
 )
 
 func TestItemAttachmentsFailsOpen(t *testing.T) {
@@ -18,7 +18,7 @@ func TestItemAttachmentsFailsOpen(t *testing.T) {
 	var logged []string
 	logf := func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) }
 
-	listItemAttachments = func(context.Context, string) ([]*flowv1.WorkItemAttachment, error) {
+	listItemAttachments = func(context.Context, string) ([]worker.Attachment, error) {
 		return nil, errors.New("flow: list attachments: 403 Forbidden")
 	}
 	atts, unavailable := itemAttachments(context.Background(), "wi_1", logf)
@@ -27,8 +27,8 @@ func TestItemAttachmentsFailsOpen(t *testing.T) {
 	}
 
 	logged = nil
-	listItemAttachments = func(_ context.Context, id string) ([]*flowv1.WorkItemAttachment, error) {
-		return []*flowv1.WorkItemAttachment{{Id: "att_1"}}, nil
+	listItemAttachments = func(_ context.Context, id string) ([]worker.Attachment, error) {
+		return []worker.Attachment{{ID: "att_1"}}, nil
 	}
 	atts, unavailable = itemAttachments(context.Background(), "wi_1", logf)
 	if len(atts) != 1 || unavailable || len(logged) != 1 {
