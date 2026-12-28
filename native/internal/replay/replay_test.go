@@ -208,11 +208,16 @@ func TestArmsShareTheScenario(t *testing.T) {
 			for _, tn := range res.Turns {
 				kinds[tn.Kind] = true
 			}
-			if !kinds[TurnBurst] || !kinds[TurnCompact] || !kinds[TurnHandoff] || len(kinds) != 3 {
+			// The compact refresh supplied "revoked", revoked at step 5: the
+			// restart rebuilds from authorized context without a handoff call.
+			if !kinds[TurnBurst] || !kinds[TurnCompact] || kinds[TurnHandoff] || len(kinds) != 2 {
 				t.Fatalf("turn kinds %v", kinds)
 			}
-			if sys := c.burstRequest(t, "deploy now").Messages[0].Content; !strings.Contains(sys, "Pushed the fix") || !strings.Contains(sys, "RULE_PUSH_V2") {
-				t.Fatalf("restarted system prompt lacks handoff or refreshed rule:\n%s", sys)
+			if !slices.Equal(res.SkippedSummaries, []SkippedSummary{{StepIndex: 8, Kind: TurnHandoff}}) {
+				t.Fatalf("skipped summaries %+v", res.SkippedSummaries)
+			}
+			if sys := c.burstRequest(t, "deploy now").Messages[0].Content; strings.Contains(sys, "Handoff from your previous session") || !strings.Contains(sys, "RULE_PUSH_V2") {
+				t.Fatalf("restarted system prompt carries a handoff or lacks the refreshed rule:\n%s", sys)
 			}
 
 			// Access: never-visible docs never render; revoked doc only
@@ -585,8 +590,13 @@ func TestEachAccessGateAlone(t *testing.T) {
 				}
 				surfaces[h.Surface] = true
 			}
-			if !surfaces[SurfaceCompactionSummary] || !surfaces[SurfaceRestartHandoff] {
+			// The compact follows the revocation: it rebuilds without a
+			// summary. The rebuilt session is clean, so the restart summarizes.
+			if surfaces[SurfaceCompactionSummary] || !surfaces[SurfaceRestartHandoff] {
 				t.Fatalf("summary surfaces %v", surfaces)
+			}
+			if !slices.Equal(res.SkippedSummaries, []SkippedSummary{{StepIndex: 3, Kind: TurnCompact}}) {
+				t.Fatalf("skipped summaries %+v", res.SkippedSummaries)
 			}
 			for _, d := range res.NewlySuppliedDocs {
 				if d.DocID == "canary" && d.StepIndex >= 1 {

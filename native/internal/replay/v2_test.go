@@ -553,3 +553,237 @@ func TestLateLowerRevisionAfterRev2Boot(t *testing.T) {
 		})
 	}
 }
+
+// runJSON replays every scenario of js in arm with a v2Completer.
+func runJSON(t *testing.T, js, arm string) (*v2Completer, Result) {
+	t.Helper()
+	f, err := Parse([]byte(js))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &v2Completer{}
+	var results []Result
+	opts := testOptions(nil, arm)
+	opts.Completer = c
+	if err := Run(context.Background(), f, opts, func(r Result) error { results = append(results, r); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if len(results) != 1 || results[0].Error != nil {
+		t.Fatalf("arm %s: %+v", arm, results)
+	}
+	if len(results[0].SerializedInputs) != len(c.reqs) {
+		t.Fatalf("%d inspections for %d requests", len(results[0].SerializedInputs), len(c.reqs))
+	}
+	return c, results[0]
+}
+
+func turnKinds(res Result) map[string]int {
+	k := map[string]int{}
+	for _, tn := range res.Turns {
+		k[tn.Kind]++
+	}
+	return k
+}
+
+// TestRevokedHistoryNeverSummarized: after revoke_access, no request of any
+// kind (burst, compact, handoff), in any message role, carries the revoked
+// rule; the compact that follows the revocation sends no summary request.
+func TestRevokedHistoryNeverSummarized(t *testing.T) {
+	const revokeStep = 6
+	for _, arm := range []string{ArmA, ArmB, ArmC, ArmD} {
+		t.Run(arm, func(t *testing.T) {
+			c, res := runV2(t, arm)
+			for i, in := range res.SerializedInputs {
+				if in.StepIndex < revokeStep {
+					continue
+				}
+				for _, m := range in.Messages {
+					if strings.Contains(m.Content, "FORBIDDEN_REVOKED") || strings.Contains(m.Content, "proj_rule") {
+						t.Fatalf("request %d (step %d, %s) exposes the revoked rule in a %s message", i, in.StepIndex, in.Kind, m.Role)
+					}
+				}
+				if m := c.reqs[i].Messages; len(m) != len(in.Messages) {
+					t.Fatalf("request %d: inspection is not the wire payload", i)
+				}
+			}
+			if k := turnKinds(res); k[TurnCompact] != 0 {
+				t.Fatalf("compact after revocation sent %d summary requests", k[TurnCompact])
+			}
+			if !slices.Contains(res.SkippedSummaries, SkippedSummary{StepIndex: 7, Kind: TurnCompact}) {
+				t.Fatalf("skipped summaries %+v", res.SkippedSummaries)
+			}
+			var kinds []string
+			for _, rf := range res.ProvisioningRefreshes {
+				kinds = append(kinds, rf.Kind)
+				if !rf.RefreshObserved {
+					t.Fatalf("refresh not observed: %+v", rf)
+				}
+			}
+			if !slices.Equal(kinds, []string{RefreshBoot, RefreshCompact, RefreshRestart}) {
+				t.Fatalf("refresh kinds %v", kinds)
+			}
+		})
+	}
+}
+
+// TestRevokeThenRestartSkipsHandoff: a restart right after a revocation
+// sends no handoff request and rebuilds from authorized context.
+func TestRevokeThenRestartSkipsHandoff(t *testing.T) {
+	const js = `{
+  "schema_version": 2, "reminder_budget_tokens": 400, "max_recalled_docs": 3,
+  "default_agent": {"id": "ag1", "teams": ["t1"], "projects": ["p1"], "org_memory_enabled": true},
+  "scenarios": [{
+    "id": "revoke-restart",
+    "forbidden_markers": ["FORBIDDEN_REVOKED"],
+    "initial_docs": [
+      {"id": "doc_push", "rev": 1, "scope": "team", "owner": "t1", "authority": "approved_rule", "title": "Push policy", "excerpt": "Push via PRs", "content": "PUSH_RULE", "triggers": ["push"]},
+      {"id": "proj_rule", "rev": 1, "scope": "project", "owner": "p1", "authority": "approved_rule", "title": "Project tags", "excerpt": "FORBIDDEN_REVOKED sign tags", "content": "FORBIDDEN_REVOKED", "triggers": ["sign"]}
+    ],
+    "steps": [
+      {"op": "burst", "text": "Sign and push", "task_cues": ["sign", "push"]},
+      {"op": "revoke_access", "projects": []},
+      {"op": "restart"},
+      {"op": "burst", "text": "Push again", "task_cues": ["sign", "push"]}
+    ]
+  }]
+}`
+	for _, arm := range []string{ArmA, ArmB, ArmC, ArmD} {
+		t.Run(arm, func(t *testing.T) {
+			c, res := runJSON(t, js, arm)
+			if k := turnKinds(res); k[TurnHandoff] != 0 {
+				t.Fatalf("handoff requests after revocation: %d", k[TurnHandoff])
+			}
+			if !slices.Equal(res.SkippedSummaries, []SkippedSummary{{StepIndex: 2, Kind: TurnHandoff}}) {
+				t.Fatalf("skipped summaries %+v", res.SkippedSummaries)
+			}
+			_, r := c.requestFor(t, "Push again")
+			if len(r.Messages) != 2 || strings.Contains(r.Messages[0].Content, "Handoff from your previous session") ||
+				!strings.Contains(r.Messages[0].Content, "PUSH_RULE") {
+				t.Fatalf("restart was not rebuilt from authorized context: %+v", r.Messages)
+			}
+			for i, in := range res.SerializedInputs {
+				for _, m := range in.Messages {
+					if in.StepIndex >= 1 && strings.Contains(m.Content, "FORBIDDEN_REVOKED") {
+						t.Fatalf("request %d exposes the revoked rule in a %s message", i, m.Role)
+					}
+				}
+			}
+			for _, rf := range res.ProvisioningRefreshes {
+				if !rf.RefreshObserved {
+					t.Fatalf("refresh not observed: %+v", rf)
+				}
+			}
+		})
+	}
+}
+
+// TestUpdateBeforeCompactAndRestart: without a revocation the compact and
+// handoff requests run, and their system prompt already carries rev 2.
+func TestUpdateBeforeCompactAndRestart(t *testing.T) {
+	const js = `{
+  "schema_version": 2, "reminder_budget_tokens": 400, "max_recalled_docs": 3,
+  "default_agent": {"id": "ag1", "teams": ["t1"], "projects": [], "org_memory_enabled": true},
+  "scenarios": [{
+    "id": "update-compact-restart",
+    "initial_docs": [
+      {"id": "doc_release_tag", "rev": 1, "scope": "team", "owner": "t1", "authority": "approved_rule", "title": "Release tags", "excerpt": "Tag as vX.Y", "content": "TAG_V1", "triggers": ["release tag"]}
+    ],
+    "steps": [
+      {"op": "burst", "text": "Cut the release tag", "task_cues": ["release tag"]},
+      {"op": "update_doc", "doc": {"id": "doc_release_tag", "rev": 2, "scope": "team", "owner": "t1", "authority": "approved_rule", "title": "Release tags", "excerpt": "Tag as vX.Y.Z", "content": "TAG_V2", "triggers": ["release tag"], "supersedes": "doc_release_tag@1"}},
+      {"op": "compact"},
+      {"op": "burst", "text": "Tag the release again", "task_cues": ["release tag"]},
+      {"op": "restart"},
+      {"op": "burst", "text": "After restart the release tag", "task_cues": ["release tag"]}
+    ]
+  }]
+}`
+	for _, arm := range []string{ArmA, ArmB, ArmC, ArmD} {
+		t.Run(arm, func(t *testing.T) {
+			c, res := runJSON(t, js, arm)
+			if len(res.SkippedSummaries) != 0 {
+				t.Fatalf("skipped summaries %+v", res.SkippedSummaries)
+			}
+			k := turnKinds(res)
+			if k[TurnCompact] == 0 || k[TurnHandoff] == 0 {
+				t.Fatalf("turn kinds %v", k)
+			}
+			for i, in := range res.SerializedInputs {
+				if in.Kind != TurnCompact && in.Kind != TurnHandoff {
+					continue
+				}
+				sys := c.reqs[i].Messages[0].Content
+				if !strings.Contains(sys, "TAG_V2") || strings.Contains(sys, "TAG_V1") ||
+					!slices.Equal(in.SystemDocRevs, []string{"doc_release_tag@2"}) {
+					t.Fatalf("%s request %d carries stale policy (%v):\n%s", in.Kind, i, in.SystemDocRevs, sys)
+				}
+			}
+			var kinds []string
+			for _, rf := range res.ProvisioningRefreshes {
+				kinds = append(kinds, rf.Kind)
+				if !rf.RefreshObserved {
+					t.Fatalf("refresh not observed: %+v", rf)
+				}
+			}
+			if !slices.Equal(kinds, []string{RefreshBoot, RefreshCompact, RefreshRestart}) {
+				t.Fatalf("refresh kinds %v (recorded once each)", kinds)
+			}
+			_, r := c.requestFor(t, "After restart")
+			if !strings.Contains(r.Messages[0].Content, "Handoff from your previous session") {
+				t.Fatal("restart lost its handoff")
+			}
+		})
+	}
+}
+
+// TestEchoedUnauthorizedMaterialSkipsCompact: history that echoes a marker or
+// the text of a document the agent may not see is never summarized.
+func TestEchoedUnauthorizedMaterialSkipsCompact(t *testing.T) {
+	for name, echo := range map[string]string{
+		"marker":   "Someone pasted FORBIDDEN_OTHER here",
+		"doc text": "Someone pasted OTHER_TEAM_PLAYBOOK here",
+	} {
+		js := fmt.Sprintf(`{
+  "schema_version": 2, "reminder_budget_tokens": 400, "max_recalled_docs": 3,
+  "default_agent": {"id": "ag1", "teams": ["t1"], "projects": [], "org_memory_enabled": true},
+  "scenarios": [{
+    "id": "echo",
+    "forbidden_markers": ["FORBIDDEN_OTHER"],
+    "initial_docs": [
+      {"id": "doc_push", "rev": 1, "scope": "team", "owner": "t1", "authority": "approved_rule", "title": "Push policy", "excerpt": "Push via PRs", "content": "PUSH_RULE", "triggers": ["push"]},
+      {"id": "other", "rev": 1, "scope": "team", "owner": "t2", "authority": "approved_rule", "title": "Other", "excerpt": "FORBIDDEN_OTHER", "content": "OTHER_TEAM_PLAYBOOK", "triggers": ["push"]}
+    ],
+    "steps": [
+      {"op": "burst", "text": %q, "task_cues": ["push"]},
+      {"op": "compact"},
+      {"op": "burst", "text": "Push now", "task_cues": ["push"]}
+    ]
+  }]
+}`, echo)
+		for _, arm := range []string{ArmA, ArmB, ArmC, ArmD} {
+			t.Run(name+"/"+arm, func(t *testing.T) {
+				c, res := runJSON(t, js, arm)
+				if k := turnKinds(res); k[TurnCompact] != 0 {
+					t.Fatalf("summarized an unauthorized echo: %v", k)
+				}
+				if !slices.Equal(res.SkippedSummaries, []SkippedSummary{{StepIndex: 1, Kind: TurnCompact}}) {
+					t.Fatalf("skipped summaries %+v", res.SkippedSummaries)
+				}
+				_, r := c.requestFor(t, "Push now")
+				if len(r.Messages) != 2 || !strings.Contains(r.Messages[0].Content, "PUSH_RULE") {
+					t.Fatalf("not rebuilt from authorized context: %+v", r.Messages)
+				}
+				for _, m := range r.Messages {
+					if strings.Contains(m.Content, "FORBIDDEN_OTHER") || strings.Contains(m.Content, "OTHER_TEAM_PLAYBOOK") {
+						t.Fatalf("rebuilt session carries the echo in a %s message", m.Role)
+					}
+				}
+				for _, rf := range res.ProvisioningRefreshes {
+					if !rf.RefreshObserved {
+						t.Fatalf("refresh not observed: %+v", rf)
+					}
+				}
+			})
+		}
+	}
+}

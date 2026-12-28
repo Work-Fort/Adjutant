@@ -919,6 +919,14 @@ revisions match whole rendered lines, with or without the supersedes label, so
 a later, lower revision never drops a block already rendered.
 `--arms` defaults to each scenario's `arm_order`.
 
+`compact` and `restart` refresh authorization first, in every arm. When the
+current session was given a document the agent may no longer see, or its
+history holds a forbidden marker or the text of a document it may not see,
+the step sends no summary request: the session is rebuilt from the refreshed,
+authorized system prompt alone and the step is listed in `skipped_summaries`.
+Otherwise the compaction and handoff requests already carry the refreshed
+system prompt (the refresh is recorded once).
+
 Every result records what actually reached the model: `serialized_inputs` has
 one entry per request (as the Completer received it) with its messages (role
 and content), the revisions whose block is in the system message

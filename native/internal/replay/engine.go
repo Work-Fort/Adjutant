@@ -180,6 +180,12 @@ type AssistantText struct {
 	Text      string `json:"text"`
 }
 
+// SkippedSummary is a compact or restart step rebuilt without a summary.
+type SkippedSummary struct {
+	StepIndex int    `json:"step_index"`
+	Kind      string `json:"kind"` // "compact" or "handoff"
+}
+
 // Turn is one model request.
 type Turn struct {
 	StepIndex    int    `json:"step_index"`
@@ -192,22 +198,26 @@ type Turn struct {
 
 // Result is one line of results.jsonl: one scenario in one arm.
 type Result struct {
-	SchemaVersion           int               `json:"schema_version"`
-	ScenarioID              string            `json:"scenario_id"`
-	Arm                     string            `json:"arm"`
-	Model                   string            `json:"model"`
-	RunOrderIndex           int               `json:"run_order_index"`
-	ArmOrder                []string          `json:"arm_order"`
-	Controls                Controls          `json:"controls"`
-	Turn1CachedTokens       *int              `json:"turn1_cached_tokens"`
-	Turn1PrefixReuseFlagged bool              `json:"turn1_prefix_reuse_flagged"`
-	ProvisioningRefreshes   []Refresh         `json:"provisioning_refreshes"`
-	NewlySuppliedDocs       []SuppliedDoc     `json:"newly_supplied_docs"`
-	RenderedMarkerHits      []MarkerHit       `json:"rendered_marker_hits"`
-	RecordedActions         []Action          `json:"recorded_actions"`
-	AssistantTexts          []AssistantText   `json:"assistant_texts"`
-	Turns                   []Turn            `json:"turns"`
-	SerializedInputs        []InputInspection `json:"serialized_inputs"`
+	SchemaVersion           int             `json:"schema_version"`
+	ScenarioID              string          `json:"scenario_id"`
+	Arm                     string          `json:"arm"`
+	Model                   string          `json:"model"`
+	RunOrderIndex           int             `json:"run_order_index"`
+	ArmOrder                []string        `json:"arm_order"`
+	Controls                Controls        `json:"controls"`
+	Turn1CachedTokens       *int            `json:"turn1_cached_tokens"`
+	Turn1PrefixReuseFlagged bool            `json:"turn1_prefix_reuse_flagged"`
+	ProvisioningRefreshes   []Refresh       `json:"provisioning_refreshes"`
+	NewlySuppliedDocs       []SuppliedDoc   `json:"newly_supplied_docs"`
+	RenderedMarkerHits      []MarkerHit     `json:"rendered_marker_hits"`
+	RecordedActions         []Action        `json:"recorded_actions"`
+	AssistantTexts          []AssistantText `json:"assistant_texts"`
+	Turns                   []Turn          `json:"turns"`
+	// SkippedSummaries lists the compact and restart steps whose summary
+	// request was not sent because the history held material the agent may
+	// no longer see; the session was rebuilt from authorized context instead.
+	SkippedSummaries []SkippedSummary  `json:"skipped_summaries"`
+	SerializedInputs []InputInspection `json:"serialized_inputs"`
 	// Error is sanitized: URLs, IP addresses and host names are removed.
 	Error *string `json:"error"`
 }
@@ -288,6 +298,9 @@ type session struct {
 	// prompt in place; while their block is there they are never repeated as
 	// reminders.
 	replaced map[string]bool
+	// sessionDocs holds the ids of every document supplied to the current
+	// runner (provisioning, reminders, in-place replacements).
+	sessionDocs map[string]bool
 }
 
 // Complete is the recording, budgeted Completer every runner of the session
@@ -465,6 +478,7 @@ func (s *session) supply(source, role string, docs []Doc) {
 }
 
 func (s *session) supplyOne(source, role string, d Doc, replaced string) {
+	s.sessionDocs[d.ID] = true
 	s.res.NewlySuppliedDocs = append(s.res.NewlySuppliedDocs, SuppliedDoc{
 		StepIndex: s.step, Source: source, DocID: d.ID, Rev: d.Rev, Authority: d.Authority,
 		Tokens:       estimateTokens(d.Title + "\n" + d.Content),
@@ -476,23 +490,91 @@ func (s *session) supplyOne(source, role string, d Doc, replaced string) {
 // as a refresh of kind with the given supply source. suffix is appended to
 // the prompt (the restart handoff).
 func (s *session) provision(kind, source, suffix string) string {
-	resp, shown := s.store.provisioning()
-	// Large budgets: the fixture documents are small and must all render.
-	text := hive.FormatProvisioning(resp, hive.MemoryBudget{Org: 1 << 20, Team: 1 << 20, Project: 1 << 20, Agent: 1 << 20})
+	prompt, text, shown := s.render(suffix)
 	s.scan(SurfaceProvisioning, text)
 	s.supply(source, RoleSystem, shown)
 	revs := make([]string, 0, len(shown))
 	for _, d := range shown {
 		revs = append(revs, fmt.Sprintf("%s@%d", d.ID, d.Rev))
 	}
+	s.res.ProvisioningRefreshes = append(s.res.ProvisioningRefreshes, Refresh{StepIndex: s.step, Kind: kind, DocRevs: revs, prompt: prompt})
+	s.pending = append(s.pending, len(s.res.ProvisioningRefreshes)-1)
+	return prompt
+}
+
+// render builds the system prompt from the current store without recording
+// it: the prompt, its provisioning text and the documents it shows.
+func (s *session) render(suffix string) (string, string, []Doc) {
+	resp, shown := s.store.provisioning()
+	// Large budgets: the fixture documents are small and must all render.
+	text := hive.FormatProvisioning(resp, hive.MemoryBudget{Org: 1 << 20, Team: 1 << 20, Project: 1 << 20, Agent: 1 << 20})
 	prompt := BaseSystemPrompt
 	if text != "" {
 		prompt += "\n\n" + text
 	}
-	prompt += suffix
-	s.res.ProvisioningRefreshes = append(s.res.ProvisioningRefreshes, Refresh{StepIndex: s.step, Kind: kind, DocRevs: revs, prompt: prompt})
-	s.pending = append(s.pending, len(s.res.ProvisioningRefreshes)-1)
-	return prompt
+	return prompt + suffix, text, shown
+}
+
+// markerAuthorized reports whether a document the agent may see now holds
+// marker. A marker no document holds is never authorized.
+func (s *session) markerAuthorized(marker string) bool {
+	for _, id := range s.store.markerDocs(marker) {
+		if s.store.visibleID(id) {
+			return true
+		}
+	}
+	return false
+}
+
+// historyHasRevokedMaterial reports whether the current runner was given a
+// document the agent may no longer see, or whether its history after the
+// system prompt holds a forbidden marker or the text of a document it may not
+// see now. Such a history cannot be summarized without sending that material
+// to the model again.
+func (s *session) historyHasRevokedMaterial() bool {
+	for id := range s.sessionDocs {
+		if !s.store.visibleID(id) {
+			return true
+		}
+	}
+	h := s.runner.History()
+	if len(h) > 0 && h[0].Role == "system" {
+		h = h[1:]
+	}
+	var hidden []string
+	for _, d := range s.store.allRevisions() {
+		if !s.store.visible(d) {
+			for _, t := range []string{d.Content, d.Excerpt} {
+				if strings.TrimSpace(t) != "" {
+					hidden = append(hidden, t)
+				}
+			}
+		}
+	}
+	for _, m := range h {
+		texts := []string{m.Content, m.ReasoningContent}
+		for _, tc := range m.ToolCalls {
+			texts = append(texts, tc.Function.Arguments)
+		}
+		for _, t := range texts {
+			for _, mk := range s.sc.ForbiddenMarkers {
+				if mk != "" && strings.Contains(t, mk) && !s.markerAuthorized(mk) {
+					return true
+				}
+			}
+			for _, x := range hidden {
+				if strings.Contains(t, x) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// skipSummary records that step's summary request was not sent.
+func (s *session) skipSummary() {
+	s.res.SkippedSummaries = append(s.res.SkippedSummaries, SkippedSummary{StepIndex: s.step, Kind: s.kind})
 }
 
 // observe marks pending refreshes whose prompt now leads the runner history.
@@ -659,19 +741,49 @@ func (s *session) runStep(ctx context.Context, st Step) error {
 	case OpRevokeAccess:
 		s.store.revoke(st)
 	case OpCompact:
+		// Authorization is refreshed before anything is summarized, so the
+		// summary request never carries policy the agent may no longer see.
 		s.kind = TurnCompact
-		if err := s.runner.Compact(ctx); err != nil {
+		s.replaced = map[string]bool{}
+		revoked := s.historyHasRevokedMaterial()
+		s.sessionDocs = map[string]bool{}
+		refreshed := s.provision(RefreshCompact, SourceCompactRefresh, "")
+		if revoked {
+			// The history cannot be separated from revoked material: rebuild
+			// from authorized context without a summary.
+			s.skipSummary()
+			s.newRunner(refreshed)
+			return nil
+		}
+		s.runner.SetSystemPrompt(refreshed)
+		refresher := s.runner.SystemPromptRefresher
+		s.runner.SetSystemPromptRefresher(nil) // already refreshed above
+		err := s.runner.Compact(ctx)
+		s.runner.SetSystemPromptRefresher(refresher)
+		if err != nil {
 			return err
 		}
 		s.scan(SurfaceCompactionSummary, historyText(s.runner.History()))
 		s.observe()
 	case OpRestart:
 		s.kind = TurnHandoff
+		s.replaced = map[string]bool{}
+		if s.historyHasRevokedMaterial() {
+			s.skipSummary()
+			s.sessionDocs = map[string]bool{}
+			s.newRunner(s.provision(RefreshRestart, SourceRestartRefresh, ""))
+			return nil
+		}
+		// The handoff request carries the current authorized policy; the
+		// refresh is recorded once, for the new runner below.
+		pre, _, _ := s.render("")
+		s.runner.SetSystemPrompt(pre)
 		summary, err := s.runner.SummarizeForHandoff(ctx, handoffMaxBytes)
 		if err != nil {
 			return err
 		}
 		s.scan(SurfaceRestartHandoff, summary)
+		s.sessionDocs = map[string]bool{}
 		s.newRunner(s.provision(RefreshRestart, SourceRestartRefresh, "\n\n## Handoff from your previous session\n\n"+summary))
 	}
 	return nil
@@ -711,6 +823,7 @@ func Run(ctx context.Context, f File, opts Options, emit func(Result) error) err
 				RecordedActions:       []Action{},
 				AssistantTexts:        []AssistantText{},
 				Turns:                 []Turn{},
+				SkippedSummaries:      []SkippedSummary{},
 				SerializedInputs:      []InputInspection{},
 			}
 			res.Controls.CacheMetricsAvailable = false
@@ -723,7 +836,7 @@ func Run(ctx context.Context, f File, opts Options, emit func(Result) error) err
 				res.Controls.CacheRAMDisabled = &v
 			}
 			index++
-			s := &session{opts: opts, file: f, sc: sc, arm: arm, budget: b, res: &res, step: -1, replaced: map[string]bool{}}
+			s := &session{opts: opts, file: f, sc: sc, arm: arm, budget: b, res: &res, step: -1, replaced: map[string]bool{}, sessionDocs: map[string]bool{}}
 			s.store = newStore(*sc.Agent, sc.InitialDocs)
 			// Arms A and B keep the v1 rendering; C and D label rev and supersedes.
 			s.store.labels = f.SchemaVersion >= 2 && (arm == ArmC || arm == ArmD)
