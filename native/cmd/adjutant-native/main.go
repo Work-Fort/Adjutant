@@ -49,6 +49,7 @@ import (
 	"github.com/Work-Fort/Adjutant/native/internal/spawn"
 	"github.com/Work-Fort/Adjutant/native/internal/usagelog"
 	"github.com/Work-Fort/Adjutant/native/internal/watch"
+	"github.com/Work-Fort/Adjutant/native/internal/webhook"
 	"github.com/Work-Fort/Adjutant/native/internal/websearch"
 	"github.com/Work-Fort/Adjutant/native/internal/workspace"
 	"github.com/Work-Fort/Adjutant/native/internal/wrapup"
@@ -70,6 +71,10 @@ const credentialPoll = 5 * time.Second
 
 // The time limit of a worker, replaced by tests.
 var startLimits = wrapup.StartLimits
+
+// newResponsesClient builds the responses-loop client; tests replace it, because
+// ChatGPT plan usage only accepts an api.openai.com base URL.
+var newResponsesClient = llm.NewResponsesClient
 
 const defaultBootstrapPrompt = `You are a WorkFort agent running inside a container environment.
 Use your bash tool and installed CLI utilities (such as sharkfin, git, mise, jq, and curl) to inspect context and carry out tasks.
@@ -466,7 +471,19 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 	runner := loop.NewRunner(llmClient, model, systemPrompt(), cfg, bashEnv, nil)
 	usage := usagelog.New(cfg.StateDir, cfg.Provider, cfg.Account, model, logf)
 	turnSession.Store(&sessionInfo{id: usage.SessionID()})
+	attribution := usagelog.AttributionFromEnv(webhookRuntime, os.Getenv)
+	attribution.AgentID = currentWebhookAgentID()
+	usage.SetAttribution(attribution)
 	runner.SetResponseFunc(usage.Append)
+	// inTurn runs fn as one turn and returns the turn ID that its usage and
+	// limit lines share with its turn.finished webhook.
+	inTurn := func(fn func()) string {
+		turnID := webhook.NewEventID()
+		usage.SetTurnID(turnID)
+		defer usage.SetTurnID("")
+		fn()
+		return turnID
+	}
 	if flowWorker {
 		runner.SetWorkerLog(logf)
 	}
@@ -485,6 +502,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 				promptName = refreshed.Agent.Name
 			}
 			setWebhookAgentID(refreshed.Agent.ID)
+			usage.SetAgentID(refreshed.Agent.ID)
 			hookAgent = resolvePromptDoneAgent(cfg, refreshed)
 			return systemPrompt(), nil
 		})
@@ -495,16 +513,19 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		turn := func(turnCtx context.Context, prompt string) (string, error) {
 			started := time.Now()
 			var reply string
-			err := holdTurn(turnCtx, "worker turn", func(turnCtx context.Context) (err error) {
-				state.Begin()
-				defer state.End()
-				reply, err = runner.HandleBurst(turnCtx, prompt)
-				return err
+			var err error
+			turnID := inTurn(func() {
+				err = holdTurn(turnCtx, "worker turn", func(turnCtx context.Context) (err error) {
+					state.Begin()
+					defer state.End()
+					reply, err = runner.HandleBurst(turnCtx, prompt)
+					return err
+				})
 			})
 			if err != nil && ctx.Err() == nil && turnCtx.Err() != nil && !errors.Is(err, turnCtx.Err()) {
 				err = fmt.Errorf("%w: %v", turnCtx.Err(), err) // reported as a timeout
 			}
-			runPromptDone(ctx, cfg, agentName, hookAgent, model, runner.LastTurnUsage(), time.Since(started), err)
+			runPromptDone(ctx, cfg, agentName, hookAgent, model, turnID, runner.LastTurnUsage(), time.Since(started), err)
 			return reply, err
 		}
 		if flowWorker {
@@ -595,10 +616,11 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		publishMetadata()
 		started := time.Now()
 		state.Begin()
-		_, err := runner.HandleBurst(turnCtx, prompt+background.HandoffNotice())
+		var err error
+		turnID := inTurn(func() { _, err = runner.HandleBurst(turnCtx, prompt+background.HandoffNotice()) })
 		live.Progress()
 		state.End()
-		runPromptDone(ctx, cfg, agentName, hookAgent, model, runner.LastTurnUsage(), time.Since(started), err)
+		runPromptDone(ctx, cfg, agentName, hookAgent, model, turnID, runner.LastTurnUsage(), time.Since(started), err)
 		if err != nil {
 			log.Printf("adjutant-native: handoff turn failed: %v", err)
 		} else {
@@ -609,10 +631,12 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 			defer cancel()
 			started := time.Now()
 			state.Begin()
-			summary, err := runner.SummarizeForHandoff(sumCtx, hive.MaxHandoffBytes)
+			var summary string
+			var err error
+			turnID := inTurn(func() { summary, err = runner.SummarizeForHandoff(sumCtx, hive.MaxHandoffBytes) })
 			live.Progress()
 			state.End()
-			runPromptDone(ctx, cfg, agentName, hookAgent, model, runner.LastTurnUsage(), time.Since(started), err)
+			runPromptDone(ctx, cfg, agentName, hookAgent, model, turnID, runner.LastTurnUsage(), time.Since(started), err)
 			return summary, err
 		}
 	}
@@ -929,15 +953,18 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		publishMetadata()
 		started := time.Now()
 		state.Begin()
-		err := holdTurn(ctx, "turn", func(ctx context.Context) error {
-			return turnBudget(cfg, runner.SetNoticeFunc).Run(ctx, turnText, func(ctx context.Context, text string) error {
-				_, err := runner.HandleBurst(ctx, text)
-				return err
+		var err error
+		turnID := inTurn(func() { // the last turn after a used-up budget is part of it
+			err = holdTurn(ctx, "turn", func(ctx context.Context) error {
+				return turnBudget(cfg, runner.SetNoticeFunc).Run(ctx, turnText, func(ctx context.Context, text string) error {
+					_, err := runner.HandleBurst(ctx, text)
+					return err
+				})
 			})
 		})
 		live.Progress()
 		state.End()
-		runPromptDone(ctx, cfg, agentName, hookAgent, model, runner.LastTurnUsage(), time.Since(started), err)
+		runPromptDone(ctx, cfg, agentName, hookAgent, model, turnID, runner.LastTurnUsage(), time.Since(started), err)
 
 		turnMu.Lock()
 		turnActive = false
@@ -1151,7 +1178,7 @@ func newCompleter(cfg config.Config) (loop.Completer, error) {
 		retry.MaxDelay = cfg.LLMRetryMaxDelay
 	}
 	if cfg.Harness == config.HarnessResponsesLoop {
-		return llm.NewResponsesClient(llm.ResponsesOptions{
+		return newResponsesClient(llm.ResponsesOptions{
 			BaseURL:     cfg.OpenAIBaseURL,
 			APIKey:      cfg.OpenAIAPIKey,
 			KeyFile:     cfg.OpenAIAPIKeyFile,
@@ -1306,9 +1333,10 @@ func resolvePromptDoneAgent(cfg config.Config, prov hive.ProvisioningResponse) p
 //
 // It also emits the turn.finished webhook (fail-open, never blocks).
 // agentName is the name reported in the webhook; agent is the hook's slug,
-// display name and ID (see resolvePromptDoneAgent).
-func runPromptDone(ctx context.Context, cfg config.Config, agentName string, agent promptDoneAgent, model string, usage llm.Usage, dur time.Duration, turnErr error) hook.Result {
-	emitTurnFinished(cfg, agentName, model, usage, dur, turnStatus(ctx, turnErr), turnErr)
+// display name and ID (see resolvePromptDoneAgent). turnID is the webhook's
+// turn_id.
+func runPromptDone(ctx context.Context, cfg config.Config, agentName string, agent promptDoneAgent, model, turnID string, usage llm.Usage, dur time.Duration, turnErr error) hook.Result {
+	emitTurnFinished(cfg, agentName, model, turnID, usage, dur, turnStatus(ctx, turnErr), turnErr)
 	return hook.RunPromptDone(ctx, hook.Config{
 		Hook:      cfg.PromptDoneHook,
 		Args:      cfg.PromptDoneArgs,

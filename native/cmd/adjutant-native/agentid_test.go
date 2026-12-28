@@ -4,11 +4,10 @@ package main
 
 import (
 	"context"
-	"io"
-	"net/http"
-	"net/http/httptest"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +18,7 @@ import (
 	"github.com/Work-Fort/Adjutant/native/internal/config"
 	"github.com/Work-Fort/Adjutant/native/internal/drain"
 	"github.com/Work-Fort/Adjutant/native/internal/llm"
+	"github.com/Work-Fort/Adjutant/native/internal/usagelog"
 	"github.com/Work-Fort/Adjutant/native/internal/webhook"
 )
 
@@ -36,7 +36,7 @@ func TestWebhookAgentID(t *testing.T) {
 		if s := agentState(drain.Change{}, ""); s.AgentID != id || s.AgentName != "Display Name" {
 			t.Errorf("state agent ID %q name %q, want ID %q", s.AgentID, s.AgentName, id)
 		}
-		emitTurnFinished(config.Config{}, "Display Name", "m", llm.Usage{}, time.Second, "ok", nil)
+		emitTurnFinished(config.Config{}, "Display Name", "m", "", llm.Usage{}, time.Second, "ok", nil)
 	}
 	webhooks.Close(context.Background())
 
@@ -59,18 +59,9 @@ func TestWebhookAgentID(t *testing.T) {
 // for its webhooks and its prompt_done hook, and labels both events with
 // Flow's attribution.
 func TestRunnerReportsHiveAgentID(t *testing.T) {
-	sink := &webhookSink{}
-	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		sink.mu.Lock()
-		defer sink.mu.Unlock()
-		sink.bodies = append(sink.bodies, body)
-	}))
-	t.Cleanup(srv.Close)
-	t.Cleanup(func() { webhooks = nil; turnSession.Store(nil); webhookAgent.Store(nil); webhookAgentID.Store(nil) })
-
+	sink, url := startWebhookSink(t)
 	h, hive, _ := handoffDaemon(t, map[string]string{
-		"ADJUTANT_WEBHOOK_URLS": srv.URL,
+		"ADJUTANT_WEBHOOK_URLS": url,
 		"FLOW_WORKER_RUN_ID":    "run_1",
 		"FLOW_TEAM_ID":          " team_1 ",
 		"FLOW_PROJECT_ID":       "",
@@ -90,6 +81,7 @@ func TestRunnerReportsHiveAgentID(t *testing.T) {
 	hive.set(func() { hive.agentID = "id-1" })
 	h.start()
 	h.work()
+	before := logLines(t, h.state, usagelog.Dir)
 	hive.set(func() { hive.agentID = "id-2" })
 	h.forceRefresh()
 	h.sigterm(10 * time.Second)
@@ -99,12 +91,17 @@ func TestRunnerReportsHiveAgentID(t *testing.T) {
 		t.Errorf("hook agent IDs %q, want the first id-1 and the last id-2", hookIDs)
 	}
 	var turns, states []string
+	turnIDs := map[string]bool{}
 	for _, b := range sink.list() {
 		var turn adjutantv1.TurnFinished
 		var state adjutantv1.AgentStateChanged
 		var labels map[string]string
 		if typ, _, err := wire.UnmarshalStandardWebhook(b, &turn); err == nil && typ == webhook.EventTurnFinished {
 			turns = append(turns, turn.GetAgentId())
+			turnIDs[turn.GetTurnId()] = true
+			if turn.GetTurnId() == turn.GetMeta().GetMetadata().GetFields()["event_id"].GetStringValue() {
+				t.Error("turn_id is the event ID")
+			}
 			labels = turn.GetLabels()
 		} else if _, _, err := wire.UnmarshalStandardWebhook(b, &state); err != nil {
 			t.Fatal(err)
@@ -122,5 +119,24 @@ func TestRunnerReportsHiveAgentID(t *testing.T) {
 	// Hive has not answered yet at the first event.
 	if len(states) < 3 || states[0] != "starting:" || states[1] != "running:id-1" || states[len(states)-1] != "stopped:id-2" {
 		t.Errorf("states %q", states)
+	}
+	// The usage lines follow the refresh too, keep the earlier ones as they
+	// were, and belong to the turns of the webhooks.
+	lines := logLines(t, h.state, usagelog.Dir)
+	if len(before) == 0 || len(lines) <= len(before) || !slices.Equal(lines[:len(before)], before) {
+		t.Fatalf("usage lines before the refresh\n%q\nafter\n%q", before, lines)
+	}
+	for i, line := range lines {
+		var e usagelog.Entry
+		if err := json.Unmarshal([]byte(line), &e); err != nil {
+			t.Fatal(err)
+		}
+		if i < len(before) && e.AgentID != "id-1" || i == len(lines)-1 && e.AgentID != "id-2" ||
+			!turnIDs[e.TurnID] || e.FlowTeamID != "team_1" || e.FlowWorkerRunID != "run_1" || e.FlowProjectID != "" {
+			t.Errorf("usage line %d: %s", i, line)
+		}
+	}
+	if len(turnIDs) != len(turns) {
+		t.Errorf("%d turn IDs for %d turns", len(turnIDs), len(turns))
 	}
 }
