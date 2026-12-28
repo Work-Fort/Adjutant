@@ -20,7 +20,7 @@ Minimal, container-native Go runtime (`CGO_ENABLED=0`) built on `registry.fedora
 | `ADJUTANT_LOCAL_MODE` | no | unset | Scope local mode: rewrite a loopback base URL (`localhost`, `127.0.0.0/8`, `::1`) to the container host gateway. `docker` → `host.docker.internal`, `podman` → `host.containers.internal`, a hostname is used verbatim, any other truthy value auto-detects (Podman when `/run/.containerenv` exists). Unset/`false` = no rewrite |
 | `ADJUTANT_ACCOUNT` | no | — | Hive account name for `adjutant-native models --push` when Hive has no profile |
 | `ADJUTANT_NATIVE_BASE_URL`, `ADJUTANT_NATIVE_MODEL`, `ADJUTANT_NATIVE_API_KEY_FILE`, `ADJUTANT_NATIVE_API_KEY`, `ADJUTANT_NATIVE_TLS_CA` / `_CERT` / `_KEY` | no | — | Provider-neutral endpoint settings for every provider. Each one wins over its compat variables: first the provider-specific one (`ADJUTANT_ANTHROPIC_*` for `anthropic`, `ADJUTANT_GOOGLE_API_KEY_FILE` for `google`), then `ADJUTANT_OPENAI_*` below (and `ADJUTANT_TLS_*` for TLS). The same rules apply as for the `ADJUTANT_OPENAI_*` variable of the same name (e.g. `google` and `openai-chatgpt` refuse `ADJUTANT_NATIVE_API_KEY`); hooks never see `ADJUTANT_NATIVE_API_KEY` |
-| `ADJUTANT_OPENAI_BASE_URL` | yes (except `google`/`anthropic`, or when a Hive profile sets `base_url`) | `google`: `https://generativelanguage.googleapis.com/v1beta/openai` | Base URL of the OpenAI-compatible API, without `/chat/completions` or `/responses`; any `http(s)://host[:port][/path]` (e.g., `http://gpu-box:11434/v1`) |
+| `ADJUTANT_OPENAI_BASE_URL` | yes (except `google`/`anthropic`, or when a Hive profile sets `base_url`) | `google`: `https://generativelanguage.googleapis.com/v1beta/openai` | Base URL of the OpenAI-compatible API, without `/chat/completions` or `/responses`; any `http(s)://host[:port][/path]` (e.g., `http://gpu-box:11434/v1`), or `vsock://2:<port>/v1` for an [isolated run](#isolated-runs-over-vsock-vsock) |
 | `ADJUTANT_OPENAI_MODEL` | unless `HIVE_URL` sets it | — | Model identifier sent on normal and compaction requests |
 | `ADJUTANT_OPENAI_API_KEY_FILE` | `google`: yes | — | Mode `0600` file containing bearer API key (preferred over env). With `openai-loop` and `responses-loop` it is read again before every request, so a renewed key needs no restart |
 | `ADJUTANT_GOOGLE_API_KEY_FILE` | no | — | Alias for `ADJUTANT_NATIVE_API_KEY_FILE` when `ADJUTANT_PROVIDER=google` (wins over `ADJUTANT_OPENAI_API_KEY_FILE`) |
@@ -98,6 +98,22 @@ Minimal, container-native Go runtime (`CGO_ENABLED=0`) built on `registry.fedora
 Hive does not send memory documents with `load: reference`. For each memory level that has some, the hydrated prompt ends that level's section with their number and the `hive memory search` command to find them. This line does not count toward the `ADJUTANT_HIVE_*_MEMORY_MAX_BYTES` budgets.
 
 When Hive turned memory off for the agent's team or project, provisioning carries `memory_disabled: true`. The hydrated prompt then has no memory sections and no reference document lines, and the runner drops every bootstrap line that names `hive memory`. Without the field, or with `false`, nothing changes.
+
+## Isolated runs over vsock (`vsock://`)
+
+For research and evaluation runs inside a `network: none` microVM (Kata/QEMU), the trusted launcher sets `ADJUTANT_OPENAI_BASE_URL=vsock://2:<port>/v1` (or `vsock://2:<port>`, which means the same). The guest then reaches one OpenAI-compatible endpoint on the host over `AF_VSOCK` and nothing else; the host side holds the credentials, the TLS settings and the choice of upstream.
+
+- **URL:** scheme `vsock`, host CID `2` (`VMADDR_CID_HOST`) only, a port from `1025` to `4294967295` (`1024` and below are refused: `1024` is the Kata control port), and a path of nothing, `/` or `/v1`. A query, a fragment, user information, any other CID, host name or path is refused.
+- **Mode:** only a standalone `adjutant-native --prompt-file` run. The daemon, Flow workers (`FLOW_WORK_ITEM_ID`), `models`, `check`/`--check` and the auth keeper exit `2`. Provider `openai-compatible` only, with harness `openai-loop` (default) or `responses-loop`.
+- **Requests:** `openai-loop` sends only `POST /v1/chat/completions`, `responses-loop` only `POST /v1/responses`, as plain HTTP/1.1 with `Host: vsock.local` and no `Authorization` header. Nothing else (`/v1/models`, `/v1/completions`, listings) goes over the transport. A redirect fails the request.
+- **No fallback:** the transport dials only `(AF_VSOCK, CID 2, port)`: no DNS, no TCP, no proxy, no TLS. If the dial fails, the run fails. Linux only.
+- **Refused alongside it (exit `2`):** any credential (`ADJUTANT_OPENAI_API_KEY[_FILE]`, `ADJUTANT_NATIVE_API_KEY[_FILE]`, `ADJUTANT_ANTHROPIC_API_KEY[_FILE]`, `ADJUTANT_GOOGLE_API_KEY_FILE`, `ADJUTANT_CREDENTIAL_REF`, `ADJUTANT_AUTH_SHARE_DIR`, `ADJUTANT_TOOL_CREDENTIALS_DIR`, client TLS certificates), proxies (`ADJUTANT_PROXY_FILE`, `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` in any case), `HIVE_URL`, `FLOW_URL`, `FLOW_WORK_ITEM_ID`, `SHARKFIN_URL`, `SHARKFIN_DAEMON`, `ADJUTANT_WEBHOOK_URLS`, `ADJUTANT_LOCAL_MODE`, `ADJUTANT_OPENAI_PLAN_USAGE` and `ADJUTANT_AUTH_KEEPER`. Blank values do not count.
+- Model downloads and tool execution do not use this transport.
+
+```sh
+ADJUTANT_OPENAI_BASE_URL=vsock://2:8080/v1 ADJUTANT_OPENAI_MODEL=<model> \
+  adjutant-native --prompt-file /run/eval/prompt.txt
+```
 
 ## Background jobs (`adjutant bg`)
 

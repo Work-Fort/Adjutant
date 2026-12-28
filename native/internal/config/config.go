@@ -760,6 +760,12 @@ func (c *Config) Finalize() error {
 	if c.OpenAIBaseURL == "" {
 		return errors.New("ADJUTANT_OPENAI_BASE_URL is required")
 	}
+	if network.IsVsockURL(c.OpenAIBaseURL) {
+		if err := c.finalizeVsock(); err != nil {
+			return err
+		}
+		return c.checkLimits()
+	}
 	if err := ValidateBaseURL(c.OpenAIBaseURL); err != nil {
 		return err
 	}
@@ -790,6 +796,11 @@ func (c *Config) Finalize() error {
 			return keyError{errors.New("ADJUTANT_PROVIDER=anthropic requires ADJUTANT_ANTHROPIC_API_KEY_FILE (or a credential_ref) with the default base URL; only a custom gateway base URL may be keyless")}
 		}
 	}
+	return c.checkLimits()
+}
+
+// checkLimits validates the context settings.
+func (c *Config) checkLimits() error {
 	if c.CompactThreshold <= 0 || c.CompactThreshold > 1 {
 		return fmt.Errorf("ADJUTANT_COMPACT_THRESHOLD must be in (0, 1], got %v", c.CompactThreshold)
 	}

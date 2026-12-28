@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Adjutant/native/internal/config"
+	"github.com/Work-Fort/Adjutant/native/internal/network"
 )
 
 // maxResponseEventBytes bounds one event: the last one repeats the whole
@@ -71,11 +72,14 @@ type ResponsesClient struct {
 
 // NewResponsesClient constructs a ResponsesClient.
 func NewResponsesClient(o ResponsesOptions) (*ResponsesClient, error) {
-	httpClient, err := newHTTPClient(o.TLS)
+	httpClient, endpoint, err := newHTTPClient(o.BaseURL, o.TLS)
 	if err != nil {
 		return nil, err
 	}
-	o.BaseURL = strings.TrimRight(o.BaseURL, "/")
+	if network.IsVsockURL(o.BaseURL) && (o.APIKey != "" || o.KeyFile != "" || o.PlanUsage) {
+		return nil, errVsockKeyed
+	}
+	o.BaseURL = endpoint
 	return &ResponsesClient{opts: o, httpClient: httpClient}, nil
 }
 

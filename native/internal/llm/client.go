@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Adjutant/native/internal/config"
+	"github.com/Work-Fort/Adjutant/native/internal/network"
 )
 
 // ErrContextOverflow indicates the inference endpoint rejected the prompt for exceeding context length.
@@ -179,12 +180,15 @@ func (c *Client) SetSampling(temperature, topP *float64) {
 
 // NewClient constructs a Client for baseURL (e.g., https://host/v1).
 func NewClient(baseURL, apiKey string, tlsCfg config.TLSConfig) (*Client, error) {
-	httpClient, err := newHTTPClient(tlsCfg)
+	httpClient, endpoint, err := newHTTPClient(baseURL, tlsCfg)
 	if err != nil {
 		return nil, err
 	}
+	if network.IsVsockURL(baseURL) && apiKey != "" {
+		return nil, errVsockKeyed
+	}
 	c := &Client{
-		baseURL:      strings.TrimRight(baseURL, "/"),
+		baseURL:      endpoint,
 		cred:         credential{key: apiKey},
 		httpClient:   httpClient,
 		provider:     ProviderOpenAICompatible,
@@ -195,13 +199,30 @@ func NewClient(baseURL, apiKey string, tlsCfg config.TLSConfig) (*Client, error)
 	return c, nil
 }
 
-func newHTTPClient(tlsCfg config.TLSConfig) (*http.Client, error) {
+// newHTTPClient returns the HTTP client for baseURL and the base URL to send
+// requests to. A vsock:// base URL gets the isolated vsock transport
+// (network.VsockClient) and network.VsockBaseURL; it never uses TLS or a proxy.
+func newHTTPClient(baseURL string, tlsCfg config.TLSConfig) (*http.Client, string, error) {
+	if network.IsVsockURL(baseURL) {
+		port, err := network.ParseVsockURL(baseURL)
+		if err != nil {
+			return nil, "", err
+		}
+		return newVsockClient(port, RequestTimeout), network.VsockBaseURL, nil
+	}
 	transport, err := config.ProviderTransport(tlsCfg)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	return &http.Client{Transport: transport, Timeout: RequestTimeout}, nil
+	return &http.Client{Transport: transport, Timeout: RequestTimeout}, strings.TrimRight(baseURL, "/"), nil
 }
+
+// newVsockClient builds the vsock HTTP client; tests replace it.
+var newVsockClient = network.VsockClient
+
+// errVsockKeyed refuses a credential with a vsock:// base URL: the host side
+// holds the credentials, never the guest.
+var errVsockKeyed = errors.New("a vsock:// base URL is keyless: the credentials stay on the host")
 
 // RequestTimeout bounds one HTTP request to the provider, with its response.
 const RequestTimeout = 10 * time.Minute
