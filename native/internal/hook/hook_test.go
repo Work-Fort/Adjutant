@@ -444,3 +444,31 @@ func TestRunPromptDoneFlowAttribution(t *testing.T) {
 		}
 	}
 }
+
+// This runtime never sets ALLOT_SINGLE_RUN, and inherited values of it and of
+// Flow's proof never reach the hook.
+func TestRunPromptDoneNoSingleRun(t *testing.T) {
+	dir := t.TempDir()
+	dump := filepath.Join(dir, "env.txt")
+	hookPath := writeScript(t, dir, "hook", fmt.Sprintf("env > %q\n", dump))
+	t.Setenv("ALLOT_SINGLE_RUN", "1")
+	t.Setenv("FLOW_ISOLATED_TRANSCRIPT_STATE", "1")
+	t.Setenv("FLOW_WORKER_RUN_ID", "run_1")
+	cfg := Config{Hook: hookPath, Timeout: 5 * time.Second, Workspace: dir}
+
+	if res := RunPromptDone(context.Background(), cfg, Meta{AgentName: "slug"}, t.Logf); !res.Ran || res.Err != nil {
+		t.Fatalf("unexpected result: %+v", res)
+	}
+	env := readEnvDump(t, dump)
+	for _, k := range []string{"ALLOT_SINGLE_RUN", "FLOW_ISOLATED_TRANSCRIPT_STATE"} {
+		if got, ok := env[k]; ok {
+			t.Errorf("%s = %q, want it unset", k, got)
+		}
+	}
+	// Stripped by name, not only because spawn's allowlist leaves them out.
+	for _, k := range []string{"ALLOT_SINGLE_RUN", "FLOW_ISOLATED_TRANSCRIPT_STATE"} {
+		if _, ok := managedEnvKeys[k]; !ok {
+			t.Errorf("%s is not a managed key", k)
+		}
+	}
+}

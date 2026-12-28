@@ -471,3 +471,27 @@ func TestRunPromptDoneFlowAttribution(t *testing.T) {
 		}
 	}
 }
+
+// Only Meta.SingleRun sets ALLOT_SINGLE_RUN; inherited values of it and of
+// Flow's proof never reach the hook.
+func TestRunPromptDoneSingleRun(t *testing.T) {
+	dir := t.TempDir()
+	dump := filepath.Join(dir, "env.txt")
+	hookPath := writeScript(t, dir, "hook", fmt.Sprintf("env > %q\n", dump))
+	t.Setenv("ALLOT_SINGLE_RUN", "spoofed")
+	t.Setenv("FLOW_ISOLATED_TRANSCRIPT_STATE", "1")
+	cfg := Config{Hook: hookPath, Timeout: 5 * time.Second, Workspace: dir}
+
+	for _, single := range []bool{true, false} {
+		if res := RunPromptDone(context.Background(), cfg, Meta{AgentName: "slug", SingleRun: single}, t.Logf); !res.Ran || res.Err != nil {
+			t.Fatalf("unexpected result: %+v", res)
+		}
+		env := readEnvDump(t, dump)
+		if got, ok := env["ALLOT_SINGLE_RUN"]; ok != single || (ok && got != "1") {
+			t.Errorf("SingleRun %v: ALLOT_SINGLE_RUN = %q (set: %v)", single, got, ok)
+		}
+		if got, ok := env["FLOW_ISOLATED_TRANSCRIPT_STATE"]; ok {
+			t.Errorf("FLOW_ISOLATED_TRANSCRIPT_STATE = %q, want it unset", got)
+		}
+	}
+}
