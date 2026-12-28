@@ -25,8 +25,9 @@ type seenRequest struct {
 // vsockStub serves the vsock transport over net.Pipe with respond and
 // records every request.
 type vsockStub struct {
-	mu   sync.Mutex
-	seen []seenRequest
+	mu     sync.Mutex
+	seen   []seenRequest
+	bodies [][]byte
 	// closed receives once per connection when the client side closed it.
 	closed chan struct{}
 }
@@ -46,9 +47,10 @@ func newVsockStub(t *testing.T, respond func(net.Conn)) *vsockStub {
 			if err != nil {
 				return
 			}
-			_, _ = io.Copy(io.Discard, req.Body)
+			body, _ := io.ReadAll(req.Body)
 			s.mu.Lock()
 			s.seen = append(s.seen, seenRequest{req.Method, req.URL.RequestURI(), req.Host, req.Header.Get("Authorization")})
+			s.bodies = append(s.bodies, body)
 			s.mu.Unlock()
 			respond(server)
 			// Wait until the client closes the connection.

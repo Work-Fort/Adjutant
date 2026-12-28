@@ -138,7 +138,10 @@ type ChatResponse struct {
 
 // Client talks to an OpenAI-compatible /chat/completions endpoint.
 type Client struct {
-	baseURL    string
+	baseURL string
+	// vsock marks a vsock:// client: no extra_body and no provider-specific
+	// opaque data (extra_content) go over the isolated transport.
+	vsock      bool
 	cred       credential
 	provider   string
 	httpClient *http.Client
@@ -189,6 +192,7 @@ func NewClient(baseURL, apiKey string, tlsCfg config.TLSConfig) (*Client, error)
 	}
 	c := &Client{
 		baseURL:      endpoint,
+		vsock:        network.IsVsockURL(baseURL),
 		cred:         credential{key: apiKey},
 		httpClient:   httpClient,
 		provider:     ProviderOpenAICompatible,
@@ -278,6 +282,10 @@ func (c *Client) Complete(ctx context.Context, req ChatRequest) (ChatResponse, e
 	c.setReasoning(&req)
 	c.setOutputLimit(&req)
 	extraBody := c.requestExtraBody()
+	if c.vsock {
+		extraBody = nil
+		req.Messages = stripExtraContent(req.Messages)
+	}
 	payload, err := MergeExtraBody(req, extraBody)
 	if err != nil {
 		return ChatResponse{}, fmt.Errorf("marshal chat request: %w", err)
@@ -621,4 +629,23 @@ type sseChunk struct {
 			ExtraContent     json.RawMessage `json:"extra_content"`
 		} `json:"delta"`
 	} `json:"choices"`
+}
+
+// stripExtraContent returns msgs without the provider-specific opaque
+// extra_content of messages and tool calls. msgs itself is not changed.
+func stripExtraContent(msgs []Message) []Message {
+	out := make([]Message, len(msgs))
+	for i, m := range msgs {
+		m.ExtraContent = nil
+		if len(m.ToolCalls) > 0 {
+			calls := make([]ToolCall, len(m.ToolCalls))
+			for j, tc := range m.ToolCalls {
+				tc.ExtraContent = nil
+				calls[j] = tc
+			}
+			m.ToolCalls = calls
+		}
+		out[i] = m
+	}
+	return out
 }

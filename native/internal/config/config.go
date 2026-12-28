@@ -282,7 +282,8 @@ type Config struct {
 	ExtraBody   map[string]json.RawMessage
 	Temperature *float64
 	TopP        *float64
-	// MaxOutputTokens is Hive settings.max_output_tokens (0 = unset). The loop
+	// MaxOutputTokens is Hive settings.max_output_tokens or
+	// ADJUTANT_MAX_OUTPUT_TOKENS (0 = unset); a vsock:// run requires it. The loop
 	// lowers it per request so prompt and output fit ContextWindow together.
 	MaxOutputTokens int
 	// LocalMode (ADJUTANT_LOCAL_MODE) enables the loopback base-URL rewrite to
@@ -558,6 +559,12 @@ func parse(lookup func(string) (string, bool)) (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("ADJUTANT_EXTRA_BODY: %w", err)
 	}
+	var maxOutputTokens int
+	if v := strings.TrimSpace(getenv("ADJUTANT_MAX_OUTPUT_TOKENS")); v != "" {
+		if maxOutputTokens, err = strconv.Atoi(v); err != nil || maxOutputTokens <= 0 {
+			return Config{}, errors.New("ADJUTANT_MAX_OUTPUT_TOKENS must be a positive integer")
+		}
+	}
 	promptCache, err := envBool(getenv, "ADJUTANT_ANTHROPIC_PROMPT_CACHE", true)
 	if err != nil {
 		return Config{}, err
@@ -630,6 +637,7 @@ func parse(lookup func(string) (string, bool)) (Config, error) {
 		SecretsDir:           envString(getenv, "ADJUTANT_SECRETS_DIR", defaultSecretsDir),
 		AuthShareDir:         envString(getenv, "ADJUTANT_AUTH_SHARE_DIR", defaultAuthShareDir),
 		ExtraBody:            extraBody,
+		MaxOutputTokens:      maxOutputTokens,
 		LocalMode:            localMode,
 		AnthropicAuthScheme:  authScheme,
 		AnthropicMaxTokens:   envInt(getenv, "ADJUTANT_ANTHROPIC_MAX_TOKENS", 64000),

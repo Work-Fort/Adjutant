@@ -147,6 +147,10 @@ func (c *Config) finalizeVsock() error {
 		return fmt.Errorf("%w: the harness must be openai-loop or responses-loop", ErrVsockRun)
 	}
 	switch {
+	case c.MaxOutputTokens <= 0:
+		return fmt.Errorf("%w: set ADJUTANT_MAX_OUTPUT_TOKENS to a positive output cap", ErrVsockRun)
+	case c.ExtraBody != nil:
+		return fmt.Errorf("%w: ADJUTANT_EXTRA_BODY must be unset", ErrVsockRun)
 	case c.OpenAIAPIKey != "" || c.OpenAIAPIKeyFile != "" || c.CredentialRef != "":
 		return fmt.Errorf("%w: it is keyless; the credentials stay on the host", ErrVsockRun)
 	case c.OpenAITLS.CertFile != "" || c.OpenAITLS.KeyFile != "":

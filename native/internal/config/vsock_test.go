@@ -39,8 +39,9 @@ func mixedCase(name string) string {
 
 func vsockEnv(extra ...string) map[string]string {
 	env := map[string]string{
-		"ADJUTANT_OPENAI_BASE_URL": "vsock://2:1025",
-		"ADJUTANT_OPENAI_MODEL":    "m",
+		"ADJUTANT_OPENAI_BASE_URL":   "vsock://2:1025",
+		"ADJUTANT_OPENAI_MODEL":      "m",
+		"ADJUTANT_MAX_OUTPUT_TOKENS": "4096",
 	}
 	for i := 0; i+1 < len(extra); i += 2 {
 		env[extra[i]] = extra[i+1]
@@ -173,5 +174,23 @@ func TestCheckVsockRunSingleBaseURL(t *testing.T) {
 	env := map[string]string{"ADJUTANT_NATIVE_BASE_URL": "vsock://2:1025", "ADJUTANT_OPENAI_BASE_URL": "https://api.invalid/v1"}
 	if err := CheckVsockRun(envList(env), true); !errors.Is(err, ErrVsockRun) {
 		t.Errorf("mixed: got %v", err)
+	}
+}
+
+func TestLoadVsockOutputCap(t *testing.T) {
+	cfg, err := LoadFromLookup(envLookup(vsockEnv()))
+	if err != nil || cfg.MaxOutputTokens != 4096 {
+		t.Fatalf("cap %d, %v", cfg.MaxOutputTokens, err)
+	}
+	if _, err := LoadFromLookup(envLookup(vsockEnv("ADJUTANT_MAX_OUTPUT_TOKENS", ""))); !errors.Is(err, ErrVsockRun) {
+		t.Errorf("no cap: %v", err)
+	}
+	for _, v := range []string{"0", "-1", "abc", "1.5"} {
+		if _, err := LoadFromLookup(envLookup(vsockEnv("ADJUTANT_MAX_OUTPUT_TOKENS", v))); err == nil {
+			t.Errorf("cap %q accepted", v)
+		}
+	}
+	if _, err := LoadFromLookup(envLookup(vsockEnv("ADJUTANT_EXTRA_BODY", `{"foo":1}`))); !errors.Is(err, ErrVsockRun) {
+		t.Errorf("extra body: %v", err)
 	}
 }

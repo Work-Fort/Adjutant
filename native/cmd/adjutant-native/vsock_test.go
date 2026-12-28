@@ -29,6 +29,7 @@ func isolatedVsockEnv(t *testing.T) string {
 	}
 	t.Setenv("ADJUTANT_OPENAI_BASE_URL", "vsock://2:65000/v1")
 	t.Setenv("ADJUTANT_OPENAI_MODEL", "eval-model")
+	t.Setenv("ADJUTANT_MAX_OUTPUT_TOKENS", "4096")
 	t.Setenv("ADJUTANT_LLM_MAX_RETRIES", "0")
 	t.Setenv("ADJUTANT_WORKSPACE", t.TempDir())
 	t.Setenv("ADJUTANT_STATE_DIR", t.TempDir())
@@ -169,6 +170,9 @@ func TestVsockRunHasNoSideEffects(t *testing.T) {
 	if strings.TrimSpace(stdout.String()) != "isolated reply" {
 		t.Fatalf("stdout %q", stdout.String())
 	}
+	if got.MaxOutputTokens != 4096 {
+		t.Fatalf("output cap %d", got.MaxOutputTokens)
+	}
 	if got.OpenAIBaseURL != "vsock://2:65000/v1" || got.OpenAIAPIKey != "" {
 		t.Fatalf("config base URL %q, key set %t", got.OpenAIBaseURL, got.OpenAIAPIKey != "")
 	}
@@ -177,5 +181,24 @@ func TestVsockRunHasNoSideEffects(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(workspace); len(entries) != 0 {
 		t.Errorf("the workspace holds %d entries (Git sync ran?)", len(entries))
+	}
+}
+
+// TestVsockRequiresOutputCap refuses a vsock run without a positive
+// ADJUTANT_MAX_OUTPUT_TOKENS, or with ADJUTANT_EXTRA_BODY, with exit 2.
+func TestVsockRequiresOutputCap(t *testing.T) {
+	prompt := isolatedVsockEnv(t)
+	stubVsockCompleter(t, func(config.Config) (loop.Completer, error) {
+		t.Error("an LLM client was built")
+		return nil, errors.New("refused")
+	})
+	for _, kv := range [][2]string{{"ADJUTANT_MAX_OUTPUT_TOKENS", ""}, {"ADJUTANT_MAX_OUTPUT_TOKENS", "0"}, {"ADJUTANT_EXTRA_BODY", `{"foo":1}`}} {
+		t.Run(kv[0]+"="+kv[1], func(t *testing.T) {
+			t.Setenv(kv[0], kv[1])
+			var stdout bytes.Buffer
+			if code := run([]string{"--prompt-file", prompt}, strings.NewReader(""), &stdout); code != 2 {
+				t.Errorf("exit %d, want 2", code)
+			}
+		})
 	}
 }

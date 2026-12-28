@@ -126,7 +126,7 @@ func TestEmptyContentSentOnlyForToolMessages(t *testing.T) {
 }
 
 func TestResponsesSendsEmptyToolOutput(t *testing.T) {
-	got, err := json.Marshal(responsesInput([]Message{{Role: "tool", ToolCallID: "c1"}}))
+	got, err := json.Marshal(responsesInput([]Message{{Role: "tool", ToolCallID: "c1"}}, true))
 	if err != nil {
 		t.Fatal(err)
 	}
