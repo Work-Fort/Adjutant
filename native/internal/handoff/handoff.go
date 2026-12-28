@@ -64,6 +64,7 @@ type Keeper struct {
 	unsupported bool
 	saving      bool   // a handoff turn ran during the current drain
 	savedAt     string // updated_at of the note saved by it, if known
+	revoked     bool   // the handoff turn of this drain was cut off by a revocation
 }
 
 // resumeState is the content of StateFile and belongs to one version of a note.
@@ -72,15 +73,30 @@ type resumeState struct {
 	Attempts  int    `json:"attempts"`
 	// Done marks a note that must not be resumed even if deleting it failed.
 	Done bool `json:"done,omitempty"`
+	// DiscardPending marks that whatever note is in Hive was written from
+	// revoked context and its removal is not confirmed yet: no note is
+	// resumed (whatever its version) until a delete succeeded.
+	DiscardPending bool `json:"discard_pending,omitempty"`
 }
 
 // Open returns a Keeper for the note found in the boot provisioning, if any.
 func Open(ctx context.Context, store Store, note *hive.HandoffNote, stateDir string, logf func(string, ...any)) *Keeper {
 	k := &Keeper{store: store, path: filepath.Join(stateDir, StateFile), logf: logf}
-	if note == nil || strings.TrimSpace(note.Content) == "" {
+	k.state = k.load()
+	empty := note == nil || strings.TrimSpace(note.Content) == ""
+	if k.state.DiscardPending {
+		// A note of a drain cut off by a revocation is never resumed. The
+		// marker is cleared only once Hive confirmed the delete, also when
+		// the boot provisioning carried no note.
+		if !empty {
+			logf("handoff: not resuming the note of %s: it may hold revoked context; removing it", note.UpdatedAt)
+		}
+		k.confirmDiscard(ctx)
 		return k
 	}
-	k.state = k.load()
+	if empty {
+		return k
+	}
 	if k.state.UpdatedAt != note.UpdatedAt {
 		k.state = resumeState{UpdatedAt: note.UpdatedAt}
 	}
@@ -158,7 +174,9 @@ func (k *Keeper) End(ctx context.Context, ok bool) {
 // retry carries it, marked as used, so that no later boot resumes it, and
 // removed from Hive (a failure is only logged). A note being saved by the
 // current drain is removed as well, so that a handoff turn cut off by the
-// revocation leaves none behind.
+// revocation leaves none behind: a DiscardPending marker is persisted first,
+// so that while Hive has not confirmed the delete no boot resumes any note,
+// and Save accepts no note of that turn and writes no fallback.
 func (k *Keeper) Revoke(ctx context.Context) {
 	switch {
 	case k == nil:
@@ -169,8 +187,35 @@ func (k *Keeper) Revoke(ctx context.Context) {
 		k.retire(ctx, k.state.UpdatedAt)
 	case k.saving:
 		k.logf("handoff: removing the note of this drain: context it may hold was revoked")
-		k.saving, k.savedAt = false, ""
-		k.delete(ctx)
+		// The marker is persisted before the delete: if the delete fails,
+		// no later boot resumes a note this drain may have written, even
+		// one whose version is unknown.
+		k.state = resumeState{UpdatedAt: k.savedAt, Done: k.savedAt != "", DiscardPending: true}
+		k.saving, k.savedAt, k.revoked = false, "", true
+		if err := k.save(); err != nil {
+			k.logf("handoff: marking the note as discarded failed: %v", err)
+		}
+		k.confirmDiscard(ctx)
+	}
+}
+
+// confirmDiscard removes a note marked DiscardPending and clears the marker
+// once Hive confirmed it.
+func (k *Keeper) confirmDiscard(ctx context.Context) {
+	if !k.state.DiscardPending {
+		return
+	}
+	if err := k.store.Delete(ctx); err != nil {
+		k.logf("handoff: removing the note failed (it stays discarded): %v", err)
+		return
+	}
+	k.clearState()
+}
+
+func (k *Keeper) clearState() {
+	k.state = resumeState{}
+	if err := k.save(); err != nil {
+		k.logf("handoff: saving the resume state failed: %v", err)
 	}
 }
 
@@ -210,6 +255,9 @@ func (k *Keeper) Save(ctx context.Context, hasContext bool, fetchPrompt func(con
 		k.logf("handoff: skipped, cannot clear the old note: %v", err)
 		return
 	}
+	if k.state.DiscardPending {
+		k.clearState() // the discarded note is gone now
+	}
 
 	prompt, err := fetchPrompt(ctx)
 	if err != nil {
@@ -221,8 +269,16 @@ func (k *Keeper) Save(ctx context.Context, hasContext bool, fetchPrompt func(con
 	if ctx.Err() != nil {
 		return
 	}
-	k.saving, k.savedAt = true, ""
+	k.saving, k.savedAt, k.revoked = true, "", false
 	fallback := turn(ctx, strings.TrimSpace(prompt)+fallbackInstruction)
+	if k.revoked {
+		// A note written by this turn may hold revoked context: it is
+		// never accepted and no fallback is written in its place.
+		k.revoked = false
+		k.logf("handoff: no note saved: context of this session was revoked during the handoff turn")
+		k.confirmDiscard(ctx)
+		return
+	}
 	if ctx.Err() != nil {
 		return
 	}

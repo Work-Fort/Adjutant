@@ -992,6 +992,13 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		turnMu.Unlock()
 
 		turnText := notice + burst
+		// rawFresh is the only part of turnText supplied as fresh input. A
+		// resume or retry turn has none that can be told apart from its
+		// scaffolding: a revocation during it ends the turn (not retried).
+		rawFresh := ""
+		if !resumeOnly && !retrying {
+			rawFresh = burst
+		}
 		if retrying {
 			turnText = notice + kept.Prompt(burst)
 		}
@@ -1021,7 +1028,13 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		turnID := inTurn(func() { // the last turn after a used-up budget is part of it
 			err = holdTurn(ctx, "turn", func(ctx context.Context) error {
 				return turnBudget(cfg, runner.SetNoticeFunc).Run(ctx, turnText, func(ctx context.Context, text string) error {
-					_, err := runner.HandleBurst(ctx, text)
+					// After a revocation only rawFresh survives, never the
+					// recent context, notices or resume instructions around it.
+					raw := text
+					if text == turnText {
+						raw = rawFresh
+					}
+					_, err := runner.HandleBurstWithRawInput(ctx, text, raw)
 					return err
 				})
 			})

@@ -52,10 +52,10 @@ type Runner struct {
 	tools            []llm.Tool
 	history          []llm.Message
 	lastPromptTokens int
-	unseen           int      // trailing user messages of this turn that no completion answered
-	active           []string // contents of this burst's inputs (burst text, steers) no completion answered yet
-	revocations      int      // revocations that discarded the history
-	abortOnRevoke    bool     // a revocation during this burst ends it with ErrAuthorizationRevoked
+	unseen           int           // trailing user messages of this turn that no completion answered
+	active           []activeInput // this burst's explicitly supplied inputs (fresh input, steers) no completion answered yet
+	revocations      int           // revocations that discarded the history
+	abortOnRevoke    bool          // a revocation during this burst ends it with ErrAuthorizationRevoked
 	measured         measuredPrompt
 	turnUsage        llm.Usage
 	authRefresher    AuthorizationRefresher
@@ -216,10 +216,16 @@ func (r *Runner) RefreshAuthorization(ctx context.Context) (revoked bool, err er
 	return false, nil
 }
 
+// activeInput is an input of the burst under way that no completion answered
+// yet: content is its message in the history, raw the part of it that was
+// explicitly supplied as fresh input ("" if none can be separated).
+type activeInput struct{ content, raw string }
+
 // discardHistory rebuilds the history from prompt after a revocation. Only
-// the explicitly active inputs of the burst under way (its burst text and
-// mid-turn steers that no completion answered yet) are kept; never a summary,
-// a notice, or the input of an answered or abandoned turn.
+// the raw fresh inputs of the burst under way (its explicitly supplied fresh
+// input and mid-turn steers that no completion answered yet) are kept; never
+// a summary, a notice, context the caller prepended to the burst, or the
+// input of an answered or abandoned turn.
 func (r *Runner) discardHistory(prompt string) {
 	history := []llm.Message{
 		{Role: "system", Content: prompt},
@@ -227,8 +233,14 @@ func (r *Runner) discardHistory(prompt string) {
 	}
 	unseen := 0
 	for _, m := range r.history[max(1, len(r.history)-r.unseen):] {
-		if m.Role == "user" && slices.Contains(r.active, m.Content) {
-			history = append(history, m)
+		if m.Role != "user" {
+			continue
+		}
+		i := slices.IndexFunc(r.active, func(a activeInput) bool { return a.content == m.Content })
+		if i >= 0 && strings.TrimSpace(r.active[i].raw) != "" {
+			// Only the raw input is kept, never what the runner or the
+			// caller added to it (notices, recent context, resume text).
+			history = append(history, llm.Message{Role: "user", Content: r.active[i].raw})
 			unseen++
 		}
 	}
@@ -319,7 +331,8 @@ func (r *Runner) appendPendingSteer() bool {
 		Content: "[Mid-turn redirect from user; adjust your next step immediately while preserving context]\n\n" + steer,
 	})
 	r.unseen++
-	r.active = append(r.active, r.history[len(r.history)-1].Content)
+	content := r.history[len(r.history)-1].Content
+	r.active = append(r.active, activeInput{content: content, raw: content})
 	return true
 }
 
@@ -378,12 +391,27 @@ func (e *TurnLimitError) Error() string {
 	return fmt.Sprintf("exceeded max turns (%d) handling burst", e.Limit)
 }
 
-// HandleBurst appends an incoming message burst and runs tool turns until completion.
+// HandleBurst appends an incoming message burst and runs tool turns until
+// completion. The whole burst text counts as fresh input: after a revocation
+// it is kept (without the runner's notices).
 func (r *Runner) HandleBurst(ctx context.Context, burstText string) (string, error) {
+	return r.HandleBurstWithRawInput(ctx, burstText, burstText)
+}
+
+// HandleBurstWithRawInput is HandleBurst for a burst text that wraps the
+// explicitly supplied fresh input rawFreshInput in context of the caller's
+// (recent messages, notices, resume instructions). When a compaction during
+// the burst finds that context loaded earlier was revoked, only rawFreshInput
+// (and raw mid-turn steers) survive. With an empty rawFreshInput nothing can
+// be separated: the burst's inputs are withdrawn and it ends with
+// ErrAuthorizationRevoked before any further request.
+func (r *Runner) HandleBurstWithRawInput(ctx context.Context, burstText, rawFreshInput string) (string, error) {
 	r.turnUsage = llm.Usage{}
 	if strings.TrimSpace(burstText) == "" {
 		return "", nil
 	}
+	// The fresh input is recorded before the turn-zero notice is appended.
+	rawFreshInput = strings.TrimSpace(rawFreshInput)
 	if text := r.notice(0); text != "" {
 		burstText += "\n\n" + text
 	}
@@ -392,14 +420,16 @@ func (r *Runner) HandleBurst(ctx context.Context, burstText string) (string, err
 		Content: burstText,
 	})
 	r.unseen = 1
-	r.active = []string{burstText}
+	r.active = []activeInput{{content: burstText, raw: rawFreshInput}}
 	defer func() { r.active = nil }()
 	revocations := r.revocations
+	abortOnRevoke := r.abortOnRevoke || rawFreshInput == ""
 	// aborted ends the burst when a compaction during it discarded the
-	// history and the caller asked for that (HandleBurstAbortingOnRevocation):
-	// its inputs are withdrawn too, and no further request is made.
+	// history and the caller asked for that (HandleBurstAbortingOnRevocation)
+	// or the burst has no separable fresh input: its inputs are withdrawn
+	// too, and no further request is made.
 	aborted := func() bool {
-		if !r.abortOnRevoke || r.revocations == revocations {
+		if !abortOnRevoke || r.revocations == revocations {
 			return false
 		}
 		r.Withdraw()
