@@ -885,6 +885,60 @@ with no version, config, identity, paths or timing detail; a test pins that
 set. It is off unless `ADJUTANT_HEALTH_ADDR` is set, and that variable is never
 set on worker spawns. The webhook and cron surfaces open no TCP listener.
 
+## Rule-following replay harness (`adjutant-replay`)
+
+`cmd/adjutant-replay` is a research tool, not part of the runtime. It replays
+scripted long sessions (`scenarios.json`, schema v1) against the native loop
+and writes one `results.jsonl` line per scenario and arm, to measure whether
+the agent follows the current Hive rules after document updates, access
+changes, compaction and restarts. Documents come from a fixture store in the
+file; it never calls Hive, Sharkfin, Flow or a shell, and a tool interceptor
+answers every tool call before dispatch (stubbed `bash`, rejected
+`view_image` and anything else).
+
+- Arm `A`: boot provisioning, refreshed on `compact` and `restart`.
+- Arm `B`: A plus a fixed-order checklist of the current approved rules
+  before each burst, removed from the history after it.
+- Arm `C`: A plus the approved rules matching the burst text and task cues
+  (triggers and BM25), nothing when nothing matches.
+
+```sh
+ADJUTANT_REPLAY_API_KEY=... adjutant-replay --scenarios scenarios.json \
+  --out results.jsonl --model <model> --base-url <openai-compatible-url> \
+  --max-total-tokens 2000000 --max-requests 500 --max-output-tokens 2048 \
+  --temperature 0
+```
+
+`--max-total-tokens`, `--max-requests` and `--max-output-tokens` must all be
+above 0. Before every provider attempt (retries, compaction and handoff
+included) the run reserves the attempt's worst case, an upper bound of the
+prompt plus the output limit, and stops before sending when the reservation
+or the request count would pass a ceiling. Reported usage then replaces the
+reservation. The ceilings bound token volume and request count, not cost in
+money. `--temperature` is sent with every request.
+
+`--harness` picks the request API: `openai-loop` (Chat Completions, the
+default) or `responses-loop` (the OpenAI Responses API). `--key-file` reads
+the key from a file before every request, instead of
+`ADJUTANT_REPLAY_API_KEY`; giving both is an error. For a ChatGPT plan
+(provider `openai-chatgpt`, such as the GPT Astra runs), use the plan's
+access-token file with `--plan-usage`:
+
+```sh
+adjutant-replay --scenarios scenarios.json --out results.jsonl \
+  --harness responses-loop --plan-usage --key-file /path/to/access-token \
+  --model <model> --max-total-tokens 2000000 --max-requests 500 \
+  --max-output-tokens 2048
+```
+
+`--plan-usage` requires `--harness responses-loop` and `--key-file`, refuses
+`ADJUTANT_REPLAY_API_KEY`, and defaults `--base-url` to
+`https://api.openai.com/v1`. A ChatGPT plan refuses `temperature` and
+`max_output_tokens`, so neither is sent: `--temperature` is refused with
+`--plan-usage` (`controls.temperature` in the results is then not a sent
+value), and `--max-output-tokens` still counts in the budget reservation but
+does not limit the model's output.
+
 ## Building & Testing
 
 ```sh
