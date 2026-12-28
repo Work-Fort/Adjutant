@@ -56,10 +56,27 @@ func CheckVsockRun(lookup func(string) (string, bool), standalonePrompt bool) er
 	if !UsesVsock(lookup) {
 		return nil
 	}
+	// Check the raw values: Load trims spaces and trailing slashes before
+	// Finalize sees the URL, so a sloppy value would otherwise pass.
+	var set []string
+	for _, name := range baseURLEnv {
+		v, _ := lookup(name)
+		if network.IsVsockURL(v) {
+			if _, err := network.ParseVsockURL(v); err != nil {
+				return fmt.Errorf("%w: %s: %w", ErrVsockRun, name, err)
+			}
+		}
+		if strings.TrimSpace(v) != "" {
+			set = append(set, name)
+		}
+	}
+	if len(set) > 1 {
+		return fmt.Errorf("%w: set only one of %s (a vsock:// run has exactly one base URL)", ErrVsockRun, strings.Join(set, ", "))
+	}
 	if !standalonePrompt {
 		return fmt.Errorf("%w: only a standalone adjutant-native --prompt-file run may use it", ErrVsockRun)
 	}
-	var set []string
+	set = nil
 	for _, name := range vsockForbiddenEnv {
 		for _, n := range []string{name, strings.ToLower(name)} {
 			if v, ok := lookup(n); ok && strings.TrimSpace(v) != "" && !slices.Contains(set, n) {

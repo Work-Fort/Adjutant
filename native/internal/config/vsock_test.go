@@ -108,3 +108,34 @@ func TestCheckVsockRun(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckVsockRunRawURL(t *testing.T) {
+	for _, raw := range []string{" vsock://2:8080/v1 ", "vsock://2:8080/v1 ", "\tvsock://2:8080", "vsock://2:8080/v1///", "vsock://2:8080//", "vsock://2:1024/v1"} {
+		err := CheckVsockRun(envLookup(vsockEnv("ADJUTANT_OPENAI_BASE_URL", raw)), true)
+		if !errors.Is(err, ErrVsockRun) || !errors.Is(err, network.ErrVsockURL) {
+			t.Errorf("%q: got %v, want a refused vsock URL", raw, err)
+		}
+	}
+	if err := CheckVsockRun(envLookup(vsockEnv("ADJUTANT_OPENAI_BASE_URL", "vsock://2:8080/v1/")), true); err != nil {
+		t.Errorf("one trailing slash: %v", err)
+	}
+}
+
+func TestCheckVsockRunSingleBaseURL(t *testing.T) {
+	for _, other := range []string{"ADJUTANT_NATIVE_BASE_URL", "ADJUTANT_ANTHROPIC_BASE_URL", "ADJUTANT_GOOGLE_BASE_URL"} {
+		for _, v := range []string{"https://api.invalid/v1", "vsock://2:1025/v1"} {
+			err := CheckVsockRun(envLookup(vsockEnv(other, v)), true)
+			if !errors.Is(err, ErrVsockRun) || !strings.Contains(err.Error(), other) {
+				t.Errorf("%s=%s: got %v", other, v, err)
+			}
+		}
+		if err := CheckVsockRun(envLookup(vsockEnv(other, "  ")), true); err != nil {
+			t.Errorf("%s blank: %v", other, err)
+		}
+	}
+	// The vsock URL in a non-OpenAI variable alongside a TCP OpenAI URL.
+	env := map[string]string{"ADJUTANT_NATIVE_BASE_URL": "vsock://2:1025", "ADJUTANT_OPENAI_BASE_URL": "https://api.invalid/v1"}
+	if err := CheckVsockRun(envLookup(env), true); !errors.Is(err, ErrVsockRun) {
+		t.Errorf("mixed: got %v", err)
+	}
+}
