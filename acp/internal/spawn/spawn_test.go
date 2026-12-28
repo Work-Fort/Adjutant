@@ -262,6 +262,7 @@ var leadVM = []struct {
 	// Nexus CLI.
 	{"NEXUS_URL", true}, {"NEXUS_CA_CERT", true}, {"NEXUS_CLIENT_CERT", true},
 	{"NEXUS_CLIENT_KEY", true}, {"NEXUS_VM_ID", true}, {"NEXUS_DEVICE_ADB", true},
+	{"ANDROID_SERIAL", true},
 	// Tool caches and settings.
 	{"GOCACHE", true}, {"GOPATH", true}, {"GOFLAGS", true}, {"GOMODCACHE", true},
 	{"GOPROXY", true}, {"GOPRIVATE", true}, {"GONOSUMDB", true}, {"GOMEMLIMIT", true},
@@ -275,6 +276,7 @@ var leadVM = []struct {
 	{"CLAUDE_CONFIG_DIR", true}, {"HTTPS_PROXY", true}, {"SSL_CERT_FILE", true},
 	{"NODE_EXTRA_CA_CERTS", true}, {"GH_TOKEN", true},
 	// Runner-only: never reaches the agent.
+	{"ADB_VENDOR_KEYS", false},
 	{"ADJUTANT_WORKER_TRACE_JSON", false}, {"ADJUTANT_TLS_KEY", false},
 	{"ADJUTANT_TLS_CERT", false}, {"ADJUTANT_STATE_DIR", false},
 	{"DBUS_SESSION_BUS_ADDRESS", false}, {"XDG_RUNTIME_DIR", false},

@@ -19,6 +19,7 @@ type lab struct {
 	t     *testing.T
 	o     Options
 	calls string // file with one line per adb call
+	srv   string // file with the ID and the owner of the running adb server
 	conns string // directory with one file per connected endpoint
 	fail  string // directory: an endpoint with a file here refuses to connect
 	mu    sync.Mutex
@@ -36,7 +37,7 @@ const (
 func newLab(t *testing.T, vars map[string]string) *lab {
 	t.Helper()
 	dir := t.TempDir()
-	l := &lab{t: t, calls: filepath.Join(dir, "calls"), conns: filepath.Join(dir, "conns"), fail: filepath.Join(dir, "fail"), env: map[string]string{}}
+	l := &lab{t: t, calls: filepath.Join(dir, "calls"), srv: filepath.Join(dir, "server"), conns: filepath.Join(dir, "conns"), fail: filepath.Join(dir, "fail"), env: map[string]string{}}
 	for k, v := range vars {
 		l.env[k] = v
 	}
@@ -46,18 +47,23 @@ func newLab(t *testing.T, vars map[string]string) *lab {
 		}
 	}
 	script := fmt.Sprintf(`#!/bin/sh
-echo "$* socket=$ADB_SERVER_SOCKET" >> %q
+echo "$* env=$ADB_SERVER_SOCKET $HOME [$ADB_VENDOR_KEYS$ANDROID_USER_HOME$ANDROID_SDK_HOME]" >> %q
+srv=%q
 cd %q || exit 1
+up() { [ -e "$srv" ] || { echo x >> "$srv.count"; echo "s$(wc -l < "$srv.count") runner" > "$srv"; }; }
 case "$1" in
+start-server) up ;;
+devices) up; echo "List of devices attached"; for d in *; do [ ! -e "$d" ] || printf '%%s\tunauthorized\n' "$d"; done ;;
 connect)
+  up
   if [ -e %q/"$2" ]; then echo "failed to connect to '$2': Connection refused"; exit 0; fi
   : > "$2"; echo "connected to $2" ;;
 disconnect)
   if [ ! -e "$2" ]; then echo "error: no such device '$2'"; exit 1; fi
   rm "$2"; echo "disconnected $2" ;;
-kill-server) rm -f ./* ;;
+kill-server) rm -f ./* "$srv" ;;
 esac
-`, l.calls, l.conns, l.fail)
+`, l.calls, l.srv, l.conns, l.fail)
 	bin := filepath.Join(dir, "adb")
 	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
@@ -68,7 +74,9 @@ esac
 		Unsetenv:       func(k string) error { l.mu.Lock(); defer l.mu.Unlock(); delete(l.env, k); return nil },
 		Now:            l.clock,
 		ADB:            bin,
+		ADBHome:        filepath.Join(dir, "home"),
 		KeyFile:        filepath.Join(dir, "adbkey"),
+		Server:         l.server,
 		File:           filepath.Join(dir, "endpoints.json"),
 		Poll:           20 * time.Millisecond,
 		AttemptTimeout: 10 * time.Second,
@@ -79,7 +87,58 @@ esac
 			l.logs = append(l.logs, fmt.Sprintf(f, a...))
 		},
 	}
+	// The runner's own environment must not add keys or move adb's directory.
+	for _, k := range []string{VendorKeysEnv, "ANDROID_USER_HOME", "ANDROID_SDK_HOME"} {
+		t.Setenv(k, "/elsewhere")
+	}
+	l.addKey()
 	return l
+}
+
+// addKey puts the persistent key pair in place; removeKey takes it away.
+func (l *lab) addKey() {
+	l.t.Helper()
+	writeKeys(l.t, l.o.KeyFile)
+}
+
+func (l *lab) removeKey() {
+	l.t.Helper()
+	for _, f := range []string{l.o.KeyFile, l.o.KeyFile + ".pub"} {
+		if err := os.Remove(f); err != nil {
+			l.t.Fatal(err)
+		}
+	}
+}
+
+func (l *lab) server() (Server, error) {
+	data, err := os.ReadFile(l.srv)
+	if os.IsNotExist(err) {
+		return Server{}, nil
+	}
+	f := strings.Fields(string(data))
+	if err != nil || len(f) != 2 {
+		return Server{}, fmt.Errorf("server file %q: %v", data, err)
+	}
+	return Server{ID: f[0], Foreign: f[1] != "runner"}, nil
+}
+
+// setServer replaces the adb server without the runner; "" stops it. The
+// connections are gone with the old one.
+func (l *lab) setServer(state string) {
+	l.t.Helper()
+	for _, c := range l.connected() {
+		if err := os.Remove(filepath.Join(l.conns, c)); err != nil {
+			l.t.Fatal(err)
+		}
+	}
+	if err := os.Remove(l.srv); err != nil && !os.IsNotExist(err) {
+		l.t.Fatal(err)
+	}
+	if state != "" {
+		if err := os.WriteFile(l.srv, []byte(state), 0o644); err != nil {
+			l.t.Fatal(err)
+		}
+	}
 }
 
 func (l *lab) clock() time.Time {
@@ -139,17 +198,28 @@ func steps(w *watcher) {
 	}
 }
 
+// adbCalls lists the adb commands so far, without the "devices" checks.
 func (l *lab) adbCalls() []string {
 	l.t.Helper()
 	var out []string
 	for _, c := range readCalls(l.t, l.calls) {
-		args, socket, _ := strings.Cut(c, " socket=")
-		if socket != "tcp:localhost:5037" {
-			l.t.Errorf("adb %s ran with server socket %q", args, socket)
+		args, env, _ := strings.Cut(c, " env=")
+		if want := "tcp:localhost:5037 " + l.o.ADBHome + " []"; env != want {
+			l.t.Errorf("adb %s ran with %q, want %q", args, env, want)
 		}
-		out = append(out, args)
+		if args != "devices" {
+			out = append(out, args)
+		}
 	}
 	return out
+}
+
+// wantCalls checks the adb commands since the first skip ones.
+func (l *lab) wantCalls(skip int, want ...string) {
+	l.t.Helper()
+	if got := l.adbCalls(); len(got) < skip || !slices.Equal(got[skip:], want) {
+		l.t.Fatalf("calls %q, want %q after the first %d; logs %q", got, want, skip, l.logs)
+	}
 }
 
 func (l *lab) connected() []string {
@@ -218,7 +288,7 @@ func TestHotLendAndRevoke(t *testing.T) {
 			l.write(snap(3))
 			steps(w)
 			l.want("", manual)
-			if got, want := l.adbCalls(), []string{"connect " + phoneA, "disconnect " + phoneA}; !slices.Equal(got, want) {
+			if got, want := l.adbCalls(), []string{"start-server", "connect " + phoneA, "disconnect " + phoneA}; !slices.Equal(got, want) {
 				t.Fatalf("calls %q, want %q", got, want)
 			}
 		})
@@ -293,7 +363,7 @@ func TestInvalidSnapshotDisconnects(t *testing.T) {
 			}
 			steps(w)
 			l.want("", manual)
-			if got, want := l.adbCalls(), []string{"connect " + phoneA, "disconnect " + phoneA}; !slices.Equal(got, want) {
+			if got, want := l.adbCalls(), []string{"start-server", "connect " + phoneA, "disconnect " + phoneA}; !slices.Equal(got, want) {
 				t.Fatalf("calls %q, want %q", got, want)
 			}
 			if _, err := os.Stat(marker); err == nil {
@@ -395,15 +465,15 @@ func TestLegacyUntilSnapshotAppears(t *testing.T) {
 	w := l.boot()
 	steps(w)
 	l.want(phoneA, phoneA)
-	if got := l.adbCalls(); len(got) != 1 {
-		t.Fatalf("calls %q, want one connect", got)
+	if got := l.adbCalls(); len(got) != 2 {
+		t.Fatalf("calls %q, want start-server and one connect", got)
 	}
 
 	l.write(snap(1, lent(phoneA))) // the same phone stays connected
 	steps(w)
 	l.want(phoneA, phoneA)
-	if got := l.adbCalls(); len(got) != 1 {
-		t.Fatalf("calls %q, want one connect", got)
+	if got := l.adbCalls(); len(got) != 2 {
+		t.Fatalf("calls %q, want start-server and one connect", got)
 	}
 
 	l.write(snap(2))
@@ -426,7 +496,7 @@ func TestNewLeaseOnSameEndpointReconnects(t *testing.T) {
 	l.write(snap(2, strings.Replace(lent(phoneA), "lease-", "other-", 1)))
 	steps(w)
 	l.want(phoneA, phoneA)
-	if got, want := l.adbCalls(), []string{"connect " + phoneA, "disconnect " + phoneA, "connect " + phoneA}; !slices.Equal(got, want) {
+	if got, want := l.adbCalls(), []string{"start-server", "connect " + phoneA, "disconnect " + phoneA, "connect " + phoneA}; !slices.Equal(got, want) {
 		t.Fatalf("calls %q, want %q", got, want)
 	}
 }
@@ -440,8 +510,8 @@ func TestFailedConnectIsRetriedLater(t *testing.T) {
 	l.write(snap(1, lent(phoneA)))
 	w := newWatcher(l.o)
 	steps(w)
-	if got := l.adbCalls(); len(got) != 1 {
-		t.Fatalf("calls %q, want one until the retry is due", got)
+	if got := l.adbCalls(); len(got) != 2 {
+		t.Fatalf("calls %q, want start-server and one connect until the retry is due", got)
 	}
 	if err := os.Remove(filepath.Join(l.fail, phoneA)); err != nil {
 		t.Fatal(err)
@@ -453,7 +523,7 @@ func TestFailedConnectIsRetriedLater(t *testing.T) {
 
 func TestRetryDelayIsBounded(t *testing.T) {
 	now := time.Now()
-	p := &phone{tries: 1000}
+	p := &retry{tries: 1000}
 	p.failed(fmt.Errorf("x"), now, time.Second)
 	if d := p.retryAt.Sub(now); d != maxRetryDelay {
 		t.Fatalf("retry in %s, want %s", d, maxRetryDelay)
@@ -470,48 +540,6 @@ func TestForeignSerialIsKept(t *testing.T) {
 	steps(w)
 	l.wantEnv(SerialEnv, "mine")
 	l.wantEnv(AddrEnv, "")
-}
-
-func TestVendorKeysSetWithoutAPhone(t *testing.T) {
-	for _, withSnapshot := range []bool{true, false} {
-		t.Run(fmt.Sprintf("snapshot=%v", withSnapshot), func(t *testing.T) {
-			l := newLab(t, nil)
-			l.touch(l.o.KeyFile)
-			if withSnapshot {
-				l.write(snap(1))
-			}
-			w := l.boot()
-			l.wantEnv(VendorKeysEnv, l.o.KeyFile)
-			l.write(snap(2, lent(phoneA)))
-			steps(w)
-			if got, want := l.adbCalls(), []string{"connect " + phoneA}; !slices.Equal(got, want) {
-				t.Fatalf("calls %q, want %q (no server restart)", got, want)
-			}
-		})
-	}
-}
-
-func TestLateKeyRestartsServerOnce(t *testing.T) {
-	l := newLab(t, nil)
-	l.write(snap(1, lent(phoneA)))
-	w := l.boot()
-	l.wantEnv(VendorKeysEnv, "")
-
-	l.touch(l.o.KeyFile)
-	l.write(snap(2, lent(phoneA), lent(phoneB)))
-	steps(w)
-	l.wantEnv(VendorKeysEnv, l.o.KeyFile)
-	l.want("", phoneA, phoneB)
-
-	if err := os.Remove(l.o.KeyFile); err != nil {
-		t.Fatal(err)
-	}
-	steps(w)
-	l.touch(l.o.KeyFile)
-	steps(w)
-	if got, want := l.adbCalls(), []string{"connect " + phoneA, "kill-server", "connect " + phoneA, "connect " + phoneB}; !slices.Equal(got, want) {
-		t.Fatalf("calls %q, want %q", got, want)
-	}
 }
 
 func TestSnapshotFileFromEnv(t *testing.T) {

@@ -153,7 +153,9 @@ A missing or invalid snapshot means that no phone is lent. One bad `adb` entry m
 
 **VMs without the snapshot file:** the runner connects once at startup to the phone in `NEXUS_DEVICE_ADB=<gateway>:<port>` (10 seconds per attempt, at most 3 attempts). As soon as a snapshot file appears, only the snapshot counts.
 
-**Key:** if `/run/workfort-adb/adbkey` exists, the runner sets `ADB_VENDOR_KEYS` to it unless the variable is already set, so a phone is approved only once. If the key appears after startup, the runner restarts the `adb` server once before the next connect. That also drops connections you made yourself.
+**Key:** Nexus shares the agent's persistent ADB key pair read-only as `/run/workfort-adb/adbkey` and `/run/workfort-adb/adbkey.pub`, so a phone is approved only once per agent. It is the only key the runner's `adb` uses: the runner links it as the default key in a private `HOME` (`/var/lib/adjutant` with the UID split) and ignores `ADB_VENDOR_KEYS`, which tools do not get either. If one of the files is missing, empty or unreadable, the runner logs `deferring managed attach`, does not run `adb`, and attaches the phones as soon as both can be read.
+
+**Server:** while a phone is lent, the `adb` server must be one the runner started with this key. The runner restarts it and connects every lent phone again when the server is gone, was started by someone else (also before the first phone was lent), lost a connected phone, or loaded another key. A restart also drops connections you made yourself. A phone that waits for approval (`unauthorized`) does not cause a restart.
 
 **Running processes:** a program gets the variables when it starts. `adjutant-native` starts each command with the current values. In `adjutant-acp` the coding agent keeps the values from its own start until its next restart, but the `adb` server is shared, so `adb devices` always shows the current phones.
 

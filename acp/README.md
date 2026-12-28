@@ -99,7 +99,7 @@ The ACP agent, hooks and every tool they run start from an allowlist of the runn
 - **WorkFort CLIs:** `SHARKFIN_*`, `FLOW_*`, `COMBINE_*`, `HIVE_*`, `NEXUS_*` (the Nexus CLI's URL, CA, client certificate and key, VM ID and device lease).
 - **Tool caches and settings:** `GOCACHE`, `GOPATH`, `GOFLAGS`, `GOMODCACHE`, `GOPROXY`, `GOPRIVATE`, `GONOSUMDB`, `GONOPROXY`, `GOMEMLIMIT`, `GOTOOLCHAIN`, `COREPACK_HOME`, `COREPACK_ENABLE_AUTO_PIN`, `CHROME_BIN`.
 - **Network:** `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `ALL_PROXY` (and lower case), `SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE`.
-- **Providers and devices:** `ANTHROPIC_*`, `CLAUDE_*`, `GEMINI_*`, `GOOGLE_*`, `AGY_*`, `COPILOT_*`, `OPENAI_*`, `CODEX_*`, `GH_TOKEN`, `GITHUB_TOKEN`, `ANDROID_SERIAL`, `ADB_VENDOR_KEYS` (account variables a profile replaces are left out, see [Hive profile](#hive-profile)).
+- **Providers and devices:** `ANTHROPIC_*`, `CLAUDE_*`, `GEMINI_*`, `GOOGLE_*`, `AGY_*`, `COPILOT_*`, `OPENAI_*`, `CODEX_*`, `GH_TOKEN`, `GITHUB_TOKEN`, `ANDROID_SERIAL` (account variables a profile replaces are left out, see [Hive profile](#hive-profile)).
 
 Git client certificates and the Nexus client certificate are tool-usable credentials, like git credentials and the Sharkfin identity. Runner-only settings never pass: every other `ADJUTANT_*` (such as `ADJUTANT_TLS_KEY` and `ADJUTANT_WORKER_TRACE_JSON`), `LD_*`, and the session bus (`DBUS_SESSION_BUS_ADDRESS` is set to `unix:path=/nonexistent`). Values the runner sets for the agent itself (such as `ADJUTANT_HANDIN_SOCKET` or `FLOW_REPORT_FILE`) are added on top.
 

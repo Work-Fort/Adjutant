@@ -270,7 +270,7 @@ func run() (exitCode int) {
 		defer livez.Serve(cfg.HealthAddr, &live, logf).Close()
 	}
 	// Phones Nexus lends to the VM: connect adb before the agent starts,
-	// which then inherits ADB_VENDOR_KEYS and ANDROID_SERIAL.
+	// which then inherits NEXUS_DEVICE_ADB and ANDROID_SERIAL.
 	// Phones lent or taken back later are followed in the background.
 	device.Start(ctx, device.Options{Logf: logf})
 
