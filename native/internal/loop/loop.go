@@ -65,6 +65,46 @@ type Runner struct {
 	responseFn            func(llm.ChatResponse)
 	workerLog             func(string, ...any)
 	observer              Observer
+	toolInterceptor       ToolInterceptor
+}
+
+// ToolInterceptor sees every tool call of a turn before it is dispatched. When
+// intercepted is true, output is the result and the tool does not run: no
+// file is read and no command starts. Offline replays use it; production
+// runners never set one.
+type ToolInterceptor func(ctx context.Context, name, rawArgs string) (output string, intercepted bool)
+
+// SetToolInterceptor registers fn; nil removes it.
+func (r *Runner) SetToolInterceptor(fn ToolInterceptor) {
+	r.toolInterceptor = fn
+}
+
+// EvictNotice removes text, appended with a blank line to user messages (as
+// by SetNoticeFunc), from the history again, so that a transient reminder
+// does not reach later turns or a compaction summary. It returns how many
+// messages changed.
+func (r *Runner) EvictNotice(text string) int {
+	if text == "" {
+		return 0
+	}
+	n := 0
+	for i := range r.history {
+		m := &r.history[i]
+		if m.Role != "user" {
+			continue
+		}
+		if trimmed, ok := strings.CutSuffix(m.Content, "\n\n"+text); ok {
+			m.Content = trimmed
+			n++
+		} else if m.Content == text {
+			m.Content = ""
+			n++
+		}
+	}
+	if n > 0 {
+		r.resetPromptUsage()
+	}
+	return n
 }
 
 // Observer is told what the agent does. Its functions run on the goroutine of
@@ -331,6 +371,11 @@ func (r *Runner) completeTurn(ctx context.Context) (llm.ChatResponse, error) {
 
 // runToolCall returns a message with the content of the result.
 func (r *Runner) runToolCall(ctx context.Context, tc llm.ToolCall) llm.Message {
+	if r.toolInterceptor != nil {
+		if out, ok := r.toolInterceptor(ctx, tc.Function.Name, tc.Function.Arguments); ok {
+			return llm.Message{Content: out}
+		}
+	}
 	if tc.Function.Name == "view_image" {
 		var args struct {
 			Path string `json:"path"`
