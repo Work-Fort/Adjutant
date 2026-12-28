@@ -105,15 +105,9 @@ func TestRefreshFailureSendsNoSummary(t *testing.T) {
 	h, hive := authDaemon(t, refreshEnv)
 	hive.set(func() { hiveDown(hive) })
 	from := len(h.prompts())
-	h.forceRefresh() // compaction is deferred, the turn goes on
-	reqs := h.requestsFrom(from)
-	if len(reqs) == 0 {
-		t.Fatal("the turn did not go on")
-	}
-	for _, conv := range reqs {
-		if isSummary(conv) {
-			t.Errorf("a summary was requested with unverified authorization:\n%s", conv)
-		}
+	h.forceRefresh() // proactive compaction fails closed: the turn stops
+	if reqs := h.requestsFrom(from); len(reqs) != 0 {
+		t.Fatalf("%d requests sent with unverified authorization: %q", len(reqs), reqs)
 	}
 	h.sigterm(5e9)
 }

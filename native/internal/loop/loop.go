@@ -384,12 +384,10 @@ func (r *Runner) HandleBurst(ctx context.Context, burstText string) (string, err
 			}
 		}
 		if r.shouldCompact() {
-			if err := r.Compact(ctx); errors.Is(err, ErrAuthorizationUnverified) {
-				// Proactive compaction is optional: the turn goes on with the
-				// history the model has already seen, and nothing is sent to
-				// a summarizer until authorization is verified again.
-				r.workerEvent("compaction_deferred")
-			} else if err != nil {
+			// Fail closed: when authorization cannot be verified the burst
+			// stops here, before any further request (summary or turn) is
+			// built from the history under an unverified system prompt.
+			if err := r.Compact(ctx); err != nil {
 				return "", fmt.Errorf("proactive compaction: %w", err)
 			}
 		}

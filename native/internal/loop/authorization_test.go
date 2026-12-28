@@ -217,14 +217,14 @@ func TestRefreshFailureFailsClosed(t *testing.T) {
 		t.Fatalf("requests %d, history %d", len(c.reqs), len(r.History()))
 	}
 
-	// Proactive compaction is deferred: the turn goes on with what the model
-	// has already seen and no summary request is sent.
+	// Proactive compaction fails closed too: the burst stops before any
+	// request (summary or turn) is built under the unverified prompt.
 	r.lastPromptTokens = 10_000
-	if _, err := r.HandleBurst(context.Background(), "go on"); err != nil {
-		t.Fatal(err)
+	if _, err := r.HandleBurst(context.Background(), "go on"); !errors.Is(err, ErrAuthorizationUnverified) {
+		t.Fatalf("HandleBurst: %v", err)
 	}
-	if c.summaries() != 0 {
-		t.Fatalf("summaries %d", c.summaries())
+	if len(c.reqs) != 0 {
+		t.Fatalf("%d requests after a failed proactive refresh", len(c.reqs))
 	}
 }
 
