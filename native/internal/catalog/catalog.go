@@ -1,34 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Package catalog discovers the models an inference account offers and pushes
-// them to Hive's model catalog (PUT /v1/catalog/accounts/{account}/models).
-// The push is bounded (capped count, validated IDs). Hive adds the models
-// unless the list is marked complete: then it also retires the account's
-// models that are not in it. The push sends only what the provider's model list reports (IDs, display names,
-// context windows, default settings and features), never base_url,
-// credential_ref or presets.
+// Package catalog discovers the models an inference account offers and bounds
+// the list (capped count, validated IDs) that hive.PushModels then sends to
+// Hive's model catalog.
 package catalog
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
-	"time"
-
-	sdk "github.com/anthropics/anthropic-sdk-go"
-
-	"github.com/Work-Fort/Adjutant/native/internal/config"
-	hivev1 "github.com/Work-Fort/Proto/gen/go/workfort/hive/v1"
-	"google.golang.org/protobuf/types/known/structpb"
 )
 
 // DefaultMaxModels caps the number of models pushed per account.
@@ -57,14 +43,20 @@ type Model struct {
 	Features []string `json:"features,omitempty"`
 }
 
+// Lister lists the models of an account at a provider with its own API client.
+// whole is false when the list was cut before its end.
+type Lister interface {
+	ListModels(ctx context.Context) (models []Model, whole bool, err error)
+}
+
 // maxTokens is a sanity bound on context and output limits: larger reported values are treated as
 // malformed and omitted. It is not a cost cap.
 const maxTokens = 100_000_000
 
-// parseTokens returns the token count in a raw JSON value, or 0 when it
+// ParseTokens returns the token count in a raw JSON value, or 0 when it
 // is not a plausible one: only positive JSON integers up to maxTokens
 // count, so null, strings, fractions and out-of-range numbers are ignored.
-func parseTokens(raw string) int {
+func ParseTokens(raw string) int {
 	n, err := strconv.ParseInt(raw, 10, 64)
 	if err != nil || n <= 0 || n > maxTokens {
 		return 0
@@ -96,17 +88,14 @@ type contextLimits struct {
 // tokens returns the first usable limit, or 0.
 func (c contextLimits) tokens() int {
 	for _, raw := range []json.RawMessage{c.ContextLength, c.ContextWindow, c.MaxModelLen, c.ContextSize, c.MaxContextLength} {
-		if w := parseTokens(string(raw)); w > 0 {
+		if w := ParseTokens(string(raw)); w > 0 {
 			return w
 		}
 	}
 	return 0
 }
 
-var (
-	modelIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$`)
-	accountPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
-)
+var modelIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$`)
 
 // ValidModelID reports whether id is an acceptable catalog model ID.
 func ValidModelID(id string) bool {
@@ -248,7 +237,7 @@ func ListOpenAIWhole(ctx context.Context, httpClient *http.Client, baseURL, apiK
 		if v := strings.TrimSpace(m.Visibility); v != "" && v != "list" {
 			continue
 		}
-		percent := parseTokens(string(m.EffectiveContextWindowPercent))
+		percent := ParseTokens(string(m.EffectiveContextWindowPercent))
 		if percent > 100 {
 			percent = 0
 		}
@@ -257,8 +246,8 @@ func ListOpenAIWhole(ctx context.Context, httpClient *http.Client, baseURL, apiK
 			ID:                            strings.TrimPrefix(id, "models/"),
 			DisplayName:                   firstSet(m.DisplayName, m.DisplayNameSnake),
 			ContextWindow:                 m.tokens(),
-			MaxContextWindow:              parseTokens(string(m.MaxContextWindow)),
-			AutoCompactTokenLimit:         parseTokens(string(m.AutoCompactTokenLimit)),
+			MaxContextWindow:              ParseTokens(string(m.MaxContextWindow)),
+			AutoCompactTokenLimit:         ParseTokens(string(m.AutoCompactTokenLimit)),
 			EffectiveContextWindowPercent: int32(percent),
 			DefaultSettings:               m.settings(),
 			Features:                      m.features(),
@@ -271,129 +260,6 @@ func ListOpenAIWhole(ctx context.Context, httpClient *http.Client, baseURL, apiK
 		}
 	}
 	return out, whole, nil
-}
-
-// ListAnthropic lists models through the Anthropic Models API.
-func ListAnthropic(ctx context.Context, api *sdk.Client) ([]Model, error) {
-	models, _, err := ListAnthropicWhole(ctx, api)
-	return models, err
-}
-
-// ListAnthropicWhole is ListAnthropic. It also reports whether the list is
-// whole: false if the loop stopped at its cap before the last page.
-func ListAnthropicWhole(ctx context.Context, api *sdk.Client) ([]Model, bool, error) {
-	var out []Model
-	whole := true
-	pager := api.Models.ListAutoPaging(ctx, sdk.ModelListParams{Limit: sdk.Int(100)})
-	for pager.Next() {
-		m := pager.Current()
-		// The API keeps retired models in its list. Leaving them out keeps
-		// the list whole: a complete report must not offer them.
-		if m.Lifecycle == sdk.ModelInfoLifecycleRetired {
-			continue
-		}
-		// Raw values are parsed because the SDK coerces strings and
-		// fractions into MaxInputTokens and MaxTokens.
-		out = append(out, Model{
-			ID:              m.ID,
-			DisplayName:     m.DisplayName,
-			ContextWindow:   parseTokens(m.JSON.MaxInputTokens.Raw()),
-			DefaultSettings: DefaultSettings{MaxOutputTokens: parseTokens(m.JSON.MaxTokens.Raw())}.orNil(),
-		})
-		if len(out) >= HardMaxModels*2 {
-			whole = false
-			break
-		}
-	}
-	if err := pager.Err(); err != nil {
-		return nil, false, fmt.Errorf("list anthropic models: %w", err)
-	}
-	return out, whole, nil
-}
-
-// Hive's REST endpoint expects numeric JSON, not ProtoJSON int64 strings.
-func marshalPush(models []Model, complete bool) ([]byte, error) {
-	req := &hivev1.PutCatalogModelsRequest{Complete: complete}
-	for _, m := range models {
-		d := &hivev1.DiscoveredModel{Id: m.ID, DisplayName: m.DisplayName, Features: m.Features}
-		if m.ContextWindow > 0 {
-			d.ContextWindow = new(int64(m.ContextWindow))
-		}
-		if m.MaxContextWindow > 0 {
-			d.MaxContextWindow = new(int64(m.MaxContextWindow))
-		}
-		if m.AutoCompactTokenLimit > 0 {
-			d.AutoCompactTokenLimit = new(int64(m.AutoCompactTokenLimit))
-		}
-		if m.EffectiveContextWindowPercent > 0 {
-			d.EffectiveContextWindowPercent = new(m.EffectiveContextWindowPercent)
-		}
-		if m.DefaultSettings != nil {
-			// Preserve the allowlisted settings' JSON tags and nested extra_body.
-			raw, err := json.Marshal(m.DefaultSettings)
-			if err != nil {
-				return nil, err
-			}
-			d.DefaultSettings = &structpb.Struct{}
-			if err := json.Unmarshal(raw, d.DefaultSettings); err != nil {
-				return nil, err
-			}
-		}
-		req.Models = append(req.Models, d)
-	}
-	return json.Marshal(req)
-}
-
-// Push sends discovered models to Hive for account (Hive adds them; it retires
-// others only for a complete list, see PushList). It never sends base_url or credential_ref.
-func Push(ctx context.Context, hiveURL, token string, tlsCfg config.TLSConfig, account string, models []Model) error {
-	return PushList(ctx, hiveURL, token, tlsCfg, account, models, false)
-}
-
-// PushList is Push. With complete the request says that models is the whole
-// current list of the account.
-func PushList(ctx context.Context, hiveURL, token string, tlsCfg config.TLSConfig, account string, models []Model, complete bool) error {
-	if !accountPattern.MatchString(account) {
-		return fmt.Errorf("invalid account name %q", account)
-	}
-	if len(models) == 0 {
-		return errors.New("no valid models to push")
-	}
-	if len(models) > HardMaxModels {
-		return fmt.Errorf("refusing to push %d models (cap %d)", len(models), HardMaxModels)
-	}
-	body, err := marshalPush(models, complete)
-	if err != nil {
-		return err
-	}
-	transport := &http.Transport{} // Hive is never behind the proxy
-	if tlsCfg.Enabled() {
-		tc, err := config.BuildTLSConfig(tlsCfg)
-		if err != nil {
-			return err
-		}
-		transport.TLSClientConfig = tc
-	}
-	client := &http.Client{Transport: transport, Timeout: 30 * time.Second}
-	endpoint := strings.TrimRight(hiveURL, "/") + "/v1/catalog/accounts/" + url.PathEscape(account) + "/models"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPut, endpoint, bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return fmt.Errorf("push catalog: %w", err)
-	}
-	defer resp.Body.Close()
-	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("push catalog: HTTP %d: %s", resp.StatusCode, truncate(strings.TrimSpace(string(respBody)), 300))
-	}
-	return nil
 }
 
 func firstSet(vals ...string) string {

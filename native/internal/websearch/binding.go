@@ -40,11 +40,15 @@ const (
 // BindingsEnviron is the environment that hands bindings to the tools:
 // nothing without Hive, else BindingsEnv and CredentialDirEnv. dir is the
 // runner's auth share ("" = DefaultCredentialDir).
-func BindingsEnviron(hive bool, bindings []*hivev1.ToolBinding, dir string) []string {
+func BindingsEnviron(hive bool, bindings []ToolBinding, dir string) []string {
 	if !hive {
 		return nil
 	}
-	raw, err := protojson.MarshalOptions{UseProtoNames: true}.Marshal(&hivev1.ListToolBindingsResponse{Bindings: bindings})
+	list := &hivev1.ListToolBindingsResponse{}
+	for _, b := range bindings {
+		list.Bindings = append(list.Bindings, b.proto())
+	}
+	raw, err := protojson.MarshalOptions{UseProtoNames: true}.Marshal(list)
 	var compact bytes.Buffer
 	if err != nil || json.Compact(&compact, raw) != nil {
 		compact.Reset()
@@ -55,6 +59,15 @@ func BindingsEnviron(hive bool, bindings []*hivev1.ToolBinding, dir string) []st
 		dir = DefaultCredentialDir
 	}
 	return []string{BindingsEnv + "=" + string(raw), CredentialDirEnv + "=" + dir}
+}
+
+// proto is b as the wire type of BindingsEnv.
+func (b ToolBinding) proto() *hivev1.ToolBinding {
+	out := &hivev1.ToolBinding{Tool: b.Tool, ToolAccountId: b.ToolAccountID}
+	if src := b.CredentialSource; src != nil {
+		out.CredentialSource = &hivev1.ToolCredentialSource{Kind: src.Kind, Ref: src.Ref}
+	}
+	return out
 }
 
 // toolCredential is where a tool's key file is, from its Hive binding or,

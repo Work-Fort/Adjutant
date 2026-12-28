@@ -5,6 +5,7 @@ package flowclient_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -39,15 +40,15 @@ func TestDecodeAttachmentsBothForms(t *testing.T) {
 				t.Fatalf("got %v, %v", got, err)
 			}
 			a := got[0]
-			if a.GetId() != "att_1" || a.GetFilename() != "spec.pdf" || a.GetContentType() != "application/pdf" || a.GetSizeBytes() != 2048 || a.GetWorkItemId() != "wi_1" {
+			if a.ID != "att_1" || a.Filename != "spec.pdf" || a.ContentType != "application/pdf" || a.SizeBytes != 2048 || a.WorkItemID != "wi_1" {
 				t.Fatalf("first: %v", a)
 			}
-			if got[1].GetSizeBytes() != 17 || got[1].GetContentType() != "image/png" {
+			if got[1].SizeBytes != 17 || got[1].ContentType != "image/png" {
 				t.Fatalf("second: %v", got[1])
 			}
 			for _, a := range got {
-				if a.GetUrl() != "" || a.GetDownloadUrl() != "" || a.UrlExpiresAt != nil {
-					t.Fatalf("signed link kept: %v", a)
+				if strings.Contains(fmt.Sprintf("%+v", a), "SECRETSIG") {
+					t.Fatalf("signed link kept: %+v", a)
 				}
 			}
 		})
@@ -64,7 +65,7 @@ func TestDecodeAttachmentsEmptyAndOdd(t *testing.T) {
 	// One element that is not an object is left out; one field of the wrong
 	// type is dropped, the rest of its attachment kept.
 	got, err := flowclient.DecodeAttachments([]byte(`[42, {"id":"att_3","filename":"a.txt","size_bytes":"lots"}]`))
-	if err != nil || len(got) != 1 || got[0].GetId() != "att_3" || got[0].GetFilename() != "a.txt" || got[0].GetSizeBytes() != 0 {
+	if err != nil || len(got) != 1 || got[0].ID != "att_3" || got[0].Filename != "a.txt" || got[0].SizeBytes != 0 {
 		t.Fatalf("odd: %v, %v", got, err)
 	}
 	for _, body := range []string{``, `null`, `"x"`, `{"attachments":"x"}`, `[1,`, `<html>` + signedURL} {

@@ -4,18 +4,12 @@ package catalog
 
 import (
 	"context"
-	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
-
-	sdk "github.com/anthropics/anthropic-sdk-go"
-	"github.com/anthropics/anthropic-sdk-go/option"
-
-	"github.com/Work-Fort/Adjutant/native/internal/config"
 )
 
 func TestNormalize(t *testing.T) {
@@ -59,41 +53,6 @@ func TestListOpenAIKeylessAndGeminiPrefix(t *testing.T) {
 	}
 }
 
-func TestPushBoundedAndSecretFree(t *testing.T) {
-	var gotPath, gotMethod, gotAuth string
-	var raw []byte
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotPath, gotMethod, gotAuth = r.URL.EscapedPath(), r.Method, r.Header.Get("Authorization")
-		raw, _ = io.ReadAll(r.Body)
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer srv.Close()
-
-	if err := Push(context.Background(), srv.URL, "hive-tok", config.TLSConfig{}, "novita", []Model{{ID: "kimi-k2"}}); err != nil {
-		t.Fatal(err)
-	}
-	if gotMethod != http.MethodPut || gotPath != "/v1/catalog/accounts/novita/models" || gotAuth != "Bearer hive-tok" {
-		t.Fatalf("method=%s path=%s auth=%q", gotMethod, gotPath, gotAuth)
-	}
-	var body map[string]any
-	if err := json.Unmarshal(raw, &body); err != nil {
-		t.Fatal(err)
-	}
-	if len(body) != 1 || body["models"] == nil || strings.Contains(string(raw), "base_url") || strings.Contains(string(raw), "credential_ref") {
-		t.Fatalf("push body: %s", raw)
-	}
-
-	if err := Push(context.Background(), srv.URL, "", config.TLSConfig{}, "../admin", []Model{{ID: "x"}}); err == nil {
-		t.Fatal("expected invalid account error")
-	}
-	if err := Push(context.Background(), srv.URL, "", config.TLSConfig{}, "a", nil); err == nil {
-		t.Fatal("expected empty models error")
-	}
-	if err := Push(context.Background(), srv.URL, "", config.TLSConfig{}, "a", make([]Model, HardMaxModels+1)); err == nil {
-		t.Fatal("expected cap error")
-	}
-}
-
 func TestListOpenAIContextWindow(t *testing.T) {
 	cases := []struct {
 		name, fields string
@@ -131,81 +90,6 @@ func TestListOpenAIContextWindow(t *testing.T) {
 				t.Fatalf("models=%+v, want window %d", models, tc.want)
 			}
 		})
-	}
-}
-
-func TestListAnthropicContextWindow(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"data":[
-			{"type":"model","id":"ok","display_name":"OK","max_input_tokens":200000},
-			{"type":"model","id":"missing"},
-			{"type":"model","id":"null","max_input_tokens":null},
-			{"type":"model","id":"zero","max_input_tokens":0},
-			{"type":"model","id":"negative","max_input_tokens":-5},
-			{"type":"model","id":"fraction","max_input_tokens":4096.5},
-			{"type":"model","id":"string","max_input_tokens":"4096"},
-			{"type":"model","id":"word","max_input_tokens":"lots"},
-			{"type":"model","id":"object","max_input_tokens":{"max":4096}},
-			{"type":"model","id":"absurd","max_input_tokens":100000001},
-			{"type":"model","id":"overflow","max_input_tokens":99999999999999999999},
-			{"type":"model","id":"last","max_input_tokens":1000000}
-		],"has_more":false,"first_id":"ok","last_id":"last"}`)
-	}))
-	defer srv.Close()
-	api := sdk.NewClient(option.WithBaseURL(srv.URL), option.WithAPIKey("k"), option.WithMaxRetries(0))
-	models, err := ListAnthropic(context.Background(), &api)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(models) != 12 {
-		t.Fatalf("got %d models: %+v", len(models), models)
-	}
-	want := map[string]int{"ok": 200000, "last": 1000000}
-	for _, m := range models {
-		if m.ContextWindow != want[m.ID] {
-			t.Errorf("%s: window %d, want %d", m.ID, m.ContextWindow, want[m.ID])
-		}
-	}
-}
-
-func TestListAnthropicLeavesOutRetired(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"data":[
-			{"type":"model","id":"active","lifecycle":"active"},
-			{"type":"model","id":"deprecated","lifecycle":"deprecated"},
-			{"type":"model","id":"retired","lifecycle":"retired"},
-			{"type":"model","id":"missing"}
-		],"has_more":false}`)
-	}))
-	defer srv.Close()
-	api := sdk.NewClient(option.WithBaseURL(srv.URL), option.WithAPIKey("k"), option.WithMaxRetries(0))
-	models, whole, err := ListAnthropicWhole(context.Background(), &api)
-	if err != nil || !whole {
-		t.Fatalf("whole=%v err=%v", whole, err)
-	}
-	var ids []string
-	for _, m := range models {
-		ids = append(ids, m.ID)
-	}
-	if strings.Join(ids, " ") != "active deprecated missing" {
-		t.Fatalf("ids: %v", ids)
-	}
-}
-
-func TestPushContextWindow(t *testing.T) {
-	var raw []byte
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		raw, _ = io.ReadAll(r.Body)
-	}))
-	defer srv.Close()
-	models, _ := Normalize([]Model{{ID: " b "}, {ID: " a ", DisplayName: "A", ContextWindow: 262144}}, 0)
-	if err := Push(context.Background(), srv.URL, "", config.TLSConfig{}, "novita", models); err != nil {
-		t.Fatal(err)
-	}
-	if want := `{"models":[{"id":"a","display_name":"A","context_window":262144},{"id":"b"}]}`; string(raw) != want {
-		t.Fatalf("push body:\n got %s\nwant %s", raw, want)
 	}
 }
 

@@ -50,7 +50,7 @@ func (s *Store) Path() string {
 
 // Load returns the stored hold, nil when there is none. A file that cannot be
 // parsed, or names no hold, is ErrCorrupt.
-func (s *Store) Load() (*adjutantv1.RunnerControlStatus, error) {
+func (s *Store) Load() (*Interrupt, error) {
 	if s == nil {
 		return nil, nil
 	}
@@ -68,18 +68,18 @@ func (s *Store) Load() (*adjutantv1.RunnerControlStatus, error) {
 	if st.GetHoldId() == "" || st.GetStatus() != StateHolding {
 		return nil, fmt.Errorf("%w: no held hold in it", ErrCorrupt)
 	}
-	return &st, nil
+	return &Interrupt{HoldID: st.GetHoldId(), Generation: st.GetGeneration(), Attempt: attemptFromProto(st.GetAttempt())}, nil
 }
 
 // Save stores in as held, durably, before the runner acts on it.
-func (s *Store) Save(in *adjutantv1.RunnerInterrupt) error {
+func (s *Store) Save(in *Interrupt) error {
 	if s == nil {
 		return nil
 	}
 	b, err := protojson.Marshal(&adjutantv1.RunnerControlStatus{
-		HoldId:     in.GetHoldId(),
-		Generation: in.GetGeneration(),
-		Attempt:    in.GetAttempt(),
+		HoldId:     in.HoldID,
+		Generation: in.Generation,
+		Attempt:    in.Attempt.proto(),
 		Status:     StateHolding,
 		UpdatedAt:  timestamppb.Now(),
 	})

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	adjutantv1 "github.com/Work-Fort/Proto/gen/go/workfort/adjutant/v1"
+	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/Work-Fort/Adjutant/native/internal/hold"
@@ -30,8 +31,8 @@ func storedGate(t *testing.T, s *hold.Store) *hold.Gate {
 	return hold.New(hold.Options{Deadline: time.Second, Logf: t.Logf, Store: s})
 }
 
-func release(id string, gen uint32) *adjutantv1.RunnerRelease {
-	return &adjutantv1.RunnerRelease{HoldId: id, Generation: gen, Attempt: own}
+func release(id string, gen uint32) *hold.Release {
+	return &hold.Release{HoldID: id, Generation: gen}
 }
 
 func TestHoldStoredBeforeCancel(t *testing.T) {
@@ -40,25 +41,35 @@ func TestHoldStoredBeforeCancel(t *testing.T) {
 	var stored atomic.Bool
 	if _, err := g.OnCancel("turn", func(context.Context) error {
 		st, err := s.Load()
-		stored.Store(err == nil && st.GetHoldId() == "hld_1")
+		stored.Store(err == nil && st.HoldID == "hld_1")
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	g.Latch(context.Background(), interrupt())
+	g.Latch(context.Background(), hold.InterruptFromProto(interrupt()))
 	if !stored.Load() {
 		t.Fatal("the hold was not stored before the turn was cancelled")
 	}
-	st, err := s.Load()
-	if err != nil || st.GetHoldId() != "hld_1" || st.GetGeneration() != 1 || st.GetStatus() != hold.StateHolding ||
-		!proto.Equal(st.GetAttempt(), own) {
+	loaded, err := s.Load()
+	if err != nil || loaded.HoldID != "hld_1" || loaded.Generation != 1 ||
+		loaded.Attempt != (hold.Attempt{Kind: hold.AttemptWorker, SpawnAttemptID: "spa_1", VMID: "vm_1"}) {
+		t.Fatalf("loaded %+v, %v", loaded, err)
+	}
+	// The file is a RunnerControlStatus, which older runners read too.
+	b, err := os.ReadFile(s.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := &adjutantv1.RunnerControlStatus{}
+	if err := protojson.Unmarshal(b, st); err != nil || st.GetHoldId() != "hld_1" || st.GetGeneration() != 1 ||
+		st.GetStatus() != hold.StateHolding || !proto.Equal(st.GetAttempt(), own) {
 		t.Fatalf("stored %v, %v", st, err)
 	}
 }
 
 func TestHoldRestartStillLatched(t *testing.T) {
 	s := storeIn(t)
-	storedGate(t, s).Latch(context.Background(), interrupt())
+	storedGate(t, s).Latch(context.Background(), hold.InterruptFromProto(interrupt()))
 
 	// The runner (or VM) restarts: a new gate on the same state directory.
 	g := storedGate(t, s)
@@ -74,7 +85,7 @@ func TestHoldRestartStillLatched(t *testing.T) {
 	default:
 		t.Fatal("Latched not closed after restore")
 	}
-	if h := g.Held(); h.GetHoldId() != "hld_1" || h.GetGeneration() != 1 {
+	if h := g.Held(); h == nil || h.HoldID != "hld_1" || h.Generation != 1 {
 		t.Fatalf("held %v", h)
 	}
 	// And again: still latched, nothing released it.
@@ -100,8 +111,8 @@ func TestStaleGenerationReleaseIgnored(t *testing.T) {
 	g := storedGate(t, s)
 	in := interrupt()
 	in.Generation = 2
-	g.Latch(context.Background(), in)
-	for _, rel := range []*adjutantv1.RunnerRelease{release("hld_1", 1), release("hld_1", 3), release("hld_2", 2)} {
+	g.Latch(context.Background(), hold.InterruptFromProto(in))
+	for _, rel := range []*hold.Release{release("hld_1", 1), release("hld_1", 3), release("hld_2", 2)} {
 		if g.Release(rel) {
 			t.Fatalf("release %v reopened the gate", rel)
 		}
@@ -118,7 +129,7 @@ func TestStaleGenerationReleaseIgnored(t *testing.T) {
 
 func TestMatchingReleaseFreshStartNoReplay(t *testing.T) {
 	s := storeIn(t)
-	storedGate(t, s).Latch(context.Background(), interrupt())
+	storedGate(t, s).Latch(context.Background(), hold.InterruptFromProto(interrupt()))
 
 	// After a restart, the turn that was interrupted waits on the gate.
 	g := storedGate(t, s)
@@ -169,7 +180,7 @@ func TestMatchingReleaseFreshStartNoReplay(t *testing.T) {
 	// The gate latches again on the next hold.
 	in := interrupt()
 	in.HoldId, in.Generation = "hld_2", 1
-	if !g.Latch(context.Background(), in).Latched || !g.Closed() {
+	if !g.Latch(context.Background(), hold.InterruptFromProto(in)).Latched || !g.Closed() {
 		t.Fatal("gate did not latch again after a release")
 	}
 }
@@ -177,7 +188,7 @@ func TestMatchingReleaseFreshStartNoReplay(t *testing.T) {
 func TestDrainOrTimeoutKeepsHold(t *testing.T) {
 	s := storeIn(t)
 	g := storedGate(t, s)
-	g.Latch(context.Background(), interrupt())
+	g.Latch(context.Background(), hold.InterruptFromProto(interrupt()))
 
 	// A timeout or a drain ends only the wait.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
@@ -198,7 +209,7 @@ func TestDrainOrTimeoutKeepsHold(t *testing.T) {
 	if !g.Closed() {
 		t.Fatal("timeout or drain cleared the hold")
 	}
-	if st, err := s.Load(); err != nil || st.GetHoldId() != "hld_1" {
+	if st, err := s.Load(); err != nil || st.HoldID != "hld_1" {
 		t.Fatalf("stored hold gone: %v %v", st, err)
 	}
 }
@@ -225,7 +236,7 @@ func TestCorruptStateHeldPartial(t *testing.T) {
 	handle := g.Handler(holdclient.AgentAttempt("inc_new"), nil)
 	handle(context.Background(), holdclient.Event{Kind: holdclient.KindHold,
 		Interrupt: &adjutantv1.RunnerInterrupt{HoldId: "hld_9", Generation: 4, Attempt: old}})
-	if st, err := s.Load(); err != nil || st.GetHoldId() != "hld_9" || st.GetGeneration() != 4 {
+	if st, err := s.Load(); err != nil || st.HoldID != "hld_9" || st.Generation != 4 {
 		t.Fatalf("stored %v %v", st, err)
 	}
 	handle(context.Background(), holdclient.Event{Kind: holdclient.KindRelease,
@@ -249,7 +260,7 @@ func TestEmptyStateFileIsCorrupt(t *testing.T) {
 func TestRestartedPersistentRunnerKeepsOldHold(t *testing.T) {
 	s := storeIn(t)
 	old := holdclient.AgentAttempt("inc_old")
-	storedGate(t, s).Latch(context.Background(), &adjutantv1.RunnerInterrupt{HoldId: "hld_1", Generation: 2, Attempt: old})
+	storedGate(t, s).Latch(context.Background(), hold.InterruptFromProto(&adjutantv1.RunnerInterrupt{HoldId: "hld_1", Generation: 2, Attempt: old}))
 
 	// A new incarnation: its own attempt differs from the stored one.
 	g := storedGate(t, s)
@@ -281,7 +292,7 @@ func TestUnwritableStoreStillLatches(t *testing.T) {
 		t.Fatal(err)
 	}
 	g := storedGate(t, hold.NewStore(filepath.Join(blocker, hold.StateFile)))
-	rep := g.Latch(context.Background(), interrupt())
+	rep := g.Latch(context.Background(), hold.InterruptFromProto(interrupt()))
 	if !g.Closed() || !rep.Partial() {
 		t.Fatalf("latch %+v closed=%v", rep, g.Closed())
 	}

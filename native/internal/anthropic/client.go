@@ -112,9 +112,6 @@ func NewClient(o Options) (*Client, error) {
 	return &Client{api: sdk.NewClient(reqOpts...), opts: o}, nil
 }
 
-// API exposes the underlying SDK client (model listing).
-func (c *Client) API() *sdk.Client { return &c.api }
-
 // maxCapabilityRetries bounds how often one Complete call resends a request
 // after learning that the model rejects a thinking or effort control (each
 // 400 names one control, so at most two can be learned).

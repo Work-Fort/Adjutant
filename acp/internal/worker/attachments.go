@@ -29,7 +29,7 @@ func formatAttachments(c Context) string {
 	var lines []string
 	hidden := 0
 	for _, a := range c.Attachments {
-		id := a.GetId()
+		id := a.ID
 		if !attachmentIDRE.MatchString(id) {
 			hidden++
 			continue
@@ -38,15 +38,15 @@ func formatAttachments(c Context) string {
 			hidden++
 			continue
 		}
-		name := untrusted(a.GetFilename(), 120)
+		name := untrusted(a.Filename, 120)
 		if name == "" {
 			name = "(no name)"
 		}
 		meta := []string{}
-		if ct := untrusted(a.GetContentType(), 100); ct != "" {
+		if ct := untrusted(a.ContentType, 100); ct != "" {
 			meta = append(meta, ct)
 		}
-		if s := a.GetSizeBytes(); s > 0 {
+		if s := a.SizeBytes; s > 0 {
 			meta = append(meta, humanSize(s))
 		}
 		line := fmt.Sprintf("- `%s`", name)

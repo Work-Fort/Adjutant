@@ -22,7 +22,7 @@ func TestSameAsACP(t *testing.T) {
 		"flowclient/flowtest/flowtest.go", "flowclient/reload_test.go", "cron/flow.go", "cron/flow_test.go",
 		"clientcert/clientcert.go", "clientcert/clientcert_test.go", "tlstest/mtls.go",
 		"holdclient/holdclient.go", "holdclient/holdclient_test.go",
-		"hold/hold.go", "hold/hold_test.go", "watch/handin.go", "watch/handin_test.go",
+		"hold/hold.go", "hold/proto.go", "hold/follow.go", "hold/store.go", "hold/store_test.go", "hold/hold_test.go", "watch/handin.go", "watch/handin_test.go",
 		"holdclient/status.go", "holdclient/status_test.go",
 		"idle/idle.go", "idle/idle_test.go", "idle/sleep.go", "idle/sleep_test.go",
 		"protoread/protoread.go", "protoread/protoread_test.go",
