@@ -152,6 +152,28 @@ func (k *Keeper) End(ctx context.Context, ok bool) {
 	}
 }
 
+// Revoke is called when context loaded earlier in the session was revoked or
+// the agent's access could no longer be verified. A pending note was written
+// from that context: it is dropped for good, so that no later prompt rebuild or
+// retry carries it, marked as used, so that no later boot resumes it, and
+// removed from Hive (a failure is only logged). A note being saved by the
+// current drain is removed as well, so that a handoff turn cut off by the
+// revocation leaves none behind.
+func (k *Keeper) Revoke(ctx context.Context) {
+	switch {
+	case k == nil:
+		return
+	case k.Pending():
+		k.logf("handoff: dropping the note of %s: context it may hold was revoked", k.note.UpdatedAt)
+		k.note = nil
+		k.retire(ctx, k.state.UpdatedAt)
+	case k.saving:
+		k.logf("handoff: removing the note of this drain: context it may hold was revoked")
+		k.saving, k.savedAt = false, ""
+		k.delete(ctx)
+	}
+}
+
 // Postpone takes back the attempt of a turn that failed on the sign-in or a
 // provider limit, which says nothing about the note. The note stays pending.
 func (k *Keeper) Postpone() {

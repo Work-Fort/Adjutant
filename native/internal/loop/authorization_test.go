@@ -21,7 +21,8 @@ const (
 // recorder answers every request with a recorded summary or a plain reply
 // and keeps the serialized requests.
 type recorder struct {
-	reqs []llm.ChatRequest
+	reqs    []llm.ChatRequest
+	summary string // recorded summary; "summary ok" when empty
 }
 
 func (c *recorder) Complete(_ context.Context, req llm.ChatRequest) (llm.ChatResponse, error) {
@@ -29,11 +30,16 @@ func (c *recorder) Complete(_ context.Context, req llm.ChatRequest) (llm.ChatRes
 	c.reqs = append(c.reqs, req)
 	last := req.Messages[len(req.Messages)-1].Content
 	if last == compactPrompt || last == handoffSummaryPrompt {
+		summary := c.summary
+		if summary == "" {
+			summary = "summary ok"
+		}
+		args, _ := json.Marshal(map[string]string{"summary": summary})
 		return llm.ChatResponse{Message: llm.Message{
 			Role: "assistant",
 			ToolCalls: []llm.ToolCall{{
 				ID: "sum", Type: "function",
-				Function: llm.FunctionCall{Name: "record_summary", Arguments: `{"summary":"summary ok"}`},
+				Function: llm.FunctionCall{Name: "record_summary", Arguments: string(args)},
 			}},
 		}}, nil
 	}
@@ -156,6 +162,7 @@ func TestRevocationKeepsOnlyTheActiveUserMessage(t *testing.T) {
 	r := seeded(t, c)
 	r.history = append(r.history, llm.Message{Role: "user", Content: "current burst"})
 	r.unseen = 1
+	r.active = []string{"current burst"}
 	r.SetAuthorizationRefresher(refresher(Authorization{SystemPrompt: "sys " + newPolicy, Revoked: true}, nil))
 	if err := r.Compact(context.Background()); err != nil {
 		t.Fatal(err)
@@ -237,5 +244,116 @@ func TestRevocationWithoutPromptFailsClosed(t *testing.T) {
 	}
 	if len(c.reqs) != 0 {
 		t.Fatalf("%d requests", len(c.reqs))
+	}
+}
+
+// A compaction summary is never an active input: after an answered
+// conversation was compacted into it, a revocation must drop it too.
+func TestRevocationDropsAnEarlierSummary(t *testing.T) {
+	const summaryCanary = "SUMMARY_CANARY_51c2"
+	c := &recorder{summary: "the doc said " + summaryCanary}
+	r := seeded(t, c)
+	r.SetAuthorizationRefresher(refresher(Authorization{SystemPrompt: "sys " + oldPolicy}, nil))
+	if err := r.Compact(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if h := r.History(); h[len(h)-1].Role != "user" || !strings.Contains(h[len(h)-1].Content, summaryCanary) || r.unseen != 0 {
+		t.Fatalf("setup: history %+v, unseen %d", h, r.unseen)
+	}
+
+	c.reqs = nil
+	r.SetAuthorizationRefresher(refresher(Authorization{SystemPrompt: "sys " + newPolicy, Revoked: true}, nil))
+	if err := r.Compact(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	h := r.History()
+	if len(h) != 2 || h[1].Content != revokedNotice || r.unseen != 0 {
+		t.Fatalf("history %+v, unseen %d", h, r.unseen)
+	}
+
+	r.SetAuthorizationRefresher(refresher(Authorization{SystemPrompt: "sys " + newPolicy}, nil))
+	if _, err := r.HandleBurst(context.Background(), "fresh burst"); err != nil {
+		t.Fatal(err)
+	}
+	if len(c.reqs) != 1 {
+		t.Fatalf("%d requests", len(c.reqs))
+	}
+	for _, canary := range []string{summaryCanary, revokedCanary, oldPolicy} {
+		if c.containing(t, canary) != 0 {
+			t.Fatalf("%s reached a request: %+v", canary, c.reqs)
+		}
+	}
+}
+
+// Notices and other unseen messages that are not inputs of the burst under
+// way are dropped by a revocation; the burst input and a steer are kept.
+func TestRevocationKeepsOnlyBurstInputsAndSteers(t *testing.T) {
+	c := &recorder{}
+	r := seeded(t, c)
+	r.history = append(r.history,
+		llm.Message{Role: "user", Content: "the burst"},
+		llm.Message{Role: "user", Content: "a notice " + revokedCanary},
+		llm.Message{Role: "user", Content: "a steer"},
+	)
+	r.unseen = 3
+	r.active = []string{"the burst", "a steer"}
+	r.SetAuthorizationRefresher(refresher(Authorization{SystemPrompt: "sys " + newPolicy, Revoked: true}, nil))
+	if err := r.Compact(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	h := r.History()
+	if len(h) != 4 || h[2].Content != "the burst" || h[3].Content != "a steer" || r.unseen != 2 {
+		t.Fatalf("history %+v, unseen %d", h, r.unseen)
+	}
+	if len(c.reqs) != 0 {
+		t.Fatalf("%d requests", len(c.reqs))
+	}
+}
+
+// sequence answers each refresh with the next of auths, then the last again.
+func sequence(auths ...Authorization) AuthorizationRefresher {
+	i := 0
+	return func(context.Context) (Authorization, error) {
+		a := auths[min(i, len(auths)-1)]
+		i++
+		return a, nil
+	}
+}
+
+// A handoff turn whose first refresh passes but whose nested proactive
+// compaction finds a revocation stops there: no turn, summary or fallback
+// request follows, and its input is withdrawn.
+func TestAbortingBurstStopsOnNestedRevocation(t *testing.T) {
+	c := &recorder{}
+	r := seeded(t, c)
+	r.SetAuthorizationRefresher(sequence(
+		Authorization{SystemPrompt: "sys " + oldPolicy + " " + revokedCanary},
+		Authorization{SystemPrompt: "sys " + newPolicy, Revoked: true},
+	))
+	if revoked, err := r.RefreshAuthorization(context.Background()); err != nil || revoked {
+		t.Fatalf("first refresh: %v, %v", revoked, err)
+	}
+	r.lastPromptTokens = 10_000 // proactive compaction before the first call
+	if _, err := r.HandleBurstAbortingOnRevocation(context.Background(), "write your handoff note"); !errors.Is(err, ErrAuthorizationRevoked) {
+		t.Fatalf("HandleBurstAbortingOnRevocation: %v", err)
+	}
+	if len(c.reqs) != 0 {
+		t.Fatalf("%d requests after the revocation: %+v", len(c.reqs), c.reqs)
+	}
+	h := r.History()
+	if len(h) != 2 || h[0].Content != "sys "+newPolicy || h[1].Content != revokedNotice || r.unseen != 0 {
+		t.Fatalf("history %+v, unseen %d", h, r.unseen)
+	}
+	if _, err := r.SummarizeForHandoff(context.Background(), 1000); !errors.Is(err, ErrAuthorizationRevoked) {
+		t.Fatalf("SummarizeForHandoff: %v", err)
+	}
+	if c.containing(t, revokedCanary) != 0 {
+		t.Fatal("the canary reached a request")
+	}
+
+	// An ordinary burst afterwards is not aborted.
+	r.SetAuthorizationRefresher(refresher(Authorization{SystemPrompt: "sys " + newPolicy}, nil))
+	if _, err := r.HandleBurst(context.Background(), "next"); err != nil {
+		t.Fatal(err)
 	}
 }

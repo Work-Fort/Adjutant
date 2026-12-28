@@ -52,7 +52,10 @@ type Runner struct {
 	tools            []llm.Tool
 	history          []llm.Message
 	lastPromptTokens int
-	unseen           int // trailing user messages of this turn that no completion answered
+	unseen           int      // trailing user messages of this turn that no completion answered
+	active           []string // contents of this burst's inputs (burst text, steers) no completion answered yet
+	revocations      int      // revocations that discarded the history
+	abortOnRevoke    bool     // a revocation during this burst ends it with ErrAuthorizationRevoked
 	measured         measuredPrompt
 	turnUsage        llm.Usage
 	authRefresher    AuthorizationRefresher
@@ -207,20 +210,28 @@ func (r *Runner) RefreshAuthorization(ctx context.Context) (revoked bool, err er
 	return false, nil
 }
 
-// discardHistory rebuilds the history from prompt after a revocation. Only an
-// active trailing user message (that of the burst under way) is kept.
+// discardHistory rebuilds the history from prompt after a revocation. Only
+// the explicitly active inputs of the burst under way (its burst text and
+// mid-turn steers that no completion answered yet) are kept; never a summary,
+// a notice, or the input of an answered or abandoned turn.
 func (r *Runner) discardHistory(prompt string) {
 	history := []llm.Message{
 		{Role: "system", Content: prompt},
 		{Role: "user", Content: revokedNotice},
 	}
 	unseen := 0
-	if last := r.history[len(r.history)-1]; len(r.history) > 1 && last.Role == "user" {
-		history = append(history, last)
-		unseen = min(r.unseen, 1)
+	for _, m := range r.history[max(1, len(r.history)-r.unseen):] {
+		if m.Role == "user" && slices.Contains(r.active, m.Content) {
+			history = append(history, m)
+			unseen++
+		}
 	}
 	r.history = history
 	r.unseen = unseen
+	if unseen == 0 {
+		r.active = nil
+	}
+	r.revocations++
 	r.lastPromptTokens = 0
 	r.workerEvent("authorization_revoked")
 	r.resetPromptUsage()
@@ -302,6 +313,7 @@ func (r *Runner) appendPendingSteer() bool {
 		Content: "[Mid-turn redirect from user; adjust your next step immediately while preserving context]\n\n" + steer,
 	})
 	r.unseen++
+	r.active = append(r.active, r.history[len(r.history)-1].Content)
 	return true
 }
 
@@ -374,6 +386,19 @@ func (r *Runner) HandleBurst(ctx context.Context, burstText string) (string, err
 		Content: burstText,
 	})
 	r.unseen = 1
+	r.active = []string{burstText}
+	defer func() { r.active = nil }()
+	revocations := r.revocations
+	// aborted ends the burst when a compaction during it discarded the
+	// history and the caller asked for that (HandleBurstAbortingOnRevocation):
+	// its inputs are withdrawn too, and no further request is made.
+	aborted := func() bool {
+		if !r.abortOnRevoke || r.revocations == revocations {
+			return false
+		}
+		r.Withdraw()
+		return true
+	}
 
 	for turn := 0; turn < r.cfg.MaxTurns; turn++ {
 		if turn > 0 {
@@ -390,12 +415,18 @@ func (r *Runner) HandleBurst(ctx context.Context, burstText string) (string, err
 			if err := r.Compact(ctx); err != nil {
 				return "", fmt.Errorf("proactive compaction: %w", err)
 			}
+			if aborted() {
+				return "", ErrAuthorizationRevoked
+			}
 		}
 
 		resp, err := r.completeTurn(ctx)
 		if errors.Is(err, llm.ErrContextOverflow) && len(r.history) > 2 {
 			if compErr := r.compact(ctx, true); compErr != nil {
 				return "", fmt.Errorf("overflow compaction: %w (original: %v)", compErr, err)
+			}
+			if aborted() {
+				return "", ErrAuthorizationRevoked
 			}
 			r.workerEvent("overflow_retry")
 			resp, err = r.completeTurn(ctx)
@@ -404,6 +435,7 @@ func (r *Runner) HandleBurst(ctx context.Context, burstText string) (string, err
 			return "", err
 		}
 		r.unseen = 0
+		r.active = nil
 		if r.acceptedFn != nil {
 			r.acceptedFn()
 		}
@@ -529,6 +561,18 @@ func (r *Runner) runTextToolCall(ctx context.Context, tc llm.ToolCall) string {
 func (r *Runner) Withdraw() {
 	r.history = r.history[:len(r.history)-r.unseen]
 	r.unseen = 0
+	r.active = nil
+}
+
+// HandleBurstAbortingOnRevocation is HandleBurst for a turn that must not go
+// on after a revocation, such as a handoff turn: when a compaction during the
+// burst finds that context loaded earlier was revoked, the burst's inputs are
+// withdrawn and it ends with ErrAuthorizationRevoked before any further
+// request.
+func (r *Runner) HandleBurstAbortingOnRevocation(ctx context.Context, burstText string) (string, error) {
+	r.abortOnRevoke = true
+	defer func() { r.abortOnRevoke = false }()
+	return r.HandleBurst(ctx, burstText)
 }
 
 // Compact performs KV-cache-preserving client-side self-compaction using the same

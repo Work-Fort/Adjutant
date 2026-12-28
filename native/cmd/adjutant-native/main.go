@@ -515,6 +515,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 					return loop.Authorization{}, refErr
 				}
 				log.Printf("adjutant-native: Hive rejected the agent; discarding the conversation and all Hive context: %v", refErr)
+				note.Revoke(refreshCtx)
 				promptProv = withoutHiveContext(promptProv)
 				loaded = newLoadedContext(promptProv)
 				return loop.Authorization{SystemPrompt: systemPrompt(), Revoked: true}, nil
@@ -523,6 +524,9 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 			revoked := loaded.revokedBy(refreshed)
 			if revoked {
 				log.Printf("adjutant-native: context loaded earlier was revoked; discarding the conversation")
+				// The pending handoff note came from the revoked context: no
+				// rebuild of the prompt may carry it again.
+				note.Revoke(refreshCtx)
 				loaded = newLoadedContext(refreshed)
 			} else {
 				loaded.add(refreshed)
@@ -667,10 +671,17 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		started := time.Now()
 		state.Begin()
 		var err error
-		turnID := inTurn(func() { _, err = runner.HandleBurst(turnCtx, prompt+background.HandoffNotice()) })
+		turnID := inTurn(func() { _, err = runner.HandleBurstAbortingOnRevocation(turnCtx, prompt+background.HandoffNotice()) })
 		live.Progress()
 		state.End()
 		runPromptDone(ctx, cfg, agentName, hookAgent, model, turnID, runner.LastTurnUsage(), time.Since(started), err)
+		if errors.Is(err, loop.ErrAuthorizationRevoked) {
+			// A compaction during the turn found a revocation: the turn
+			// stopped before another request, and no note may be written
+			// from the conversation it had.
+			log.Printf("adjutant-native: handoff turn aborted: %v", err)
+			return skippedHandoff
+		}
 		if err != nil {
 			log.Printf("adjutant-native: handoff turn failed: %v", err)
 		} else {
