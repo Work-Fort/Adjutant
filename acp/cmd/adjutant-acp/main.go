@@ -274,6 +274,7 @@ func run() (exitCode int) {
 	asleep.Store(false) // set only by this run going to sleep
 	webhooks = startWebhooks(cfg, logf)
 	setWebhookAgent(cfg.AgentName)
+	setWebhookAgentID("")                   // until Hive provides it
 	var beforeDrained func(context.Context) // set once the turn loop exists
 	// Flow's wake stream follows the drain through wakeGate, which keeps wakes
 	// coming during a sleep drain so that one cancels the sleep.
@@ -351,6 +352,7 @@ func run() (exitCode int) {
 	hookAgent := resolvePromptDoneAgent(cfg, prov)
 	if cfg.HiveURL != "" {
 		prov, err = fetchProvisioning(ctx, base, cfg.HiveRetryAttempts, hive.ProvisioningQuery{})
+		setWebhookAgentID(prov.Agent.ID)
 		if err != nil {
 			if errors.Is(err, hive.ErrRuntimeMismatch) && !cfg.Dispatched && handOff(provisionedRuntime(prov)) {
 				return runtimeswitch.ExitCode
@@ -575,6 +577,8 @@ func run() (exitCode int) {
 				if refreshed.Agent.Name != "" {
 					refName = refreshed.Agent.Name
 				}
+				setWebhookAgentID(refreshed.Agent.ID)
+				hookAgent = resolvePromptDoneAgent(cfg, refreshed)
 				bootstrap = compose(refName, refreshed)
 			}
 		}
@@ -692,6 +696,8 @@ func run() (exitCode int) {
 					if again.Agent.Name != "" {
 						refName = again.Agent.Name
 					}
+					setWebhookAgentID(again.Agent.ID)
+					hookAgent = resolvePromptDoneAgent(cfg, again)
 					bootstrap = compose(refName, again)
 				}
 			}
@@ -829,6 +835,7 @@ func run() (exitCode int) {
 			log.Printf("adjutant-acp: provisioning refresh failed: %v", err)
 		default:
 			prov = latest
+			setWebhookAgentID(prov.Agent.ID)
 			provSent, provGot = sent, latest
 			bindings.Set(latest.ToolBindings)
 			if prov.Agent.Name != "" {
@@ -1759,7 +1766,7 @@ func workerAuthor(ctx context.Context, cfg config.Config, gitEnv []string) gitau
 // workerSession abstracts the ACP session closures used by runWorker.
 type workerSession struct {
 	trace     *sessionTrace
-	hookAgent promptDoneAgent // the prompt_done hook's agent slug and display name
+	hookAgent promptDoneAgent // the prompt_done hook's agent slug, display name and ID
 	bootstrap func() string
 	signIn    *signInWait
 	record    *workrecord.Recorder
@@ -2376,15 +2383,18 @@ type promptDoneAgent struct {
 	// DisplayName is ADJUTANT_AGENT_DISPLAY_NAME: Hive's agent display name
 	// ("" standalone or when Hive has none).
 	DisplayName string
+	// ID is ADJUTANT_AGENT_ID: Hive's stable agent ID ("" standalone or when
+	// Hive has none; never a name).
+	ID string
 }
 
 // resolvePromptDoneAgent picks the prompt_done hook's agent slug: an explicit
 // ADJUTANT_AGENT_NAME, else Hive's agent ID, else cfg.AgentName (the default);
-// Hive's display name goes in DisplayName.
+// Hive's display name goes in DisplayName and its agent ID in ID.
 func resolvePromptDoneAgent(cfg config.Config, prov hive.ProvisioningResponse) promptDoneAgent {
-	a := promptDoneAgent{Slug: cfg.AgentName, DisplayName: strings.TrimSpace(prov.Agent.Name)}
-	if id := strings.TrimSpace(prov.Agent.ID); !cfg.AgentNameSet && id != "" {
-		a.Slug = id
+	a := promptDoneAgent{Slug: cfg.AgentName, DisplayName: strings.TrimSpace(prov.Agent.Name), ID: strings.TrimSpace(prov.Agent.ID)}
+	if !cfg.AgentNameSet && a.ID != "" {
+		a.Slug = a.ID
 	}
 	return a
 }
@@ -2394,6 +2404,7 @@ func promptDoneMeta(cfg config.Config, agent promptDoneAgent, dur time.Duration,
 	meta := hook.Meta{
 		AgentName:        agent.Slug,
 		AgentDisplayName: agent.DisplayName,
+		AgentID:          agent.ID,
 		Runtime:          "acp",
 		ACPMode:          cfg.ACPMode,
 		StateDir:         cfg.StateDir,
@@ -2426,8 +2437,8 @@ func promptDoneMeta(cfg config.Config, agent promptDoneAgent, dur time.Duration,
 // It also emits the turn.finished webhook (fail-open, never blocks); turnErr,
 // if given, is the turn's error, reported redacted.
 //
-// agentName is the name reported in the webhook; agent is the hook's slug and
-// display name (see resolvePromptDoneAgent).
+// agentName is the name reported in the webhook; agent is the hook's slug,
+// display name and ID (see resolvePromptDoneAgent).
 func runPromptDone(ctx context.Context, cfg config.Config, agentName string, agent promptDoneAgent, dur time.Duration, status string, turnErr ...error) hook.Result {
 	emitTurnFinished(cfg, agentName, dur, status, errors.Join(turnErr...))
 	return hook.RunPromptDone(ctx, hook.Config{

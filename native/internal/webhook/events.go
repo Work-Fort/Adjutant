@@ -17,16 +17,38 @@ import (
 
 // Default label keys.
 const (
-	LabelAgent        = "agent"
-	LabelProject      = "project"
-	LabelWorkItem     = "work_item"
-	LabelFlowInstance = "flow_instance"
+	LabelAgent         = "agent"
+	LabelProject       = "project"
+	LabelWorkItem      = "work_item"
+	LabelFlowInstance  = "flow_instance"
+	LabelFlowWorkerRun = "flow_worker_run"
+	LabelFlowTeamID    = "flow_team_id"
+	LabelFlowProjectID = "flow_project_id"
 )
+
+// FlowAttribution is what Flow recorded for this worker attempt when it
+// spawned it. It is for attribution only, never for deduplication or
+// permissions, and is never derived from the workspace or current ownership.
+type FlowAttribution struct {
+	WorkerRunID string // FLOW_WORKER_RUN_ID
+	TeamID      string // FLOW_TEAM_ID
+	ProjectID   string // FLOW_PROJECT_ID
+}
+
+// FlowAttributionFromEnv reads the attribution from the FLOW_* variables.
+func FlowAttributionFromEnv(getenv func(string) string) FlowAttribution {
+	return FlowAttribution{
+		WorkerRunID: getenv("FLOW_WORKER_RUN_ID"),
+		TeamID:      getenv("FLOW_TEAM_ID"),
+		ProjectID:   getenv("FLOW_PROJECT_ID"),
+	}
+}
 
 // DefaultLabels returns the labels put on every event: agent (the configured
 // ADJUTANT_AGENT_NAME), project (the workspace directory name, never a path),
-// work_item and flow_instance. Empty values are left out.
-func DefaultLabels(agentName, workspace, workItem, flowInstance string) map[string]string {
+// work_item, flow_instance and the Flow attribution (flow_worker_run,
+// flow_team_id, flow_project_id). Values are trimmed; empty ones are left out.
+func DefaultLabels(agentName, workspace, workItem, flowInstance string, flow FlowAttribution) map[string]string {
 	labels := map[string]string{}
 	add := func(k, v string) {
 		if v = strings.TrimSpace(v); v != "" {
@@ -37,6 +59,9 @@ func DefaultLabels(agentName, workspace, workItem, flowInstance string) map[stri
 	add(LabelProject, ProjectName(workspace))
 	add(LabelWorkItem, workItem)
 	add(LabelFlowInstance, flowInstance)
+	add(LabelFlowWorkerRun, flow.WorkerRunID)
+	add(LabelFlowTeamID, flow.TeamID)
+	add(LabelFlowProjectID, flow.ProjectID)
 	return labels
 }
 
