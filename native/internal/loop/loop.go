@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"os/exec"
 	"slices"
 	"strings"
@@ -56,7 +55,7 @@ type Runner struct {
 	unseen                int // trailing user messages of this turn that no completion answered
 	measured              measuredPrompt
 	turnUsage             llm.Usage
-	SystemPromptRefresher func(ctx context.Context) (string, error)
+	authRefresher         AuthorizationRefresher
 	steerFn               func() string
 	noticeFn              func(int) string
 	holdFn                func(command string) string
@@ -127,10 +126,104 @@ func (r *Runner) SetObserver(o Observer) {
 	r.observer = o
 }
 
-// SetSystemPromptRefresher registers a callback run after compaction to update
-// the system prompt for subsequent turns without disturbing the compaction prefix.
+// SetSystemPromptRefresher registers fn as an AuthorizationRefresher that
+// never reports a revocation: see SetAuthorizationRefresher. nil removes it.
 func (r *Runner) SetSystemPromptRefresher(fn func(ctx context.Context) (string, error)) {
-	r.SystemPromptRefresher = fn
+	if fn == nil {
+		r.authRefresher = nil
+		return
+	}
+	r.authRefresher = func(ctx context.Context) (Authorization, error) {
+		prompt, err := fn(ctx)
+		return Authorization{SystemPrompt: prompt}, err
+	}
+}
+
+// Authorization is the result of refreshing what the agent may see before the
+// runner builds a compaction or handoff request from its history.
+type Authorization struct {
+	// SystemPrompt is the freshly authorized system prompt. Empty keeps the
+	// current one (only allowed without a revocation).
+	SystemPrompt string
+	// Revoked says that context loaded earlier in this session (a document,
+	// a memory level, the agent's access) is no longer authorized. The
+	// history may then hold revoked material and is never replayed or
+	// summarized again.
+	Revoked bool
+}
+
+// AuthorizationRefresher refreshes the agent's authorization. An error means
+// it could not be verified: the runner then sends nothing built from its
+// history (fail closed) and keeps the history unchanged.
+type AuthorizationRefresher func(ctx context.Context) (Authorization, error)
+
+// ErrAuthorizationRevoked is returned by SummarizeForHandoff when context
+// loaded earlier was revoked: the conversation was discarded, not summarized.
+var ErrAuthorizationRevoked = errors.New("authorization revoked: the conversation was discarded")
+
+// ErrAuthorizationUnverified wraps an AuthorizationRefresher error: nothing
+// built from the history was sent and the history is unchanged.
+var ErrAuthorizationUnverified = errors.New("authorization could not be verified")
+
+// revokedNotice replaces the discarded conversation after a revocation. It is
+// written by the runner and holds nothing from the old history.
+const revokedNotice = "[adjutant] The earlier conversation was discarded because access to some of the context it used was revoked. Continue from the current instructions only."
+
+// SetAuthorizationRefresher registers fn, run before every compaction and
+// handoff summary (and by RefreshAuthorization), so that no request built from
+// the history carries a stale or revoked system prompt. nil removes it.
+func (r *Runner) SetAuthorizationRefresher(fn AuthorizationRefresher) {
+	r.authRefresher = fn
+}
+
+// RefreshAuthorization runs the AuthorizationRefresher (if any) and applies
+// its result: an updated system prompt replaces history[0]; a revocation
+// discards the whole history but the system prompt and an active trailing
+// user message, without any model call. It returns whether a revocation
+// discarded the history. On error the history is unchanged and the caller
+// must not send anything built from it.
+func (r *Runner) RefreshAuthorization(ctx context.Context) (revoked bool, err error) {
+	if r.authRefresher == nil {
+		return false, nil
+	}
+	auth, err := r.authRefresher(ctx)
+	if err != nil {
+		return false, fmt.Errorf("%w: %w", ErrAuthorizationUnverified, err)
+	}
+	prompt := strings.TrimSpace(auth.SystemPrompt) != ""
+	if auth.Revoked {
+		if !prompt {
+			return false, errors.New("authorization refresh: revocation without a fresh system prompt")
+		}
+		r.discardHistory(auth.SystemPrompt)
+		return true, nil
+	}
+	if prompt && r.history[0].Content != auth.SystemPrompt {
+		// Copy first: earlier requests may still share the old backing array.
+		r.history = slices.Clone(r.history)
+		r.history[0] = llm.Message{Role: "system", Content: auth.SystemPrompt}
+		r.resetPromptUsage()
+	}
+	return false, nil
+}
+
+// discardHistory rebuilds the history from prompt after a revocation. Only an
+// active trailing user message (that of the burst under way) is kept.
+func (r *Runner) discardHistory(prompt string) {
+	history := []llm.Message{
+		{Role: "system", Content: prompt},
+		{Role: "user", Content: revokedNotice},
+	}
+	unseen := 0
+	if last := r.history[len(r.history)-1]; len(r.history) > 1 && last.Role == "user" {
+		history = append(history, last)
+		unseen = min(r.unseen, 1)
+	}
+	r.history = history
+	r.unseen = unseen
+	r.lastPromptTokens = 0
+	r.workerEvent("authorization_revoked")
+	r.resetPromptUsage()
 }
 
 // SetSteerFunc registers a callback polled between tool steps (and before returning
@@ -291,7 +384,12 @@ func (r *Runner) HandleBurst(ctx context.Context, burstText string) (string, err
 			}
 		}
 		if r.shouldCompact() {
-			if err := r.Compact(ctx); err != nil {
+			if err := r.Compact(ctx); errors.Is(err, ErrAuthorizationUnverified) {
+				// Proactive compaction is optional: the turn goes on with the
+				// history the model has already seen, and nothing is sent to
+				// a summarizer until authorization is verified again.
+				r.workerEvent("compaction_deferred")
+			} else if err != nil {
 				return "", fmt.Errorf("proactive compaction: %w", err)
 			}
 		}
@@ -448,6 +546,19 @@ func (r *Runner) compact(ctx context.Context, overflowed bool) error {
 		return nil
 	}
 
+	// Authorization is refreshed before the summarizer input is built: the
+	// summarizer sees the current system prompt, never a stale one. After a
+	// revocation the history is discarded without a summary (no model call);
+	// if authorization cannot be verified, compaction fails with the history
+	// unchanged and nothing is sent.
+	revoked, err := r.RefreshAuthorization(ctx)
+	if err != nil {
+		return fmt.Errorf("compaction: %w", err)
+	}
+	if revoked {
+		return nil
+	}
+
 	// The active trailing user message is excluded from the summarizer input and
 	// re-appended verbatim after the summary so it appears exactly once.
 	var trailingUser *llm.Message
@@ -474,14 +585,6 @@ func (r *Runner) compact(ctx context.Context, overflowed bool) error {
 	if trailingUser != nil {
 		newHistory = append(newHistory, *trailingUser)
 	}
-	if r.SystemPromptRefresher != nil {
-		refreshed, refreshErr := r.SystemPromptRefresher(ctx)
-		if refreshErr != nil {
-			log.Printf("adjutant-native: system prompt refresh failed during compaction: %v", refreshErr)
-		} else if strings.TrimSpace(refreshed) != "" {
-			newHistory[0] = llm.Message{Role: "system", Content: refreshed}
-		}
-	}
 	r.history = newHistory
 	if trailingUser == nil {
 		r.unseen = 0
@@ -494,9 +597,18 @@ func (r *Runner) compact(ctx context.Context, overflowed bool) error {
 
 // SummarizeForHandoff returns a summary of the conversation for a restart,
 // using the compaction request without changing the history. LastTurnUsage then
-// covers this call only.
+// covers this call only. Authorization is refreshed first: after a revocation
+// the history is discarded and ErrAuthorizationRevoked returned, and when it
+// cannot be verified the error is returned; neither makes a model call.
 func (r *Runner) SummarizeForHandoff(ctx context.Context, maxBytes int) (string, error) {
 	r.turnUsage = llm.Usage{}
+	revoked, err := r.RefreshAuthorization(ctx)
+	if err != nil {
+		return "", err
+	}
+	if revoked {
+		return "", ErrAuthorizationRevoked
+	}
 	if r.cfg.CompactMaxBytes > 0 && r.cfg.CompactMaxBytes < maxBytes {
 		maxBytes = r.cfg.CompactMaxBytes
 	}

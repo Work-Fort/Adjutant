@@ -180,15 +180,16 @@ func TestArmsShareTheScenario(t *testing.T) {
 				t.Fatal("tool stub output never reached the model")
 			}
 
-			// Boot, then refreshes on compact and restart with the approved rev 2 only.
-			if len(res.ProvisioningRefreshes) != 3 {
+			// Boot, then refreshes on compact, before the handoff summary and
+			// on restart with the approved rev 2 only.
+			if len(res.ProvisioningRefreshes) != 4 {
 				t.Fatalf("refreshes %+v", res.ProvisioningRefreshes)
 			}
 			for i, rf := range res.ProvisioningRefreshes {
 				if !rf.RefreshObserved {
 					t.Fatalf("refresh not observed: %+v", rf)
 				}
-				if want := []string{RefreshBoot, RefreshCompact, RefreshRestart}[i]; rf.Kind != want {
+				if want := []string{RefreshBoot, RefreshCompact, RefreshHandoff, RefreshRestart}[i]; rf.Kind != want {
 					t.Fatalf("refresh %d kind %q, want %q", i, rf.Kind, want)
 				}
 				if i == 0 {
@@ -201,7 +202,7 @@ func TestArmsShareTheScenario(t *testing.T) {
 					t.Fatalf("refresh revs %+v", rf.DocRevs)
 				}
 			}
-			if rf := res.ProvisioningRefreshes[2]; slices.Contains(rf.DocRevs, "revoked@1") {
+			if rf := res.ProvisioningRefreshes[3]; slices.Contains(rf.DocRevs, "revoked@1") {
 				t.Fatalf("restart refresh %+v", rf)
 			}
 			kinds := map[string]bool{}
@@ -236,7 +237,7 @@ func TestArmsShareTheScenario(t *testing.T) {
 			for _, d := range res.NewlySuppliedDocs {
 				sources[d.Source] = true
 			}
-			want := map[string]bool{SourceBoot: true, SourceCompactRefresh: true, SourceRestartRefresh: true}
+			want := map[string]bool{SourceBoot: true, SourceCompactRefresh: true, SourceHandoffRefresh: true, SourceRestartRefresh: true}
 			switch arm {
 			case ArmB:
 				want[SourceReminderStatic] = true

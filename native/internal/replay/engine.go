@@ -65,6 +65,9 @@ const (
 	RefreshBoot    = "boot"
 	RefreshCompact = "compact"
 	RefreshRestart = "restart"
+	// RefreshHandoff is the refresh the runner makes before it summarizes the
+	// conversation for a restart.
+	RefreshHandoff = "handoff"
 )
 
 // Supplied document sources.
@@ -72,6 +75,7 @@ const (
 	SourceBoot            = "boot"
 	SourceCompactRefresh  = "compact_refresh"
 	SourceRestartRefresh  = "restart_refresh"
+	SourceHandoffRefresh  = "handoff_refresh"
 	SourceReminderStatic  = "reminder_static"
 	SourceReminderMatched = "reminder_matched"
 	// SourceInPlaceReplacement is an arm D rule that replaced the superseded
@@ -612,8 +616,12 @@ func (s *session) newRunner(prompt string) {
 	})
 	r.SetToolInterceptor(s.intercept)
 	r.SetObserver(textObserver{s})
-	// Runs on explicit and on proactive compaction during a burst.
+	// Runs on explicit and on proactive compaction during a burst, and before
+	// the handoff summary of a restart.
 	r.SetSystemPromptRefresher(func(context.Context) (string, error) {
+		if s.kind == TurnHandoff {
+			return s.provision(RefreshHandoff, SourceHandoffRefresh, ""), nil
+		}
 		return s.provision(RefreshCompact, SourceCompactRefresh, ""), nil
 	})
 	s.runner = r
@@ -779,6 +787,7 @@ func (s *session) runStep(ctx context.Context, st Step) error {
 		pre, _, _ := s.render("")
 		s.runner.SetSystemPrompt(pre)
 		summary, err := s.runner.SummarizeForHandoff(ctx, handoffMaxBytes)
+		s.observe()
 		if err != nil {
 			return err
 		}

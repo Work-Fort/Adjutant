@@ -1,0 +1,241 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package loop
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/Work-Fort/Adjutant/native/internal/llm"
+)
+
+const (
+	oldPolicy     = "POLICY_REV_1"
+	newPolicy     = "POLICY_REV_2"
+	revokedCanary = "REVOKED_CANARY_7f3a"
+)
+
+// recorder answers every request with a recorded summary or a plain reply
+// and keeps the serialized requests.
+type recorder struct {
+	reqs []llm.ChatRequest
+}
+
+func (c *recorder) Complete(_ context.Context, req llm.ChatRequest) (llm.ChatResponse, error) {
+	req.Messages = append([]llm.Message(nil), req.Messages...)
+	c.reqs = append(c.reqs, req)
+	last := req.Messages[len(req.Messages)-1].Content
+	if last == compactPrompt || last == handoffSummaryPrompt {
+		return llm.ChatResponse{Message: llm.Message{
+			Role: "assistant",
+			ToolCalls: []llm.ToolCall{{
+				ID: "sum", Type: "function",
+				Function: llm.FunctionCall{Name: "record_summary", Arguments: `{"summary":"summary ok"}`},
+			}},
+		}}, nil
+	}
+	return llm.ChatResponse{Message: llm.Message{Role: "assistant", Content: "done"}}, nil
+}
+
+// containing returns how many recorded requests carry s in any message of any
+// role, as serialized on the wire.
+func (c *recorder) containing(t *testing.T, s string) int {
+	t.Helper()
+	n := 0
+	for _, req := range c.reqs {
+		raw, err := json.Marshal(req.Messages)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(raw), s) {
+			n++
+		}
+	}
+	return n
+}
+
+func (c *recorder) summaries() int {
+	n := 0
+	for _, req := range c.reqs {
+		last := req.Messages[len(req.Messages)-1].Content
+		if last == compactPrompt || last == handoffSummaryPrompt {
+			n++
+		}
+	}
+	return n
+}
+
+// seeded returns a runner whose system prompt and history (in every role)
+// carry the canary and the old policy.
+func seeded(t *testing.T, c *recorder) *Runner {
+	t.Helper()
+	r := NewRunner(c, "test-model", "sys "+oldPolicy+" "+revokedCanary, testConfig(), nil, nil)
+	r.history = append(r.history,
+		llm.Message{Role: "user", Content: "use the doc " + revokedCanary},
+		llm.Message{Role: "assistant", ToolCalls: []llm.ToolCall{{
+			ID: "b1", Type: "function",
+			Function: llm.FunctionCall{Name: "bash", Arguments: `{"command":"echo ` + revokedCanary + `"}`},
+		}}},
+		llm.Message{Role: "tool", ToolCallID: "b1", Content: "exit_code: 0\n" + revokedCanary},
+		llm.Message{Role: "assistant", Content: "noted " + revokedCanary},
+	)
+	return r
+}
+
+func refresher(auth Authorization, err error) AuthorizationRefresher {
+	return func(context.Context) (Authorization, error) { return auth, err }
+}
+
+func TestCompactSummarizerSeesUpdatedPolicy(t *testing.T) {
+	c := &recorder{}
+	r := seeded(t, c)
+	r.SetAuthorizationRefresher(refresher(Authorization{SystemPrompt: "sys " + newPolicy}, nil))
+	if err := r.Compact(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if c.summaries() != 1 {
+		t.Fatalf("summaries %d", c.summaries())
+	}
+	if got := c.reqs[0].Messages[0]; got.Role != "system" || got.Content != "sys "+newPolicy {
+		t.Fatalf("summarizer system message %+v", got)
+	}
+	if c.containing(t, oldPolicy) != 0 {
+		t.Fatal("old policy reached the summarizer")
+	}
+}
+
+func TestSummarizeForHandoffSeesUpdatedPolicy(t *testing.T) {
+	c := &recorder{}
+	r := seeded(t, c)
+	r.SetAuthorizationRefresher(refresher(Authorization{SystemPrompt: "sys " + newPolicy}, nil))
+	summary, err := r.SummarizeForHandoff(context.Background(), 1000)
+	if err != nil || summary != "summary ok" {
+		t.Fatalf("summary %q, %v", summary, err)
+	}
+	if got := c.reqs[0].Messages[0].Content; got != "sys "+newPolicy {
+		t.Fatalf("handoff summarizer system prompt %q", got)
+	}
+	if c.containing(t, oldPolicy) != 0 {
+		t.Fatal("old policy reached the handoff summarizer")
+	}
+}
+
+func TestCompactAfterRevocationSkipsSummary(t *testing.T) {
+	c := &recorder{}
+	r := seeded(t, c)
+	r.SetAuthorizationRefresher(refresher(Authorization{SystemPrompt: "sys " + newPolicy, Revoked: true}, nil))
+	if err := r.Compact(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(c.reqs) != 0 {
+		t.Fatalf("%d requests sent on a revocation", len(c.reqs))
+	}
+	h := r.History()
+	if len(h) != 2 || h[0].Content != "sys "+newPolicy || h[1].Content != revokedNotice {
+		t.Fatalf("history %+v", h)
+	}
+
+	// The next burst carries only the authorized policy.
+	r.SetAuthorizationRefresher(refresher(Authorization{SystemPrompt: "sys " + newPolicy}, nil))
+	if _, err := r.HandleBurst(context.Background(), "next"); err != nil {
+		t.Fatal(err)
+	}
+	if len(c.reqs) != 1 || c.containing(t, revokedCanary) != 0 || c.containing(t, oldPolicy) != 0 {
+		t.Fatalf("burst requests %+v", c.reqs)
+	}
+	if c.reqs[0].Messages[0].Content != "sys "+newPolicy {
+		t.Fatalf("burst system prompt %q", c.reqs[0].Messages[0].Content)
+	}
+}
+
+func TestRevocationKeepsOnlyTheActiveUserMessage(t *testing.T) {
+	c := &recorder{}
+	r := seeded(t, c)
+	r.history = append(r.history, llm.Message{Role: "user", Content: "current burst"})
+	r.unseen = 1
+	r.SetAuthorizationRefresher(refresher(Authorization{SystemPrompt: "sys " + newPolicy, Revoked: true}, nil))
+	if err := r.Compact(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	h := r.History()
+	if len(h) != 3 || h[2].Content != "current burst" || r.unseen != 1 {
+		t.Fatalf("history %+v, unseen %d", h, r.unseen)
+	}
+	if len(c.reqs) != 0 {
+		t.Fatalf("%d requests", len(c.reqs))
+	}
+}
+
+func TestProactiveCompactionAfterRevocationSendsNoCanary(t *testing.T) {
+	c := &recorder{}
+	r := seeded(t, c)
+	r.lastPromptTokens = 10_000 // above the threshold: compacts before the first call
+	r.SetAuthorizationRefresher(refresher(Authorization{SystemPrompt: "sys " + newPolicy, Revoked: true}, nil))
+	if _, err := r.HandleBurst(context.Background(), "go on"); err != nil {
+		t.Fatal(err)
+	}
+	if c.summaries() != 0 || c.containing(t, revokedCanary) != 0 {
+		t.Fatalf("requests %+v", c.reqs)
+	}
+	last := c.reqs[len(c.reqs)-1].Messages
+	if last[0].Content != "sys "+newPolicy || last[len(last)-1].Content != "go on" {
+		t.Fatalf("burst messages %+v", last)
+	}
+}
+
+func TestSummarizeForHandoffAfterRevocation(t *testing.T) {
+	c := &recorder{}
+	r := seeded(t, c)
+	r.SetAuthorizationRefresher(refresher(Authorization{SystemPrompt: "sys " + newPolicy, Revoked: true}, nil))
+	summary, err := r.SummarizeForHandoff(context.Background(), 1000)
+	if !errors.Is(err, ErrAuthorizationRevoked) || summary != "" {
+		t.Fatalf("summary %q, %v", summary, err)
+	}
+	if len(c.reqs) != 0 {
+		t.Fatalf("%d requests", len(c.reqs))
+	}
+	if strings.Contains(r.TranscriptForHandoff(10_000), revokedCanary) {
+		t.Fatal("the discarded history still holds the canary")
+	}
+}
+
+func TestRefreshFailureFailsClosed(t *testing.T) {
+	c := &recorder{}
+	r := seeded(t, c)
+	before := len(r.History())
+	r.SetAuthorizationRefresher(refresher(Authorization{}, errors.New("HTTP 503")))
+	if err := r.Compact(context.Background()); !errors.Is(err, ErrAuthorizationUnverified) {
+		t.Fatalf("Compact: %v", err)
+	}
+	if _, err := r.SummarizeForHandoff(context.Background(), 1000); !errors.Is(err, ErrAuthorizationUnverified) {
+		t.Fatalf("SummarizeForHandoff: %v", err)
+	}
+	if len(c.reqs) != 0 || len(r.History()) != before {
+		t.Fatalf("requests %d, history %d", len(c.reqs), len(r.History()))
+	}
+
+	// Proactive compaction is deferred: the turn goes on with what the model
+	// has already seen and no summary request is sent.
+	r.lastPromptTokens = 10_000
+	if _, err := r.HandleBurst(context.Background(), "go on"); err != nil {
+		t.Fatal(err)
+	}
+	if c.summaries() != 0 {
+		t.Fatalf("summaries %d", c.summaries())
+	}
+}
+
+func TestRevocationWithoutPromptFailsClosed(t *testing.T) {
+	c := &recorder{}
+	r := seeded(t, c)
+	r.SetAuthorizationRefresher(refresher(Authorization{Revoked: true}, nil))
+	if err := r.Compact(context.Background()); err == nil {
+		t.Fatal("no error")
+	}
+	if len(c.reqs) != 0 {
+		t.Fatalf("%d requests", len(c.reqs))
+	}
+}
