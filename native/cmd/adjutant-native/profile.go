@@ -117,6 +117,7 @@ func applyProfileOrWait(ctx context.Context, base config.Config, prov hive.Provi
 			log.Printf("adjutant-native: provisioning refresh failed: %v", err)
 		default:
 			prov = latest
+			setWebhookAgentID(prov.Agent.ID)
 		}
 	}
 }

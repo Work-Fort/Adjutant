@@ -60,6 +60,7 @@ var managedEnvKeys = map[string]struct{}{
 	"ADJUTANT_HOOK_EVENT":             {},
 	"ADJUTANT_AGENT_NAME":             {},
 	"ADJUTANT_AGENT_DISPLAY_NAME":     {},
+	"ADJUTANT_AGENT_ID":               {},
 	"ADJUTANT_RUNTIME":                {},
 	"ADJUTANT_ACP_MODE":               {},
 	"ADJUTANT_STATE_DIR":              {},
@@ -105,13 +106,16 @@ type Meta struct {
 	// (ADJUTANT_AGENT_DISPLAY_NAME).
 	AgentName        string
 	AgentDisplayName string
-	Runtime          string
-	ACPMode          string
-	StateDir         string
-	Workspace        string
-	ClaudeConfigDir  string
-	GeminiDir        string
-	CopilotHome      string
+	// AgentID is Hive's stable agent ID (ADJUTANT_AGENT_ID); empty when Hive
+	// provided none, never a name in its place.
+	AgentID         string
+	Runtime         string
+	ACPMode         string
+	StateDir        string
+	Workspace       string
+	ClaudeConfigDir string
+	GeminiDir       string
+	CopilotHome     string
 	// Account, Provider and Model are the effective profile's (a worker's
 	// dispatch profile, else Hive's or the env config's).
 	Account  string
@@ -145,6 +149,7 @@ func Env(meta Meta) []string {
 	}
 	add("ADJUTANT_AGENT_NAME", meta.AgentName)
 	add("ADJUTANT_AGENT_DISPLAY_NAME", meta.AgentDisplayName)
+	add("ADJUTANT_AGENT_ID", meta.AgentID)
 	add("ADJUTANT_RUNTIME", meta.Runtime)
 	add("ADJUTANT_ACP_MODE", meta.ACPMode)
 	add("ADJUTANT_STATE_DIR", meta.StateDir)

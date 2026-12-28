@@ -52,9 +52,10 @@ func withWebhooks(t *testing.T, events ...string) *webhookSink {
 	}
 	webhooks = webhook.New(webhook.Options{
 		Config: webhook.Config{URLs: []string{srv.URL}, Events: events, Timeout: 5 * time.Second},
-		Labels: webhook.DefaultLabels("agent-x", "/home/agent/src/adjutant", "wi_1", "ins_1"),
+		Labels: webhook.DefaultLabels("agent-x", "/home/agent/src/adjutant", "wi_1", "ins_1",
+			webhook.FlowAttribution{WorkerRunID: "run_1", TeamID: "team_1", ProjectID: "proj_1"}),
 	})
-	t.Cleanup(func() { webhooks = nil; turnSession.Store(nil); webhookAgent.Store(nil) })
+	t.Cleanup(func() { webhooks = nil; turnSession.Store(nil); webhookAgent.Store(nil); webhookAgentID.Store(nil) })
 	return s
 }
 
@@ -109,7 +110,8 @@ func TestTurnFinishedAlongsidePromptDone(t *testing.T) {
 	if tok.GetInputTokens() != 10 || tok.GetOutputTokens() != 5 || tok.GetTotalTokens() != 15 || tok.GetCachedInputTokens() != 4 || tok.ReasoningTokens != nil {
 		t.Errorf("tokens %v", tok)
 	}
-	if l := ok.GetLabels(); l["project"] != "adjutant" || l["agent"] != "agent-x" || l["work_item"] != "wi_1" || l["flow_instance"] != "ins_1" {
+	if l := ok.GetLabels(); l["project"] != "adjutant" || l["agent"] != "agent-x" || l["work_item"] != "wi_1" || l["flow_instance"] != "ins_1" ||
+		l["flow_worker_run"] != "run_1" || l["flow_team_id"] != "team_1" || l["flow_project_id"] != "proj_1" {
 		t.Errorf("labels %v", l)
 	}
 	if failed.GetStatus() != "error" || !strings.Contains(failed.GetError(), "invalid key") || failed.GetTokens() != nil {

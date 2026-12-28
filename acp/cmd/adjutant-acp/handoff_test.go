@@ -28,6 +28,7 @@ type handoffHive struct {
 	*httptest.Server
 
 	mu           sync.Mutex
+	agentID      string // the agent's ID in the provisioning
 	content      string
 	version      int
 	ops          []string // PUT and DELETE, in order
@@ -39,12 +40,12 @@ type handoffHive struct {
 }
 
 func newHandoffHive(t *testing.T, runtime string) *handoffHive {
-	f := &handoffHive{prompt: handoffMarker}
+	f := &handoffHive{prompt: handoffMarker, agentID: "a"}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/agents/me/provisioning", func(w http.ResponseWriter, _ *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		out := map[string]any{"agent": map[string]string{"id": "a", "name": "tester", "runtime": runtime}}
+		out := map[string]any{"agent": map[string]string{"id": f.agentID, "name": "tester", "runtime": runtime}}
 		if f.wakeable {
 			out["wakeable"] = true
 		}

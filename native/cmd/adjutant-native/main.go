@@ -292,6 +292,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		if code == 0 {
 			webhooks = startWebhooks(cfg, logf)
 			setWebhookAgent(cfg.AgentName)
+			setWebhookAgentID(prov.Agent.ID)
 		}
 		if code == 0 && flowWorker {
 			reportState()
@@ -302,6 +303,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		}
 		webhooks = startWebhooks(cfg, logf)
 		setWebhookAgent(cfg.AgentName)
+		setWebhookAgentID("") // until Hive provides it
 		ctl = drain.NewController(drain.Options{
 			IdleTimeout:  cfg.DrainIdleTimeout,
 			AuthShareDir: cfg.AuthShareDir,
@@ -333,6 +335,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		}()
 		base = cfg
 		prov, code = bootstrapFromHive(ctx, cfg)
+		setWebhookAgentID(prov.Agent.ID)
 		if code == 0 && handOff(provisionedRuntime(prov)) {
 			return runtimeswitch.ExitCode
 		}
@@ -384,6 +387,8 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 			} else {
 				again.Profile = prov.Profile // the dispatch profile, if any, stays
 				prov = again
+				setWebhookAgentID(prov.Agent.ID)
+				hookAgent = resolvePromptDoneAgent(cfg, prov)
 			}
 		}
 		logMemory("startup", cfg, sent, prov)
@@ -479,6 +484,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 			if refreshed.Agent.Name != "" {
 				promptName = refreshed.Agent.Name
 			}
+			setWebhookAgentID(refreshed.Agent.ID)
 			hookAgent = resolvePromptDoneAgent(cfg, refreshed)
 			return systemPrompt(), nil
 		})
@@ -1279,15 +1285,18 @@ type promptDoneAgent struct {
 	// DisplayName is ADJUTANT_AGENT_DISPLAY_NAME: Hive's agent display name
 	// ("" standalone or when Hive has none).
 	DisplayName string
+	// ID is ADJUTANT_AGENT_ID: Hive's stable agent ID ("" standalone or when
+	// Hive has none; never a name).
+	ID string
 }
 
 // resolvePromptDoneAgent picks the prompt_done hook's agent slug: an explicit
 // ADJUTANT_AGENT_NAME, else Hive's agent ID, else cfg.AgentName (the default);
-// Hive's display name goes in DisplayName.
+// Hive's display name goes in DisplayName and its agent ID in ID.
 func resolvePromptDoneAgent(cfg config.Config, prov hive.ProvisioningResponse) promptDoneAgent {
-	a := promptDoneAgent{Slug: cfg.AgentName, DisplayName: strings.TrimSpace(prov.Agent.Name)}
-	if id := strings.TrimSpace(prov.Agent.ID); !cfg.AgentNameSet && id != "" {
-		a.Slug = id
+	a := promptDoneAgent{Slug: cfg.AgentName, DisplayName: strings.TrimSpace(prov.Agent.Name), ID: strings.TrimSpace(prov.Agent.ID)}
+	if !cfg.AgentNameSet && a.ID != "" {
+		a.Slug = a.ID
 	}
 	return a
 }
@@ -1296,8 +1305,8 @@ func resolvePromptDoneAgent(cfg config.Config, prov hive.ProvisioningResponse) p
 // ADJUTANT_PROMPT_DONE_HOOK resolves to "").
 //
 // It also emits the turn.finished webhook (fail-open, never blocks).
-// agentName is the name reported in the webhook; agent is the hook's slug and
-// display name (see resolvePromptDoneAgent).
+// agentName is the name reported in the webhook; agent is the hook's slug,
+// display name and ID (see resolvePromptDoneAgent).
 func runPromptDone(ctx context.Context, cfg config.Config, agentName string, agent promptDoneAgent, model string, usage llm.Usage, dur time.Duration, turnErr error) hook.Result {
 	emitTurnFinished(cfg, agentName, model, usage, dur, turnStatus(ctx, turnErr), turnErr)
 	return hook.RunPromptDone(ctx, hook.Config{
@@ -1308,6 +1317,7 @@ func runPromptDone(ctx context.Context, cfg config.Config, agentName string, age
 	}, hook.Meta{
 		AgentName:        agent.Slug,
 		AgentDisplayName: agent.DisplayName,
+		AgentID:          agent.ID,
 		Runtime:          "openai",
 		Account:          cfg.Account,
 		Provider:         cfg.Provider,
