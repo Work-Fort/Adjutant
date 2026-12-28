@@ -179,6 +179,12 @@ func (r *Runner) SetAuthorizationRefresher(fn AuthorizationRefresher) {
 	r.authRefresher = fn
 }
 
+// AuthorizationRefresher returns the registered refresher (nil if none), for
+// callers that suspend it around a compaction they refreshed for themselves.
+func (r *Runner) AuthorizationRefresher() AuthorizationRefresher {
+	return r.authRefresher
+}
+
 // RefreshAuthorization runs the AuthorizationRefresher (if any) and applies
 // its result: an updated system prompt replaces history[0]; a revocation
 // discards the whole history but the system prompt and an active trailing

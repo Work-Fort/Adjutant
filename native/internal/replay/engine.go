@@ -762,10 +762,10 @@ func (s *session) runStep(ctx context.Context, st Step) error {
 			return nil
 		}
 		s.runner.SetSystemPrompt(refreshed)
-		refresher := s.runner.SystemPromptRefresher
-		s.runner.SetSystemPromptRefresher(nil) // already refreshed above
+		refresher := s.runner.AuthorizationRefresher()
+		s.runner.SetAuthorizationRefresher(nil) // already refreshed above
 		err := s.runner.Compact(ctx)
-		s.runner.SetSystemPromptRefresher(refresher)
+		s.runner.SetAuthorizationRefresher(refresher)
 		if err != nil {
 			return err
 		}
