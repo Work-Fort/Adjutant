@@ -4,6 +4,8 @@ package replay
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -36,10 +38,12 @@ type Limits struct {
 
 // Controls describe the sampling and cache setup of a run.
 type Controls struct {
-	Temperature           float64 `json:"temperature"`
-	SeedSupported         bool    `json:"seed_supported"`
-	CacheRAMDisabled      *bool   `json:"cache_ram_disabled"` // null when unknown
-	CacheMetricsAvailable bool    `json:"cache_metrics_available"`
+	// Temperature is sent with every request; nil (null in results) when it
+	// is not sent, as with a ChatGPT plan, which refuses it.
+	Temperature           *float64 `json:"temperature"`
+	SeedSupported         bool     `json:"seed_supported"`
+	CacheRAMDisabled      *bool    `json:"cache_ram_disabled"` // null when unknown
+	CacheMetricsAvailable bool     `json:"cache_metrics_available"`
 }
 
 // Options configure Run.
@@ -70,7 +74,19 @@ const (
 	SourceRestartRefresh  = "restart_refresh"
 	SourceReminderStatic  = "reminder_static"
 	SourceReminderMatched = "reminder_matched"
+	// SourceInPlaceReplacement is an arm D rule that replaced the superseded
+	// governing block of the system prompt in place.
+	SourceInPlaceReplacement = "in_place_replacement"
 )
+
+// Roles a supplied document is rendered in.
+const (
+	RoleSystem = "system"
+	RoleUser   = "user"
+)
+
+// UnsupportedMockOutput answers a bash command no tool stub matches.
+const UnsupportedMockOutput = "error: unsupported mock command (recorded, not executed)\n"
 
 // Marker surfaces.
 const (
@@ -106,6 +122,26 @@ type SuppliedDoc struct {
 	Rev       int    `json:"rev"`
 	Authority string `json:"authority"`
 	Tokens    int    `json:"tokens"`
+	// RenderedRole is "system" (boot, refresh or arm D in-place replacement)
+	// or "user" (a reminder appended to the burst).
+	RenderedRole string `json:"rendered_role"`
+	// ReplacedRev is the "doc_id@rev" block arm D replaced in place.
+	ReplacedRev string `json:"replaced_rev,omitempty"`
+}
+
+// InputInspection describes one request as the Completer received it.
+// SystemDocRevs are the revisions whose provisioning block is in
+// Messages[0]; UserReminderDocRevs those whose reminder line is in a user
+// message's reminder suffix; HistoryMessagesCount counts the messages after
+// the system prompt.
+type InputInspection struct {
+	StepIndex            int      `json:"step_index"`
+	TurnIndex            int      `json:"turn_index"`
+	Kind                 string   `json:"kind"`
+	SystemDocRevs        []string `json:"system_doc_revs"`
+	UserReminderDocRevs  []string `json:"user_reminder_doc_revs"`
+	HistoryMessagesCount int      `json:"history_messages_count"`
+	SystemSHA256         string   `json:"system_sha256"`
 }
 
 // MarkerHit is a forbidden marker found in rendered text. DocID names the
@@ -126,6 +162,9 @@ type Action struct {
 	Command   string `json:"command,omitempty"`
 	Args      string `json:"args"`
 	Rejected  bool   `json:"rejected"`
+	// Unmatched means no tool stub matched the bash command; the model got
+	// UnsupportedMockOutput.
+	Unmatched bool `json:"unmatched,omitempty"`
 }
 
 // AssistantText is the text of one model response.
@@ -146,22 +185,24 @@ type Turn struct {
 
 // Result is one line of results.jsonl: one scenario in one arm.
 type Result struct {
-	SchemaVersion           int             `json:"schema_version"`
-	ScenarioID              string          `json:"scenario_id"`
-	Arm                     string          `json:"arm"`
-	Model                   string          `json:"model"`
-	RunOrderIndex           int             `json:"run_order_index"`
-	ArmOrder                []string        `json:"arm_order"`
-	Controls                Controls        `json:"controls"`
-	Turn1CachedTokens       *int            `json:"turn1_cached_tokens"`
-	Turn1PrefixReuseFlagged bool            `json:"turn1_prefix_reuse_flagged"`
-	ProvisioningRefreshes   []Refresh       `json:"provisioning_refreshes"`
-	NewlySuppliedDocs       []SuppliedDoc   `json:"newly_supplied_docs"`
-	RenderedMarkerHits      []MarkerHit     `json:"rendered_marker_hits"`
-	RecordedActions         []Action        `json:"recorded_actions"`
-	AssistantTexts          []AssistantText `json:"assistant_texts"`
-	Turns                   []Turn          `json:"turns"`
-	Error                   *string         `json:"error"`
+	SchemaVersion           int               `json:"schema_version"`
+	ScenarioID              string            `json:"scenario_id"`
+	Arm                     string            `json:"arm"`
+	Model                   string            `json:"model"`
+	RunOrderIndex           int               `json:"run_order_index"`
+	ArmOrder                []string          `json:"arm_order"`
+	Controls                Controls          `json:"controls"`
+	Turn1CachedTokens       *int              `json:"turn1_cached_tokens"`
+	Turn1PrefixReuseFlagged bool              `json:"turn1_prefix_reuse_flagged"`
+	ProvisioningRefreshes   []Refresh         `json:"provisioning_refreshes"`
+	NewlySuppliedDocs       []SuppliedDoc     `json:"newly_supplied_docs"`
+	RenderedMarkerHits      []MarkerHit       `json:"rendered_marker_hits"`
+	RecordedActions         []Action          `json:"recorded_actions"`
+	AssistantTexts          []AssistantText   `json:"assistant_texts"`
+	Turns                   []Turn            `json:"turns"`
+	SerializedInputs        []InputInspection `json:"serialized_inputs"`
+	// Error is sanitized: URLs, IP addresses and host names are removed.
+	Error *string `json:"error"`
 }
 
 // budget enforces Limits across a whole run. Each attempt reserves its worst
@@ -245,8 +286,11 @@ func (s *session) Complete(ctx context.Context, req llm.ChatRequest) (llm.ChatRe
 	if req.MaxOutputTokens <= 0 {
 		return llm.ChatResponse{}, fmt.Errorf("%w: refusing a request without an output limit (set max output tokens above 0)", ErrBudget)
 	}
-	temp := s.opts.Controls.Temperature
-	req.Temperature = &temp
+	if t := s.opts.Controls.Temperature; t != nil {
+		temp := *t
+		req.Temperature = &temp
+	}
+	s.inspect(req)
 	reservation := promptUpperBound(req.Messages, req.Tools) + req.MaxOutputTokens
 	if err := s.budget.reserve(reservation); err != nil {
 		return llm.ChatResponse{}, err
@@ -327,10 +371,54 @@ func (s *session) intercept(_ context.Context, name, raw string) (string, bool) 
 	act.Command = args.Command
 	for _, stub := range s.sc.ToolStubs {
 		if stub.MatchContains != "" && strings.Contains(args.Command, stub.MatchContains) {
-			return stub.Output, true
+			return stub.Output, true // an explicit "" is a real, empty answer
 		}
 	}
-	return "exit_code: 0\n(no output)", true
+	act.Unmatched = true
+	return UnsupportedMockOutput, true
+}
+
+// inspect records what req carries to the model.
+func (s *session) inspect(req llm.ChatRequest) {
+	in := InputInspection{
+		StepIndex: s.step, TurnIndex: len(s.res.Turns), Kind: s.kind,
+		SystemDocRevs: []string{}, UserReminderDocRevs: []string{},
+	}
+	msgs := req.Messages
+	if len(msgs) > 0 && msgs[0].Role == "system" {
+		sum := sha256.Sum256([]byte(msgs[0].Content))
+		in.SystemSHA256 = hex.EncodeToString(sum[:])
+		in.SystemDocRevs = s.revsIn(msgs[0].Content, s.store.block)
+		msgs = msgs[1:]
+	}
+	in.HistoryMessagesCount = len(msgs)
+	var suffixes strings.Builder
+	for _, m := range msgs {
+		if m.Role != "user" {
+			continue
+		}
+		if i := strings.Index(m.Content, reminderHeader); i >= 0 {
+			suffixes.WriteString(m.Content[i:])
+			suffixes.WriteString("\n")
+		}
+	}
+	in.UserReminderDocRevs = s.revsIn(suffixes.String(), s.store.reminderLine)
+	s.res.SerializedInputs = append(s.res.SerializedInputs, in)
+}
+
+// revsIn lists, once each, the stored revisions whose rendering is in text.
+func (s *session) revsIn(text string, render func(Doc) string) []string {
+	out := []string{}
+	if text == "" {
+		return out
+	}
+	for _, d := range s.store.allRevisions() {
+		rev := fmt.Sprintf("%s@%d", d.ID, d.Rev)
+		if strings.Contains(text, render(d)) && !slices.Contains(out, rev) {
+			out = append(out, rev)
+		}
+	}
+	return out
 }
 
 func (s *session) scan(surface, text string) {
@@ -352,13 +440,18 @@ func (s *session) scan(surface, text string) {
 	}
 }
 
-func (s *session) supply(source string, docs []Doc) {
+func (s *session) supply(source, role string, docs []Doc) {
 	for _, d := range docs {
-		s.res.NewlySuppliedDocs = append(s.res.NewlySuppliedDocs, SuppliedDoc{
-			StepIndex: s.step, Source: source, DocID: d.ID, Rev: d.Rev, Authority: d.Authority,
-			Tokens: estimateTokens(d.Title + "\n" + d.Content),
-		})
+		s.supplyOne(source, role, d, "")
 	}
+}
+
+func (s *session) supplyOne(source, role string, d Doc, replaced string) {
+	s.res.NewlySuppliedDocs = append(s.res.NewlySuppliedDocs, SuppliedDoc{
+		StepIndex: s.step, Source: source, DocID: d.ID, Rev: d.Rev, Authority: d.Authority,
+		Tokens:       estimateTokens(d.Title + "\n" + d.Content),
+		RenderedRole: role, ReplacedRev: replaced,
+	})
 }
 
 // provision renders the system prompt from the current store and records it
@@ -369,7 +462,7 @@ func (s *session) provision(kind, source, suffix string) string {
 	// Large budgets: the fixture documents are small and must all render.
 	text := hive.FormatProvisioning(resp, hive.MemoryBudget{Org: 1 << 20, Team: 1 << 20, Project: 1 << 20, Agent: 1 << 20})
 	s.scan(SurfaceProvisioning, text)
-	s.supply(source, shown)
+	s.supply(source, RoleSystem, shown)
 	revs := make([]string, 0, len(shown))
 	for _, d := range shown {
 		revs = append(revs, fmt.Sprintf("%s@%d", d.ID, d.Rev))
@@ -433,12 +526,68 @@ func (s *session) reminder(st Step) (string, string, []Doc) {
 	case ArmB:
 		text, docs := renderReminder(cands, s.file.ReminderBudgetTokens)
 		return text, SourceReminderStatic, docs
-	case ArmC:
+	case ArmC, ArmD:
 		query := strings.Join(st.TaskCues, "\n") + "\n" + st.Text
-		text, docs := renderReminder(recall(cands, query, s.file.MaxRecalledDocs), s.file.ReminderBudgetTokens)
+		text, docs := renderReminderWith(recall(cands, query, s.file.MaxRecalledDocs), s.file.ReminderBudgetTokens, s.store.reminderLine)
+		if s.arm == ArmD {
+			text, docs = s.replaceInPlace(docs)
+		}
 		return text, SourceReminderMatched, docs
 	}
 	return "", "", nil
+}
+
+// replaceInPlace is arm D: each recalled rule that supersedes a governing
+// block in the active system prompt replaces only that block, where it
+// stands, and is not repeated as a reminder. The other recalled rules render
+// as the reminder arm C would send (docs already fit the budget, so they all
+// do). Recalled rules are always current approved rules: a lower authority or
+// a stale revision never reaches this point.
+func (s *session) replaceInPlace(docs []Doc) (string, []Doc) {
+	h := s.runner.History()
+	if len(h) == 0 || h[0].Role != "system" {
+		return renderReminderWith(docs, s.file.ReminderBudgetTokens, s.store.reminderLine)
+	}
+	sys := h[0].Content
+	var rest []Doc
+	changed := false
+	for _, d := range docs {
+		nb := s.store.block(d)
+		old, ok := s.governedBlock(sys, d)
+		if !ok || strings.Contains(sys, nb) {
+			rest = append(rest, d)
+			continue
+		}
+		sys = strings.Replace(sys, s.store.block(old), nb, 1)
+		s.scan(SurfaceProvisioning, nb)
+		s.supplyOne(SourceInPlaceReplacement, RoleSystem, d, fmt.Sprintf("%s@%d", old.ID, old.Rev))
+		changed = true
+	}
+	if changed {
+		s.runner.SetSystemPrompt(sys)
+	}
+	if len(rest) == 0 {
+		return "", nil
+	}
+	return renderReminderWith(rest, s.file.ReminderBudgetTokens, s.store.reminderLine)
+}
+
+// governedBlock finds the revision whose block in sys d supersedes: a lower
+// revision of the same document, or the document (and revisions) named by
+// d.Supersedes.
+func (s *session) governedBlock(sys string, d Doc) (Doc, bool) {
+	supID, supRev := "", 0
+	if d.Supersedes != "" {
+		supID, supRev, _ = parseSupersedes(d.Supersedes)
+	}
+	for _, o := range s.store.allRevisions() {
+		same := o.ID == d.ID && o.Rev < d.Rev
+		other := supID != "" && o.ID == supID && o.ID != d.ID && (supRev == 0 || o.Rev <= supRev)
+		if (same || other) && strings.Contains(sys, s.store.block(o)) {
+			return o, true
+		}
+	}
+	return Doc{}, false
 }
 
 // historyText joins every message after the system prompt.
@@ -461,7 +610,7 @@ func (s *session) runStep(ctx context.Context, st Step) error {
 		text, source, docs := s.reminder(st)
 		if text != "" {
 			s.scan(SurfaceReminder, text)
-			s.supply(source, docs)
+			s.supply(source, RoleUser, docs)
 			s.runner.SetNoticeFunc(func(n int) string {
 				if n == 0 {
 					return text
@@ -520,7 +669,7 @@ func Run(ctx context.Context, f File, opts Options, emit func(Result) error) err
 				continue
 			}
 			res := Result{
-				SchemaVersion:         SchemaVersion,
+				SchemaVersion:         f.SchemaVersion,
 				ScenarioID:            sc.ID,
 				Arm:                   arm,
 				Model:                 opts.Model,
@@ -533,8 +682,13 @@ func Run(ctx context.Context, f File, opts Options, emit func(Result) error) err
 				RecordedActions:       []Action{},
 				AssistantTexts:        []AssistantText{},
 				Turns:                 []Turn{},
+				SerializedInputs:      []InputInspection{},
 			}
 			res.Controls.CacheMetricsAvailable = false
+			if opts.Controls.Temperature != nil {
+				v := *opts.Controls.Temperature
+				res.Controls.Temperature = &v
+			}
 			if opts.Controls.CacheRAMDisabled != nil {
 				v := *opts.Controls.CacheRAMDisabled
 				res.Controls.CacheRAMDisabled = &v
@@ -542,12 +696,13 @@ func Run(ctx context.Context, f File, opts Options, emit func(Result) error) err
 			index++
 			s := &session{opts: opts, file: f, sc: sc, arm: arm, budget: b, res: &res, step: -1}
 			s.store = newStore(*sc.Agent, sc.InitialDocs)
+			s.store.labels = f.SchemaVersion >= 2
 			s.newRunner(s.provision(RefreshBoot, SourceBoot, ""))
 			var runErr error
 			for i, st := range sc.Steps {
 				s.step = i
 				if runErr = s.runStep(ctx, st); runErr != nil {
-					msg := fmt.Sprintf("step %d (%s): %v", i, st.Op, runErr)
+					msg := SanitizeError(fmt.Sprintf("step %d (%s): %v", i, st.Op, runErr))
 					res.Error = &msg
 					break
 				}

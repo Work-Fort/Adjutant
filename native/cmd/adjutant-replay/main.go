@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Command adjutant-replay replays scripted long sessions (scenarios.json)
-// against the native loop in three arms and writes results.jsonl, to measure
+// against the native loop in three arms (four with schema_version 2) and writes results.jsonl, to measure
 // whether agents follow the current Hive rules. It is a research harness: it
 // never talks to Hive, Sharkfin, Flow or a shell, and every tool call is
 // intercepted. Model requests go to an OpenAI-compatible endpoint over Chat
@@ -87,7 +87,8 @@ func run(ctx context.Context, args []string, getenv func(string) string, mk clie
 	fs.SetOutput(stderr)
 	scenarios := fs.String("scenarios", "", "path of scenarios.json (required)")
 	out := fs.String("out", "", "path of results.jsonl to write (required)")
-	arms := fs.String("arms", "A,B,C", "comma-separated arms to run")
+	arms := fs.String("arms", "", "comma-separated arms to run (A, B, C, and D with schema_version 2); default each scenario's arm_order")
+	diffSummary := fs.String("diff-summary", "", "path of a JSONL file to write the paired C-vs-D summary of what reached the model (one line per scenario run in both arms)")
 	maxTokens := fs.Int("max-total-tokens", 0, "hard ceiling on total tokens across the run (required, > 0)")
 	maxRequests := fs.Int("max-requests", 0, "hard ceiling on model requests across the run (required, > 0)")
 	maxOutputTokens := fs.Int("max-output-tokens", 2048, "output limit of every model request (required, > 0)")
@@ -136,14 +137,6 @@ func run(ctx context.Context, args []string, getenv func(string) string, mk clie
 	if set["cache-ram-disabled"] {
 		cacheRAM = cacheRAMDisabled
 	}
-	var armList []string
-	for _, a := range strings.Split(*arms, ",") {
-		a = strings.TrimSpace(a)
-		if a != replay.ArmA && a != replay.ArmB && a != replay.ArmC {
-			return fmt.Errorf("unknown arm %q", a)
-		}
-		armList = append(armList, a)
-	}
 	data, err := os.ReadFile(*scenarios)
 	if err != nil {
 		return err
@@ -151,6 +144,16 @@ func run(ctx context.Context, args []string, getenv func(string) string, mk clie
 	f, err := replay.Parse(data)
 	if err != nil {
 		return err
+	}
+	var armList []string
+	if strings.TrimSpace(*arms) != "" {
+		for _, a := range strings.Split(*arms, ",") {
+			a = strings.TrimSpace(a)
+			if !replay.ValidArm(f.SchemaVersion, a) {
+				return fmt.Errorf("unknown arm %q for schema_version %d", a, f.SchemaVersion)
+			}
+			armList = append(armList, a)
+		}
 	}
 	spec := clientSpec{Harness: *harness, BaseURL: *baseURL, APIKey: apiKey, KeyFile: *keyFile, PlanUsage: *planUsage}
 	if !*planUsage {
@@ -185,11 +188,50 @@ func run(ctx context.Context, args []string, getenv func(string) string, mk clie
 		},
 		Arms:     armList,
 		Limits:   replay.Limits{MaxTotalTokens: *maxTokens, MaxRequests: *maxRequests},
-		Controls: replay.Controls{Temperature: *temperature, SeedSupported: *seedSupported, CacheRAMDisabled: cacheRAM},
+		Controls: replay.Controls{Temperature: spec.Temperature, SeedSupported: *seedSupported, CacheRAMDisabled: cacheRAM},
 	}
-	runErr := replay.Run(ctx, f, opts, func(r replay.Result) error { return enc.Encode(r) })
+	byArm := map[string]map[string]replay.Result{replay.ArmC: {}, replay.ArmD: {}}
+	var order []string
+	runErr := replay.Run(ctx, f, opts, func(r replay.Result) error {
+		if m, ok := byArm[r.Arm]; ok {
+			if _, seen := byArm[replay.ArmC][r.ScenarioID]; !seen {
+				if _, seen := byArm[replay.ArmD][r.ScenarioID]; !seen {
+					order = append(order, r.ScenarioID)
+				}
+			}
+			m[r.ScenarioID] = r
+		}
+		return enc.Encode(r)
+	})
 	if closeErr := w.Close(); runErr == nil && closeErr != nil {
 		runErr = closeErr
 	}
+	if *diffSummary != "" {
+		if err := writeDiffSummary(*diffSummary, order, byArm); runErr == nil && err != nil {
+			runErr = err
+		}
+	}
 	return runErr
+}
+
+// writeDiffSummary writes one replay.InputDiff per scenario run in both arm C
+// and arm D.
+func writeDiffSummary(path string, order []string, byArm map[string]map[string]replay.Result) error {
+	w, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	enc := json.NewEncoder(w)
+	for _, id := range order {
+		c, okC := byArm[replay.ArmC][id]
+		d, okD := byArm[replay.ArmD][id]
+		if !okC || !okD {
+			continue
+		}
+		if err := enc.Encode(replay.DiffInputs(c, d)); err != nil {
+			w.Close()
+			return err
+		}
+	}
+	return w.Close()
 }
