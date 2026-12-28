@@ -77,6 +77,10 @@ var managedEnvKeys = map[string]struct{}{
 	"ADJUTANT_TURN_PROMPT_TOKENS":     {},
 	"ADJUTANT_TURN_COMPLETION_TOKENS": {},
 	"ADJUTANT_TURN_TOTAL_TOKENS":      {},
+	// For adjutant-acp's hooks only: native usage records carry their own
+	// attribution, so this runtime never sets ALLOT_SINGLE_RUN.
+	"ALLOT_SINGLE_RUN":               {},
+	"FLOW_ISOLATED_TRANSCRIPT_STATE": {},
 }
 
 // Config controls whether and how the prompt_done hook runs.

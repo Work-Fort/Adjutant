@@ -77,6 +77,10 @@ var managedEnvKeys = map[string]struct{}{
 	"ADJUTANT_TURN_PROMPT_TOKENS":     {},
 	"ADJUTANT_TURN_COMPLETION_TOKENS": {},
 	"ADJUTANT_TURN_TOTAL_TOKENS":      {},
+	// Only Meta.SingleRun sets the first. The second is Flow's proof to the
+	// runner, which the hook must not take for the runner's own check.
+	"ALLOT_SINGLE_RUN":               {},
+	"FLOW_ISOLATED_TRANSCRIPT_STATE": {},
 }
 
 // Config controls whether and how the prompt_done hook runs.
@@ -127,9 +131,12 @@ type Meta struct {
 	// copies; when empty, inherited values pass through unchanged.
 	AllotAccount  string
 	AllotProvider string
-	Status        string
-	Duration      time.Duration
-	Usage         *Usage
+	// SingleRun reports that every transcript in the agent's folders is from
+	// this worker run (ALLOT_SINGLE_RUN=1); left out when false.
+	SingleRun bool
+	Status    string
+	Duration  time.Duration
+	Usage     *Usage
 }
 
 // Result reports what happened; callers may ignore it (the hook is fail-open).
@@ -162,6 +169,9 @@ func Env(meta Meta) []string {
 	add("ADJUTANT_MODEL", meta.Model)
 	add("ALLOT_ACCOUNT", meta.AllotAccount)
 	add("ALLOT_PROVIDER", meta.AllotProvider)
+	if meta.SingleRun {
+		add("ALLOT_SINGLE_RUN", "1")
+	}
 	status := meta.Status
 	if status == "" {
 		status = StatusOK

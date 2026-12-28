@@ -240,6 +240,9 @@ func run() (exitCode int) {
 		return 2
 	}
 	cfg.Dispatched = dispatch != nil
+	// Before anything writes to the agent's folders, and only once: later
+	// sessions and profiles of this run keep the answer.
+	cfg.SingleRun = singleRun(cfg, os.Getenv, log.Printf)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
@@ -2414,6 +2417,7 @@ func promptDoneMeta(cfg config.Config, agent promptDoneAgent, dur time.Duration,
 		Model:            cfg.Model,
 		AllotAccount:     cfg.AllotAccount,
 		AllotProvider:    cfg.AllotProvider,
+		SingleRun:        cfg.SingleRun,
 		Status:           status,
 		Duration:         dur,
 	}
