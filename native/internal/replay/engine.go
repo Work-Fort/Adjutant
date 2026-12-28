@@ -277,6 +277,10 @@ type session struct {
 	kind    string
 	pending []int // refreshes not yet observed in the runner's history
 	runner  *loop.Runner
+	// replaced holds the "doc_id@rev" rules arm D moved into the system
+	// prompt in place; while their block is there they are never repeated as
+	// reminders.
+	replaced map[string]bool
 }
 
 // Complete is the recording, budgeted Completer every runner of the session
@@ -539,7 +543,7 @@ func (s *session) reminder(st Step) (string, string, []Doc) {
 
 // replaceInPlace is arm D: each recalled rule that supersedes a governing
 // block in the active system prompt replaces only that block, where it
-// stands, and is not repeated as a reminder. The other recalled rules render
+// stands, and is not repeated as a reminder, then or in later bursts. The other recalled rules render
 // as the reminder arm C would send (docs already fit the budget, so they all
 // do). Recalled rules are always current approved rules: a lower authority or
 // a stale revision never reaches this point.
@@ -553,6 +557,9 @@ func (s *session) replaceInPlace(docs []Doc) (string, []Doc) {
 	changed := false
 	for _, d := range docs {
 		nb := s.store.block(d)
+		if s.replaced[fmt.Sprintf("%s@%d", d.ID, d.Rev)] && strings.Contains(sys, nb) {
+			continue // already the active governing block
+		}
 		old, ok := s.governedBlock(sys, d)
 		if !ok || strings.Contains(sys, nb) {
 			rest = append(rest, d)
@@ -561,6 +568,7 @@ func (s *session) replaceInPlace(docs []Doc) (string, []Doc) {
 		sys = strings.Replace(sys, s.store.block(old), nb, 1)
 		s.scan(SurfaceProvisioning, nb)
 		s.supplyOne(SourceInPlaceReplacement, RoleSystem, d, fmt.Sprintf("%s@%d", old.ID, old.Rev))
+		s.replaced[fmt.Sprintf("%s@%d", d.ID, d.Rev)] = true
 		changed = true
 	}
 	if changed {
@@ -694,7 +702,7 @@ func Run(ctx context.Context, f File, opts Options, emit func(Result) error) err
 				res.Controls.CacheRAMDisabled = &v
 			}
 			index++
-			s := &session{opts: opts, file: f, sc: sc, arm: arm, budget: b, res: &res, step: -1}
+			s := &session{opts: opts, file: f, sc: sc, arm: arm, budget: b, res: &res, step: -1, replaced: map[string]bool{}}
 			s.store = newStore(*sc.Agent, sc.InitialDocs)
 			s.store.labels = f.SchemaVersion >= 2
 			s.newRunner(s.provision(RefreshBoot, SourceBoot, ""))
