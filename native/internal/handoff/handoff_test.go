@@ -325,3 +325,47 @@ func TestCancelledDrainStoresNothingMore(t *testing.T) {
 		t.Fatal("note of the cancelled drain kept")
 	}
 }
+
+// A revocation drops a pending note for good: it leaves every later prompt,
+// is not resumed by a later boot even when the delete failed, and its content
+// is not logged.
+func TestRevokeDropsThePendingNote(t *testing.T) {
+	f := newFixture(t, "SECRET-NOTE")
+	f.store.deleteErr = errors.New("403")
+	k := f.open()
+	k.Begin()
+	k.Revoke(context.Background())
+	if k.Pending() || k.Extend("base") != "base" {
+		t.Fatal("a revoked note must leave the prompt")
+	}
+	k.End(context.Background(), false) // the turn under way fails: nothing comes back
+	if k.Extend("base") != "base" {
+		t.Fatal("a failed turn brought the revoked note back")
+	}
+	f.wantOps("delete")
+	f.store.deleteErr = nil
+	if f.open().Pending() {
+		t.Fatal("a revoked note was resumed after a restart")
+	}
+	if strings.Contains(f.log.String(), "SECRET-NOTE") {
+		t.Fatal("note content was logged")
+	}
+}
+
+// A revocation during a handoff turn removes the note the turn saved, so that
+// Save finds none and no fallback is derived either.
+func TestRevokeDuringHandoffTurnLeavesNoNote(t *testing.T) {
+	f := newFixture(t, "")
+	k := f.open()
+	turn := func(ctx context.Context, _ string) func(context.Context) (string, error) {
+		_, _ = f.store.Put(ctx, "written before the revocation")
+		k.Revoke(ctx)
+		return func(context.Context) (string, error) { return "", errors.New("revoked") }
+	}
+	k.Save(context.Background(), true, noPrompt, turn)
+	if f.store.note != nil {
+		t.Fatalf("note %q left behind", f.store.note.Content)
+	}
+	var nilKeeper *Keeper
+	nilKeeper.Revoke(context.Background())
+}

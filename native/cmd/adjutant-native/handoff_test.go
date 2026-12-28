@@ -38,8 +38,9 @@ type handoffHive struct {
 	sticky       string // provisioning keeps returning this note
 	wakeable     bool   // provisioning says "wakeable": true
 	teamMemory   []map[string]string
-	memoryOff    bool // provisioning says "memory_disabled": true
-	provStatus   int  // provisioning answers with this HTTP status if not 0
+	memoryOff    bool   // provisioning says "memory_disabled": true
+	provStatus   int    // provisioning answers with this HTTP status if not 0
+	onProvision  func() // if set, runs (with the lock held) before each provisioning answer
 }
 
 func newHandoffHive(t *testing.T, runtime string) *handoffHive {
@@ -48,6 +49,9 @@ func newHandoffHive(t *testing.T, runtime string) *handoffHive {
 	mux.HandleFunc("GET /v1/agents/me/provisioning", func(w http.ResponseWriter, _ *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		if f.onProvision != nil {
+			f.onProvision()
+		}
 		if f.provStatus != 0 {
 			http.Error(w, "refused", f.provStatus)
 			return
@@ -71,6 +75,17 @@ func newHandoffHive(t *testing.T, runtime string) *handoffHive {
 			}
 		}
 		_ = json.NewEncoder(w).Encode(out)
+	})
+	// The fallback of a provisioning 403/404: refused alike while provStatus
+	// is set, else 404 (a Hive without it).
+	mux.HandleFunc("GET /v1/agents/me", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		status := f.provStatus
+		f.mu.Unlock()
+		if status == 0 {
+			status = http.StatusNotFound
+		}
+		http.Error(w, "refused", status)
 	})
 	mux.HandleFunc("/v1/agents/me/handoff", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
