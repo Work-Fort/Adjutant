@@ -10,6 +10,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/Work-Fort/Adjutant/native/internal/llm"
@@ -32,6 +33,36 @@ type Entry struct {
 	CachedTokens    *int      `json:"cached_input_tokens,omitempty"`
 	OutputTokens    *int      `json:"output_tokens,omitempty"`
 	ReasoningTokens *int      `json:"reasoning_tokens,omitempty"`
+	Attribution
+}
+
+// Attribution says who and what a line belongs to, as known when it was
+// written. The names are those of workfort.allot.v1.UsageAttribution. Unknown
+// values are absent, never guessed. It is not proof of identity: never use it
+// for authorization.
+type Attribution struct {
+	AgentID         string `json:"agent_id,omitempty"` // Hive's stable agent ID, never a name
+	Runtime         string `json:"runtime,omitempty"`
+	FlowTeamID      string `json:"flow_team_id,omitempty"`
+	FlowProjectID   string `json:"flow_project_id,omitempty"`
+	FlowInstanceID  string `json:"flow_instance_id,omitempty"`
+	FlowWorkItemID  string `json:"flow_work_item_id,omitempty"`
+	FlowWorkerRunID string `json:"flow_worker_run_id,omitempty"`
+	TurnID          string `json:"turn_id,omitempty"` // that of the turn.finished webhook; absent outside a turn
+}
+
+// AttributionFromEnv returns the attribution of runtime with what Flow set in
+// the FLOW_* variables, trimmed.
+func AttributionFromEnv(runtime string, getenv func(string) string) Attribution {
+	get := func(name string) string { return strings.TrimSpace(getenv(name)) }
+	return Attribution{
+		Runtime:         runtime,
+		FlowTeamID:      get("FLOW_TEAM_ID"),
+		FlowProjectID:   get("FLOW_PROJECT_ID"),
+		FlowInstanceID:  get("FLOW_INSTANCE_ID"),
+		FlowWorkItemID:  get("FLOW_WORK_ITEM_ID"),
+		FlowWorkerRunID: get("FLOW_WORKER_RUN_ID"),
+	}
 }
 
 // Log appends to one file per UTC month.
@@ -60,6 +91,17 @@ func (l *Log) SessionID() string { return l.base.SessionID }
 func (l *Log) Retarget(provider, account, model string) {
 	l.base.Provider, l.base.Account, l.base.Model = provider, account, model
 }
+
+// SetAttribution sets the attribution of later entries.
+func (l *Log) SetAttribution(a Attribution) { l.base.Attribution = a }
+
+// SetAgentID sets the agent ID of later entries, after Hive's provisioning was
+// fetched again. Empty leaves it out.
+func (l *Log) SetAgentID(id string) { l.base.AgentID = strings.TrimSpace(id) }
+
+// SetTurnID sets the turn ID of later entries. Empty, for calls outside a
+// turn, leaves it out.
+func (l *Log) SetTurnID(id string) { l.base.TurnID = id }
 
 // Append records resp. A failure is only logged.
 func (l *Log) Append(resp llm.ChatResponse) {

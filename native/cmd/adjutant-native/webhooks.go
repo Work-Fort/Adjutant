@@ -154,7 +154,8 @@ func onStateChange(ch drain.Change) {
 
 // emitTurnFinished sends turn.finished for a turn that just ended. usage is
 // the turn's accumulated token usage, with the semantics of usage/*.jsonl.
-func emitTurnFinished(cfg config.Config, agentName, model string, usage llm.Usage, dur time.Duration, status string, turnErr error) {
+// turnID is the turn_id of the turn's lines there; empty sends a new one.
+func emitTurnFinished(cfg config.Config, agentName, model, turnID string, usage llm.Usage, dur time.Duration, status string, turnErr error) {
 	if !webhooks.Wants(webhook.EventTurnFinished) {
 		return
 	}
@@ -167,6 +168,7 @@ func emitTurnFinished(cfg config.Config, agentName, model string, usage llm.Usag
 		Provider:        cfg.Provider,
 		Account:         cfg.Account,
 		Model:           model,
+		TurnID:          turnID,
 		Status:          status,
 		Started:         finished.Add(-dur),
 		Finished:        finished,

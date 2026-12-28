@@ -1,0 +1,5 @@
+# usage/*.jsonl
+{"time":"2027-01-01T00:00:00Z","session_id":"session-1","provider":"openai-compatible","model":"m","runtime":"adjutant-native","turn_id":"turn-1"}
+# limits/*.jsonl
+# webhooks
+{"data":{"agent_name":"example","duration":"1s","finished_at":"2027-01-01T00:00:00Z","harness":"openai-loop","labels":{"agent":"example","project":"workspace"},"meta":{"metadata":{"event_id":"event-1"},"source":"adjutant","subject":"example"},"model":"m","provider":"openai-compatible","runtime":"adjutant-native","session_id":"session-1","started_at":"2027-01-01T00:00:00Z","status":"ok","turn_id":"turn-1"},"timestamp":"2027-01-01T00:00:00Z","type":"turn.finished"}

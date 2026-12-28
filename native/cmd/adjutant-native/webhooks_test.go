@@ -78,10 +78,10 @@ func TestTurnFinishedAlongsidePromptDone(t *testing.T) {
 	cached := 4
 	usage := llm.Usage{PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15, CachedTokens: &cached, Reported: true}
 
-	if res := runPromptDone(context.Background(), cfg, "agent-x", promptDoneAgent{Slug: "agent-x"}, "gpt-x", usage, 2*time.Second, nil); !res.Ran || res.Err != nil {
+	if res := runPromptDone(context.Background(), cfg, "agent-x", promptDoneAgent{Slug: "agent-x"}, "gpt-x", "turn-1", usage, 2*time.Second, nil); !res.Ran || res.Err != nil {
 		t.Fatalf("hook %+v", res)
 	}
-	runPromptDone(context.Background(), cfg, "agent-x", promptDoneAgent{Slug: "agent-x"}, "gpt-x", llm.Usage{}, time.Second,
+	runPromptDone(context.Background(), cfg, "agent-x", promptDoneAgent{Slug: "agent-x"}, "gpt-x", "", llm.Usage{}, time.Second,
 		errors.New("provider said: invalid key sk-proj-supersecretvalue"))
 	webhooks.Close(context.Background())
 
@@ -101,7 +101,7 @@ func TestTurnFinishedAlongsidePromptDone(t *testing.T) {
 		}
 	}
 	if ok.GetRuntime() != "adjutant-native" || ok.GetHarness() != "openai-loop" || ok.GetProvider() != "openai-compatible" ||
-		ok.GetAccount() != "acct" || ok.GetModel() != "gpt-x" || ok.GetSessionId() != "sess-1" ||
+		ok.GetAccount() != "acct" || ok.GetModel() != "gpt-x" || ok.GetSessionId() != "sess-1" || ok.GetTurnId() != "turn-1" ||
 		ok.GetAgentName() != "agent-x" || ok.GetStatus() != "ok" || ok.GetError() != "" ||
 		ok.GetDuration().AsDuration() != 2*time.Second {
 		t.Errorf("ok turn %v", &ok)
@@ -143,7 +143,7 @@ func TestAgentStateChangedFromDrain(t *testing.T) {
 	ctl.SetBoot(drain.Boot{ProfileRevision: 4, Ready: true})
 	ctl.Request()
 	ctl.Cancel()
-	runPromptDone(context.Background(), config.Config{}, "agent-y", promptDoneAgent{Slug: "agent-y"}, "m", llm.Usage{}, time.Second, nil) // filtered out
+	runPromptDone(context.Background(), config.Config{}, "agent-y", promptDoneAgent{Slug: "agent-y"}, "m", "", llm.Usage{}, time.Second, nil) // filtered out
 	stopWebhooks(ctl, time.Second)
 
 	var got []string

@@ -59,7 +59,7 @@ func TestPromptDoneAgentSlugAndDisplayName(t *testing.T) {
 			if agent.Slug != tc.wantSlug || agent.DisplayName != tc.wantDisplay || agent.ID != tc.wantID {
 				t.Fatalf("resolvePromptDoneAgent = %+v, want slug %q display %q ID %q", agent, tc.wantSlug, tc.wantDisplay, tc.wantID)
 			}
-			if res := runPromptDone(context.Background(), cfg, "Webhook Name", agent, "m", llm.Usage{}, time.Second, nil); !res.Ran || res.Err != nil {
+			if res := runPromptDone(context.Background(), cfg, "Webhook Name", agent, "m", "", llm.Usage{}, time.Second, nil); !res.Ran || res.Err != nil {
 				t.Fatalf("unexpected result: %+v", res)
 			}
 			env := readHookEnv(t, dump)
