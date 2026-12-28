@@ -87,6 +87,8 @@ func (r *Runner) EvictNotice(text string) int {
 	if text == "" {
 		return 0
 	}
+	// Copy first: earlier requests may still share the old backing array.
+	r.history = slices.Clone(r.history)
 	n := 0
 	for i := range r.history {
 		m := &r.history[i]
