@@ -905,11 +905,17 @@ answers every tool call before dispatch (stubbed `bash`, rejected
 ```sh
 ADJUTANT_REPLAY_API_KEY=... adjutant-replay --scenarios scenarios.json \
   --out results.jsonl --model <model> --base-url <openai-compatible-url> \
-  --max-total-tokens 2000000 --max-requests 500 --temperature 0
+  --max-total-tokens 2000000 --max-requests 500 --max-output-tokens 2048 \
+  --temperature 0
 ```
 
-`--max-total-tokens` and `--max-requests` are required and checked before
-every model request; the run stops with an error when either is reached.
+`--max-total-tokens`, `--max-requests` and `--max-output-tokens` must all be
+above 0. Before every provider attempt (retries, compaction and handoff
+included) the run reserves the attempt's worst case, an upper bound of the
+prompt plus the output limit, and stops before sending when the reservation
+or the request count would pass a ceiling. Reported usage then replaces the
+reservation. The ceilings bound token volume and request count, not cost in
+money. `--temperature` is sent with every request.
 
 ## Building & Testing
 

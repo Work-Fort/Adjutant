@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -24,6 +25,9 @@ func (c *countingCompleter) Complete(_ context.Context, req llm.ChatRequest) (ll
 	c.n++
 	if req.Temperature == nil || *req.Temperature != 0 {
 		return llm.ChatResponse{}, errors.New("temperature not pinned to 0")
+	}
+	if req.MaxOutputTokens <= 0 || req.MaxOutputTokens > 64 {
+		return llm.ChatResponse{}, fmt.Errorf("output limit %d not taken from --max-output-tokens", req.MaxOutputTokens)
 	}
 	return llm.ChatResponse{Message: llm.Message{Role: "assistant", Content: "ok"}, Usage: llm.Usage{PromptTokens: 10, CompletionTokens: 1, TotalTokens: 11}}, nil
 }
@@ -60,7 +64,7 @@ func getenv(k string) string {
 func TestRunWritesResults(t *testing.T) {
 	in, out := setup(t)
 	c := &countingCompleter{}
-	args := []string{"--scenarios", in, "--out", out, "--max-total-tokens", "1000", "--max-requests", "100", "--model", "m", "--base-url", "http://127.0.0.1:1"}
+	args := []string{"--scenarios", in, "--out", out, "--max-total-tokens", "100000", "--max-requests", "100", "--max-output-tokens", "64", "--model", "m", "--base-url", "http://127.0.0.1:1"}
 	if err := run(context.Background(), args, getenv, factory(c), io.Discard); err != nil {
 		t.Fatal(err)
 	}
@@ -76,8 +80,11 @@ func TestRunWritesResults(t *testing.T) {
 		if err := json.Unmarshal(sc.Bytes(), &r); err != nil {
 			t.Fatal(err)
 		}
-		if r.Error != "" || r.SchemaVersion != 1 || r.RunOrderIndex != len(arms) {
+		if r.Error != nil || r.SchemaVersion != 1 || r.RunOrderIndex != len(arms) {
 			t.Fatalf("result %+v", r)
+		}
+		if !strings.Contains(sc.Text(), `"cache_ram_disabled":null`) || !strings.Contains(sc.Text(), `"error":null`) {
+			t.Fatalf("unknown values not null: %s", sc.Text())
 		}
 		arms = append(arms, r.Arm)
 	}
@@ -101,9 +108,33 @@ func TestRunRequiresCeilings(t *testing.T) {
 func TestRunStopsAtCeiling(t *testing.T) {
 	in, out := setup(t)
 	c := &countingCompleter{}
-	args := []string{"--scenarios", in, "--out", out, "--max-total-tokens", "1000", "--max-requests", "3", "--model", "m", "--base-url", "u"}
+	args := []string{"--scenarios", in, "--out", out, "--max-total-tokens", "100000", "--max-requests", "3", "--max-output-tokens", "64", "--model", "m", "--base-url", "u"}
 	err := run(context.Background(), args, getenv, factory(c), io.Discard)
 	if !errors.Is(err, replay.ErrBudget) || c.n != 3 {
 		t.Fatalf("err = %v after %d requests", err, c.n)
+	}
+}
+
+func TestRunRequiresOutputLimit(t *testing.T) {
+	in, out := setup(t)
+	c := &countingCompleter{}
+	args := []string{"--scenarios", in, "--out", out, "--max-total-tokens", "100000", "--max-requests", "10", "--max-output-tokens", "0", "--model", "m", "--base-url", "u"}
+	if err := run(context.Background(), args, getenv, factory(c), io.Discard); err == nil || !strings.Contains(err.Error(), "--max-output-tokens") || c.n != 0 {
+		t.Fatalf("err = %v after %d requests", err, c.n)
+	}
+}
+
+func TestRunRecordsCacheRAMFlag(t *testing.T) {
+	in, out := setup(t)
+	args := []string{"--scenarios", in, "--out", out, "--max-total-tokens", "100000", "--max-requests", "100", "--max-output-tokens", "64", "--cache-ram-disabled", "--arms", "A", "--model", "m", "--base-url", "u"}
+	if err := run(context.Background(), args, getenv, factory(&countingCompleter{}), io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"cache_ram_disabled":true`) {
+		t.Fatalf("flag not recorded: %s", data)
 	}
 }

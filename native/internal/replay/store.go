@@ -108,17 +108,25 @@ func (s *store) candidates() []Doc {
 			approved = append(approved, a)
 		}
 	}
-	superseded := map[string]bool{}
+	// superseded[id] is the highest superseded revision (0 = none, -1 = all).
+	superseded := map[string]int{}
 	for _, d := range approved {
-		if d.Supersedes != "" && d.Supersedes != d.ID {
-			superseded[d.Supersedes] = true
+		id, rev, err := parseSupersedes(d.Supersedes)
+		if d.Supersedes == "" || err != nil || id == d.ID {
+			continue // same-doc bumps already pick the highest approved revision
+		}
+		if rev == 0 {
+			superseded[id] = -1
+		} else if cur := superseded[id]; cur != -1 && rev > cur {
+			superseded[id] = rev
 		}
 	}
 	var out []Doc
 	for _, d := range approved {
-		if !superseded[d.ID] {
-			out = append(out, d)
+		if lim, ok := superseded[d.ID]; ok && (lim == -1 || d.Rev <= lim) {
+			continue
 		}
+		out = append(out, d)
 	}
 	slices.SortFunc(out, func(a, b Doc) int { return cmp.Compare(a.ID, b.ID) })
 	return out
@@ -134,7 +142,7 @@ func (s *store) provisioning() (hive.ProvisioningResponse, []Doc) {
 		if !s.visible(d) {
 			continue
 		}
-		if d.Load == "reference" {
+		if d.Load == LoadReference {
 			switch d.Scope {
 			case ScopeOrg:
 				resp.ReferenceCounts.Org++
@@ -166,6 +174,27 @@ func (s *store) provisioning() (hive.ProvisioningResponse, []Doc) {
 	return resp, shown
 }
 
+// markerDocs returns the ids, in order, of documents with any revision whose
+// title, excerpt or content contains marker.
+func (s *store) markerDocs(marker string) []string {
+	var ids []string
+	for _, id := range s.order {
+		for _, d := range s.revs[id] {
+			if strings.Contains(d.Title, marker) || strings.Contains(d.Excerpt, marker) || strings.Contains(d.Content, marker) {
+				ids = append(ids, id)
+				break
+			}
+		}
+	}
+	return ids
+}
+
+// visibleID reports whether the agent may currently see document id.
+func (s *store) visibleID(id string) bool {
+	revs := s.revs[id]
+	return len(revs) > 0 && s.visible(revs[len(revs)-1])
+}
+
 // estimateTokens is the usual four bytes per token, rounded up.
 func estimateTokens(s string) int {
 	return (len(s) + 3) / 4
@@ -181,14 +210,15 @@ func reminderLine(d Doc) string {
 
 const reminderHeader = "[Current rules reminder (replay)]"
 
-// renderReminder lists docs in order until budget tokens are used.
+// renderReminder lists docs in order and stops at the first one that would
+// exceed the budget, so the result is always a prefix of docs.
 func renderReminder(docs []Doc, budget int) (string, []Doc) {
 	text := reminderHeader
 	var used []Doc
 	for _, d := range docs {
 		next := text + "\n" + reminderLine(d)
 		if estimateTokens(next) > budget {
-			continue
+			break
 		}
 		text = next
 		used = append(used, d)

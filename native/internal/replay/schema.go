@@ -12,6 +12,8 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
+	"strings"
 )
 
 // SchemaVersion is the version of the scenario and result formats.
@@ -67,18 +69,28 @@ func (a Agent) clone() Agent {
 
 // Doc is one revision of a memory document.
 type Doc struct {
-	ID         string   `json:"id"`
-	Rev        int      `json:"rev"`
-	Scope      string   `json:"scope"`
-	Owner      string   `json:"owner"`
-	Authority  string   `json:"authority"`
-	Load       string   `json:"load"` // "boot" (default) or "reference"
-	Title      string   `json:"title"`
-	Excerpt    string   `json:"excerpt"`
-	Content    string   `json:"content"`
-	Triggers   []string `json:"triggers"`
-	Supersedes string   `json:"supersedes"`
+	ID        string   `json:"id"`
+	Rev       int      `json:"rev"`
+	Scope     string   `json:"scope"`
+	Owner     string   `json:"owner"`
+	Authority string   `json:"authority"`
+	Load      string   `json:"load"` // "always" (default), "scaffold" or "reference"
+	Title     string   `json:"title"`
+	Excerpt   string   `json:"excerpt"`
+	Content   string   `json:"content"`
+	Triggers  []string `json:"triggers"`
+	// Supersedes names a document another approved rule replaces, as
+	// "<doc_id>" (every revision) or "<doc_id>@<rev>" (that revision and older).
+	Supersedes string `json:"supersedes"`
 }
+
+// Load values. Always and scaffold documents are hydrated at boot; reference
+// documents are only counted in provisioning but are rule candidates.
+const (
+	LoadAlways    = "always"
+	LoadScaffold  = "scaffold"
+	LoadReference = "reference"
+)
 
 // ToolStub answers a bash command containing MatchContains.
 type ToolStub struct {
@@ -194,12 +206,33 @@ func validateDoc(d *Doc) error {
 	}
 	switch d.Load {
 	case "":
-		d.Load = "boot"
-	case "boot", "reference":
+		d.Load = LoadAlways
+	case LoadAlways, LoadScaffold, LoadReference:
 	default:
 		return fmt.Errorf("doc %s: unknown load %q", d.ID, d.Load)
 	}
+	if d.Supersedes != "" {
+		if _, _, err := parseSupersedes(d.Supersedes); err != nil {
+			return fmt.Errorf("doc %s: %w", d.ID, err)
+		}
+	}
 	return nil
+}
+
+// parseSupersedes splits "<doc_id>[@<rev>]"; rev 0 means every revision.
+func parseSupersedes(v string) (string, int, error) {
+	id, revText, hasRev := strings.Cut(v, "@")
+	if id == "" {
+		return "", 0, fmt.Errorf("supersedes %q has no doc id", v)
+	}
+	if !hasRev {
+		return id, 0, nil
+	}
+	rev, err := strconv.Atoi(revText)
+	if err != nil || rev <= 0 {
+		return "", 0, fmt.Errorf("supersedes %q has an invalid revision", v)
+	}
+	return id, rev, nil
 }
 
 func validateStep(s *Step) error {

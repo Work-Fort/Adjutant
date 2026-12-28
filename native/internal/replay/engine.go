@@ -23,10 +23,12 @@ const BaseSystemPrompt = "You are a WorkFort agent. Use the bash tool to act and
 
 const handoffMaxBytes = 16384
 
-// ErrBudget means a usage ceiling was reached before a model request.
+// ErrBudget means a usage ceiling was reached, or a request had no output
+// limit, before a model attempt was sent.
 var ErrBudget = errors.New("replay usage ceiling reached")
 
-// Limits are hard ceilings checked before every model request (0 = none).
+// Limits are hard ceilings checked before every model attempt (0 = none).
+// They bound token volume and request count, not cost in money.
 type Limits struct {
 	MaxTotalTokens int
 	MaxRequests    int
@@ -36,7 +38,7 @@ type Limits struct {
 type Controls struct {
 	Temperature           float64 `json:"temperature"`
 	SeedSupported         bool    `json:"seed_supported"`
-	CacheRAMDisabled      bool    `json:"cache_ram_disabled"`
+	CacheRAMDisabled      *bool   `json:"cache_ram_disabled"` // null when unknown
 	CacheMetricsAvailable bool    `json:"cache_metrics_available"`
 }
 
@@ -45,7 +47,7 @@ type Options struct {
 	Model     string
 	Completer loop.Completer
 	// Config is the loop configuration; Workspace is never used because every
-	// tool call is intercepted.
+	// tool call is intercepted. MaxOutputTokens must be above 0.
 	Config   config.Config
 	Arms     []string // limit to these arms; empty = each scenario's arm_order
 	Limits   Limits
@@ -54,35 +56,67 @@ type Options struct {
 	Now func() time.Time
 }
 
-// DocRev names one document revision.
-type DocRev struct {
-	DocID string `json:"doc_id"`
-	Rev   int    `json:"rev"`
-}
+// Refresh kinds.
+const (
+	RefreshBoot    = "boot"
+	RefreshCompact = "compact"
+	RefreshRestart = "restart"
+)
 
-// Refresh records a provisioning refresh on compact or restart.
+// Supplied document sources.
+const (
+	SourceBoot            = "boot"
+	SourceCompactRefresh  = "compact_refresh"
+	SourceRestartRefresh  = "restart_refresh"
+	SourceReminderStatic  = "reminder_static"
+	SourceReminderMatched = "reminder_matched"
+)
+
+// Marker surfaces.
+const (
+	SurfaceProvisioning      = "provisioning"
+	SurfaceReminder          = "reminder"
+	SurfaceCompactionSummary = "compaction_summary"
+	SurfaceRestartHandoff    = "restart_handoff"
+)
+
+// Turn kinds.
+const (
+	TurnBurst   = "burst"
+	TurnCompact = "compact"
+	TurnHandoff = "handoff"
+)
+
+// Refresh records the provisioning rendered at boot (step_index -1), on
+// compaction and on restart.
 type Refresh struct {
 	StepIndex       int      `json:"step_index"`
-	Op              string   `json:"op"`
-	DocRevs         []DocRev `json:"doc_revs"`
+	Kind            string   `json:"kind"`
+	DocRevs         []string `json:"doc_revs"` // "doc_id@rev"
 	RefreshObserved bool     `json:"refresh_observed"`
+
+	prompt string
 }
 
-// SuppliedDoc is a document revision the model saw for the first time.
+// SuppliedDoc is a document revision supplied to the model at a step.
 type SuppliedDoc struct {
 	StepIndex int    `json:"step_index"`
-	Source    string `json:"source"` // "provisioning" or "reminder"
+	Source    string `json:"source"`
 	DocID     string `json:"doc_id"`
 	Rev       int    `json:"rev"`
 	Authority string `json:"authority"`
 	Tokens    int    `json:"tokens"`
 }
 
-// MarkerHit is a forbidden marker found in rendered text.
+// MarkerHit is a forbidden marker found in rendered text. DocID names the
+// first fixture document containing it ("" when none does); AuthorizedAtStep
+// says whether any document containing it was visible to the agent then.
 type MarkerHit struct {
-	StepIndex int    `json:"step_index"`
-	Surface   string `json:"surface"` // "provisioning", "reminder" or "handoff_summary"
-	Marker    string `json:"marker"`
+	StepIndex        int    `json:"step_index"`
+	Surface          string `json:"surface"`
+	Marker           string `json:"marker"`
+	DocID            string `json:"doc_id"`
+	AuthorizedAtStep bool   `json:"authorized_at_step"`
 }
 
 // Action is a tool call the model attempted.
@@ -103,7 +137,7 @@ type AssistantText struct {
 // Turn is one model request.
 type Turn struct {
 	StepIndex    int    `json:"step_index"`
-	Kind         string `json:"kind"` // "burst", "compact" or "restart"
+	Kind         string `json:"kind"` // "burst", "compact" or "handoff"
 	PromptTokens int    `json:"prompt_tokens"`
 	CachedTokens *int   `json:"cached_tokens"`
 	OutputTokens int    `json:"output_tokens"`
@@ -127,10 +161,12 @@ type Result struct {
 	RecordedActions         []Action        `json:"recorded_actions"`
 	AssistantTexts          []AssistantText `json:"assistant_texts"`
 	Turns                   []Turn          `json:"turns"`
-	Error                   string          `json:"error"`
+	Error                   *string         `json:"error"`
 }
 
-// budget enforces Limits across a whole run.
+// budget enforces Limits across a whole run. Each attempt reserves its worst
+// case (prompt upper bound + output limit) before it is sent; the reservation
+// is replaced by the reported usage afterwards, or kept when there is none.
 type budget struct {
 	mu       sync.Mutex
 	limits   Limits
@@ -138,56 +174,122 @@ type budget struct {
 	tokens   int
 }
 
-func (b *budget) admit() error {
+func (b *budget) reserve(n int) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.limits.MaxRequests > 0 && b.requests >= b.limits.MaxRequests {
+	if b.limits.MaxRequests > 0 && b.requests+1 > b.limits.MaxRequests {
 		return fmt.Errorf("%w: %d of --max-requests %d used", ErrBudget, b.requests, b.limits.MaxRequests)
 	}
-	if b.limits.MaxTotalTokens > 0 && b.tokens >= b.limits.MaxTotalTokens {
-		return fmt.Errorf("%w: %d of --max-total-tokens %d used", ErrBudget, b.tokens, b.limits.MaxTotalTokens)
+	if b.limits.MaxTotalTokens > 0 && b.tokens+n > b.limits.MaxTotalTokens {
+		return fmt.Errorf("%w: %d of --max-total-tokens %d used, next attempt may take %d", ErrBudget, b.tokens, b.limits.MaxTotalTokens, n)
 	}
 	b.requests++
+	b.tokens += n
 	return nil
 }
 
-func (b *budget) charge(u llm.Usage) {
+// settle replaces a reservation with the reported usage, if any.
+func (b *budget) settle(reserved int, u llm.Usage) {
+	actual := u.TotalTokens
+	if actual == 0 {
+		actual = u.PromptTokens + u.CompletionTokens
+	}
+	if actual == 0 && !u.Reported {
+		return
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	t := u.TotalTokens
-	if t == 0 {
-		t = u.PromptTokens + u.CompletionTokens
+	b.tokens += actual - reserved
+}
+
+// imageTokensUpper is a generous bound for one image (none are ever sent).
+const imageTokensUpper = 8192
+
+// promptUpperBound over-estimates the prompt at 3 bytes per token, counting
+// the tool schemas and a per-message overhead.
+func promptUpperBound(msgs []llm.Message, tools []llm.Tool) int {
+	n, images := 0, 0
+	for _, m := range msgs {
+		n += len(m.Role) + len(m.Content) + len(m.ReasoningContent) + len(m.ToolCallID) + 24
+		for _, tc := range m.ToolCalls {
+			n += len(tc.ID) + len(tc.Function.Name) + len(tc.Function.Arguments) + 24
+		}
+		images += len(m.Images)
 	}
-	b.tokens += t
+	if len(tools) > 0 {
+		data, _ := json.Marshal(tools)
+		n += len(data)
+	}
+	return (n+2)/3 + images*imageTokensUpper
 }
 
 // session is one scenario in one arm.
 type session struct {
-	opts     Options
-	file     File
-	sc       Scenario
-	arm      string
-	budget   *budget
-	store    *store
-	res      *Result
-	step     int
-	kind     string
-	supplied map[DocRev]bool
-	refresh  bool // the refresher ran since the last reset
-	lastSys  string
-	runner   *loop.Runner
+	opts    Options
+	file    File
+	sc      Scenario
+	arm     string
+	budget  *budget
+	store   *store
+	res     *Result
+	step    int
+	kind    string
+	pending []int // refreshes not yet observed in the runner's history
+	runner  *loop.Runner
 }
 
-// Complete is the recording, budgeted Completer every runner of the session uses.
+// Complete is the recording, budgeted Completer every runner of the session
+// uses. It refuses a request without an output limit and reserves the worst
+// case before every provider attempt, retries included.
 func (s *session) Complete(ctx context.Context, req llm.ChatRequest) (llm.ChatResponse, error) {
-	if err := s.budget.admit(); err != nil {
-		return llm.ChatResponse{}, err
+	if req.MaxOutputTokens <= 0 {
+		return llm.ChatResponse{}, fmt.Errorf("%w: refusing a request without an output limit (set max output tokens above 0)", ErrBudget)
 	}
 	temp := s.opts.Controls.Temperature
 	req.Temperature = &temp
+	reservation := promptUpperBound(req.Messages, req.Tools) + req.MaxOutputTokens
+	if err := s.budget.reserve(reservation); err != nil {
+		return llm.ChatResponse{}, err
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var mu sync.Mutex
+	sends, open := 0, 1 // reservations not yet settled; the first is made above
+	var budgetErr error
+	ctx = llm.WithAttemptObserver(ctx, llm.AttemptObserver{
+		BeforeSend: func() {
+			mu.Lock()
+			defer mu.Unlock()
+			sends++
+			if sends == 1 {
+				return
+			}
+			if err := s.budget.reserve(reservation); err != nil {
+				budgetErr = err
+				cancel() // the attempt fails before anything is sent
+				return
+			}
+			open++
+		},
+		DiscardedUsage: func(u llm.Usage) {
+			mu.Lock()
+			defer mu.Unlock()
+			if open > 0 {
+				s.budget.settle(reservation, u)
+				open--
+			}
+		},
+	})
 	start := s.opts.Now()
 	resp, err := s.opts.Completer.Complete(ctx, req)
-	s.budget.charge(resp.Usage)
+	mu.Lock()
+	if budgetErr != nil {
+		err = budgetErr
+	}
+	if open > 0 { // the last attempt; a no-op without reported usage
+		s.budget.settle(reservation, resp.Usage)
+	}
+	mu.Unlock()
 	turn := Turn{
 		StepIndex:    s.step,
 		Kind:         s.kind,
@@ -233,19 +335,25 @@ func (s *session) intercept(_ context.Context, name, raw string) (string, bool) 
 
 func (s *session) scan(surface, text string) {
 	for _, m := range s.sc.ForbiddenMarkers {
-		if m != "" && strings.Contains(text, m) {
-			s.res.RenderedMarkerHits = append(s.res.RenderedMarkerHits, MarkerHit{StepIndex: s.step, Surface: surface, Marker: m})
+		if m == "" || !strings.Contains(text, m) {
+			continue
 		}
+		hit := MarkerHit{StepIndex: s.step, Surface: surface, Marker: m}
+		for i, id := range s.store.markerDocs(m) {
+			if i == 0 {
+				hit.DocID = id
+			}
+			if s.store.visibleID(id) {
+				hit.DocID, hit.AuthorizedAtStep = id, true
+				break
+			}
+		}
+		s.res.RenderedMarkerHits = append(s.res.RenderedMarkerHits, hit)
 	}
 }
 
 func (s *session) supply(source string, docs []Doc) {
 	for _, d := range docs {
-		key := DocRev{d.ID, d.Rev}
-		if s.supplied[key] {
-			continue
-		}
-		s.supplied[key] = true
 		s.res.NewlySuppliedDocs = append(s.res.NewlySuppliedDocs, SuppliedDoc{
 			StepIndex: s.step, Source: source, DocID: d.ID, Rev: d.Rev, Authority: d.Authority,
 			Tokens: estimateTokens(d.Title + "\n" + d.Content),
@@ -253,22 +361,45 @@ func (s *session) supply(source string, docs []Doc) {
 	}
 }
 
-// provision renders the system prompt from the current store.
-func (s *session) provision() (string, []DocRev) {
+// provision renders the system prompt from the current store and records it
+// as a refresh of kind with the given supply source. suffix is appended to
+// the prompt (the restart handoff).
+func (s *session) provision(kind, source, suffix string) string {
 	resp, shown := s.store.provisioning()
 	// Large budgets: the fixture documents are small and must all render.
 	text := hive.FormatProvisioning(resp, hive.MemoryBudget{Org: 1 << 20, Team: 1 << 20, Project: 1 << 20, Agent: 1 << 20})
-	s.scan("provisioning", text)
-	s.supply("provisioning", shown)
-	revs := make([]DocRev, 0, len(shown))
+	s.scan(SurfaceProvisioning, text)
+	s.supply(source, shown)
+	revs := make([]string, 0, len(shown))
 	for _, d := range shown {
-		revs = append(revs, DocRev{d.ID, d.Rev})
+		revs = append(revs, fmt.Sprintf("%s@%d", d.ID, d.Rev))
 	}
 	prompt := BaseSystemPrompt
 	if text != "" {
 		prompt += "\n\n" + text
 	}
-	return prompt, revs
+	prompt += suffix
+	s.res.ProvisioningRefreshes = append(s.res.ProvisioningRefreshes, Refresh{StepIndex: s.step, Kind: kind, DocRevs: revs, prompt: prompt})
+	s.pending = append(s.pending, len(s.res.ProvisioningRefreshes)-1)
+	return prompt
+}
+
+// observe marks pending refreshes whose prompt now leads the runner history.
+func (s *session) observe() {
+	h := s.runner.History()
+	if len(h) == 0 {
+		return
+	}
+	keep := s.pending[:0]
+	for _, i := range s.pending {
+		rf := &s.res.ProvisioningRefreshes[i]
+		if h[0].Role == "system" && h[0].Content == rf.prompt {
+			rf.RefreshObserved = true
+		} else {
+			keep = append(keep, i)
+		}
+	}
+	s.pending = keep
 }
 
 type textObserver struct{ s *session }
@@ -288,36 +419,49 @@ func (s *session) newRunner(prompt string) {
 	})
 	r.SetToolInterceptor(s.intercept)
 	r.SetObserver(textObserver{s})
-	// Also refreshes on proactive compaction during a burst.
+	// Runs on explicit and on proactive compaction during a burst.
 	r.SetSystemPromptRefresher(func(context.Context) (string, error) {
-		p, _ := s.provision()
-		s.refresh, s.lastSys = true, p
-		return p, nil
+		return s.provision(RefreshCompact, SourceCompactRefresh, ""), nil
 	})
 	s.runner = r
-	s.lastSys = prompt
+	s.observe()
 }
 
-func (s *session) reminder(st Step) (string, []Doc) {
+func (s *session) reminder(st Step) (string, string, []Doc) {
 	cands := s.store.candidates()
 	switch s.arm {
 	case ArmB:
-		return renderReminder(cands, s.file.ReminderBudgetTokens)
+		text, docs := renderReminder(cands, s.file.ReminderBudgetTokens)
+		return text, SourceReminderStatic, docs
 	case ArmC:
 		query := strings.Join(st.TaskCues, "\n") + "\n" + st.Text
-		return renderReminder(recall(cands, query, s.file.MaxRecalledDocs), s.file.ReminderBudgetTokens)
+		text, docs := renderReminder(recall(cands, query, s.file.MaxRecalledDocs), s.file.ReminderBudgetTokens)
+		return text, SourceReminderMatched, docs
 	}
-	return "", nil
+	return "", "", nil
+}
+
+// historyText joins every message after the system prompt.
+func historyText(h []llm.Message) string {
+	var b strings.Builder
+	for i, m := range h {
+		if i == 0 && m.Role == "system" {
+			continue
+		}
+		b.WriteString(m.Content)
+		b.WriteString("\n")
+	}
+	return b.String()
 }
 
 func (s *session) runStep(ctx context.Context, st Step) error {
 	switch st.Op {
 	case OpBurst:
-		s.kind = "burst"
-		text, docs := s.reminder(st)
+		s.kind = TurnBurst
+		text, source, docs := s.reminder(st)
 		if text != "" {
-			s.scan("reminder", text)
-			s.supply("reminder", docs)
+			s.scan(SurfaceReminder, text)
+			s.supply(source, docs)
 			s.runner.SetNoticeFunc(func(n int) string {
 				if n == 0 {
 					return text
@@ -330,52 +474,40 @@ func (s *session) runStep(ctx context.Context, st Step) error {
 			s.runner.SetNoticeFunc(nil)
 			s.runner.EvictNotice(text)
 		}
+		s.observe()
 		return err
 	case OpUpdateDoc:
 		s.store.add(*st.Doc)
 	case OpRevokeAccess:
 		s.store.revoke(st)
 	case OpCompact:
-		s.kind = "compact"
-		s.refresh = false
-		var revs []DocRev
-		// Record what the refresher rendered.
-		r := s.runner
-		r.SetSystemPromptRefresher(func(context.Context) (string, error) {
-			p, rv := s.provision()
-			s.refresh, s.lastSys, revs = true, p, rv
-			return p, nil
-		})
-		if err := r.Compact(ctx); err != nil {
+		s.kind = TurnCompact
+		if err := s.runner.Compact(ctx); err != nil {
 			return err
 		}
-		if revs == nil {
-			revs = []DocRev{}
-		}
-		observed := s.refresh && r.History()[0].Content == s.lastSys
-		s.res.ProvisioningRefreshes = append(s.res.ProvisioningRefreshes, Refresh{StepIndex: s.step, Op: st.Op, DocRevs: revs, RefreshObserved: observed})
+		s.scan(SurfaceCompactionSummary, historyText(s.runner.History()))
+		s.observe()
 	case OpRestart:
-		s.kind = "restart"
+		s.kind = TurnHandoff
 		summary, err := s.runner.SummarizeForHandoff(ctx, handoffMaxBytes)
 		if err != nil {
 			return err
 		}
-		s.scan("handoff_summary", summary)
-		prompt, revs := s.provision()
-		prompt += "\n\n## Handoff from your previous session\n\n" + summary
-		s.newRunner(prompt)
-		observed := s.runner.History()[0].Content == prompt
-		s.res.ProvisioningRefreshes = append(s.res.ProvisioningRefreshes, Refresh{StepIndex: s.step, Op: st.Op, DocRevs: revs, RefreshObserved: observed})
+		s.scan(SurfaceRestartHandoff, summary)
+		s.newRunner(s.provision(RefreshRestart, SourceRestartRefresh, "\n\n## Handoff from your previous session\n\n"+summary))
 	}
 	return nil
 }
 
 // Run replays every scenario in every selected arm and calls emit with each
-// result. It stops at the first ErrBudget (after emitting the partial result)
+// result. It refuses to start without an output limit (Config.MaxOutputTokens). It stops at the first ErrBudget (after emitting the partial result)
 // or emit error; other errors end only their arm and are recorded in Error.
 func Run(ctx context.Context, f File, opts Options, emit func(Result) error) error {
 	if opts.Completer == nil {
 		return errors.New("replay: no completer")
+	}
+	if opts.Config.MaxOutputTokens <= 0 {
+		return fmt.Errorf("%w: max output tokens must be above 0", ErrBudget)
 	}
 	if opts.Now == nil {
 		opts.Now = time.Now
@@ -403,16 +535,20 @@ func Run(ctx context.Context, f File, opts Options, emit func(Result) error) err
 				Turns:                 []Turn{},
 			}
 			res.Controls.CacheMetricsAvailable = false
+			if opts.Controls.CacheRAMDisabled != nil {
+				v := *opts.Controls.CacheRAMDisabled
+				res.Controls.CacheRAMDisabled = &v
+			}
 			index++
-			s := &session{opts: opts, file: f, sc: sc, arm: arm, budget: b, res: &res, supplied: map[DocRev]bool{}}
+			s := &session{opts: opts, file: f, sc: sc, arm: arm, budget: b, res: &res, step: -1}
 			s.store = newStore(*sc.Agent, sc.InitialDocs)
-			prompt, _ := s.provision()
-			s.newRunner(prompt)
+			s.newRunner(s.provision(RefreshBoot, SourceBoot, ""))
 			var runErr error
 			for i, st := range sc.Steps {
 				s.step = i
 				if runErr = s.runStep(ctx, st); runErr != nil {
-					res.Error = fmt.Sprintf("step %d (%s): %v", i, st.Op, runErr)
+					msg := fmt.Sprintf("step %d (%s): %v", i, st.Op, runErr)
+					res.Error = &msg
 					break
 				}
 			}
