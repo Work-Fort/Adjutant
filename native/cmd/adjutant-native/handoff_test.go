@@ -37,6 +37,9 @@ type handoffHive struct {
 	refuseDelete bool
 	sticky       string // provisioning keeps returning this note
 	wakeable     bool   // provisioning says "wakeable": true
+	teamMemory   []map[string]string
+	memoryOff    bool // provisioning says "memory_disabled": true
+	provStatus   int  // provisioning answers with this HTTP status if not 0
 }
 
 func newHandoffHive(t *testing.T, runtime string) *handoffHive {
@@ -45,7 +48,17 @@ func newHandoffHive(t *testing.T, runtime string) *handoffHive {
 	mux.HandleFunc("GET /v1/agents/me/provisioning", func(w http.ResponseWriter, _ *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		if f.provStatus != 0 {
+			http.Error(w, "refused", f.provStatus)
+			return
+		}
 		out := map[string]any{"agent": map[string]string{"id": f.agentID, "name": "tester", "runtime": runtime}}
+		if f.teamMemory != nil {
+			out["team_memory"] = f.teamMemory
+		}
+		if f.memoryOff {
+			out["memory_disabled"] = true
+		}
 		if f.wakeable {
 			out["wakeable"] = true
 		}

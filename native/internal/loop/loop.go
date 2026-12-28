@@ -44,27 +44,27 @@ type BashExecutor func(ctx context.Context, command string) string
 
 // Runner maintains conversation history and executes the Bash-first agent loop.
 type Runner struct {
-	client                Completer
-	model                 string
-	cfg                   config.Config
-	execBash              BashExecutor
-	defaultBash           bool // execBash is defaultBashExecutor, rebuilt by Reconfigure
-	tools                 []llm.Tool
-	history               []llm.Message
-	lastPromptTokens      int
-	unseen                int // trailing user messages of this turn that no completion answered
-	measured              measuredPrompt
-	turnUsage             llm.Usage
-	authRefresher         AuthorizationRefresher
-	steerFn               func() string
-	noticeFn              func(int) string
-	holdFn                func(command string) string
-	acceptedFn            func()
-	progressFn            func()
-	responseFn            func(llm.ChatResponse)
-	workerLog             func(string, ...any)
-	observer              Observer
-	toolInterceptor       ToolInterceptor
+	client           Completer
+	model            string
+	cfg              config.Config
+	execBash         BashExecutor
+	defaultBash      bool // execBash is defaultBashExecutor, rebuilt by Reconfigure
+	tools            []llm.Tool
+	history          []llm.Message
+	lastPromptTokens int
+	unseen           int // trailing user messages of this turn that no completion answered
+	measured         measuredPrompt
+	turnUsage        llm.Usage
+	authRefresher    AuthorizationRefresher
+	steerFn          func() string
+	noticeFn         func(int) string
+	holdFn           func(command string) string
+	acceptedFn       func()
+	progressFn       func()
+	responseFn       func(llm.ChatResponse)
+	workerLog        func(string, ...any)
+	observer         Observer
+	toolInterceptor  ToolInterceptor
 }
 
 // ToolInterceptor sees every tool call of a turn before it is dispatched. When
