@@ -21,13 +21,13 @@ func (e env) set(k, v string) error {
 }
 
 // fakeADB writes an adb stand-in that logs its arguments and ADB_VENDOR_KEYS to
-// a file and then runs body.
+// a file and then runs body. start-server only succeeds and is not logged.
 func fakeADB(t *testing.T, body string) (bin, calls string) {
 	t.Helper()
 	dir := t.TempDir()
 	bin = filepath.Join(dir, "adb")
 	calls = filepath.Join(dir, "calls")
-	script := fmt.Sprintf("#!/bin/sh\necho \"$* keys=$ADB_VENDOR_KEYS\" >> %q\n%s\n", calls, body)
+	script := fmt.Sprintf("#!/bin/sh\n[ \"$1\" != start-server ] || exit 0\necho \"$* keys=$ADB_VENDOR_KEYS\" >> %q\n%s\n", calls, body)
 	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -46,12 +46,33 @@ func readCalls(t *testing.T, path string) []string {
 	return strings.Split(strings.TrimSpace(string(data)), "\n")
 }
 
-func options(e env, bin string, logs *[]string) Options {
+func writeKeys(t *testing.T, key string) {
+	t.Helper()
+	for path, data := range map[string]string{key: "private", key + ".pub": "public"} {
+		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func options(t *testing.T, e env, bin string, logs *[]string) Options {
+	t.Helper()
+	dir := t.TempDir()
+	key := filepath.Join(dir, "adbkey")
+	writeKeys(t, key)
+	looks := 0
 	return Options{
-		Getenv:         e.get,
-		Setenv:         e.set,
-		ADB:            bin,
-		KeyFile:        filepath.Join(os.TempDir(), "adjutant-device-test-no-such-key"),
+		Getenv:  e.get,
+		Setenv:  e.set,
+		ADB:     bin,
+		ADBHome: filepath.Join(dir, "home"),
+		KeyFile: key,
+		Server: func() (Server, error) { // none at first, then always the same
+			if looks++; looks == 1 {
+				return Server{}, nil
+			}
+			return Server{ID: "1"}, nil
+		},
 		AttemptTimeout: 2 * time.Second,
 		RetryDelay:     time.Millisecond,
 		Logf:           func(f string, a ...any) { *logs = append(*logs, fmt.Sprintf(f, a...)) },
@@ -62,7 +83,7 @@ func TestConnectUnsetDoesNothing(t *testing.T) {
 	bin, calls := fakeADB(t, "echo connected to x")
 	e := env{}
 	var logs []string
-	if Connect(context.Background(), options(e, bin, &logs)) {
+	if Connect(context.Background(), options(t, e, bin, &logs)) {
 		t.Fatal("connected without NEXUS_DEVICE_ADB")
 	}
 	if got := readCalls(t, calls); got != nil {
@@ -77,7 +98,7 @@ func TestConnectSuccessSetsSerial(t *testing.T) {
 	bin, calls := fakeADB(t, `echo "connected to $2"`)
 	e := env{AddrEnv: "10.0.0.1:5555"}
 	var logs []string
-	if !Connect(context.Background(), options(e, bin, &logs)) {
+	if !Connect(context.Background(), options(t, e, bin, &logs)) {
 		t.Fatalf("not connected; logs %v", logs)
 	}
 	if got := readCalls(t, calls); len(got) != 1 || got[0] != "connect 10.0.0.1:5555 keys=" {
@@ -87,52 +108,42 @@ func TestConnectSuccessSetsSerial(t *testing.T) {
 		t.Fatalf("ANDROID_SERIAL = %q", e[SerialEnv])
 	}
 	if _, ok := e[VendorKeysEnv]; ok {
-		t.Fatal("ADB_VENDOR_KEYS set without a key file")
+		t.Fatal("ADB_VENDOR_KEYS set for the runner")
 	}
 }
 
-func TestConnectKeepsSerialAndUsesKey(t *testing.T) {
+func TestConnectKeepsSerialAndHidesVendorKeys(t *testing.T) {
 	bin, calls := fakeADB(t, `echo "already connected to $2"`)
-	key := filepath.Join(t.TempDir(), "adbkey")
-	if err := os.WriteFile(key, []byte("k"), 0o400); err != nil {
-		t.Fatal(err)
-	}
-	e := env{AddrEnv: "10.0.0.1:5555", SerialEnv: "other"}
+	t.Setenv(VendorKeysEnv, "/mine")
+	e := env{AddrEnv: "10.0.0.1:5555", SerialEnv: "other", VendorKeysEnv: "/mine"}
 	var logs []string
-	o := options(e, bin, &logs)
-	o.KeyFile = key
-	o.Setenv = func(k, v string) error {
-		e[k] = v
-		return os.Setenv(k, v) // the fake adb must see it
-	}
-	t.Setenv(VendorKeysEnv, "")
-	if !Connect(context.Background(), o) {
+	if !Connect(context.Background(), options(t, e, bin, &logs)) {
 		t.Fatalf("not connected; logs %v", logs)
 	}
 	if e[SerialEnv] != "other" {
 		t.Fatalf("ANDROID_SERIAL replaced: %q", e[SerialEnv])
 	}
-	if e[VendorKeysEnv] != key {
-		t.Fatalf("ADB_VENDOR_KEYS = %q", e[VendorKeysEnv])
-	}
-	if got := readCalls(t, calls); len(got) != 1 || got[0] != "connect 10.0.0.1:5555 keys="+key {
+	if got := readCalls(t, calls); len(got) != 1 || got[0] != "connect 10.0.0.1:5555 keys=" {
 		t.Fatalf("calls %q", got)
 	}
 }
 
-func TestConnectKeepsVendorKeys(t *testing.T) {
-	bin, _ := fakeADB(t, `echo "connected to $2"`)
-	key := filepath.Join(t.TempDir(), "adbkey")
-	if err := os.WriteFile(key, []byte("k"), 0o400); err != nil {
+func TestConnectWithoutKeyDoesNotRunADB(t *testing.T) {
+	bin, calls := fakeADB(t, `echo "connected to $2"`)
+	e := env{AddrEnv: "10.0.0.1:5555"}
+	var logs []string
+	o := options(t, e, bin, &logs)
+	if err := os.Remove(o.KeyFile + ".pub"); err != nil {
 		t.Fatal(err)
 	}
-	e := env{AddrEnv: "a:1", VendorKeysEnv: "/mine"}
-	var logs []string
-	o := options(e, bin, &logs)
-	o.KeyFile = key
-	Connect(context.Background(), o)
-	if e[VendorKeysEnv] != "/mine" {
-		t.Fatalf("ADB_VENDOR_KEYS replaced: %q", e[VendorKeysEnv])
+	if Connect(context.Background(), o) {
+		t.Fatal("reported connected")
+	}
+	if got := readCalls(t, calls); got != nil {
+		t.Fatalf("adb ran: %q", got)
+	}
+	if _, ok := e[SerialEnv]; ok || len(logs) != 1 || !strings.Contains(logs[0], "deferring managed attach") {
+		t.Fatalf("env %v, logs %q", e, logs)
 	}
 }
 
@@ -141,7 +152,7 @@ func TestConnectFailureRetriesAndIsNonFatal(t *testing.T) {
 	bin, calls := fakeADB(t, `echo "failed to connect to '$2': Connection refused"`)
 	e := env{AddrEnv: "a:1"}
 	var logs []string
-	if Connect(context.Background(), options(e, bin, &logs)) {
+	if Connect(context.Background(), options(t, e, bin, &logs)) {
 		t.Fatal("reported connected")
 	}
 	if got := readCalls(t, calls); len(got) != DefaultAttempts {
@@ -161,7 +172,7 @@ func TestConnectRetryThenSuccess(t *testing.T) {
 	bin, calls := fakeADB(t, fmt.Sprintf(`if [ -e %q ]; then echo "connected to $2"; else touch %q; exit 1; fi`, marker, marker))
 	e := env{AddrEnv: "a:1"}
 	var logs []string
-	if !Connect(context.Background(), options(e, bin, &logs)) {
+	if !Connect(context.Background(), options(t, e, bin, &logs)) {
 		t.Fatalf("not connected; logs %v", logs)
 	}
 	if got := readCalls(t, calls); len(got) != 2 {
@@ -176,7 +187,7 @@ func TestConnectTimeout(t *testing.T) {
 	bin, _ := fakeADB(t, "exec sleep 30")
 	e := env{AddrEnv: "a:1"}
 	var logs []string
-	o := options(e, bin, &logs)
+	o := options(t, e, bin, &logs)
 	o.Attempts = 2
 	o.AttemptTimeout = 100 * time.Millisecond
 	start := time.Now()
@@ -199,7 +210,7 @@ func TestConnectServerKeepsOutputOpen(t *testing.T) {
 	e := env{AddrEnv: "a:1"}
 	var logs []string
 	start := time.Now()
-	if !Connect(context.Background(), options(e, bin, &logs)) {
+	if !Connect(context.Background(), options(t, e, bin, &logs)) {
 		t.Fatalf("not connected; logs %v", logs)
 	}
 	if d := time.Since(start); d > 4*time.Second {
@@ -210,7 +221,7 @@ func TestConnectServerKeepsOutputOpen(t *testing.T) {
 func TestConnectNoADB(t *testing.T) {
 	e := env{AddrEnv: "a:1"}
 	var logs []string
-	if Connect(context.Background(), options(e, filepath.Join(t.TempDir(), "adb"), &logs)) {
+	if Connect(context.Background(), options(t, e, filepath.Join(t.TempDir(), "adb"), &logs)) {
 		t.Fatal("reported connected")
 	}
 	if !strings.Contains(strings.Join(logs, "\n"), "not installed") {

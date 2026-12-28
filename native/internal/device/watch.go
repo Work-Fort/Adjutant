@@ -54,17 +54,22 @@ func Start(ctx context.Context, o Options) {
 // phone is an endpoint this runner told adb to connect to. No other endpoint is
 // ever disconnected.
 type phone struct {
+	retry
 	lease     string
 	connected bool
 	removing  bool // no longer lent, but adb has not disconnected it yet
-	tries     int  // failures in a row
-	retryAt   time.Time
-	lastErr   string
+}
+
+// retry spaces out the tries of something that fails.
+type retry struct {
+	tries   int // failures in a row
+	retryAt time.Time
+	lastErr string
 }
 
 // failed plans the next try, later after each failure. It reports whether the
 // failure is a new one, worth a log line.
-func (p *phone) failed(err error, now time.Time, delay time.Duration) bool {
+func (p *retry) failed(err error, now time.Time, delay time.Duration) bool {
 	for i := 0; i < p.tries && delay < maxRetryDelay; i++ {
 		delay *= 2
 	}
@@ -81,8 +86,13 @@ type watcher struct {
 	retryDelay time.Duration
 	keepSerial bool // ANDROID_SERIAL was set by someone else: leave it alone
 	adopted    bool // a snapshot file was seen: NEXUS_DEVICE_ADB is ours now
-	keyDone    bool // ADB_VENDOR_KEYS needs no more work
-	restart    bool // the key appeared after startup: restart the adb server
+	envPending bool // NEXUS_DEVICE_ADB waits for the persistent key
+	key        keyID
+	keyErr     string // why the key is not ready, as last logged
+	attach     bool   // the last step had the key and a server to connect lent phones
+	serverID   string // the adb server the runner started; "" for none
+	serverKey  keyID  // the key it loaded
+	start      retry  // failed starts of the server
 	phones     map[string]*phone
 	want       map[string]string // lent now: endpoint to lease ID
 	lastState  string            // last logged snapshot state
@@ -103,12 +113,8 @@ func newWatcher(o Options) *watcher {
 // boot does the first reconcile, with a few tries for phones that do not
 // connect at once.
 func (w *watcher) boot(ctx context.Context) {
-	w.keyDone = w.o.Getenv(VendorKeysEnv) != "" || w.o.useKey()
 	if _, err := os.Stat(w.o.File); errors.Is(err, fs.ErrNotExist) {
-		addr := strings.TrimSpace(w.o.Getenv(AddrEnv))
-		if ok := Connect(ctx, w.o); ok || validEndpoint(addr) == nil {
-			w.phones[addr] = &phone{connected: ok}
-		}
+		w.attachEnv(ctx)
 		return
 	}
 	limit := time.Now().Add(time.Duration(w.o.Attempts) * (w.o.AttemptTimeout + w.retryDelay))
@@ -120,8 +126,23 @@ func (w *watcher) boot(ctx context.Context) {
 	}
 }
 
-// settled reports whether each lent phone is connected or had its tries.
+// attachEnv connects the phone of NEXUS_DEVICE_ADB, or leaves it for a later
+// step when the persistent key is not there yet.
+func (w *watcher) attachEnv(ctx context.Context) {
+	addr := strings.TrimSpace(w.o.Getenv(AddrEnv))
+	ok := w.connectEnv(ctx)
+	w.envPending = addr != "" && w.keyErr != ""
+	if ok || (!w.envPending && validEndpoint(addr) == nil) {
+		w.phones[addr] = &phone{connected: ok}
+	}
+}
+
+// settled reports whether each lent phone is connected or had its tries. A
+// missing key is not waited for.
 func (w *watcher) settled() bool {
+	if len(w.want) > 0 && !w.attach {
+		return w.keyErr != "" || w.start.tries >= w.o.Attempts
+	}
 	for addr := range w.want {
 		if p := w.phones[addr]; p == nil || p.removing || (!p.connected && p.tries < w.o.Attempts) {
 			return false
@@ -153,13 +174,12 @@ func sleep(ctx context.Context, d time.Duration) bool {
 // connects at most one phone, so that a slow one does not delay a removal, and
 // returns how long to wait before the next step.
 func (w *watcher) step(ctx context.Context) time.Duration {
-	if !w.keyDone && w.o.useKey() {
-		// adb reads the key only when its server starts.
-		w.keyDone, w.restart = true, true
-	}
 	data, err := w.read()
 	if !w.adopted {
 		if errors.Is(err, fs.ErrNotExist) {
+			if w.envPending {
+				w.attachEnv(ctx)
+			}
 			return w.o.Poll
 		}
 		w.adopted = true
@@ -178,7 +198,9 @@ func (w *watcher) step(ctx context.Context) time.Duration {
 
 	w.updateEnv() // first, so that nothing new selects a removed phone
 	w.disconnectRemoved(ctx)
-	w.connectNext(ctx)
+	if w.attach = w.superviseServer(ctx); w.attach {
+		w.connectNext(ctx)
+	}
 	w.updateEnv()
 	return w.delay(snap.nextExpiry)
 }
@@ -230,6 +252,12 @@ func (w *watcher) disconnectRemoved(ctx context.Context) {
 		if !p.removing {
 			*p = phone{lease: p.lease, removing: true}
 		}
+		if srv, err := w.o.Server(); err == nil && srv.ID == "" {
+			// The connection ended with the server; adb would start a new one.
+			delete(w.phones, addr)
+			w.o.Logf("device: %s is no longer lent; no adb server is running", addr)
+			continue
+		}
 		if ctx.Err() != nil || w.o.Now().Before(p.retryAt) {
 			continue
 		}
@@ -246,18 +274,8 @@ func (w *watcher) disconnectRemoved(ctx context.Context) {
 }
 
 func (w *watcher) connectNext(ctx context.Context) {
-	if len(w.want) == 0 || ctx.Err() != nil {
+	if ctx.Err() != nil {
 		return
-	}
-	if w.restart {
-		w.restart = false
-		w.o.Logf("device: %s appeared; restarting the adb server to use it", w.o.KeyFile)
-		if _, err := runADB(ctx, w.o, "kill-server"); err != nil {
-			w.o.Logf("device: adb kill-server failed: %v", err)
-		}
-		for _, p := range w.phones {
-			p.connected, p.retryAt = false, time.Time{}
-		}
 	}
 	for _, addr := range slices.Sorted(maps.Keys(w.want)) {
 		if !w.due(addr) {
@@ -328,12 +346,15 @@ func (w *watcher) delay(expiry time.Time) time.Duration {
 		d = min(d, expiry.Sub(now))
 	}
 	for addr := range w.want {
-		if w.due(addr) {
+		if w.attach && w.due(addr) {
 			d = 0
 		}
 	}
+	if len(w.want) > 0 && !w.attach && w.keyErr == "" {
+		d = min(d, w.start.retryAt.Sub(now))
+	}
 	for _, p := range w.phones {
-		if !p.connected {
+		if !p.connected && (w.attach || p.removing) {
 			d = min(d, p.retryAt.Sub(now))
 		}
 	}

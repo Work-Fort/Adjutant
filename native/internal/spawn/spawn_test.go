@@ -138,6 +138,7 @@ func TestChildSeesOnlyStdio(t *testing.T) {
 func TestRunnerEnv(t *testing.T) {
 	setRunnerSecrets(t)
 	t.Setenv("HOME", "/home/agent-test")
+	t.Setenv("ADB_VENDOR_KEYS", "/run/workfort-adb/adbkey")
 
 	withPrivileged(t, false)
 	env := runEnv(t, Runner(context.Background(), "env", []string{"GIT_DIR=/x", "LD_LIBRARY_PATH=/x", "EXTRA=1"}))
@@ -145,7 +146,7 @@ func TestRunnerEnv(t *testing.T) {
 		t.Errorf("unprivileged runner env PATH=%q HOME=%q EXTRA=%q", env["PATH"], env["HOME"], env["EXTRA"])
 	}
 	for k := range env {
-		if strings.HasPrefix(k, "GIT_") || strings.HasPrefix(k, "LD_") || k == "DBUS_SESSION_BUS_ADDRESS" ||
+		if strings.HasPrefix(k, "GIT_") || strings.HasPrefix(k, "LD_") || k == "ADB_VENDOR_KEYS" || k == "DBUS_SESSION_BUS_ADDRESS" ||
 			k == "ADJUTANT_WORKER_TRACE_JSON" || k == "RUNNER_ONLY_MARKER" || strings.HasPrefix(k, "MISE_") {
 			t.Errorf("runner helper sees %s", k)
 		}
@@ -263,11 +264,14 @@ func TestToolEnvVMRegression(t *testing.T) {
 		// same as the acp list (acp/internal/spawn, wi_6dbcf297)
 		"LANGUAGE", "VISUAL", "GONOPROXY", "GOTOOLCHAIN", "ALL_PROXY", "all_proxy",
 		"NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE",
+		// the selected phone
+		"NEXUS_DEVICE_ADB", "ANDROID_SERIAL",
 	}
 	drop := []string{
 		"XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "ADJUTANT_WORKER_TRACE_JSON",
 		"ADJUTANT_TLS_KEY", "ADJUTANT_NATIVE_API_KEY", "LD_PRELOAD", "LD_LIBRARY_PATH",
 		"GIT_CONFIG_GLOBAL", "GIT_DIR", "GIT_EXEC_PATH", "RUNNER_ONLY_MARKER", "SSH_AUTH_SOCK",
+		"ADB_VENDOR_KEYS",
 		// Allot settings are for the prompt_done hook only (hook.hookOnlyEnv)
 		"ALLOT_ACCOUNT", "ALLOT_PROVIDER", "ALLOT_HUB_URL", "ALLOT_TOKEN_FILE",
 	}
