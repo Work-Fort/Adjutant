@@ -162,7 +162,7 @@ func TestRevocationKeepsOnlyTheActiveUserMessage(t *testing.T) {
 	r := seeded(t, c)
 	r.history = append(r.history, llm.Message{Role: "user", Content: "current burst"})
 	r.unseen = 1
-	r.active = []string{"current burst"}
+	r.active = []activeInput{{content: "current burst", raw: "current burst"}}
 	r.SetAuthorizationRefresher(refresher(Authorization{SystemPrompt: "sys " + newPolicy, Revoked: true}, nil))
 	if err := r.Compact(context.Background()); err != nil {
 		t.Fatal(err)
@@ -296,7 +296,7 @@ func TestRevocationKeepsOnlyBurstInputsAndSteers(t *testing.T) {
 		llm.Message{Role: "user", Content: "a steer"},
 	)
 	r.unseen = 3
-	r.active = []string{"the burst", "a steer"}
+	r.active = []activeInput{{content: "the burst", raw: "the burst"}, {content: "a steer", raw: "a steer"}}
 	r.SetAuthorizationRefresher(refresher(Authorization{SystemPrompt: "sys " + newPolicy, Revoked: true}, nil))
 	if err := r.Compact(context.Background()); err != nil {
 		t.Fatal(err)
@@ -355,5 +355,75 @@ func TestAbortingBurstStopsOnNestedRevocation(t *testing.T) {
 	r.SetAuthorizationRefresher(refresher(Authorization{SystemPrompt: "sys " + newPolicy}, nil))
 	if _, err := r.HandleBurst(context.Background(), "next"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+const noticeCanary = "TURN_ZERO_NOTICE_CANARY_91c2"
+
+// A turn-zero notice is appended to the burst message in the history, but it
+// is not fresh input: after a revocation found by proactive compaction the
+// next request carries the raw burst only, never the notice.
+func TestRevocationDropsTheTurnZeroNotice(t *testing.T) {
+	c := &recorder{}
+	r := seeded(t, c)
+	r.SetNoticeFunc(func(completed int) string {
+		if completed == 0 {
+			return "[notice] " + noticeCanary
+		}
+		return ""
+	})
+	r.lastPromptTokens = 10_000 // proactive compaction before the first call
+	r.SetAuthorizationRefresher(refresher(Authorization{SystemPrompt: "sys " + newPolicy, Revoked: true}, nil))
+	if _, err := r.HandleBurst(context.Background(), "fresh user input"); err != nil {
+		t.Fatal(err)
+	}
+	if len(c.reqs) != 1 || c.summaries() != 0 {
+		t.Fatalf("requests %+v", c.reqs)
+	}
+	if c.containing(t, noticeCanary) != 0 || c.containing(t, revokedCanary) != 0 {
+		t.Fatalf("a canary reached the next request: %+v", c.reqs[0].Messages)
+	}
+	msgs := c.reqs[0].Messages
+	if msgs[0].Content != "sys "+newPolicy || msgs[len(msgs)-1].Content != "fresh user input" {
+		t.Fatalf("burst messages %+v", msgs)
+	}
+}
+
+// The caller's scaffolding (recent context, notices, resume text) around the
+// raw fresh input does not survive a revocation either.
+func TestRevocationKeepsOnlyTheRawFreshInput(t *testing.T) {
+	c := &recorder{}
+	r := seeded(t, c)
+	r.lastPromptTokens = 10_000
+	r.SetAuthorizationRefresher(refresher(Authorization{SystemPrompt: "sys " + newPolicy, Revoked: true}, nil))
+	text := "[recent] " + noticeCanary + "\n\nfresh user input"
+	if _, err := r.HandleBurstWithRawInput(context.Background(), text, "fresh user input"); err != nil {
+		t.Fatal(err)
+	}
+	if len(c.reqs) != 1 || c.containing(t, noticeCanary) != 0 || c.containing(t, revokedCanary) != 0 {
+		t.Fatalf("requests %+v", c.reqs)
+	}
+	if msgs := c.reqs[0].Messages; msgs[len(msgs)-1].Content != "fresh user input" {
+		t.Fatalf("burst messages %+v", msgs)
+	}
+}
+
+// A burst without separable fresh input (resume or retry scaffolding only) is
+// withdrawn and aborted on a revocation: no request is made.
+func TestRevocationAbortsBurstWithoutRawInput(t *testing.T) {
+	c := &recorder{}
+	r := seeded(t, c)
+	r.lastPromptTokens = 10_000
+	r.SetAuthorizationRefresher(refresher(Authorization{SystemPrompt: "sys " + newPolicy, Revoked: true}, nil))
+	_, err := r.HandleBurstWithRawInput(context.Background(), "[resume] "+noticeCanary, "")
+	if !errors.Is(err, ErrAuthorizationRevoked) {
+		t.Fatalf("err %v", err)
+	}
+	if len(c.reqs) != 0 {
+		t.Fatalf("%d requests: %+v", len(c.reqs), c.reqs)
+	}
+	h := r.History()
+	if len(h) != 2 || h[0].Content != "sys "+newPolicy || h[1].Content != revokedNotice || r.unseen != 0 {
+		t.Fatalf("history %+v, unseen %d", h, r.unseen)
 	}
 }

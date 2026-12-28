@@ -243,3 +243,41 @@ func TestHandoffAbortedWhenNestedCompactionFindsRevocation(t *testing.T) {
 	}
 	h.sigterm(5e9)
 }
+
+// A turn's text bundles a fresh message with the runner's notices (here a
+// background job's result carrying a canary). When the compaction before it
+// finds a revocation, the next request carries the raw fresh message only:
+// neither the notice nor anything revoked.
+func TestRevocationKeepsOnlyTheFreshMessageOfATurn(t *testing.T) {
+	const noticeCanary, fresh = "NOTICE-CANARY-5e1", "FRESH-INPUT-77"
+	h, hive := authDaemon(t, refreshEnv)
+	h.hold()
+	h.deliver("held.msg", "held-work")
+	h.waitFor("held request", func() bool { return h.heldRequests() > 0 })
+	id := h.startJob("echo " + noticeCanary)
+	h.waitFor("saved notice", func() bool { return strings.Contains(h.savedJobs(), id) })
+	h.deliver("fresh.msg", fresh)
+	hive.set(func() { removeDoc(hive) })
+	n := h.turnsDone()
+	h.release()
+	h.waitFor("next turn", func() bool { return h.turnsDone() >= n+2 })
+	carrying := 0
+	for _, conv := range h.requestsFrom(0) {
+		if !strings.Contains(conv, fresh) {
+			continue
+		}
+		carrying++
+		if isSummary(conv) {
+			t.Errorf("a summary was requested after the revocation:\n%s", conv)
+		}
+		for _, canary := range []string{noticeCanary, jobMarker, revokedMarker, policyV1} {
+			if strings.Contains(conv, canary) {
+				t.Errorf("request carries %q after the revocation:\n%s", canary, conv)
+			}
+		}
+	}
+	if carrying == 0 {
+		t.Fatal("the fresh message was not sent")
+	}
+	h.sigterm(5e9)
+}
