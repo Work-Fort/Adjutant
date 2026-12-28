@@ -613,7 +613,13 @@ func (s *session) newRunner(prompt string) {
 	r.SetToolInterceptor(s.intercept)
 	r.SetObserver(textObserver{s})
 	// Runs on explicit and on proactive compaction during a burst.
+	// The runner also refreshes before the handoff summary of a restart; the
+	// harness keeps the current prompt there (an empty prompt) so that the
+	// restart refresh stays the only one recorded for it.
 	r.SetSystemPromptRefresher(func(context.Context) (string, error) {
+		if s.kind == TurnHandoff {
+			return "", nil
+		}
 		return s.provision(RefreshCompact, SourceCompactRefresh, ""), nil
 	})
 	s.runner = r
@@ -756,10 +762,10 @@ func (s *session) runStep(ctx context.Context, st Step) error {
 			return nil
 		}
 		s.runner.SetSystemPrompt(refreshed)
-		refresher := s.runner.SystemPromptRefresher
-		s.runner.SetSystemPromptRefresher(nil) // already refreshed above
+		refresher := s.runner.AuthorizationRefresher()
+		s.runner.SetAuthorizationRefresher(nil) // already refreshed above
 		err := s.runner.Compact(ctx)
-		s.runner.SetSystemPromptRefresher(refresher)
+		s.runner.SetAuthorizationRefresher(refresher)
 		if err != nil {
 			return err
 		}

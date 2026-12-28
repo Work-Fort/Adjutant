@@ -216,17 +216,17 @@ func TestCompactRefreshesSystemPromptAfterCompletion(t *testing.T) {
 	if err := runner.Compact(context.Background()); err != nil {
 		t.Fatalf("Compact: %v", err)
 	}
-	if seenCompactSys != "sys-v1" {
-		t.Fatalf("expected compaction request to preserve original prefix %q, got %q", "sys-v1", seenCompactSys)
+	if seenCompactSys != "sys-v2" {
+		t.Fatalf("expected compaction request to carry the refreshed prompt %q, got %q", "sys-v2", seenCompactSys)
 	}
 	if got := runner.History()[0].Content; got != "sys-v2" {
 		t.Fatalf("expected refreshed system prompt %q after compaction, got %q", "sys-v2", got)
 	}
 
-	// Refresher failure keeps existing system prompt.
+	// Refresher failure fails compaction and keeps the existing system prompt.
 	refreshErr = errors.New("hive unavailable")
 	nextPrompt = "sys-v3"
-	if err := runner.Compact(context.Background()); err != nil {
+	if err := runner.Compact(context.Background()); !errors.Is(err, ErrAuthorizationUnverified) {
 		t.Fatalf("Compact on refresher error: %v", err)
 	}
 	if got := runner.History()[0].Content; got != "sys-v2" {

@@ -498,15 +498,39 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		runner.SetWorkerLog(logf)
 	}
 	if cfg.HiveURL != "" {
-		runner.SetSystemPromptRefresher(func(refreshCtx context.Context) (string, error) {
+		// Before each compaction and handoff summary the runner refreshes the
+		// agent's authorization, so that no request built from the history
+		// carries a stale system prompt. Anything loaded earlier that Hive no
+		// longer provides (a document, memory, the agent's access) makes the
+		// runner discard the history instead of summarizing it. A refresh that
+		// fails otherwise is an error: the runner then sends nothing built
+		// from the history rather than the last known, unverified prompt.
+		loaded := newLoadedContext(prov)
+		runner.SetAuthorizationRefresher(func(refreshCtx context.Context) (loop.Authorization, error) {
 			q := memoryQuery(cfg, model)
 			refreshed, refErr := fetchProvisioning(refreshCtx, cfg, 2, q)
 			if refErr != nil {
-				// Rebuild from the last known state, which drops a used handoff note.
-				log.Printf("adjutant-native: provisioning refresh failed during compaction: %v", refErr)
-				return systemPrompt(), nil
+				if !authorizationRejected(refErr) {
+					log.Printf("adjutant-native: provisioning refresh failed; nothing is sent from the conversation until authorization is verified: %v", refErr)
+					return loop.Authorization{}, refErr
+				}
+				log.Printf("adjutant-native: Hive rejected the agent; discarding the conversation and all Hive context: %v", refErr)
+				note.Revoke(refreshCtx)
+				promptProv = withoutHiveContext(promptProv)
+				loaded = newLoadedContext(promptProv)
+				return loop.Authorization{SystemPrompt: systemPrompt(), Revoked: true}, nil
 			}
 			logMemory("refresh", cfg, q, refreshed)
+			revoked := loaded.revokedBy(refreshed)
+			if revoked {
+				log.Printf("adjutant-native: context loaded earlier was revoked; discarding the conversation")
+				// The pending handoff note came from the revoked context: no
+				// rebuild of the prompt may carry it again.
+				note.Revoke(refreshCtx)
+				loaded = newLoadedContext(refreshed)
+			} else {
+				loaded.add(refreshed)
+			}
 			promptName, promptProv = cfg.AgentName, refreshed
 			if refreshed.Agent.Name != "" {
 				promptName = refreshed.Agent.Name
@@ -514,10 +538,27 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 			setWebhookAgentID(refreshed.Agent.ID)
 			usage.SetAgentID(refreshed.Agent.ID)
 			hookAgent = resolvePromptDoneAgent(cfg, refreshed)
-			return systemPrompt(), nil
+			return loop.Authorization{SystemPrompt: systemPrompt(), Revoked: revoked}, nil
 		})
 	}
-
+	// authorizedForHandoff refreshes the agent's authorization before a
+	// handoff note is derived from the conversation. It is false when that
+	// cannot be verified or context loaded earlier was revoked: no note may
+	// then be written from it.
+	authorizedForHandoff := func(ctx context.Context) bool {
+		revoked, err := runner.RefreshAuthorization(ctx)
+		switch {
+		case err != nil:
+			log.Printf("adjutant-native: skipping the handoff turn: %v", err)
+			return false
+		case revoked:
+			log.Printf("adjutant-native: skipping the handoff turn: context loaded earlier was revoked")
+			return false
+		}
+		return true
+	}
+	errHandoffSkipped := errors.New("handoff skipped: authorization was revoked or could not be verified")
+	skippedHandoff := func(context.Context) (string, error) { return "", errHandoffSkipped }
 	if oneShot {
 		log.Printf("adjutant-native: running one-shot prompt as %s (provider=%s, harness=%s, model=%s, workspace=%s, bytes=%d)", agentName, cfg.Provider, cfg.Harness, model, cfg.Workspace, len(oneShotPrompt))
 		turn := func(turnCtx context.Context, prompt string) (string, error) {
@@ -623,14 +664,24 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 	handoffTurn := func(ctx context.Context, prompt string) func(context.Context) (string, error) {
 		turnCtx, cancel := context.WithTimeout(ctx, cfg.HandoffTimeout)
 		defer cancel()
+		if !authorizedForHandoff(turnCtx) {
+			return skippedHandoff
+		}
 		publishMetadata()
 		started := time.Now()
 		state.Begin()
 		var err error
-		turnID := inTurn(func() { _, err = runner.HandleBurst(turnCtx, prompt+background.HandoffNotice()) })
+		turnID := inTurn(func() { _, err = runner.HandleBurstAbortingOnRevocation(turnCtx, prompt+background.HandoffNotice()) })
 		live.Progress()
 		state.End()
 		runPromptDone(ctx, cfg, agentName, hookAgent, model, turnID, runner.LastTurnUsage(), time.Since(started), err)
+		if errors.Is(err, loop.ErrAuthorizationRevoked) {
+			// A compaction during the turn found a revocation: the turn
+			// stopped before another request, and no note may be written
+			// from the conversation it had.
+			log.Printf("adjutant-native: handoff turn aborted: %v", err)
+			return skippedHandoff
+		}
 		if err != nil {
 			log.Printf("adjutant-native: handoff turn failed: %v", err)
 		} else {
@@ -744,7 +795,10 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 			}
 			turn := handoffTurn
 			if kept.Blocked() || cfg.HandoffTimeout <= 0 {
-				turn = func(context.Context, string) func(context.Context) (string, error) {
+				turn = func(ctx context.Context, _ string) func(context.Context) (string, error) {
+					if !authorizedForHandoff(ctx) {
+						return skippedHandoff
+					}
 					return func(context.Context) (string, error) {
 						return runner.TranscriptForHandoff(hive.MaxHandoffBytes), nil
 					}
@@ -938,6 +992,13 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		turnMu.Unlock()
 
 		turnText := notice + burst
+		// rawFresh is the only part of turnText supplied as fresh input. A
+		// resume or retry turn has none that can be told apart from its
+		// scaffolding: a revocation during it ends the turn (not retried).
+		rawFresh := ""
+		if !resumeOnly && !retrying {
+			rawFresh = burst
+		}
 		if retrying {
 			turnText = notice + kept.Prompt(burst)
 		}
@@ -967,7 +1028,13 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		turnID := inTurn(func() { // the last turn after a used-up budget is part of it
 			err = holdTurn(ctx, "turn", func(ctx context.Context) error {
 				return turnBudget(cfg, runner.SetNoticeFunc).Run(ctx, turnText, func(ctx context.Context, text string) error {
-					_, err := runner.HandleBurst(ctx, text)
+					// After a revocation only rawFresh survives, never the
+					// recent context, notices or resume instructions around it.
+					raw := text
+					if text == turnText {
+						raw = rawFresh
+					}
+					_, err := runner.HandleBurstWithRawInput(ctx, text, raw)
 					return err
 				})
 			})
