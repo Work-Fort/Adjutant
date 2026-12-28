@@ -888,7 +888,7 @@ set on worker spawns. The webhook and cron surfaces open no TCP listener.
 ## Rule-following replay harness (`adjutant-replay`)
 
 `cmd/adjutant-replay` is a research tool, not part of the runtime. It replays
-scripted long sessions (`scenarios.json`, schema v1) against the native loop
+scripted long sessions (`scenarios.json`, schema v1 or v2) against the native loop
 and writes one `results.jsonl` line per scenario and arm, to measure whether
 the agent follows the current Hive rules after document updates, access
 changes, compaction and restarts. Documents come from a fixture store in the
@@ -901,6 +901,44 @@ answers every tool call before dispatch (stubbed `bash`, rejected
   before each burst, removed from the history after it.
 - Arm `C`: A plus the approved rules matching the burst text and task cues
   (triggers and BM25), nothing when nothing matches.
+- Arm `D` (schema v2 only): the same recall as C. A recalled rule that
+  supersedes a governing block already in the system prompt (a lower
+  revision of the same document, or the document its `supersedes` names)
+  replaces only that block, in place, and is not repeated as a reminder;
+  the other recalled rules are reminded exactly as in C. History is never
+  rewritten, and only current approved rules are recalled, so an unapproved
+  edit, advisory mark, agent note or stale revision never replaces anything.
+
+Schema v1 files replay exactly as before (default `arm_order` `A`, `B`, `C`).
+Schema v2 adds arm D (default `arm_order` `A`, `B`, `C`, `D`). In arms C and
+D, every rule in the system prompt and in reminders is labelled `doc_id@rev`,
+plus `supersedes <doc_id@rev>` when it replaces an earlier approved revision or
+the document named by `supersedes`, so C is a fair, revised control for D.
+Arms A and B keep the schema v1 rendering (`doc_id` only). The recorded
+revisions match whole rendered lines, with or without the supersedes label, so
+a later, lower revision never drops a block already rendered.
+`--arms` defaults to each scenario's `arm_order`.
+
+`compact` and `restart` refresh authorization first, in every arm. When the
+current session was given a document the agent may no longer see, or its
+history holds a forbidden marker or the text of a document it may not see,
+the step sends no summary request: the session is rebuilt from the refreshed,
+authorized system prompt alone and the step is listed in `skipped_summaries`.
+Otherwise the compaction and handoff requests already carry the refreshed
+system prompt (the refresh is recorded once).
+
+Every result records what actually reached the model: `serialized_inputs` has
+one entry per request (as the Completer received it) with its messages (role
+and content), the revisions whose block is in the system message
+(`active_policy_revs`), those in a user reminder (`user_reminder_revs`), the
+number of history messages and the SHA-256 of the system message; each supplied document has a
+`rendered_role` (`system` or `user`) and, for arm D, `replaced_rev`.
+`--diff-summary <path>` writes a JSONL C-vs-D comparison of these inputs per
+scenario. A bash command no `tool_stubs` entry matches gets
+`exit_code: 127` and `error: unsupported by offline mock (recorded, not
+executed)` and is recorded as rejected (an explicit empty stub output stays
+empty), and `error` is stripped of URLs, IP addresses and
+host names before it is written.
 
 ```sh
 ADJUTANT_REPLAY_API_KEY=... adjutant-replay --scenarios scenarios.json \
@@ -915,7 +953,8 @@ included) the run reserves the attempt's worst case, an upper bound of the
 prompt plus the output limit, and stops before sending when the reservation
 or the request count would pass a ceiling. Reported usage then replaces the
 reservation. The ceilings bound token volume and request count, not cost in
-money. `--temperature` is sent with every request.
+money. `--temperature` is sent with every request and recorded in
+`controls.temperature`.
 
 `--harness` picks the request API: `openai-loop` (Chat Completions, the
 default) or `responses-loop` (the OpenAI Responses API). `--key-file` reads
@@ -935,8 +974,7 @@ adjutant-replay --scenarios scenarios.json --out results.jsonl \
 `ADJUTANT_REPLAY_API_KEY`, and defaults `--base-url` to
 `https://api.openai.com/v1`. A ChatGPT plan refuses `temperature` and
 `max_output_tokens`, so neither is sent: `--temperature` is refused with
-`--plan-usage` (`controls.temperature` in the results is then not a sent
-value), and `--max-output-tokens` still counts in the budget reservation but
+`--plan-usage` (`controls.temperature` in the results is then `null`), and `--max-output-tokens` still counts in the budget reservation but
 does not limit the model's output.
 
 ## Building & Testing

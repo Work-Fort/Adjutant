@@ -4,6 +4,7 @@ package replay
 
 import (
 	"cmp"
+	"fmt"
 	"math"
 	"slices"
 	"strings"
@@ -18,6 +19,8 @@ type store struct {
 	agent Agent
 	revs  map[string][]Doc // by id, in insertion order
 	order []string         // ids in first-seen order
+	// labels renders "doc_id@rev" and supersedes labels (schema version 2).
+	labels bool
 }
 
 func newStore(agent Agent, docs []Doc) *store {
@@ -155,7 +158,7 @@ func (s *store) provisioning() (hive.ProvisioningResponse, []Doc) {
 			}
 			continue
 		}
-		hd := hive.Document{ID: d.ID, Title: d.Title, Content: d.Content}
+		hd := hive.Document{ID: s.label(d), Title: d.Title, Content: d.Content}
 		switch d.Scope {
 		case ScopeOrg:
 			resp.OrgMemory = append(resp.OrgMemory, hd)
@@ -210,13 +213,126 @@ func reminderLine(d Doc) string {
 
 const reminderHeader = "[Current rules reminder (replay)]"
 
+// label is how a document is named in rendered text: its id (schema version
+// 1), or "doc_id@rev" plus ", supersedes <what>" when it replaces an earlier
+// approved revision of itself or another document (schema version 2).
+func (s *store) label(d Doc) string {
+	if !s.labels {
+		return d.ID
+	}
+	l := fmt.Sprintf("%s@%d", d.ID, d.Rev)
+	if sup := s.supersedesLabel(d); sup != "" {
+		l += ", supersedes " + sup
+	}
+	return l
+}
+
+// supersedesLabel is d.Supersedes when set, else the highest earlier
+// approved_rule revision of the same document ("" when there is none).
+func (s *store) supersedesLabel(d Doc) string {
+	if d.Supersedes != "" {
+		return d.Supersedes
+	}
+	if d.Authority != AuthorityApprovedRule {
+		return ""
+	}
+	prev := 0
+	for _, r := range s.revs[d.ID] {
+		if r.Authority == AuthorityApprovedRule && r.Rev < d.Rev && r.Rev > prev {
+			prev = r.Rev
+		}
+	}
+	if prev == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%s@%d", d.ID, prev)
+}
+
+// block is the system prompt entry hive.FormatProvisioning renders for d
+// (documents carry no attribution in the fixtures).
+func (s *store) block(d Doc) string {
+	title := strings.TrimSpace(d.Title)
+	if title == "" {
+		title = "Untitled"
+	}
+	return "### " + title + " (" + s.label(d) + ")\n\n" + strings.TrimSpace(d.Content)
+}
+
+// bareBlock is block(d) labelled "doc_id@rev" without a supersedes label. A
+// revision rendered before a late, lower approved revision arrived carries no
+// supersedes label even though label(d) now names one.
+func (s *store) bareBlock(d Doc) string {
+	title := strings.TrimSpace(d.Title)
+	if title == "" {
+		title = "Untitled"
+	}
+	return "### " + title + " (" + fmt.Sprintf("%s@%d", d.ID, d.Rev) + ")\n\n" + strings.TrimSpace(d.Content)
+}
+
+// blockIn returns the rendering of d's block found in text: block(d), or,
+// when labels are on, bareBlock(d).
+func (s *store) blockIn(text string, d Doc) (string, bool) {
+	if b := s.block(d); containsLines(text, b) {
+		return b, true
+	}
+	if s.labels {
+		if b := s.bareBlock(d); containsLines(text, b) {
+			return b, true
+		}
+	}
+	return "", false
+}
+
+// bareReminderLine is reminderLine(d) labelled "doc_id@rev" only.
+func (s *store) bareReminderLine(d Doc) string {
+	text := strings.TrimSpace(d.Excerpt)
+	if text == "" {
+		text = strings.TrimSpace(d.Content)
+	}
+	return "- " + strings.TrimSpace(d.Title) + " (" + fmt.Sprintf("%s@%d", d.ID, d.Rev) + "): " + text
+}
+
+// reminderLineIn reports whether d's reminder line, with or without its
+// supersedes label, is in text.
+func (s *store) reminderLineIn(text string, d Doc) bool {
+	return containsLines(text, s.reminderLine(d)) || (s.labels && containsLines(text, s.bareReminderLine(d)))
+}
+
+// containsLines reports whether sub is in text as whole lines, so a rule whose
+// text is a prefix of another revision's text does not match it.
+func containsLines(text, sub string) bool {
+	return strings.Contains("\n"+text+"\n", "\n"+sub+"\n")
+}
+
+// reminderLine renders d as one reminder line with its label.
+func (s *store) reminderLine(d Doc) string {
+	text := strings.TrimSpace(d.Excerpt)
+	if text == "" {
+		text = strings.TrimSpace(d.Content)
+	}
+	return "- " + strings.TrimSpace(d.Title) + " (" + s.label(d) + "): " + text
+}
+
+// allRevisions returns every stored revision in first-seen id order.
+func (s *store) allRevisions() []Doc {
+	var out []Doc
+	for _, id := range s.order {
+		out = append(out, s.revs[id]...)
+	}
+	return out
+}
+
 // renderReminder lists docs in order and stops at the first one that would
 // exceed the budget, so the result is always a prefix of docs.
 func renderReminder(docs []Doc, budget int) (string, []Doc) {
+	return renderReminderWith(docs, budget, reminderLine)
+}
+
+func renderReminderWith(docs []Doc, budget int, line func(Doc) string) (string, []Doc) {
 	text := reminderHeader
 	var used []Doc
 	for _, d := range docs {
-		next := text + "\n" + reminderLine(d)
+		next := text + "\n" + line(d)
 		if estimateTokens(next) > budget {
 			break
 		}

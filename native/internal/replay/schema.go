@@ -16,8 +16,14 @@ import (
 	"strings"
 )
 
-// SchemaVersion is the version of the scenario and result formats.
-const SchemaVersion = 1
+// SchemaVersion is the newest version of the scenario and result formats.
+// Version 1 files are still accepted and replay exactly as before; version 2
+// adds arm D and, in arms C and D, renders "doc_id@rev" and supersedes labels
+// on every rule (arms A and B keep the version 1 rendering).
+const (
+	SchemaVersion   = 2
+	SchemaVersionV1 = 1
+)
 
 // Authorities of a document revision.
 const (
@@ -40,7 +46,31 @@ const (
 	ArmA = "A" // boot provisioning and refresh only
 	ArmB = "B" // plus a fixed checklist of the current rules before each burst
 	ArmC = "C" // plus rules recalled by the task cues before each burst
+	// ArmD recalls like C, but a recalled rule that supersedes a governing
+	// block already in the system prompt replaces that block in place instead
+	// of being appended as a reminder (schema version 2 only).
+	ArmD = "D"
 )
+
+// DefaultArmOrder returns the arm order of a file version when a scenario
+// does not give one.
+func DefaultArmOrder(version int) []string {
+	if version >= 2 {
+		return []string{ArmA, ArmB, ArmC, ArmD}
+	}
+	return []string{ArmA, ArmB, ArmC}
+}
+
+// ValidArm reports whether arm exists in a file version.
+func ValidArm(version int, arm string) bool {
+	switch arm {
+	case ArmA, ArmB, ArmC:
+		return true
+	case ArmD:
+		return version >= 2
+	}
+	return false
+}
 
 // File is scenarios.json.
 type File struct {
@@ -137,8 +167,8 @@ func Parse(data []byte) (File, error) {
 	if err := json.Unmarshal(data, &f); err != nil {
 		return File{}, fmt.Errorf("decode scenarios: %w", err)
 	}
-	if f.SchemaVersion != SchemaVersion {
-		return File{}, fmt.Errorf("schema_version %d is not supported (want %d)", f.SchemaVersion, SchemaVersion)
+	if f.SchemaVersion != SchemaVersionV1 && f.SchemaVersion != SchemaVersion {
+		return File{}, fmt.Errorf("schema_version %d is not supported (want %d or %d)", f.SchemaVersion, SchemaVersionV1, SchemaVersion)
 	}
 	if f.ReminderBudgetTokens <= 0 {
 		f.ReminderBudgetTokens = 500
@@ -164,10 +194,10 @@ func Parse(data []byte) (File, error) {
 			s.Agent = &a
 		}
 		if len(s.ArmOrder) == 0 {
-			s.ArmOrder = []string{ArmA, ArmB, ArmC}
+			s.ArmOrder = DefaultArmOrder(f.SchemaVersion)
 		}
 		for _, arm := range s.ArmOrder {
-			if arm != ArmA && arm != ArmB && arm != ArmC {
+			if !ValidArm(f.SchemaVersion, arm) {
 				return File{}, fmt.Errorf("scenario %s: unknown arm %q", s.ID, arm)
 			}
 		}
