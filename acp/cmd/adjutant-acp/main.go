@@ -358,6 +358,11 @@ func run() (exitCode int) {
 	agentName := cfg.AgentName
 	var prov hive.ProvisioningResponse
 	var bindings toolBindings // Hive tool bindings, for websearch
+	// handoffContextRef is the boot provisioning's handoff writer proof
+	// (secret). It stays the one of this boot also when provisioning is read
+	// again, so that Hive refuses notes derived from history built with
+	// permissions the agent has lost since.
+	var handoffContextRef string
 	hookAgent := resolvePromptDoneAgent(cfg, prov)
 	if cfg.HiveURL != "" {
 		prov, err = fetchProvisioning(ctx, base, cfg.HiveRetryAttempts, hive.ProvisioningQuery{})
@@ -376,6 +381,7 @@ func run() (exitCode int) {
 			return runtimeswitch.ExitCode
 		}
 		bindings.Set(prov.ToolBindings)
+		handoffContextRef = prov.HandoffContextRef
 		if prov.Agent.Name != "" {
 			agentName = prov.Agent.Name
 			setWebhookAgent(agentName)
@@ -606,6 +612,11 @@ func run() (exitCode int) {
 		// The tool bindings as they are now: a reload's change reaches the
 		// agent's tools when its session next starts.
 		env = append(env, bindings.Environ(cfg)...)
+		// The session's handoff writer proof, for `hive handoff set`.
+		if handoffContextRef != "" {
+			record.AddSecrets([]string{handoffContextRef}, nil)
+			env = append(env, hive.HandoffContextEnv+"="+handoffContextRef)
+		}
 		dropEnv := append(cfg.AccountEnv(), cfg.ModelEnv()...)
 		if err := holdGate.Admit("agent session start"); err != nil {
 			return err
@@ -863,11 +874,11 @@ func run() (exitCode int) {
 
 	var note *handoff.Keeper // nil (does nothing) without Hive and in worker mode
 	if cfg.HiveURL != "" && !cfg.WorkerMode() {
-		store, err := hive.NewHandoffClient(cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, cfg.HiveRetryInterval)
+		store, err := hive.NewHandoffClient(cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, cfg.HiveRetryInterval, handoffContextRef)
 		if err != nil {
 			log.Printf("adjutant-acp: handoff notes unavailable: %v", err)
 		} else {
-			note = handoff.Open(ctx, store, prov.Handoff, cfg.StateDir, logf)
+			note = handoff.Open(ctx, store, prov.Handoff, cfg.StateDir, handoffContextRef != "", logf)
 		}
 	}
 

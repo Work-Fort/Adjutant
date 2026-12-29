@@ -39,7 +39,7 @@ func (h *daemonHarness) writeFake(name string, v any) {
 }
 
 func (h *daemonHarness) agentSaves(content string) {
-	h.writeFake("agent-note", map[string]string{"content": content})
+	h.writeFake("agent-note", content)
 }
 
 func (h *daemonHarness) fallsBackTo(text string) { h.writeFake("final-text", text) }
