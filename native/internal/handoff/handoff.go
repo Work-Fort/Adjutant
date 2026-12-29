@@ -398,10 +398,12 @@ func (k *Keeper) DrainEnded(ctx context.Context) bool {
 	k.saving = false
 	k.logf("handoff: the drain ended without a restart; removing the note")
 	if k.saved.version == "" {
-		// The turn was cut off before its note was looked up: its version
-		// was never observed, so it is not deleted (no version is fetched
-		// just to delete it). It was written with the agent's current
-		// permissions; a newer note replaces it.
+		// No receipt of a Put of this Keeper names the note: the agent
+		// wrote it with the hive CLI, another session did, or the turn was
+		// cut off before anything was written. A note read from Hive is
+		// not proof of authorship, so nothing is deleted (no version is
+		// fetched just to delete it). It was written with a current writer
+		// proof; a newer note replaces it.
 		// A discard marker keeps every later boot here from resuming it
 		// until a new note of this host replaces it.
 		k.logf("handoff: the version of this drain's note is unknown; it stays in Hive, marked as discarded")
