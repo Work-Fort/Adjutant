@@ -627,3 +627,43 @@ func TestSaveNeverDeletesAVersionReadJustNow(t *testing.T) {
 		t.Fatal("marker kept after a fresh note of this host")
 	}
 }
+
+// A note given to the save_handoff tool is Put runner-side; its receipt names
+// it, so DrainEnded removes exactly it and no fallback follows.
+func TestSaveFromTurnIsCorrelated(t *testing.T) {
+	f := newFixture(t, "")
+	k := f.open()
+	if got := k.SaveFromTurn(context.Background(), "early"); !strings.HasPrefix(got, "error:") || f.store.note != nil {
+		t.Fatalf("saved outside a handoff turn: %q", got)
+	}
+	var result string
+	k.Save(context.Background(), true, noPrompt, func(ctx context.Context, _ string) func(context.Context) (string, error) {
+		f.store.ops = append(f.store.ops, "turn")
+		result = k.SaveFromTurn(ctx, "from the tool")
+		return func(context.Context) (string, error) { return "fallback", nil }
+	})
+	f.wantOps("get turn put")
+	if result != "handoff note saved" || f.store.note == nil || f.store.note.Content != "from the tool" {
+		t.Fatalf("result %q note %+v", result, f.store.note)
+	}
+	if !k.DrainEnded(context.Background()) || f.store.note != nil {
+		t.Fatal("the drain's own note was not removed")
+	}
+}
+
+// A stale writer proof is final: no fallback is written after it.
+func TestSaveFromTurnStaleProofIsFinal(t *testing.T) {
+	f := newFixture(t, "")
+	k := f.open()
+	f.store.putErr = hive.ErrHandoffStale
+	var result string
+	k.Save(context.Background(), true, noPrompt, func(ctx context.Context, _ string) func(context.Context) (string, error) {
+		f.store.ops = append(f.store.ops, "turn")
+		result = k.SaveFromTurn(ctx, "stale")
+		return func(context.Context) (string, error) { return "fallback", nil }
+	})
+	f.wantOps("get turn put")
+	if !strings.HasPrefix(result, "error:") || strings.Contains(result, "proof-") {
+		t.Fatalf("result %q", result)
+	}
+}
