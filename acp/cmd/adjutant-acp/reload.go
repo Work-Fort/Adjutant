@@ -40,9 +40,13 @@ type profileReloader struct {
 	// runner does not serve it (handOff; nil: never). It returns true when
 	// it handed over; Switched then reports true and the runner returns
 	// runtimeswitch.ExitCode from run.
-	Switch  func(runtime string) bool
-	Timeout time.Duration
-	Logf    func(string, ...any)
+	Switch func(runtime string) bool
+	// Rejected is called when Fetch returns Hive rejecting the agent's
+	// authorization (HTTP 401 or 403, hive.AuthorizationRejected), unlike an
+	// outage, which the poll tolerates (nil: nothing).
+	Rejected func()
+	Timeout  time.Duration
+	Logf     func(string, ...any)
 
 	skipped  int64  // revision that cannot be applied in place
 	switched bool   // Switch handed the agent to the other runtime
@@ -72,6 +76,9 @@ func (r *profileReloader) Check(ctx context.Context) bool {
 	if err != nil {
 		if ctx.Err() != nil {
 			return false
+		}
+		if hive.AuthorizationRejected(err) && r.Rejected != nil {
+			r.Rejected()
 		}
 		if msg := profileboot.Sanitize(err); msg != r.fetchErr {
 			r.fetchErr = msg

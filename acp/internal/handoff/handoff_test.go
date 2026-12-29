@@ -21,9 +21,17 @@ type fakeStore struct {
 	ops       []string
 	deleteErr error
 	putErr    error
+	writesOff bool
 }
 
+// DisableWrites makes Put and Delete fail without reaching Hive, like
+// hive.HandoffClient: such calls are not recorded in ops.
+func (s *fakeStore) DisableWrites() { s.writesOff = true }
+
 func (s *fakeStore) Put(_ context.Context, content string) (hive.HandoffNote, error) {
+	if s.writesOff {
+		return hive.HandoffNote{}, hive.ErrHandoffWritesDisabled
+	}
 	s.ops = append(s.ops, "put")
 	if s.putErr != nil {
 		return hive.HandoffNote{}, s.putErr
@@ -36,6 +44,9 @@ func (s *fakeStore) Put(_ context.Context, content string) (hive.HandoffNote, er
 // Delete removes the note only if version is its note_version, like Hive's
 // If-Match DELETE.
 func (s *fakeStore) Delete(_ context.Context, version string) error {
+	if s.writesOff {
+		return hive.ErrHandoffWritesDisabled
+	}
 	s.ops = append(s.ops, "delete")
 	if s.deleteErr != nil {
 		return s.deleteErr
@@ -491,5 +502,78 @@ func TestCancelledDrain(t *testing.T) {
 	}
 	if !k.DrainEnded(context.Background()) || f.store.note != nil {
 		t.Fatal("the note of the cancelled drain was kept")
+	}
+}
+
+// A rejected authorization drops the pending note: no later session of this
+// boot gets it, and it stays in Hive.
+func TestRevokeDropsThePendingNote(t *testing.T) {
+	f := newFixture(t, "SECRET-NOTE")
+	k := f.open()
+	if !k.Due() {
+		t.Fatal("expected a resume turn")
+	}
+	k.Revoke()
+	if k.Pending() || k.Due() || k.Extend("base") != "base" {
+		t.Fatal("a revoked note must not reach a session")
+	}
+	f.wantOps("")
+	var nilKeeper *Keeper
+	nilKeeper.Revoke()
+}
+
+// A revocation after the note was resumed (no pending note) still turns
+// handoff writes off for the rest of the boot: a later drain deletes,
+// runs and writes nothing, also if Hive accepts the agent again.
+func TestRevokeAfterResumeDisablesWrites(t *testing.T) {
+	f := newFixture(t, "note")
+	k := f.open()
+	k.Begin()
+	k.End(context.Background(), true) // resumed: the note is retired
+	if k.Pending() {
+		t.Fatal("the note is still pending")
+	}
+	f.store.ops = nil
+	k.Revoke()
+	if !f.store.writesOff {
+		t.Fatal("Revoke did not disable the store's writes")
+	}
+	fetched := false
+	k.Save(context.Background(), true, func(context.Context) (string, error) {
+		fetched = true
+		return "", nil
+	}, f.turn("", "note", nil))
+	f.wantOps("")
+	if fetched {
+		t.Fatal("Save fetched the handoff prompt after a revocation")
+	}
+	if k.DrainEnded(context.Background()) {
+		t.Fatal("a handoff turn ran after a revocation")
+	}
+}
+
+// Hive rejecting the agent's authorization when the handoff prompt is read
+// (HTTP 401 or 403) aborts the save before any delete, turn or PUT, and keeps
+// writes off for the rest of the boot.
+func TestSaveAbortsWhenThePromptFetchIsRejected(t *testing.T) {
+	for _, status := range []int{401, 403} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			f := newFixture(t, "old")
+			k := f.open()
+			k.Begin()
+			k.End(context.Background(), false)
+			k.note = nil // a known old note: a save would delete it first
+			f.store.ops = nil
+			rejected := func(context.Context) (string, error) {
+				return "", fmt.Errorf("fetch: %w", &hive.HTTPError{Status: status})
+			}
+			k.Save(context.Background(), true, rejected, f.turn("", "note", nil))
+			f.wantOps("")
+			if !f.store.writesOff || f.store.note == nil || f.store.note.Content != "old" {
+				t.Fatalf("writes off %t, stored note %+v", f.store.writesOff, f.store.note)
+			}
+			k.Save(context.Background(), true, noPrompt, f.turn("", "note", nil))
+			f.wantOps("")
+		})
 	}
 }

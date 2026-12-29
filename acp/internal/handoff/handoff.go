@@ -53,10 +53,12 @@ const (
 
 // Store is the part of hive.HandoffClient the Keeper uses. Put sends the
 // session's writer proof and returns the receipt; Delete removes only the
-// given note version.
+// given note version. After DisableWrites, Put and Delete send nothing and
+// fail with hive.ErrHandoffWritesDisabled.
 type Store interface {
 	Put(ctx context.Context, content string) (hive.HandoffNote, error)
 	Delete(ctx context.Context, version string) error
+	DisableWrites()
 }
 
 // TurnFunc runs the handoff turn, including prompt_done, and returns a function
@@ -74,6 +76,7 @@ type Keeper struct {
 	state resumeState
 
 	unsupported bool
+	writesOff   bool      // Hive rejected the authorization: no writes this boot
 	saving      bool      // a handoff turn ran during the current drain
 	saved       savedNote // the note its PUT receipt names, if any
 	gone        string    // version Hive confirmed deleted in this session
@@ -137,6 +140,27 @@ func Open(ctx context.Context, store Store, note *hive.HandoffNote, stateDir str
 // Pending reports whether there is a note that no successful turn has used yet.
 func (k *Keeper) Pending() bool { return k != nil && k.note != nil }
 
+// Revoke is called when Hive rejected the agent's authorization. The note to
+// be resumed is dropped, so no later session of this boot is given it, and
+// no handoff note is written or deleted for the rest of the boot, also if the
+// authorization is restored: the writer proof of this boot belongs to the
+// permissions of before. The note stays in Hive, which fences it against the
+// lost permissions.
+func (k *Keeper) Revoke() {
+	if k == nil {
+		return
+	}
+	if !k.writesOff {
+		k.writesOff = true
+		k.store.DisableWrites()
+		k.logf("handoff: Hive rejected the agent's authorization; no handoff note is saved for the rest of this boot")
+	}
+	if k.note != nil {
+		k.logf("handoff: not resuming the note of %s: Hive rejected the agent's authorization", k.note.UpdatedAt)
+		k.note = nil
+	}
+}
+
 // Due reports whether a resume turn should start without waiting for a message.
 func (k *Keeper) Due() bool { return k.Pending() && !k.tried }
 
@@ -199,15 +223,38 @@ func (k *Keeper) Postpone() {
 // it as its reply to one turn, and the Keeper saves that reply with the
 // session's writer proof. hasContext tells whether the session has anything
 // to hand over. ctx ends when the drain is cancelled. Failures are only logged.
+// When fetchPrompt fails because Hive rejected the agent's authorization
+// (hive.AuthorizationRejected), the Keeper is revoked and nothing is deleted,
+// run or written; on any other error the built-in prompt is used.
 func (k *Keeper) Save(ctx context.Context, hasContext bool, fetchPrompt func(context.Context) (string, error), turn TurnFunc) {
 	switch {
 	case k == nil || k.unsupported:
+		return
+	case k.writesOff:
+		k.logf("handoff: skipped, Hive rejected the agent's authorization in this boot")
 		return
 	case k.Pending():
 		k.logf("handoff: the last note was not resumed yet; keeping it")
 		return
 	case !hasContext:
 		k.logf("handoff: nothing to hand over; no note needed")
+		return
+	}
+	// The prompt comes first: it is also the check that Hive still accepts
+	// the agent's authorization before anything is deleted or written.
+	prompt, err := fetchPrompt(ctx)
+	if hive.AuthorizationRejected(err) {
+		k.Revoke()
+		k.logf("handoff: skipped: %v", err)
+		return
+	}
+	if err != nil {
+		k.logf("handoff: fetching the handoff prompt failed, using the built-in one: %v", err)
+	}
+	if err != nil || strings.TrimSpace(prompt) == "" {
+		prompt = defaultPrompt
+	}
+	if ctx.Err() != nil {
 		return
 	}
 	// A note this Keeper observed is removed by that version first. When
@@ -230,16 +277,6 @@ func (k *Keeper) Save(ctx context.Context, hasContext bool, fetchPrompt func(con
 		k.gone = known
 	}
 
-	prompt, err := fetchPrompt(ctx)
-	if err != nil {
-		k.logf("handoff: fetching the handoff prompt failed, using the built-in one: %v", err)
-	}
-	if err != nil || strings.TrimSpace(prompt) == "" {
-		prompt = defaultPrompt
-	}
-	if ctx.Err() != nil {
-		return
-	}
 	k.saving, k.saved = true, savedNote{}
 	reply := turn(ctx, strings.TrimSpace(prompt)+replyInstruction)
 	if ctx.Err() != nil {

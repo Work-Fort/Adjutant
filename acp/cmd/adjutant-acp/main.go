@@ -366,6 +366,13 @@ func run() (exitCode int) {
 	// again, so that Hive refuses notes derived from history built with
 	// permissions the agent has lost since.
 	var handoffContextRef string
+	// bootScopeFallback: the boot answer came from /v1/agents/me (HTTP 403,
+	// no provisioning scope), so a 403 later is not a revocation.
+	bootScopeFallback := false
+	// revokeHandoff drops a pending handoff note once Hive rejects the
+	// agent's authorization (set when the note keeper opens).
+	handoffRevoked := false
+	revokeHandoff := func() { handoffRevoked = true }
 	hookAgent := resolvePromptDoneAgent(cfg, prov)
 	if cfg.HiveURL != "" {
 		prov, err = fetchProvisioning(ctx, base, cfg.HiveRetryAttempts, hive.ProvisioningQuery{})
@@ -384,6 +391,7 @@ func run() (exitCode int) {
 			return runtimeswitch.ExitCode
 		}
 		bindings.Set(prov.ToolBindings)
+		bootScopeFallback = prov.ScopeFallback
 		handoffContextRef = prov.HandoffContextRef
 		if prov.Agent.Name != "" {
 			agentName = prov.Agent.Name
@@ -585,20 +593,27 @@ func run() (exitCode int) {
 		}
 		if sessionStarts > 0 && cfg.HiveURL != "" {
 			sent := runQuery()
-			refreshed, refErr := fetchProvisioning(ctx, base, 2, sent)
+			refreshed, refErr := refreshProvisioning(ctx, base, 2, sent, bootScopeFallback)
 			if refErr != nil {
-				log.Printf("adjutant-acp: provisioning refresh failed on session restart: %v", refErr)
-			} else {
-				provSent, provGot = sent, refreshed
-				bindings.Set(refreshed.ToolBindings)
-				refName := cfg.AgentName
-				if refreshed.Agent.Name != "" {
-					refName = refreshed.Agent.Name
+				// Fail closed: never restart on the bootstrap and tool
+				// bindings of before. A rejected authorization also drops
+				// the handoff note; an outage is retried with the next start.
+				err := restartRefreshError(refErr)
+				if errors.Is(err, errRestartAuthorization) {
+					revokeHandoff()
 				}
-				setWebhookAgentID(refreshed.Agent.ID)
-				hookAgent = resolvePromptDoneAgent(cfg, refreshed)
-				bootstrap = compose(refName, refreshed)
+				log.Printf("adjutant-acp: not restarting the agent session: %v", err)
+				return err
 			}
+			provSent, provGot = sent, refreshed
+			bindings.Set(refreshed.ToolBindings)
+			refName := cfg.AgentName
+			if refreshed.Agent.Name != "" {
+				refName = refreshed.Agent.Name
+			}
+			setWebhookAgentID(refreshed.Agent.ID)
+			hookAgent = resolvePromptDoneAgent(cfg, refreshed)
+			bootstrap = compose(refName, refreshed)
 		}
 		if _, err := syncWorkerCredentials(cfg, creds); err != nil {
 			return fmt.Errorf("sync shared credentials: %w", err)
@@ -704,7 +719,14 @@ func run() (exitCode int) {
 			q := runningQuery(cfg, realModel)
 			running.Store(&q)
 			if needsRefetch(provGot, provSent, q) {
-				again, refErr := fetchProvisioning(ctx, base, 2, q)
+				again, refErr := refreshProvisioning(ctx, base, 2, q, bootScopeFallback)
+				if refErr != nil && hive.AuthorizationRejected(refErr) {
+					revokeHandoff()
+					_ = c.Close()
+					err := fmt.Errorf("%w: %w", errRestartAuthorization, refErr)
+					log.Printf("adjutant-acp: not starting the agent session: %v", err)
+					return err
+				}
 				if refErr != nil {
 					log.Printf("adjutant-acp: provisioning refetch for model %q failed (the memory stays composed for %q): %v", q.Model, provGot.Model, refErr)
 				} else {
@@ -831,38 +853,50 @@ func run() (exitCode int) {
 			log.Printf("adjutant-acp: worker: the agent did not start with the %s; work item %s was NOT handed in: %s", workerProfileKind(dispatch), cfg.FlowWorkItemID, record.Filter(healthDetail(cfg, err)))
 			return 1
 		}
-		if ctx.Err() == nil {
-			openDrain()
-			publishMetadata()
-			waiter.Failed(ctx, profile.ProfileRevision, applied, err, maxDelay)
-		}
-		if ctx.Err() != nil {
-			log.Printf("adjutant-acp: shutting down")
-			return 0
-		}
-		sent := runQuery()
-		latest, err := fetchProvisioning(ctx, base, 2, sent)
-		if (err == nil || errors.Is(err, hive.ErrRuntimeMismatch)) && !cfg.Dispatched && handOff(provisionedRuntime(latest)) {
-			return runtimeswitch.ExitCode
-		}
-		switch {
-		case errors.Is(err, hive.ErrRuntimeMismatch):
-			log.Printf("adjutant-acp: hive bootstrap failed: %v", err)
-			return 2
-		case err != nil:
-			log.Printf("adjutant-acp: provisioning refresh failed: %v", err)
-		default:
-			prov = latest
-			setWebhookAgentID(prov.Agent.ID)
-			provSent, provGot = sent, latest
-			bindings.Set(latest.ToolBindings)
-			if prov.Agent.Name != "" {
-				agentName = prov.Agent.Name
-				setWebhookAgent(agentName)
+		// Fail closed: the next attempt starts only on provisioning read
+		// again, never on the bootstrap and tool bindings of before. While
+		// the refresh fails, the runner keeps waiting and refreshing.
+		var latest hive.ProvisioningResponse
+		var sent hive.ProvisioningQuery
+		for {
+			if ctx.Err() == nil {
+				openDrain()
+				publishMetadata()
+				waiter.Failed(ctx, profile.ProfileRevision, applied, err, maxDelay)
 			}
-			hookAgent = resolvePromptDoneAgent(cfg, prov)
-			bootstrap = compose(agentName, prov)
+			if ctx.Err() != nil {
+				log.Printf("adjutant-acp: shutting down")
+				return 0
+			}
+			sent = runQuery()
+			var refErr error
+			latest, refErr = refreshProvisioning(ctx, base, 2, sent, bootScopeFallback)
+			if (refErr == nil || errors.Is(refErr, hive.ErrRuntimeMismatch)) && !cfg.Dispatched && handOff(provisionedRuntime(latest)) {
+				return runtimeswitch.ExitCode
+			}
+			if errors.Is(refErr, hive.ErrRuntimeMismatch) {
+				log.Printf("adjutant-acp: hive bootstrap failed: %v", refErr)
+				return 2
+			}
+			if refErr == nil {
+				break
+			}
+			err = restartRefreshError(refErr)
+			if errors.Is(err, errRestartAuthorization) {
+				revokeHandoff()
+			}
+			log.Printf("adjutant-acp: not starting the agent session: %v", err)
 		}
+		prov = latest
+		setWebhookAgentID(prov.Agent.ID)
+		provSent, provGot = sent, latest
+		bindings.Set(latest.ToolBindings)
+		if prov.Agent.Name != "" {
+			agentName = prov.Agent.Name
+			setWebhookAgent(agentName)
+		}
+		hookAgent = resolvePromptDoneAgent(cfg, prov)
+		bootstrap = compose(agentName, prov)
 	}
 	if !ctl.WaitRunning(ctx) {
 		log.Printf("adjutant-acp: shutting down")
@@ -876,7 +910,18 @@ func run() (exitCode int) {
 		if err != nil {
 			log.Printf("adjutant-acp: handoff notes unavailable: %v", err)
 		} else {
-			note = handoff.Open(ctx, store, prov.Handoff, cfg.StateDir, handoffContextRef != "", logf)
+			bootNote := prov.Handoff
+			if handoffRevoked {
+				// Hive rejected the authorization before the keeper opened:
+				// Open must not delete a used note either.
+				store.DisableWrites()
+				bootNote = nil
+			}
+			note = handoff.Open(ctx, store, bootNote, cfg.StateDir, handoffContextRef != "", logf)
+			if handoffRevoked {
+				note.Revoke()
+			}
+			revokeHandoff = note.Revoke
 		}
 	}
 
@@ -997,11 +1042,19 @@ func run() (exitCode int) {
 			Logf:    logf,
 			Applied: func() int64 { return cfg.ProfileRevision },
 			Fetch: func(ctx context.Context) (*config.Profile, error) {
-				p, err := fetchProvisioning(ctx, base, 1, runQuery())
+				p, err := refreshProvisioning(ctx, base, 1, runQuery(), bootScopeFallback)
 				return p.Profile, err
 			},
 			Apply:   func(_ context.Context, p *config.Profile) error { return reloadProfile(p) },
 			Skipped: func(ctx context.Context) { applied.Resend(ctx, appliedProfile(cfg)) },
+			// A rejected authorization between turns revokes the handoff
+			// and closes the live session: the next turn must start a new
+			// one on fresh provisioning, which fails closed while Hive
+			// still refuses.
+			Rejected: func() {
+				revokeHandoff()
+				closeSession()
+			},
 		}
 	}
 
@@ -1017,6 +1070,17 @@ func run() (exitCode int) {
 	})
 	credentialsSynced := false // by a handoff turn, which keeps its session
 
+	// handoffPrompt reads Hive's handoff prompt before a note is written. It
+	// does not soften HTTP 403 to an answer without a profile: a rejected
+	// authorization revokes the handoff for this boot and the note is not
+	// written.
+	handoffPrompt := func(ctx context.Context) (string, error) {
+		p, err := refreshProvisioning(ctx, base, 2, runQuery(), bootScopeFallback)
+		if hive.AuthorizationRejected(err) {
+			revokeHandoff()
+		}
+		return p.ShutdownHandoffPrompt, err
+	}
 	// handoffTurn asks the live session for its note: the reply is the note, which
 	// the Keeper saves with the writer proof the agent never sees.
 	handoffTurn := func(ctx context.Context, prompt string) func(context.Context) (string, error) {
@@ -1076,10 +1140,7 @@ func run() (exitCode int) {
 			return
 		}
 		// sentBootstrap: the live session has completed a turn.
-		note.Save(drainCtx, client != nil && sentBootstrap, func(ctx context.Context) (string, error) {
-			p, err := fetchProvisioning(ctx, base, 2, runQuery())
-			return p.ShutdownHandoffPrompt, err
-		}, handoffTurn)
+		note.Save(drainCtx, client != nil && sentBootstrap, handoffPrompt, handoffTurn)
 	}
 	if reloader != nil {
 		// Before a runtime switch, the live session writes a handoff note,
@@ -1095,10 +1156,7 @@ func run() (exitCode int) {
 			case kept.Blocked():
 				log.Printf("adjutant-acp: waiting to retry an interrupted turn; switching runtime without a handoff note")
 			default:
-				note.Save(ctx, client != nil && sentBootstrap, func(ctx context.Context) (string, error) {
-					p, err := fetchProvisioning(ctx, base, 2, runQuery())
-					return p.ShutdownHandoffPrompt, err
-				}, handoffTurn)
+				note.Save(ctx, client != nil && sentBootstrap, handoffPrompt, handoffTurn)
 			}
 			return handOff(runtime)
 		}

@@ -39,6 +39,40 @@ func fetchProvisioning(ctx context.Context, cfg config.Config, attempts int, q h
 	return prov, err
 }
 
+// refreshProvisioning is fetchProvisioning before a session restart. Unless
+// the boot fell back to /v1/agents/me (scopeFallback), HTTP 403 is not
+// softened to an answer without a profile: it is Hive revoking the agent's
+// authorization (hive.AuthorizationRejected).
+func refreshProvisioning(ctx context.Context, cfg config.Config, attempts int, q hive.ProvisioningQuery, scopeFallback bool) (hive.ProvisioningResponse, error) {
+	fetch := hive.RefreshProvisioningFor
+	if scopeFallback {
+		fetch = hive.FetchProvisioningFor
+	}
+	prov, err := fetch(ctx, cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, attempts, cfg.HiveRetryInterval, q, cfg.ExpectedRuntimes...)
+	if errors.Is(err, hive.ErrRuntimeMismatch) && (cfg.Dispatched || prov.Profile != nil && !cfg.ExpectedRuntimeSet) {
+		err = nil
+	}
+	return prov, err
+}
+
+// errRestartAuthorization is returned when Hive refuses the agent's
+// authorization before a session starts (on a restart, or on the refetch for
+// the real model): no session starts on what was provisioned before.
+var errRestartAuthorization = errors.New("hive rejected the agent's authorization")
+
+// errRestartHiveUnavailable is returned when Hive cannot be reached on a
+// session restart: the session starts once a refresh succeeds.
+var errRestartHiveUnavailable = errors.New("hive provisioning refresh failed on session restart")
+
+// restartRefreshError returns the error startSession fails with when the
+// provisioning refresh before a restart failed with err.
+func restartRefreshError(err error) error {
+	if hive.AuthorizationRejected(err) {
+		return fmt.Errorf("%w: %w", errRestartAuthorization, err)
+	}
+	return fmt.Errorf("%w: %w", errRestartHiveUnavailable, err)
+}
+
 // dispatchProfile returns the profile Flow chose for this worker in
 // ADJUTANT_DISPATCH_PROFILE_JSON, or nil without one. Only workers use it.
 func dispatchProfile(cfg config.Config, getenv func(string) string) (*config.Profile, error) {
