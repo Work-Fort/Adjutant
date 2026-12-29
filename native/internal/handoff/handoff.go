@@ -52,6 +52,10 @@ type Store interface {
 	Delete(ctx context.Context, version string) error
 }
 
+// writeDisabler is implemented by a Store that can turn its writes off for
+// good (hive.HandoffClient.DisableWrites).
+type writeDisabler interface{ DisableWrites() }
+
 // TurnFunc runs the handoff turn, including prompt_done, and returns a function
 // producing a replacement note for when the agent did not save one.
 type TurnFunc func(ctx context.Context, prompt string) (fallback func(context.Context) (string, error))
@@ -70,6 +74,8 @@ type Keeper struct {
 	saving      bool      // a handoff turn ran during the current drain
 	saved       savedNote // the note saved by it, if known
 	revoked     bool      // the handoff turn of this drain was cut off by a revocation
+	unconfirmed bool      // this drain's Put was committed without a readable receipt
+	writesOff   bool      // a revocation happened in this boot: no note is ever written again
 }
 
 // savedNote names a note this session saved.
@@ -156,6 +162,9 @@ func Open(ctx context.Context, store Store, note *hive.HandoffNote, stateDir str
 	return k
 }
 
+// CanSave reports whether a handoff note may still be written in this boot.
+func (k *Keeper) CanSave() bool { return k != nil && !k.unsupported && !k.writesOff }
+
 // Pending reports whether there is a note that no successful turn has used yet.
 func (k *Keeper) Pending() bool { return k != nil && k.note != nil }
 
@@ -217,10 +226,22 @@ func (k *Keeper) End(ctx context.Context, ok bool) {
 // note whose version is unknown is left to Hive, which refuses writes with the
 // session's stale proof and invalidates the notes of revoked permissions, so
 // that a later session on another host cannot resume it either.
+//
+// Writes stay off for the rest of the boot, in the Keeper and in its Store:
+// the session's history and writer proof predate the revocation, so no note
+// is written from them again, also not once access was restored.
 func (k *Keeper) Revoke(ctx context.Context) {
-	switch {
-	case k == nil:
+	if k == nil {
 		return
+	}
+	if !k.writesOff {
+		k.writesOff = true
+		if d, ok := k.store.(writeDisabler); ok {
+			d.DisableWrites()
+		}
+		k.logf("handoff: no handoff note is written for the rest of this session: its authorization was revoked")
+	}
+	switch {
 	case k.Pending():
 		k.logf("handoff: dropping the note of %s: context it may hold was revoked", k.note.UpdatedAt)
 		k.note = nil
@@ -283,6 +304,9 @@ func (k *Keeper) Save(ctx context.Context, hasContext bool, fetchPrompt func(con
 	switch {
 	case k == nil || k.unsupported:
 		return
+	case k.writesOff:
+		k.logf("handoff: no note saved: this session's authorization was revoked earlier")
+		return
 	case k.Pending():
 		k.logf("handoff: the last note was not resumed yet; keeping it")
 		return
@@ -333,7 +357,7 @@ func (k *Keeper) Save(ctx context.Context, hasContext bool, fetchPrompt func(con
 	if ctx.Err() != nil {
 		return
 	}
-	k.saving, k.saved, k.revoked = true, savedNote{}, false
+	k.saving, k.saved, k.revoked, k.unconfirmed = true, savedNote{}, false, false
 	fallback := turn(ctx, strings.TrimSpace(prompt)+fallbackInstruction)
 	if k.revoked {
 		// A note written by this turn may hold revoked context: it is
@@ -348,6 +372,13 @@ func (k *Keeper) Save(ctx context.Context, hasContext bool, fetchPrompt func(con
 	}
 	if k.saved.version != "" {
 		return // saved with the save_handoff tool; its receipt names it
+	}
+	if k.unconfirmed {
+		// Hive committed the tool's note without a readable receipt: no
+		// fallback is written over it (nor over a note another writer saved
+		// since), and nothing is deleted.
+		k.logf("handoff: the agent's note was saved, but its version is unknown")
+		return
 	}
 
 	// Versions are unique per write: a verified note of another version than
@@ -371,19 +402,30 @@ func (k *Keeper) Save(ctx context.Context, hasContext bool, fetchPrompt func(con
 		return
 	}
 	text, err := fallback(ctx)
+	if k.writesOff {
+		// Revoked while the fallback was produced: it is never sent.
+		k.logf("handoff: no note saved: context of this session was revoked")
+		return
+	}
 	text = clip(strings.TrimSpace(text), hive.MaxHandoffBytes)
 	if err != nil || text == "" {
 		k.logf("handoff: no note saved: the agent wrote none and there is no usable fallback (%v)", err)
 		return
 	}
 	note, err = k.store.Put(ctx, text)
-	if errors.Is(err, hive.ErrHandoffStale) {
+	switch {
+	case errors.Is(err, hive.ErrHandoffStale):
 		// Final: the text comes from history built with permissions the
 		// agent has lost since. It is never sent again.
 		k.logf("handoff: no note saved: Hive refused it because the agent's permissions changed since this session booted")
 		return
-	}
-	if err != nil {
+	case errors.Is(err, hive.ErrHandoffUnconfirmed):
+		// Committed, but its version is unknown: never sent again, and
+		// never deleted (another writer may have replaced it since).
+		k.unconfirmed = true
+		k.logf("handoff: saved a fallback note, but its version is unknown")
+		return
+	case err != nil:
 		k.logf("handoff: saving the fallback note failed: %v", err)
 		return
 	}
@@ -399,8 +441,10 @@ func (k *Keeper) SaveFromTurn(ctx context.Context, content string) string {
 	switch {
 	case k == nil || k.unsupported:
 		return "error: handoff notes are not available here"
-	case !k.saving || k.revoked:
+	case !k.saving || k.revoked || k.writesOff:
 		return "error: no handoff note is being saved now"
+	case k.unconfirmed:
+		return "handoff note already saved. Do not save it again."
 	}
 	text := clip(strings.TrimSpace(content), hive.MaxHandoffBytes)
 	note, err := k.store.Put(ctx, text)
@@ -409,6 +453,15 @@ func (k *Keeper) SaveFromTurn(ctx context.Context, content string) string {
 		k.revoked = true // final: never sent again, and no fallback either
 		k.logf("handoff: Hive refused the agent's note because the agent's permissions changed since this session booted")
 		return "error: Hive refused the note: your permissions changed since this session started. Do not retry."
+	case errors.Is(err, hive.ErrHandoffUnconfirmed):
+		// Committed: repeating it could overwrite a note another writer
+		// saved since. Its version is unknown, so it is never deleted.
+		k.unconfirmed = true
+		k.logf("handoff: the agent's note was saved, but Hive's receipt was unreadable")
+		return "handoff note saved. Do not save it again."
+	case errors.Is(err, hive.ErrHandoffWritesDisabled):
+		k.revoked = true
+		return "error: no handoff note is being saved now. Do not retry."
 	case err != nil:
 		k.logf("handoff: saving the agent's note failed: %v", err)
 		return "error: saving the note failed; reply with the complete note as your final message instead"

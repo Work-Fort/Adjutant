@@ -22,7 +22,11 @@ type fakeStore struct {
 	getErr    error
 	deleteErr error
 	putErr    error
+	commitErr error // Put commits the note, then fails with it (a lost receipt)
+	disabled  bool  // DisableWrites was called
 }
+
+func (s *fakeStore) DisableWrites() { s.disabled = true }
 
 func (s *fakeStore) Get(context.Context) (hive.HandoffNote, bool, error) {
 	s.ops = append(s.ops, "get")
@@ -39,6 +43,9 @@ func (s *fakeStore) Put(_ context.Context, content string) (hive.HandoffNote, er
 	}
 	s.version++
 	s.note = &hive.HandoffNote{Content: content, UpdatedAt: fmt.Sprintf("v%d", s.version), Version: fmt.Sprintf("nv%d", s.version)}
+	if s.commitErr != nil {
+		return hive.HandoffNote{}, s.commitErr
+	}
 	return *s.note, nil
 }
 
@@ -665,5 +672,95 @@ func TestSaveFromTurnStaleProofIsFinal(t *testing.T) {
 	f.wantOps("get turn put")
 	if !strings.HasPrefix(result, "error:") || strings.Contains(result, "proof-") {
 		t.Fatalf("result %q", result)
+	}
+}
+
+// A tool Put that Hive committed without a readable receipt is final: it is
+// not repeated (by the tool or a fallback), nothing is read to adopt a version,
+// and the drain deletes nothing, so a note B that replaced A since stays.
+func TestSaveFromTurnUnconfirmedIsCommitted(t *testing.T) {
+	f := newFixture(t, "")
+	k := f.open()
+	f.store.commitErr = hive.ErrHandoffUnconfirmed
+	var first, second string
+	k.Save(context.Background(), true, noPrompt, func(ctx context.Context, _ string) func(context.Context) (string, error) {
+		f.store.ops = append(f.store.ops, "turn")
+		first = k.SaveFromTurn(ctx, "A")
+		f.store.commitErr = nil
+		_, _ = f.store.Put(ctx, "B") // another writer replaces A
+		f.store.ops = f.store.ops[:len(f.store.ops)-1]
+		second = k.SaveFromTurn(ctx, "A again")
+		return func(context.Context) (string, error) { return "fallback", nil }
+	})
+	f.wantOps("get turn put")
+	if strings.HasPrefix(first, "error:") || strings.HasPrefix(second, "error:") {
+		t.Fatalf("results %q, %q: a committed note must not invite a retry", first, second)
+	}
+	if !k.DrainEnded(context.Background()) {
+		t.Fatal("drain not ended")
+	}
+	f.wantOps("get turn put")
+	if f.store.note == nil || f.store.note.Content != "B" {
+		t.Fatalf("note %+v, want B kept", f.store.note)
+	}
+}
+
+// The same for the fallback Put: one PUT, zero deletes.
+func TestFallbackUnconfirmedIsCommitted(t *testing.T) {
+	f := newFixture(t, "")
+	k := f.open()
+	f.store.commitErr = hive.ErrHandoffUnconfirmed
+	k.Save(context.Background(), true, noPrompt, f.turn("", "A", nil))
+	f.store.commitErr = nil
+	_, _ = f.store.Put(context.Background(), "B")
+	f.store.ops = f.store.ops[:len(f.store.ops)-1]
+	k.DrainEnded(context.Background())
+	f.wantOps("get turn get put")
+	if f.store.note == nil || f.store.note.Content != "B" {
+		t.Fatalf("note %+v, want B kept", f.store.note)
+	}
+}
+
+// A revocation turns handoff writes off for the rest of the boot, in the
+// Keeper and its Store, even when no note was pending or being saved: once
+// access is restored, a later drain and a runtime switch write nothing.
+func TestRevokeDisablesWritesForGood(t *testing.T) {
+	f := newFixture(t, "")
+	k := f.open()
+	k.Revoke(context.Background())
+	if !f.store.disabled || k.CanSave() {
+		t.Fatal("writes still on after a revocation")
+	}
+	var result string
+	for range 2 { // a later drain, then a runtime switch with a transcript
+		k.Save(context.Background(), true, noPrompt, func(ctx context.Context, _ string) func(context.Context) (string, error) {
+			f.store.ops = append(f.store.ops, "turn")
+			result = k.SaveFromTurn(ctx, "from the revoked history")
+			return func(context.Context) (string, error) { return "transcript", nil }
+		})
+		k.DrainEnded(context.Background())
+	}
+	f.wantOps("")
+	if result != "" && !strings.HasPrefix(result, "error:") {
+		t.Fatalf("result %q", result)
+	}
+	if f.store.note != nil {
+		t.Fatalf("note %q written after a revocation", f.store.note.Content)
+	}
+}
+
+// A revocation while the fallback is produced: the fallback is never sent.
+func TestRevokeDuringFallbackSendsNothing(t *testing.T) {
+	f := newFixture(t, "")
+	k := f.open()
+	k.Save(context.Background(), true, noPrompt, func(ctx context.Context, _ string) func(context.Context) (string, error) {
+		f.store.ops = append(f.store.ops, "turn")
+		return func(ctx context.Context) (string, error) {
+			k.Revoke(ctx)
+			return "fallback from revoked history", nil
+		}
+	})
+	if strings.Contains(strings.Join(f.store.ops, " "), "put") || f.store.note != nil {
+		t.Fatalf("hive calls %v, note %+v", f.store.ops, f.store.note)
 	}
 }
