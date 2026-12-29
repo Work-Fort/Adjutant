@@ -206,12 +206,6 @@ func reloadConfig(base config.Config, p *config.Profile, model string) (config.C
 }
 
 // withoutEnv returns env without the entries of key, and whether there were any.
-// withHandoffProof returns a copy of env carrying the handoff writer proof.
-func withHandoffProof(env []string, proof string) []string {
-	out, _ := withoutEnv(env, hive.HandoffContextEnv)
-	return append(out, hive.HandoffContextEnv+"="+proof)
-}
-
 func withoutEnv(env []string, key string) ([]string, bool) {
 	out := make([]string, 0, len(env))
 	for _, kv := range env {

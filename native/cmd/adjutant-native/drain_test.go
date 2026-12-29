@@ -179,14 +179,18 @@ func (h *daemonHarness) complete(w http.ResponseWriter, r *http.Request) {
 	}
 	h.mu.Lock()
 	last := req.Messages[len(req.Messages)-1].Content
-	h.seen = append(h.seen, last)
-	h.models = append(h.models, req.Model)
-	h.systems = append(h.systems, req.Messages[0].Content)
-	var conv strings.Builder
-	for _, m := range req.Messages {
-		conv.WriteString(m.Content + "\n")
+	// The request answering a save_handoff tool call continues the handoff
+	// turn's prompt: it is not counted as a prompt of its own.
+	if last != "handoff note saved" {
+		h.seen = append(h.seen, last)
+		h.models = append(h.models, req.Model)
+		h.systems = append(h.systems, req.Messages[0].Content)
+		var conv strings.Builder
+		for _, m := range req.Messages {
+			conv.WriteString(m.Content + "\n")
+		}
+		h.convs = append(h.convs, conv.String())
 	}
-	h.convs = append(h.convs, conv.String())
 	if h.failTool && strings.HasPrefix(last, "exit_code:") {
 		h.mu.Unlock()
 		http.Error(w, "failed", http.StatusTooManyRequests)
@@ -206,11 +210,13 @@ func (h *daemonHarness) complete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if agentNote != "" && strings.Contains(last, handoffMarker) {
-		body, _ := json.Marshal(map[string]string{"content": agentNote, "context_ref": handoffProof}) // as `hive handoff set` does
-		put, _ := http.NewRequest(http.MethodPut, os.Getenv("HIVE_URL")+"/v1/agents/me/handoff", bytes.NewReader(body))
-		if resp, err := http.DefaultClient.Do(put); err == nil {
-			resp.Body.Close()
-		}
+		// The agent saves its note with the runner's save_handoff tool.
+		args, _ := json.Marshal(map[string]string{"content": agentNote})
+		call, _ := json.Marshal(string(args))
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set(answeredHeader, "1")
+		_, _ = fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"h1","type":"function","function":{"name":"save_handoff","arguments":%s}}]}}]}`, call)
+		return
 	}
 	if gate != nil {
 		h.mu.Lock()

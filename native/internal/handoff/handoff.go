@@ -38,9 +38,9 @@ const (
 	// CancelledNotice tells a session that its announced restart is off.
 	CancelledNotice = "[The restart announced earlier was cancelled; your handoff note will not be resumed. Carry on as normal.]\n\n"
 
-	defaultPrompt = "You are about to be restarted and will lose this conversation. Save a short Markdown handoff note for your next session by piping it to `hive handoff set --content-file -` (at most 32 KiB). " +
+	defaultPrompt = "You are about to be restarted and will lose this conversation. Save a short Markdown handoff note for your next session with the save_handoff tool (at most 32 KiB). " +
 		"Cover the active task, what is done, key decisions, uncommitted or unpushed work and where it is, anything you are waiting for, and the exact next steps. Do not start new work, and never include secrets."
-	fallbackInstruction = "\n\n[If the note cannot be saved with the hive CLI, reply with the complete note, and nothing else, as your final message.]"
+	fallbackInstruction = "\n\n[Save the note with the save_handoff tool; the hive CLI cannot save it from here. If the tool fails, reply with the complete note, and nothing else, as your final message.]"
 	truncatedMarker     = "\n\n[... truncated to fit the size limit ...]"
 )
 
@@ -346,6 +346,9 @@ func (k *Keeper) Save(ctx context.Context, hasContext bool, fetchPrompt func(con
 	if ctx.Err() != nil {
 		return
 	}
+	if k.saved.version != "" {
+		return // saved with the save_handoff tool; its receipt names it
+	}
 
 	// Versions are unique per write: a verified note of another version than
 	// the old one is newer than the turn's start. A read proves only that it
@@ -386,6 +389,33 @@ func (k *Keeper) Save(ctx context.Context, hasContext bool, fetchPrompt func(con
 	}
 	k.noteSaved(note)
 	k.logf("handoff: the agent saved no note; saved a fallback (%d bytes)", len(text))
+}
+
+// SaveFromTurn stores content, the note the agent gave the save_handoff tool
+// during the handoff turn, through the Store (with the session's writer
+// proof, which no tool process sees). The Put receipt names the note as this
+// drain's. It returns the tool result for the agent, never the proof.
+func (k *Keeper) SaveFromTurn(ctx context.Context, content string) string {
+	switch {
+	case k == nil || k.unsupported:
+		return "error: handoff notes are not available here"
+	case !k.saving || k.revoked:
+		return "error: no handoff note is being saved now"
+	}
+	text := clip(strings.TrimSpace(content), hive.MaxHandoffBytes)
+	note, err := k.store.Put(ctx, text)
+	switch {
+	case errors.Is(err, hive.ErrHandoffStale):
+		k.revoked = true // final: never sent again, and no fallback either
+		k.logf("handoff: Hive refused the agent's note because the agent's permissions changed since this session booted")
+		return "error: Hive refused the note: your permissions changed since this session started. Do not retry."
+	case err != nil:
+		k.logf("handoff: saving the agent's note failed: %v", err)
+		return "error: saving the note failed; reply with the complete note as your final message instead"
+	}
+	k.noteSaved(note)
+	k.logf("handoff: the agent saved its note (%d bytes)", len(text))
+	return "handoff note saved"
 }
 
 // DrainEnded is called when the runner goes back to work after a drain. The

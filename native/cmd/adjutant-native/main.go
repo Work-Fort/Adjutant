@@ -430,10 +430,9 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 	var bindings toolBindings
 	bindings.Set(prov.ToolBindings)
 	bashEnv = append(bashEnv, bindings.Environ(cfg)...)
-	// The session's handoff writer proof, for `hive handoff set`. It is
-	// never in bashEnv: only the foreground bash tool of an authorized
-	// handoff turn gets it (handoffTurn), never background jobs, one-shots,
-	// workers or ordinary turns. It stays the one of this boot also when
+	// The session's handoff writer proof stays runner-side: no shell, job,
+	// worker or one-shot ever gets it. Only the save_handoff tool of an
+	// authorized handoff turn uses it (handoffTurn), through the Keeper. It stays the one of this boot also when
 	// provisioning is read again, so that Hive refuses notes derived from
 	// history built with permissions the agent has lost since, and it is
 	// dropped for good on a revocation.
@@ -514,15 +513,13 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		// fails otherwise is an error: the runner then sends nothing built
 		// from the history rather than the last known, unverified prompt.
 		loaded := newLoadedContext(prov)
-		// dropHandoffProof takes the session's handoff writer proof out of
-		// the bash tool's environment once permissions were revoked: the
-		// agent's CLI then writes no note derived from the revoked history.
-		// It is never replaced by a refreshed one for the same history.
+		// dropHandoffProof forgets the session's handoff writer proof once
+		// permissions were revoked and turns the save_handoff tool off: no
+		// note derived from the revoked history is written. It is never
+		// replaced by a refreshed one for the same history.
 		dropHandoffProof := func() {
-			if handoffProof != "" {
-				handoffProof = ""
-				runner.SetBashEnv(bashEnv) // also mid handoff turn
-			}
+			handoffProof = ""
+			runner.SetHandoffSaver(nil) // also mid handoff turn
 		}
 		runner.SetAuthorizationRefresher(func(refreshCtx context.Context) (loop.Authorization, error) {
 			q := memoryQuery(cfg, model)
@@ -692,10 +689,12 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		state.Begin()
 		var err error
 		if handoffProof != "" {
-			// The proof reaches the foreground bash tool for this turn
-			// only; a revocation during it drops it (dropHandoffProof).
-			runner.SetBashEnv(withHandoffProof(bashEnv, handoffProof))
-			defer runner.SetBashEnv(bashEnv)
+			// The agent saves its note with the save_handoff tool, which
+			// Puts it runner-side: the proof never reaches a tool process,
+			// and the Put receipt names the note as this drain's. A
+			// revocation during the turn turns it off (dropHandoffProof).
+			runner.SetHandoffSaver(note.SaveFromTurn)
+			defer runner.SetHandoffSaver(nil)
 		}
 		turnID := inTurn(func() { _, err = runner.HandleBurstAbortingOnRevocation(turnCtx, prompt+background.HandoffNotice()) })
 		live.Progress()

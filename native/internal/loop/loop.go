@@ -62,6 +62,7 @@ type Runner struct {
 	steerFn          func() string
 	noticeFn         func(int) string
 	holdFn           func(command string) string
+	handoffSave      func(ctx context.Context, content string) string // set during an authorized handoff turn
 	acceptedFn       func()
 	progressFn       func()
 	responseFn       func(llm.ChatResponse)
@@ -271,6 +272,14 @@ func (r *Runner) SetNoticeFunc(fn func(int) string) {
 // SetHoldFunc registers a callback asked before every bash command that the
 // guardrail allows. A text it returns refuses the command and is its result,
 // such as a worker's hand-in held for Sharkfin messages.
+// SetHandoffSaver makes the save_handoff tool work: fn stores the agent's
+// note runner-side (the writer proof never reaches a tool process) and returns
+// the tool result. nil (the default) makes the tool refuse. Set it only for an
+// authorized handoff turn.
+func (r *Runner) SetHandoffSaver(fn func(ctx context.Context, content string) string) {
+	r.handoffSave = fn
+}
+
 func (r *Runner) SetHoldFunc(fn func(command string) string) {
 	r.holdFn = fn
 }
@@ -596,6 +605,20 @@ func (r *Runner) runTextToolCall(ctx context.Context, tc llm.ToolCall) string {
 		return r.runBash(ctx, tc.Function.Arguments)
 	case "record_summary":
 		return "summary recorded"
+	case "save_handoff":
+		if r.handoffSave == nil {
+			return "error: save_handoff works only when you are asked for a handoff note before a restart"
+		}
+		var args struct {
+			Content string `json:"content"`
+		}
+		if err := json.Unmarshal([]byte(tc.Function.Arguments), &args); err != nil {
+			return fmt.Sprintf("error: invalid save_handoff arguments: %v", err)
+		}
+		if strings.TrimSpace(args.Content) == "" {
+			return "error: content must not be empty"
+		}
+		return r.handoffSave(ctx, args.Content)
 	default:
 		return fmt.Sprintf("error: unknown tool %q", tc.Function.Name)
 	}
@@ -973,6 +996,23 @@ func defaultTools() []llm.Tool {
 						},
 					},
 					"required": []string{"path"},
+				},
+			},
+		},
+		{
+			Type: "function",
+			Function: llm.ToolFunction{
+				Name:        "save_handoff",
+				Description: "Save your handoff note for your next session before a restart (Markdown, at most 32 KiB). It works only when you are asked for a handoff note; it replaces any earlier note.",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"content": map[string]any{
+							"type":        "string",
+							"description": "The complete handoff note",
+						},
+					},
+					"required": []string{"content"},
 				},
 			},
 		},
