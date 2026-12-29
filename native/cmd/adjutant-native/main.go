@@ -430,6 +430,13 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 	var bindings toolBindings
 	bindings.Set(prov.ToolBindings)
 	bashEnv = append(bashEnv, bindings.Environ(cfg)...)
+	// The session's handoff writer proof, for `hive handoff set`. It stays
+	// the one of this boot also when provisioning is read again (a reload
+	// keeps the variable), so that Hive refuses notes derived from history
+	// built with permissions the agent has lost since.
+	if prov.HandoffContextRef != "" {
+		bashEnv = append(bashEnv, hive.HandoffContextEnv+"="+prov.HandoffContextRef)
+	}
 	var author gitauthor.Author       // of a worker
 	var reporter *handinreport.Sender // posts a worker's hand-in report
 	if flowWorker {
@@ -451,11 +458,11 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 	headlessDefault := *promptFile != "" && !cfg.BootstrapFileSet
 	var note *handoff.Keeper // nil (does nothing) without Hive and for one-shot runs
 	if cfg.HiveURL != "" && !oneShot {
-		store, err := hive.NewHandoffClient(cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, cfg.HiveRetryInterval)
+		store, err := hive.NewHandoffClient(cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, cfg.HiveRetryInterval, prov.HandoffContextRef)
 		if err != nil {
 			log.Printf("adjutant-native: handoff notes unavailable: %v", err)
 		} else {
-			note = handoff.Open(ctx, store, prov.Handoff, cfg.StateDir, logf)
+			note = handoff.Open(ctx, store, prov.Handoff, cfg.StateDir, prov.HandoffContextRef != "", logf)
 		}
 	}
 	promptName, promptProv := agentName, prov

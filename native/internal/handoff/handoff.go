@@ -3,9 +3,13 @@
 // Package handoff carries an agent's work across a restart: a note is saved to
 // Hive at the end of a drain, and the next boot resumes from it.
 //
-// Hive's DELETE has no version check, so a late one could remove a newer note.
-// All Keeper methods therefore run on the turn loop's goroutine, and Save only
-// lets a note be written after Hive confirmed that the old one is gone.
+// Hive fences notes against permission changes, also across hosts: every write
+// carries the writer proof the session booted with (Hive refuses it once the
+// agent lost permissions since), every committed write gets a new opaque
+// note_version, and a delete names the exact version it removes (If-Match).
+// Hive withholds notes it does not vouch for, and a note without a version is
+// never resumed or deleted. All Keeper methods run on the turn loop's
+// goroutine.
 package handoff
 
 import (
@@ -40,11 +44,12 @@ const (
 	truncatedMarker     = "\n\n[... truncated to fit the size limit ...]"
 )
 
-// Store is the part of hive.HandoffClient the Keeper uses.
+// Store is the part of hive.HandoffClient the Keeper uses. Put sends the
+// session's writer proof; Delete removes only the given note version.
 type Store interface {
 	Get(ctx context.Context) (hive.HandoffNote, bool, error)
 	Put(ctx context.Context, content string) (hive.HandoffNote, error)
-	Delete(ctx context.Context) error
+	Delete(ctx context.Context, version string) error
 }
 
 // TurnFunc runs the handoff turn, including prompt_done, and returns a function
@@ -62,15 +67,21 @@ type Keeper struct {
 	state resumeState
 
 	unsupported bool
-	saving      bool   // a handoff turn ran during the current drain
-	savedAt     string // updated_at of the note saved by it, if known
-	revoked     bool   // the handoff turn of this drain was cut off by a revocation
+	saving      bool      // a handoff turn ran during the current drain
+	saved       savedNote // the note saved by it, if known
+	before      string    // version of the note found before that turn
+	revoked     bool      // the handoff turn of this drain was cut off by a revocation
 }
+
+// savedNote names a note this session saved.
+type savedNote struct{ version, updatedAt string }
 
 // resumeState is the content of StateFile and belongs to one version of a note.
 type resumeState struct {
-	UpdatedAt string `json:"updated_at"`
-	Attempts  int    `json:"attempts"`
+	// NoteVersion is Hive's note_version of the note; UpdatedAt is for logs.
+	NoteVersion string `json:"note_version,omitempty"`
+	UpdatedAt   string `json:"updated_at"`
+	Attempts    int    `json:"attempts"`
 	// Done marks a note that must not be resumed even if deleting it failed.
 	Done bool `json:"done,omitempty"`
 	// DiscardPending marks that whatever note is in Hive was written from
@@ -80,29 +91,46 @@ type resumeState struct {
 }
 
 // Open returns a Keeper for the note found in the boot provisioning, if any.
-func Open(ctx context.Context, store Store, note *hive.HandoffNote, stateDir string, logf func(string, ...any)) *Keeper {
+// fenced tells whether Hive gave the session a writer proof
+// (ProvisioningResponse.HandoffContextRef): without one Hive cannot keep a note
+// written with lost permissions from a later session, so none is saved.
+func Open(ctx context.Context, store Store, note *hive.HandoffNote, stateDir string, fenced bool, logf func(string, ...any)) *Keeper {
 	k := &Keeper{store: store, path: filepath.Join(stateDir, StateFile), logf: logf}
 	k.state = k.load()
+	if !fenced {
+		k.unsupported = true
+		logf("handoff: this Hive does not bind handoff notes to the agent's permissions; restarting without them")
+	}
 	empty := note == nil || strings.TrimSpace(note.Content) == ""
 	if k.state.DiscardPending {
 		// A note of a drain cut off by a revocation is never resumed. The
-		// marker is cleared only once Hive confirmed the delete, also when
-		// the boot provisioning carried no note.
-		if !empty {
-			logf("handoff: not resuming the note of %s: it may hold revoked context; removing it", note.UpdatedAt)
+		// boot note, whatever its version, is removed by the version
+		// observed here; the marker stays until Hive confirmed that.
+		// Without a verified note Hive serves nothing that could be resumed.
+		if empty || !note.Verified() {
+			k.clearState()
+			return k
 		}
+		logf("handoff: not resuming the note of %s: it may hold revoked context; removing it", note.UpdatedAt)
+		k.state.NoteVersion = note.Version
 		k.confirmDiscard(ctx)
 		return k
 	}
 	if empty {
 		return k
 	}
-	if k.state.UpdatedAt != note.UpdatedAt {
-		k.state = resumeState{UpdatedAt: note.UpdatedAt}
+	if !note.Verified() {
+		// An older Hive sent it: no version, so nothing vouches that it was
+		// written with the agent's current permissions.
+		logf("handoff: not resuming the note of %s: Hive did not verify it (no note version)", note.UpdatedAt)
+		return k
+	}
+	if k.state.NoteVersion != note.Version {
+		k.state = resumeState{NoteVersion: note.Version, UpdatedAt: note.UpdatedAt}
 	}
 	if k.state.Done {
 		logf("handoff: note of %s was already used; removing it", note.UpdatedAt)
-		k.delete(ctx)
+		k.delete(ctx, note.Version)
 		return k
 	}
 	if k.state.Attempts >= MaxAttempts {
@@ -159,7 +187,7 @@ func (k *Keeper) End(ctx context.Context, ok bool) {
 	case ok:
 		k.logf("handoff: resumed from the note of %s", k.note.UpdatedAt)
 		k.note = nil
-		k.retire(ctx, k.state.UpdatedAt)
+		k.retire(ctx, savedNote{k.state.NoteVersion, k.state.UpdatedAt})
 	case k.state.Attempts >= MaxAttempts:
 		k.logf("handoff: giving up on the note of %s after %d attempts (it stays in Hive)", k.note.UpdatedAt, k.state.Attempts)
 		k.note = nil
@@ -175,8 +203,11 @@ func (k *Keeper) End(ctx context.Context, ok bool) {
 // removed from Hive (a failure is only logged). A note being saved by the
 // current drain is removed as well, so that a handoff turn cut off by the
 // revocation leaves none behind: a DiscardPending marker is persisted first,
-// so that while Hive has not confirmed the delete no boot resumes any note,
-// and Save accepts no note of that turn and writes no fallback.
+// so that while Hive has not confirmed the delete no boot on this host resumes
+// any note, and Save accepts no note of that turn and writes no fallback. A
+// note whose version is unknown is left to Hive, which refuses writes with the
+// session's stale proof and invalidates the notes of revoked permissions, so
+// that a later session on another host cannot resume it either.
 func (k *Keeper) Revoke(ctx context.Context) {
 	switch {
 	case k == nil:
@@ -184,14 +215,14 @@ func (k *Keeper) Revoke(ctx context.Context) {
 	case k.Pending():
 		k.logf("handoff: dropping the note of %s: context it may hold was revoked", k.note.UpdatedAt)
 		k.note = nil
-		k.retire(ctx, k.state.UpdatedAt)
+		k.retire(ctx, savedNote{k.state.NoteVersion, k.state.UpdatedAt})
 	case k.saving:
 		k.logf("handoff: removing the note of this drain: context it may hold was revoked")
 		// The marker is persisted before the delete: if the delete fails,
 		// no later boot resumes a note this drain may have written, even
 		// one whose version is unknown.
-		k.state = resumeState{UpdatedAt: k.savedAt, Done: k.savedAt != "", DiscardPending: true}
-		k.saving, k.savedAt, k.revoked = false, "", true
+		k.state = resumeState{NoteVersion: k.saved.version, UpdatedAt: k.saved.updatedAt, Done: k.saved.version != "", DiscardPending: true}
+		k.saving, k.saved, k.revoked = false, savedNote{}, true
 		if err := k.save(); err != nil {
 			k.logf("handoff: marking the note as discarded failed: %v", err)
 		}
@@ -199,13 +230,17 @@ func (k *Keeper) Revoke(ctx context.Context) {
 	}
 }
 
-// confirmDiscard removes a note marked DiscardPending and clears the marker
-// once Hive confirmed it.
+// confirmDiscard removes the note marked DiscardPending, if its version is
+// known, and clears the marker once Hive confirmed it.
 func (k *Keeper) confirmDiscard(ctx context.Context) {
-	if !k.state.DiscardPending {
+	switch {
+	case !k.state.DiscardPending:
+		return
+	case k.state.NoteVersion == "":
+		k.logf("handoff: the note's version is unknown; Hive invalidates it, and no boot here resumes a note until one is removed")
 		return
 	}
-	if err := k.store.Delete(ctx); err != nil {
+	if err := k.store.Delete(ctx, k.state.NoteVersion); err != nil {
 		k.logf("handoff: removing the note failed (it stays discarded): %v", err)
 		return
 	}
@@ -246,17 +281,31 @@ func (k *Keeper) Save(ctx context.Context, hasContext bool, fetchPrompt func(con
 		k.logf("handoff: nothing to hand over; no note needed")
 		return
 	}
-	if err := k.store.Delete(ctx); err != nil {
-		if errors.Is(err, hive.ErrHandoffUnsupported) {
+	// A note this Keeper knows (or one marked DiscardPending) is removed by
+	// its version. Any other note is left alone: a new note replaces it, and
+	// its version tells it apart from the note of this turn.
+	old, found, err := k.store.Get(ctx)
+	if err != nil {
+		k.logf("handoff: skipped, cannot check for the old note: %v", err)
+		return
+	}
+	if !found || !old.Verified() {
+		old = hive.HandoffNote{}
+	}
+	if old.Version != "" && (old.Version == k.state.NoteVersion || k.state.DiscardPending) {
+		switch err := k.store.Delete(ctx, old.Version); {
+		case errors.Is(err, hive.ErrHandoffUnsupported):
 			k.unsupported = true
 			k.logf("handoff: this Hive does not support handoff notes; restarting without them")
 			return
+		case errors.Is(err, hive.ErrHandoffChanged):
+			// Another version replaced it; that one is left alone.
+		case err != nil:
+			k.logf("handoff: skipped, cannot clear the old note: %v", err)
+			return
+		case k.state.DiscardPending:
+			k.clearState() // the discarded note is gone now
 		}
-		k.logf("handoff: skipped, cannot clear the old note: %v", err)
-		return
-	}
-	if k.state.DiscardPending {
-		k.clearState() // the discarded note is gone now
 	}
 
 	prompt, err := fetchPrompt(ctx)
@@ -269,7 +318,7 @@ func (k *Keeper) Save(ctx context.Context, hasContext bool, fetchPrompt func(con
 	if ctx.Err() != nil {
 		return
 	}
-	k.saving, k.savedAt, k.revoked = true, "", false
+	k.saving, k.saved, k.before, k.revoked = true, savedNote{}, old.Version, false
 	fallback := turn(ctx, strings.TrimSpace(prompt)+fallbackInstruction)
 	if k.revoked {
 		// A note written by this turn may hold revoked context: it is
@@ -283,14 +332,15 @@ func (k *Keeper) Save(ctx context.Context, hasContext bool, fetchPrompt func(con
 		return
 	}
 
-	// The old note is gone, so any note found now was written by this turn.
+	// Versions are unique per write: a verified note of another version than
+	// the old one was written by this turn.
 	note, found, err := k.store.Get(ctx)
 	if err != nil {
 		k.logf("handoff: cannot check for the note, leaving it as it is: %v", err)
 		return
 	}
-	if found && strings.TrimSpace(note.Content) != "" {
-		k.savedAt = note.UpdatedAt
+	if found && note.Verified() && note.Version != old.Version && strings.TrimSpace(note.Content) != "" {
+		k.noteSaved(note)
 		k.logf("handoff: the agent saved its note (%d bytes)", len(note.Content))
 		return
 	}
@@ -301,11 +351,17 @@ func (k *Keeper) Save(ctx context.Context, hasContext bool, fetchPrompt func(con
 		return
 	}
 	note, err = k.store.Put(ctx, text)
+	if errors.Is(err, hive.ErrHandoffStale) {
+		// Final: the text comes from history built with permissions the
+		// agent has lost since. It is never sent again.
+		k.logf("handoff: no note saved: Hive refused it because the agent's permissions changed since this session booted")
+		return
+	}
 	if err != nil {
 		k.logf("handoff: saving the fallback note failed: %v", err)
 		return
 	}
-	k.savedAt = note.UpdatedAt
+	k.noteSaved(note)
 	k.logf("handoff: the agent saved no note; saved a fallback (%d bytes)", len(text))
 }
 
@@ -318,24 +374,50 @@ func (k *Keeper) DrainEnded(ctx context.Context) bool {
 	}
 	k.saving = false
 	k.logf("handoff: the drain ended without a restart; removing the note")
-	k.retire(ctx, k.savedAt)
+	if k.saved.version == "" {
+		// The turn was cut off before its note was looked up. Permissions
+		// did not change (Revoke ends saving), so the note of another
+		// version than the one before the turn is this drain's own.
+		if note, found, err := k.store.Get(ctx); err == nil && found && note.Verified() && note.Version != k.before {
+			k.saved = savedNote{version: note.Version, updatedAt: note.UpdatedAt}
+		}
+	}
+	k.retire(ctx, k.saved)
 	return true
 }
 
-// retire removes the note of updatedAt ("" if unknown). It is marked first, so
-// that a later boot ignores it even if the delete fails.
-func (k *Keeper) retire(ctx context.Context, updatedAt string) {
-	if updatedAt != "" {
-		k.state = resumeState{UpdatedAt: updatedAt, Done: true}
-		if err := k.save(); err != nil {
-			k.logf("handoff: marking the note as used failed: %v", err)
-		}
+// noteSaved records a note this drain committed. A version that replaced a
+// note marked DiscardPending ends the marker.
+func (k *Keeper) noteSaved(note hive.HandoffNote) {
+	k.saved = savedNote{version: note.Version, updatedAt: note.UpdatedAt}
+	if !note.Verified() {
+		k.saved = savedNote{}
 	}
-	k.delete(ctx)
+	if k.state.DiscardPending && k.saved.version != "" {
+		k.clearState()
+	}
 }
 
-func (k *Keeper) delete(ctx context.Context) {
-	if err := k.store.Delete(ctx); err != nil {
+// retire removes note n. It is marked first, so that a later boot ignores it
+// even if the delete fails. Without a version (unknown, or an unverified note)
+// nothing is deleted: no later session resumes a note without one, and Hive
+// invalidates the notes of revoked permissions.
+func (k *Keeper) retire(ctx context.Context, n savedNote) {
+	if n.version == "" {
+		return
+	}
+	k.state = resumeState{NoteVersion: n.version, UpdatedAt: n.updatedAt, Done: true}
+	if err := k.save(); err != nil {
+		k.logf("handoff: marking the note as used failed: %v", err)
+	}
+	k.delete(ctx, n.version)
+}
+
+func (k *Keeper) delete(ctx context.Context, version string) {
+	switch err := k.store.Delete(ctx, version); {
+	case errors.Is(err, hive.ErrHandoffChanged):
+		k.logf("handoff: the note was replaced since; leaving the new one")
+	case err != nil:
 		k.logf("handoff: removing the note failed: %v", err)
 	}
 }

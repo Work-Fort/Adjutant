@@ -79,6 +79,7 @@ func decodeProvisioning(body []byte) (ProvisioningResponse, error) {
 		OrgMemory:             documents(in.GetOrgMemory()),
 		ProjectMemory:         documents(in.GetProjectMemory()),
 		ShutdownHandoffPrompt: in.GetShutdownHandoffPrompt(),
+		HandoffContextRef:     in.GetHandoffContextRef(),
 		Wakeable:              in.Wakeable,
 		Model:                 in.GetModel(),
 		Tier:                  in.GetTier(),
@@ -118,7 +119,7 @@ func decodeProvisioning(body []byte) (ProvisioningResponse, error) {
 	}
 	out.ToolBindings = toolBindings(in.GetToolBindings())
 	if h := in.GetHandoff(); h != nil {
-		out.Handoff = &HandoffNote{Content: h.GetContent(), UpdatedAt: rawStamp(legacy.Handoff, h.GetUpdatedAt())}
+		out.Handoff = &HandoffNote{Content: h.GetContent(), UpdatedAt: rawStamp(legacy.Handoff, h.GetUpdatedAt()), Version: h.GetNoteVersion()}
 	}
 	return out, nil
 }
@@ -218,7 +219,7 @@ func decodeHandoff(body []byte) (HandoffNote, error) {
 	if err := decode("handoff", body, &in); err != nil {
 		return HandoffNote{}, err
 	}
-	return HandoffNote{Content: in.GetContent(), UpdatedAt: rawStamp(body, in.GetUpdatedAt())}, nil
+	return HandoffNote{Content: in.GetContent(), UpdatedAt: rawStamp(body, in.GetUpdatedAt()), Version: in.GetNoteVersion()}, nil
 }
 
 // rawStamp is the updated_at string of body exactly as Hive sent it, which

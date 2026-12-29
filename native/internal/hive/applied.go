@@ -90,7 +90,7 @@ func (c *AppliedProfileClient) Put(ctx context.Context, applied AppliedProfile) 
 		return status, err
 	}
 	h := &HandoffClient{http: c.http, endpoint: c.endpoint, token: c.token}
-	code, body, err := h.once(ctx, http.MethodPut, payload)
+	code, body, err := h.once(ctx, http.MethodPut, payload, "")
 	switch {
 	case err != nil:
 		return status, fmt.Errorf("put applied profile: %w", err)
