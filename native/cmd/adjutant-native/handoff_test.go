@@ -605,3 +605,28 @@ func TestHandoffProofOnlyInTheHandoffTurn(t *testing.T) {
 	}
 	h.sigterm(5 * time.Second)
 }
+
+// A revocation turns handoff writes off for the rest of the boot: once Hive
+// grants access again, a later drain writes no note, neither the agent's
+// (save_handoff) nor a fallback.
+func TestRevocationDisablesHandoffWritesForTheBoot(t *testing.T) {
+	h, hive, _ := handoffDaemon(t, refreshEnv)
+	h.agentSaves(noteContent)
+	h.fallsBackTo("FALLBACK-NOTE")
+	h.start()
+	h.work()
+
+	hive.set(func() { forbidAgent(hive) })
+	h.forceRefresh()
+	hive.set(func() { hive.provStatus = 0 }) // access restored
+	h.forceRefresh()
+
+	h.drained()
+	if got := hive.calls(); strings.Contains(got, "PUT") {
+		t.Fatalf("hive calls %q after a revocation, want no PUT", got)
+	}
+	if got := hive.note(); got != "" {
+		t.Fatalf("note %q written after a revocation", got)
+	}
+	h.sigterm(5 * time.Second)
+}

@@ -343,31 +343,30 @@ func TestChildDoesNotSeeInheritedFD(t *testing.T) {
 	}
 }
 
-// The handoff writer proof never comes from the runner's environment, though
-// HIVE_ is inherited: only an explicit value passes, and a real child sees
-// exactly that.
-func TestToolEnvScrubsInheritedHandoffProof(t *testing.T) {
+// The handoff writer proof reaches no child, though HIVE_ is inherited: not
+// from the runner's environment, and not as an explicit value either.
+func TestToolEnvDeniesHandoffProof(t *testing.T) {
 	const key = "HIVE_HANDOFF_CONTEXT_REF"
 	environ := []string{"PATH=/bin", "HIVE_URL=http://hive", key + "=inherited-sentinel"}
 	env := envMap(toolEnv(environ, nil))
 	if _, ok := env[key]; ok || env["HIVE_URL"] != "http://hive" {
 		t.Fatalf("inherited proof passed or HIVE_URL dropped: %v", env)
 	}
-	if got := envMap(toolEnv(environ, []string{key + "=explicit"}))[key]; got != "explicit" {
-		t.Fatalf("explicit proof %q, want explicit", got)
+	if _, ok := envMap(toolEnv(environ, []string{key + "=explicit"}))[key]; ok {
+		t.Fatal("explicit proof passed to a tool")
+	}
+	if _, ok := envMap(runnerEnv(environ, []string{key + "=explicit"}))[key]; ok {
+		t.Fatal("explicit proof passed to a runner helper")
 	}
 
 	t.Setenv(key, "inherited-sentinel")
-	for _, tc := range []struct {
-		env  []string
-		want string
-	}{{nil, ""}, {ToolEnv(), ""}, {ToolEnv(key + "=explicit"), "explicit"}} {
-		out, err := Tool(context.Background(), t.TempDir(), tc.env, "/bin/sh", "-c", `printf %s "$`+key+`"`).Output()
+	for _, env := range [][]string{nil, ToolEnv(), ToolEnv(key + "=explicit"), append(ToolEnv(), key+"=explicit")} {
+		out, err := Tool(context.Background(), t.TempDir(), env, "/bin/sh", "-c", `printf %s "${`+key+`-unset}"`).Output()
 		if err != nil {
 			t.Fatal(err)
 		}
-		if string(out) != tc.want {
-			t.Fatalf("child saw proof %q, want %q", out, tc.want)
+		if string(out) != "unset" {
+			t.Fatalf("child saw proof %q, want it unset", out)
 		}
 	}
 }
