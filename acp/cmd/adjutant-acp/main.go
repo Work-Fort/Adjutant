@@ -910,7 +910,14 @@ func run() (exitCode int) {
 		if err != nil {
 			log.Printf("adjutant-acp: handoff notes unavailable: %v", err)
 		} else {
-			note = handoff.Open(ctx, store, prov.Handoff, cfg.StateDir, handoffContextRef != "", logf)
+			bootNote := prov.Handoff
+			if handoffRevoked {
+				// Hive rejected the authorization before the keeper opened:
+				// Open must not delete a used note either.
+				store.DisableWrites()
+				bootNote = nil
+			}
+			note = handoff.Open(ctx, store, bootNote, cfg.StateDir, handoffContextRef != "", logf)
 			if handoffRevoked {
 				note.Revoke()
 			}
@@ -1040,6 +1047,14 @@ func run() (exitCode int) {
 			},
 			Apply:   func(_ context.Context, p *config.Profile) error { return reloadProfile(p) },
 			Skipped: func(ctx context.Context) { applied.Resend(ctx, appliedProfile(cfg)) },
+			// A rejected authorization between turns revokes the handoff
+			// and closes the live session: the next turn must start a new
+			// one on fresh provisioning, which fails closed while Hive
+			// still refuses.
+			Rejected: func() {
+				revokeHandoff()
+				closeSession()
+			},
 		}
 	}
 

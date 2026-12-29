@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -241,5 +242,38 @@ func TestRefreshProvisioningDoesNotFallBackOn403(t *testing.T) {
 	_, err = RefreshProvisioningFor(context.Background(), srv.URL, "tok", config.TLSConfig{}, 1, time.Millisecond, ProvisioningQuery{})
 	if err == nil || AuthorizationRejected(err) {
 		t.Errorf("unreachable: err %v must not be an authorization rejection", err)
+	}
+}
+
+// A 401 or 403 whose body is cut off is still a rejection: it is not retried
+// (a retry could get a 200 and erase it) and never falls back to /v1/agents/me.
+func TestRefreshProvisioningTruncatedRejection(t *testing.T) {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			var provisioning, me atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/v1/agents/me/provisioning":
+					provisioning.Add(1)
+					w.Header().Set("Content-Length", "100")
+					w.WriteHeader(status)
+					_, _ = w.Write([]byte("short")) // the server drops the connection
+				case "/v1/agents/me":
+					me.Add(1)
+					_, _ = w.Write([]byte(`{"Name":"acp-fallback","Runtime":"acp"}`))
+				}
+			}))
+			defer srv.Close()
+			_, err := RefreshProvisioningFor(context.Background(), srv.URL, "tok", config.TLSConfig{}, 3, time.Millisecond, ProvisioningQuery{})
+			if !AuthorizationRejected(err) {
+				t.Fatalf("err %v, want an authorization rejection", err)
+			}
+			if n := provisioning.Load(); n != 1 {
+				t.Errorf("%d provisioning requests, want 1 (no retry)", n)
+			}
+			if n := me.Load(); n != 0 {
+				t.Errorf("%d /v1/agents/me requests, want 0", n)
+			}
+		})
 	}
 }

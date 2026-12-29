@@ -64,6 +64,8 @@ type profileHive struct {
 	reports []string // applied-profile reports: "<revision> <harness> <model>"
 	status  int      // non-zero: provisioning answers with this HTTP status; <0 drops the connection
 	memory  string   // agent memory content, if any
+	handoff string   // non-empty: provisioning sends a writer proof and this handoff note
+	writes  []string // PUT and DELETE requests of /v1/agents/me/handoff, in order
 }
 
 func (p *profileHive) set(profile string) {
@@ -131,6 +133,11 @@ func newProfileDaemon(t *testing.T, profile string, env map[string]string) *prof
 			fmt.Fprintf(w, `{"agent_id":"widget-dev","applied_profile_revision":%d,"in_sync":true}`, in.Revision)
 			return
 		}
+		if r.URL.Path == "/v1/agents/me/handoff" && r.Method != http.MethodGet {
+			p.writes = append(p.writes, r.Method)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		if r.URL.Path != "/v1/agents/me/provisioning" {
 			http.NotFound(w, r)
 			return
@@ -149,6 +156,9 @@ func newProfileDaemon(t *testing.T, profile string, env map[string]string) *prof
 		memory := ""
 		if p.memory != "" {
 			memory = fmt.Sprintf(`,"memory":[{"ID":"doc_1","Kind":"agent","Title":"Notes","Content":%q}]`, p.memory)
+		}
+		if p.handoff != "" {
+			memory += fmt.Sprintf(`,"handoff_context_ref":"proof-of-this-session","shutdown_handoff_prompt":"HANDOFF-PLEASE","handoff":{"agent_id":"widget-dev","content":%q,"updated_at":"2026-12-15T06:00:01Z","note_version":"nv-1"}`, p.handoff)
 		}
 		fmt.Fprintf(w, `{"agent":{"id":"widget-dev","name":"Widget Dev","runtime":%q},"profile":%s%s}`, cmp.Or(p.runtime, "acp"), p.profile, memory)
 	}))

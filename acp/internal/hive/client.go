@@ -385,6 +385,11 @@ func fetchOnce(ctx context.Context, client *http.Client, endpoint, token string)
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	if err != nil {
+		// HTTP 401 and 403 are Hive's answer even when the body is cut off:
+		// retrying could get a 200 and erase the rejection.
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			return resp.StatusCode, body, false, &HTTPError{Status: resp.StatusCode, Body: string(body)}
+		}
 		return resp.StatusCode, nil, true, err
 	}
 
