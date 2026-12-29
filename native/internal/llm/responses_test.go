@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -228,6 +229,101 @@ func TestResponsesPlanUsage(t *testing.T) {
 		{"type":"message","role":"developer","content":"sys"},{"type":"message","role":"user","content":"hi"}]}`)
 	if got := any(srv.bodies[0]); !reflect.DeepEqual(got, want) {
 		t.Fatalf("body = %v", got)
+	}
+}
+
+// captureLog collects the standard logger's output for the test.
+func captureLog(t *testing.T) *strings.Builder {
+	t.Helper()
+	var buf strings.Builder
+	prev, flags := log.Writer(), log.Flags()
+	log.SetOutput(&buf)
+	log.SetFlags(0)
+	t.Cleanup(func() { log.SetOutput(prev); log.SetFlags(flags) })
+	return &buf
+}
+
+const metadataEvent = `{"type":"response.metadata","sequence_number":3,"metadata":{"plan_type":"SENTINEL_PLAN"},` +
+	`"rate_limits":{"primary":{"used_percent":"SENTINEL_PCT"},"window_minutes":"SENTINEL_WIN"},"account_id":"SENTINEL_ID",` +
+	`"cli\u0001note, x":"SENTINEL_CTRL","usage_window":"SENTINEL_SCALAR"}`
+
+func TestResponsesMetadataKeysLoggedOnce(t *testing.T) {
+	logs := captureLog(t)
+	other := strings.Replace(metadataEvent, `"account_id"`, `"other_key"`, 1)
+	srv := newResponsesServer(t,
+		reply{body: events(metadataEvent, metadataEvent) + completed(finalAnswer)},
+		reply{body: events(other) + completed(finalAnswer)})
+	c := srv.client(t, func(o *llm.ResponsesOptions) { o.PlanUsage = true })
+	for range 2 {
+		if _, err := c.Complete(context.Background(), llm.ChatRequest{Model: "m"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := logs.String()
+	want := "adjutant-native: response.metadata keys: account_id,cli?note__x,metadata,metadata.plan_type," +
+		"rate_limits,rate_limits.primary,rate_limits.window_minutes,sequence_number,type,usage_window\n"
+	if got != want {
+		t.Fatalf("logs = %q, want %q", got, want)
+	}
+	if strings.Contains(got, "SENTINEL") || strings.Contains(got, "other_key") {
+		t.Fatalf("logged values or a second event: %q", got)
+	}
+}
+
+func TestResponsesMetadataKeysNotLoggedWithoutPlan(t *testing.T) {
+	logs := captureLog(t)
+	srv := newResponsesServer(t, reply{body: events(metadataEvent) + completed(finalAnswer)})
+	if _, err := srv.client(t, nil).Complete(context.Background(), llm.ChatRequest{Model: "m"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := logs.String(); got != "" {
+		t.Fatalf("logs = %q", got)
+	}
+}
+
+func TestResponsesMetadataKeysBounded(t *testing.T) {
+	logs := captureLog(t)
+	ev := map[string]any{"type": "response.metadata", strings.Repeat("k", 200): 1}
+	for i := range 100 {
+		ev[fmt.Sprintf("key_%03d", i)] = "SENTINEL"
+	}
+	raw, _ := json.Marshal(ev)
+	srv := newResponsesServer(t, reply{body: events(string(raw)) + completed(finalAnswer)})
+	c := srv.client(t, func(o *llm.ResponsesOptions) { o.PlanUsage = true })
+	if _, err := c.Complete(context.Background(), llm.ChatRequest{Model: "m"}); err != nil {
+		t.Fatal(err)
+	}
+	line, ok := strings.CutPrefix(strings.TrimSuffix(logs.String(), "\n"), "adjutant-native: response.metadata keys: ")
+	if !ok {
+		t.Fatalf("logs = %q", logs.String())
+	}
+	keys := strings.Split(line, ",")
+	if len(keys) != 65 || keys[64] != "..." || strings.Contains(line, "SENTINEL") {
+		t.Fatalf("keys = %d %q", len(keys), line)
+	}
+	for _, k := range keys {
+		if len(k) > 64 {
+			t.Fatalf("key %q is too long", k)
+		}
+	}
+}
+
+func TestResponsesMalformedMetadataCompletes(t *testing.T) {
+	for name, ev := range map[string]string{
+		"no metadata":   `{"type":"response.metadata"}`,
+		"null metadata": `{"type":"response.metadata","metadata":null}`,
+		"scalar":        `{"type":"response.metadata","metadata":"x","rate_limits":7}`,
+		"array":         `{"type":"response.metadata","metadata":[1,2],"rate_limits":[]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			captureLog(t)
+			srv := newResponsesServer(t, reply{body: events(ev) + completed(finalAnswer)})
+			c := srv.client(t, func(o *llm.ResponsesOptions) { o.PlanUsage = true })
+			resp, err := c.Complete(context.Background(), llm.ChatRequest{Model: "m"})
+			if err != nil || resp.Message.Content != "done" {
+				t.Fatalf("resp = %+v, err = %v", resp.Message, err)
+			}
+		})
 	}
 }
 
