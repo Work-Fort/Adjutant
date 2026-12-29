@@ -216,6 +216,33 @@ func TestHandoffTerminalStatusWithTruncatedBody(t *testing.T) {
 	}
 }
 
+// A 2xx PUT whose receipt has no valid note_version is committed but
+// unconfirmed: the version is unknown, so it is never sent again.
+func TestHandoffPutReceiptWithoutVersionIsUnconfirmed(t *testing.T) {
+	for _, receipt := range []string{
+		`{"content":"note","updated_at":"2026-12-29T00:00:00Z"}`,
+		`{"content":"note","updated_at":"2026-12-29T00:00:00Z","note_version":""}`,
+		`{"content":"note","updated_at":"2026-12-29T00:00:00Z","note_version":"has space"}`,
+		`{"content":"note","updated_at":"2026-12-29T00:00:00Z","note_version":"q\"uote"}`,
+		`{}`,
+	} {
+		calls := 0
+		c := handoffClient(t, func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(receipt))
+		})
+		note, err := c.Put(context.Background(), "note")
+		if !errors.Is(err, ErrHandoffUnconfirmed) || calls != 1 {
+			t.Fatalf("receipt %s: err=%v calls=%d, want ErrHandoffUnconfirmed after 1 call", receipt, err, calls)
+		}
+		if note != (HandoffNote{}) {
+			t.Fatalf("receipt %s: note=%+v, want none", receipt, note)
+		}
+	}
+}
+
 // A PUT that Hive answered 2xx is committed: a truncated or unreadable
 // receipt never makes the client send it again, and DisableWrites sends
 // nothing at all, for good.

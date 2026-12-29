@@ -124,8 +124,8 @@ func (c *HandoffClient) Get(ctx context.Context) (note HandoffNote, found bool, 
 
 // Put stores content as the note, replacing any other, with the session's
 // writer proof. ErrHandoffStale: Hive refused the proof; discard the content.
-// ErrHandoffUnconfirmed: Hive committed it without a readable receipt.
-// ErrHandoffWritesDisabled: nothing was sent (DisableWrites).
+// ErrHandoffUnconfirmed: Hive committed it without a readable receipt, or
+// with one that has no valid note_version. ErrHandoffWritesDisabled: nothing was sent (DisableWrites).
 func (c *HandoffClient) Put(ctx context.Context, content string) (HandoffNote, error) {
 	var note HandoffNote
 	if c.writesOff.Load() {
@@ -146,12 +146,13 @@ func (c *HandoffClient) Put(ctx context.Context, content string) (HandoffNote, e
 	case status < 200 || status >= 300:
 		return note, fmt.Errorf("put handoff note: HTTP %d", status)
 	}
-	// Committed: without a readable receipt (a body cut off or empty, or not
-	// a note) the version is unknown, and the PUT is not repeated.
+	// Committed: without a readable receipt (a body cut off or empty, not a
+	// note, or a note without a valid note_version) the version is unknown,
+	// and the PUT is not repeated.
 	if len(body) == 0 {
 		return note, ErrHandoffUnconfirmed
 	}
-	if note, err = decodeHandoff(body); err != nil {
+	if note, err = decodeHandoff(body); err != nil || !note.Verified() {
 		return HandoffNote{}, ErrHandoffUnconfirmed
 	}
 	return note, nil
