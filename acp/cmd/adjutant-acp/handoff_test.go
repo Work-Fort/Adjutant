@@ -76,7 +76,7 @@ func newHandoffHive(t *testing.T, runtime string) *handoffHive {
 		case http.MethodPut:
 			var in struct {
 				Content    string `json:"content"`
-				ContextRef string `json:"contextRef"`
+				ContextRef string `json:"context_ref"`
 			}
 			if json.NewDecoder(r.Body).Decode(&in) != nil || in.Content == "" {
 				http.Error(w, "bad content", http.StatusBadRequest)
@@ -394,8 +394,10 @@ func TestNoteIsClearedWhenWorkResumes(t *testing.T) {
 		h.waitFor("note removal", func() bool { return hive.note() == "" })
 		h.sigterm(5 * time.Second)
 	})
+	// The note of a turn cut off before it was observed is not fetched just
+	// to delete it: the next boot discards it by its provisioned version.
 	t.Run("cancel mid-turn", func(t *testing.T) {
-		h, hive, _ := handoffDaemon(t, nil)
+		h, hive, logs := handoffDaemon(t, nil)
 		h.agentSaves(noteContent)
 		h.start()
 		h.work()
@@ -403,9 +405,17 @@ func TestNoteIsClearedWhenWorkResumes(t *testing.T) {
 		h.requireDrainStarted()
 		h.waitFor("note", func() bool { return hive.note() != "" })
 		h.requireDrain("running", "--cancel")
-		h.waitFor("note removal", func() bool { return hive.note() == "" })
 		h.release()
 		h.work()
+		h.sigterm(5 * time.Second)
+		if got := hive.calls(); got != "PUT" {
+			t.Fatalf("hive calls %q", got)
+		}
+		h.start()
+		h.waitFor("note removal", func() bool { return hive.note() == "" })
+		if !strings.Contains(logs.String(), "ended without a restart; removing it") {
+			t.Fatal("the stale note was not discarded at boot")
+		}
 		h.sigterm(5 * time.Second)
 	})
 }

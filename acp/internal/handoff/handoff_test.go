@@ -296,7 +296,7 @@ func TestUnsupportedHiveIsLoggedOnce(t *testing.T) {
 	for range 2 {
 		k.Save(context.Background(), true, noPrompt, f.turn("x", "x", nil))
 	}
-	f.wantOps("get delete")
+	f.wantOps("delete")
 	if n := strings.Count(f.log.String(), "\n"); n != 1 {
 		t.Fatalf("%d log lines, want 1:\n%s", n, f.log.String())
 	}
@@ -344,7 +344,7 @@ func TestSaveDeletesOnlyKnownOldNotes(t *testing.T) {
 	k.note = nil // as after MaxAttempts
 	f.store.ops = nil
 	k.Save(context.Background(), true, noPrompt, f.turn("", "", nil))
-	f.wantOps("get delete turn get")
+	f.wantOps("delete get turn get")
 	if f.store.note != nil {
 		t.Fatal("the known old note survived")
 	}
@@ -376,9 +376,10 @@ func TestRetireLeavesAReplacement(t *testing.T) {
 	}
 }
 
-// A drain cut off before its note was looked up removes the note of a new
-// version, and only that one.
-func TestDrainEndedFindsTheNoteOfACutOffTurn(t *testing.T) {
+// A drain cut off before its note was observed fetches no note just to
+// delete it: the next boot discards a note of another version than the one
+// before the turn, by the version its provisioning shows.
+func TestDrainEndedMarksTheNoteOfACutOffTurn(t *testing.T) {
 	f := newFixture(t, "")
 	k := f.open()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -387,10 +388,28 @@ func TestDrainEndedFindsTheNoteOfACutOffTurn(t *testing.T) {
 		return f.turn("half", "", nil)(ctx, p)
 	})
 	f.store.ops = nil
-	if !k.DrainEnded(context.Background()) || f.store.note != nil {
-		t.Fatal("the note of the cut-off turn was kept")
+	if !k.DrainEnded(context.Background()) || f.store.note == nil {
+		t.Fatal("expected the note to stay until the next boot")
 	}
-	f.wantOps("get delete")
+	f.wantOps("")
+	if f.open().Pending() || f.store.note != nil {
+		t.Fatal("the stale note of the cut-off turn was resumed or kept")
+	}
+	f.wantOps("delete")
+
+	// A note observed by a later drain ends the marker.
+	f = newFixture(t, "")
+	k = f.open()
+	ctx, cancel = context.WithCancel(context.Background())
+	k.Save(ctx, true, noPrompt, func(ctx context.Context, p string) func(context.Context) (string, error) {
+		defer cancel()
+		return f.turn("half", "", nil)(ctx, p)
+	})
+	k.DrainEnded(context.Background())
+	k.Save(context.Background(), true, noPrompt, f.turn("fresh", "", nil))
+	if k := f.open(); !k.Due() || f.store.note == nil || f.store.note.Content != "fresh" {
+		t.Fatalf("the note of a later drain was not resumed: %+v", f.store.note)
+	}
 }
 
 func TestDrainEndedRemovesTheNoteOfThisDrain(t *testing.T) {
@@ -427,7 +446,10 @@ func TestCancelledDrainStoresNothingMore(t *testing.T) {
 		return f.turn("half", "fallback", nil)(ctx, p)
 	})
 	f.wantOps("get turn put")
-	if !k.DrainEnded(context.Background()) || f.store.note != nil {
-		t.Fatal("note of the cancelled drain kept")
+	if !k.DrainEnded(context.Background()) {
+		t.Fatal("the drain ran a handoff turn")
+	}
+	if f.open().Pending() || f.store.note != nil {
+		t.Fatal("note of the cancelled drain resumed or kept")
 	}
 }

@@ -78,7 +78,7 @@ while IFS= read -r line; do
       printf '%s\n' "$line" >> "$FAKE_DIR/prompts"
       if $failing; then printf '{"jsonrpc":"2.0","id":%s,"error":%s}\n' "$id" "${err:-$failed}"; continue; fi
       case "$line" in *HANDOFF-PLEASE*)
-        [ ! -e "$FAKE_DIR/agent-note" ] || printf '{"content":%s,"contextRef":"%s"}' "$(cat "$FAKE_DIR/agent-note")" "${HIVE_HANDOFF_CONTEXT_REF:-}" | curl -sf -o /dev/null -X PUT --data-binary @- "$HIVE_URL/v1/agents/me/handoff"
+        [ ! -e "$FAKE_DIR/agent-note" ] || printf '{"content":%s,"context_ref":"%s"}' "$(cat "$FAKE_DIR/agent-note")" "${HIVE_HANDOFF_CONTEXT_REF:-}" | curl -sf -o /dev/null -X PUT --data-binary @- "$HIVE_URL/v1/agents/me/handoff"
         [ ! -e "$FAKE_DIR/final-text" ] || printf '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":%s}}}}\n' "$(cat "$FAKE_DIR/final-text")" ;;
       esac
       (while [ -e "$FAKE_DIR/hold" ]; do sleep 0.02; done
