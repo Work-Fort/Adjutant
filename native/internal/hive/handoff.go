@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	hivev1 "github.com/Work-Fort/Proto/gen/go/workfort/hive/v1"
@@ -38,6 +39,14 @@ var (
 	// ErrHandoffChanged means the note is another version by now (HTTP 412 on
 	// DELETE): nothing was deleted.
 	ErrHandoffChanged = errors.New("the handoff note changed since it was read")
+	// ErrHandoffUnconfirmed means Hive answered a PUT with 2xx, so it
+	// committed the note, but its receipt could not be read: the note's
+	// version is unknown. It is final: the PUT is never repeated (another
+	// writer may have replaced the note since) and the note is never deleted.
+	ErrHandoffUnconfirmed = errors.New("hive stored the handoff note but its receipt is unreadable")
+	// ErrHandoffWritesDisabled means writes were turned off for this boot
+	// after a revocation (DisableWrites): nothing was sent.
+	ErrHandoffWritesDisabled = errors.New("handoff writes are disabled for this session: its authorization was revoked")
 )
 
 // HandoffNote is the note an agent left for its next boot. Version is Hive's
@@ -64,6 +73,8 @@ type HandoffClient struct {
 	token      string
 	interval   time.Duration
 	contextRef string // writer proof of the boot provisioning; secret
+
+	writesOff atomic.Bool // set for good by DisableWrites
 }
 
 // NewHandoffClient returns a client for the Hive at baseURL. contextRef is the
@@ -87,6 +98,13 @@ func NewHandoffClient(baseURL, token string, tlsCfg config.TLSConfig, interval t
 	}, nil
 }
 
+// DisableWrites turns Put off for good: after a revocation no note derived
+// from this session's history is ever sent with its writer proof, also not
+// once access was restored. It is safe for concurrent use.
+func (c *HandoffClient) DisableWrites() {
+	c.writesOff.Store(true)
+}
+
 // Get returns the stored note; found is false when there is none.
 func (c *HandoffClient) Get(ctx context.Context) (note HandoffNote, found bool, err error) {
 	status, body, err := c.do(ctx, http.MethodGet, nil, "")
@@ -106,8 +124,13 @@ func (c *HandoffClient) Get(ctx context.Context) (note HandoffNote, found bool, 
 
 // Put stores content as the note, replacing any other, with the session's
 // writer proof. ErrHandoffStale: Hive refused the proof; discard the content.
+// ErrHandoffUnconfirmed: Hive committed it without a readable receipt.
+// ErrHandoffWritesDisabled: nothing was sent (DisableWrites).
 func (c *HandoffClient) Put(ctx context.Context, content string) (HandoffNote, error) {
 	var note HandoffNote
+	if c.writesOff.Load() {
+		return note, ErrHandoffWritesDisabled
+	}
 	payload, err := protojson.MarshalOptions{UseProtoNames: true}.Marshal(&hivev1.PutHandoffRequest{Content: content, ContextRef: c.contextRef})
 	if err != nil {
 		return note, err
@@ -123,8 +146,13 @@ func (c *HandoffClient) Put(ctx context.Context, content string) (HandoffNote, e
 	case status < 200 || status >= 300:
 		return note, fmt.Errorf("put handoff note: HTTP %d", status)
 	}
+	// Committed: without a readable receipt (a body cut off or empty, or not
+	// a note) the version is unknown, and the PUT is not repeated.
+	if len(body) == 0 {
+		return note, ErrHandoffUnconfirmed
+	}
 	if note, err = decodeHandoff(body); err != nil {
-		return HandoffNote{}, errors.New("put handoff note: invalid response")
+		return HandoffNote{}, ErrHandoffUnconfirmed
 	}
 	return note, nil
 }
@@ -204,7 +232,8 @@ func (c *HandoffClient) once(ctx context.Context, method string, payload []byte,
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	if err != nil && terminalStatus(method, resp.StatusCode) {
 		// The status alone is the answer: a cut-off body must not turn a
-		// final refusal (409, 412, ...) into a retry that sends again.
+		// final refusal (409, 412, ...) or a committed write (2xx PUT) into
+		// a retry that sends again.
 		return resp.StatusCode, nil, nil
 	}
 	return resp.StatusCode, body, err
@@ -212,11 +241,12 @@ func (c *HandoffClient) once(ctx context.Context, method string, payload []byte,
 
 // terminalStatus reports whether status answers method without its body:
 // every non-2xx status below 500 (redirects included, which are never
-// followed), and any 2xx status of a DELETE.
+// followed), and any 2xx status of a DELETE or PUT: Hive committed it, and a
+// repeated PUT could overwrite a note another writer saved since.
 func terminalStatus(method string, status int) bool {
 	switch {
 	case status >= 200 && status < 300:
-		return method == http.MethodDelete
+		return method != http.MethodGet
 	case status >= 500:
 		return status == http.StatusNotImplemented
 	}

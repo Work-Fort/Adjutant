@@ -184,6 +184,8 @@ func TestHandoffTerminalStatusWithTruncatedBody(t *testing.T) {
 	}{
 		{http.MethodPut, http.StatusConflict, ErrHandoffStale},
 		{http.MethodPut, http.StatusPreconditionFailed, ErrHandoffStale},
+		{http.MethodPut, http.StatusOK, ErrHandoffUnconfirmed},
+		{http.MethodPut, http.StatusCreated, ErrHandoffUnconfirmed},
 		{http.MethodDelete, http.StatusConflict, nil},
 		{http.MethodDelete, http.StatusPreconditionFailed, ErrHandoffChanged},
 		{http.MethodDelete, http.StatusNoContent, nil},
@@ -211,6 +213,30 @@ func TestHandoffTerminalStatusWithTruncatedBody(t *testing.T) {
 		case tc.want == nil && tc.status != http.StatusNoContent && err == nil:
 			t.Errorf("%s %d: success, want an error", tc.method, tc.status)
 		}
+	}
+}
+
+// A PUT that Hive answered 2xx is committed: a truncated or unreadable
+// receipt never makes the client send it again, and DisableWrites sends
+// nothing at all, for good.
+func TestHandoffPutCommittedAndDisabled(t *testing.T) {
+	calls := 0
+	c := handoffClient(t, func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`not json`))
+	})
+	if _, err := c.Put(context.Background(), "note"); !errors.Is(err, ErrHandoffUnconfirmed) || calls != 1 {
+		t.Fatalf("err=%v calls=%d, want ErrHandoffUnconfirmed after 1 call", err, calls)
+	}
+	c.DisableWrites()
+	for range 2 {
+		if _, err := c.Put(context.Background(), "note"); !errors.Is(err, ErrHandoffWritesDisabled) {
+			t.Fatalf("err=%v, want ErrHandoffWritesDisabled", err)
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("%d requests after DisableWrites, want none", calls-1)
 	}
 }
 
