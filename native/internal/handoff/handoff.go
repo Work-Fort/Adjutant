@@ -311,7 +311,10 @@ func (k *Keeper) Save(ctx context.Context, hasContext bool, fetchPrompt func(con
 			k.logf("handoff: this Hive does not support handoff notes; restarting without them")
 			return
 		case errors.Is(err, hive.ErrHandoffChanged):
-			// Another version replaced it; that one is left alone.
+			// Another writer replaced it since: its note wins. No turn
+			// runs and no fallback is written over it.
+			k.logf("handoff: skipped: the note was replaced since it was read; leaving the new one")
+			return
 		case err != nil:
 			k.logf("handoff: skipped, cannot clear the old note: %v", err)
 			return
@@ -345,15 +348,23 @@ func (k *Keeper) Save(ctx context.Context, hasContext bool, fetchPrompt func(con
 	}
 
 	// Versions are unique per write: a verified note of another version than
-	// the old one was written by this turn.
+	// the old one is newer than the turn's start. A read proves only that it
+	// exists, not who wrote it (the agent through the hive CLI, or another
+	// session): it is kept and nothing is written over it, but its version
+	// is never recorded as this drain's, so DrainEnded and Revoke never
+	// delete it. Only the receipt of this Keeper's own Put is.
 	note, found, err := k.store.Get(ctx)
 	if err != nil {
 		k.logf("handoff: cannot check for the note, leaving it as it is: %v", err)
 		return
 	}
 	if found && note.Verified() && note.Version != old.Version && strings.TrimSpace(note.Content) != "" {
-		k.noteSaved(note)
-		k.logf("handoff: the agent saved its note (%d bytes)", len(note.Content))
+		k.logf("handoff: a new note was saved (%d bytes)", len(note.Content))
+		if k.state.DiscardPending {
+			// Hive accepted it with a current writer proof after the
+			// discarded note: that one is replaced.
+			k.clearState()
+		}
 		return
 	}
 	text, err := fallback(ctx)

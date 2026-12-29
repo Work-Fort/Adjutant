@@ -174,3 +174,73 @@ func TestProvisioningCarriesTheWriterProofAndNoteVersion(t *testing.T) {
 		t.Fatal("the writer proof reached a log line or the prompt")
 	}
 }
+
+// A final status counts even when its body is cut off: it is never retried.
+func TestHandoffTerminalStatusWithTruncatedBody(t *testing.T) {
+	for _, tc := range []struct {
+		method string
+		status int
+		want   error
+	}{
+		{http.MethodPut, http.StatusConflict, ErrHandoffStale},
+		{http.MethodPut, http.StatusPreconditionFailed, ErrHandoffStale},
+		{http.MethodDelete, http.StatusConflict, nil},
+		{http.MethodDelete, http.StatusPreconditionFailed, ErrHandoffChanged},
+		{http.MethodDelete, http.StatusNoContent, nil},
+	} {
+		calls := 0
+		c := handoffClient(t, func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			w.Header().Set("Content-Length", "4096")
+			w.WriteHeader(tc.status)
+			_, _ = w.Write([]byte(`{"error":`))
+		})
+		var err error
+		if tc.method == http.MethodPut {
+			_, err = c.Put(context.Background(), "note")
+		} else {
+			err = c.Delete(context.Background(), "nv-1")
+		}
+		switch {
+		case calls != 1:
+			t.Errorf("%s %d: %d requests, want exactly 1", tc.method, tc.status, calls)
+		case tc.want != nil && !errors.Is(err, tc.want):
+			t.Errorf("%s %d: err %v, want %v", tc.method, tc.status, err, tc.want)
+		case tc.want == nil && tc.status == http.StatusNoContent && err != nil:
+			t.Errorf("%s %d: err %v, want success", tc.method, tc.status, err)
+		case tc.want == nil && tc.status != http.StatusNoContent && err == nil:
+			t.Errorf("%s %d: success, want an error", tc.method, tc.status)
+		}
+	}
+}
+
+// Redirects are never followed, so the body and the writer proof are sent once.
+func TestHandoffDoesNotFollowRedirects(t *testing.T) {
+	for _, status := range []int{http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		for _, method := range []string{http.MethodPut, http.MethodDelete} {
+			targetHits := 0
+			target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				targetHits++
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			calls := 0
+			c := handoffClient(t, func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				http.Redirect(w, r, target.URL+"/v1/agents/me/handoff", status)
+			})
+			var err error
+			if method == http.MethodPut {
+				_, err = c.Put(context.Background(), "note")
+			} else {
+				err = c.Delete(context.Background(), "nv-1")
+			}
+			target.Close()
+			if err == nil || calls != 1 || targetHits != 0 {
+				t.Errorf("%s %d: err=%v calls=%d redirect target hits=%d; want an error, 1 call, 0 hits", method, status, err, calls, targetHits)
+			}
+			if err != nil && strings.Contains(err.Error(), "ctx-ref") {
+				t.Errorf("%s %d: error leaks the writer proof: %v", method, status, err)
+			}
+		}
+	}
+}

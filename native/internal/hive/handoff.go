@@ -75,6 +75,9 @@ func NewHandoffClient(baseURL, token string, tlsCfg config.TLSConfig, interval t
 	if err != nil {
 		return nil, err
 	}
+	// Redirects are never followed: Go would send the PUT body, with the
+	// writer proof, again to wherever Hive points.
+	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &HandoffClient{
 		http:       httpClient,
 		endpoint:   strings.TrimRight(baseURL, "/") + "/v1/agents/me/handoff",
@@ -199,5 +202,23 @@ func (c *HandoffClient) once(ctx context.Context, method string, payload []byte,
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
+	if err != nil && terminalStatus(method, resp.StatusCode) {
+		// The status alone is the answer: a cut-off body must not turn a
+		// final refusal (409, 412, ...) into a retry that sends again.
+		return resp.StatusCode, nil, nil
+	}
 	return resp.StatusCode, body, err
+}
+
+// terminalStatus reports whether status answers method without its body:
+// every non-2xx status below 500 (redirects included, which are never
+// followed), and any 2xx status of a DELETE.
+func terminalStatus(method string, status int) bool {
+	switch {
+	case status >= 200 && status < 300:
+		return method == http.MethodDelete
+	case status >= 500:
+		return status == http.StatusNotImplemented
+	}
+	return status >= 100
 }

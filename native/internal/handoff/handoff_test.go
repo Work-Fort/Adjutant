@@ -374,13 +374,15 @@ func TestRetireLeavesAReplacement(t *testing.T) {
 	}
 }
 
+// DrainEnded removes the drain's note only by the receipt of the Keeper's own
+// Put (the fallback); even with the delete lost, no later boot resumes it.
 func TestDrainEndedRemovesTheNoteOfThisDrain(t *testing.T) {
 	f := newFixture(t, "")
 	k := f.open()
 	if k.DrainEnded(context.Background()) {
 		t.Fatal("no handoff turn ran")
 	}
-	k.Save(context.Background(), true, noPrompt, f.turn("mine", "", nil))
+	k.Save(context.Background(), true, noPrompt, f.turn("", "mine", nil))
 	stopping, cancel := context.WithCancel(context.Background())
 	cancel()
 	if k.DrainEnded(stopping) || f.store.note == nil {
@@ -391,11 +393,64 @@ func TestDrainEndedRemovesTheNoteOfThisDrain(t *testing.T) {
 	if !k.DrainEnded(context.Background()) {
 		t.Fatal("expected the note to be removed")
 	}
-	// Even with the delete lost, a later boot must not resume stale work.
 	f.store.deleteErr = nil
 	f.store.note = &saved
 	if f.open().Pending() || f.store.note != nil {
 		t.Fatal("stale note resumed or kept")
+	}
+}
+
+// A note read after the turn proves existence, not authorship: DrainEnded and
+// Revoke never delete it, and no fallback is written over it.
+func TestDrainNeverDeletesANoteItDidNotPut(t *testing.T) {
+	for _, end := range []string{"drain-ended", "revoke"} {
+		f := newFixture(t, "")
+		k := f.open()
+		// Session B writes while A's handoff turn runs, before A's
+		// post-turn read.
+		k.Save(context.Background(), true, noPrompt, f.turn("written by B", "fallback of A", nil))
+		f.wantOps("get turn put get")
+		f.store.ops = nil
+		if end == "revoke" {
+			k.Revoke(context.Background())
+		} else if !k.DrainEnded(context.Background()) {
+			t.Fatalf("%s: the session was told about the restart", end)
+		}
+		for _, op := range f.store.ops {
+			if op == "delete" || op == "put" {
+				t.Fatalf("%s: hive calls %v touch a note A never put\n%s", end, f.store.ops, f.log.String())
+			}
+		}
+		if f.store.note == nil || f.store.note.Content != "written by B" {
+			t.Fatalf("%s: B's note was replaced or deleted: %+v", end, f.store.note)
+		}
+		// A's marker keeps this host from resuming it, without deleting it.
+		if f.open().Pending() || f.store.note == nil {
+			t.Fatalf("%s: the note of the ended drain was resumed or deleted", end)
+		}
+	}
+}
+
+// A 412 on the pre-turn delete means another writer won: no turn runs and no
+// fallback replaces the winner.
+func TestSaveStopsWhenThePreTurnDeleteLoses(t *testing.T) {
+	f := newFixture(t, "old")
+	k := f.open()
+	for i := 0; i < MaxAttempts; i++ {
+		k.Begin()
+		k.End(context.Background(), false)
+	}
+	if k.Pending() {
+		t.Fatal("the note should be given up")
+	}
+	f.store.ops, f.store.deleteErr = nil, hive.ErrHandoffChanged
+	k.Save(context.Background(), true, noPrompt, f.turn("", "fallback", nil))
+	f.wantOps("get delete")
+	if f.store.note == nil || f.store.note.Content != "old" {
+		t.Fatalf("the winner was touched: %+v", f.store.note)
+	}
+	if k.DrainEnded(context.Background()) {
+		t.Fatal("no handoff turn ran")
 	}
 }
 
