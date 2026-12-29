@@ -38,6 +38,8 @@ func (h *daemonHarness) writeFake(name string, v any) {
 	}
 }
 
+// agentSaves makes the agent reply with content as its note to a handoff
+// prompt (and try the hive CLI first, which has no writer proof).
 func (h *daemonHarness) agentSaves(content string) {
 	h.writeFake("agent-note", content)
 }

@@ -44,8 +44,11 @@ done
 
 // fakeDaemonACP logs prompts and answers them at once, or only when
 // $FAKE_DIR/hold disappears. session/cancel is answered and logged. A handoff
-// prompt saves $FAKE_DIR/agent-note (JSON content) to Hive with the writer
-// proof of $HIVE_HANDOFF_CONTEXT_REF, as `hive handoff set` does, and answers $FAKE_DIR/final-text;
+// prompt records the agent's environment in $FAKE_DIR/agent-env and that of an
+// unrelated command it runs in $FAKE_DIR/child-env, tries to save
+// $FAKE_DIR/agent-note (JSON content) with the hive CLI's proof variable, as
+// `hive handoff set` would (the runner never gives it one, so the fake Hive
+// refuses it), and replies with $FAKE_DIR/agent-note, else $FAKE_DIR/final-text;
 // with $FAKE_DIR/fail every prompt fails, with the error in it if there is one
 // (so does session/new with $FAKE_DIR/broken). Files dropped as $FAKE_DIR/*.emit are
 // printed at any time; a cancel ends the self-started turn in
@@ -78,8 +81,13 @@ while IFS= read -r line; do
       printf '%s\n' "$line" >> "$FAKE_DIR/prompts"
       if $failing; then printf '{"jsonrpc":"2.0","id":%s,"error":%s}\n' "$id" "${err:-$failed}"; continue; fi
       case "$line" in *HANDOFF-PLEASE*)
-        [ ! -e "$FAKE_DIR/agent-note" ] || printf '{"content":%s,"context_ref":"%s"}' "$(cat "$FAKE_DIR/agent-note")" "${HIVE_HANDOFF_CONTEXT_REF:-}" | curl -sf -o /dev/null -X PUT --data-binary @- "$HIVE_URL/v1/agents/me/handoff"
-        [ ! -e "$FAKE_DIR/final-text" ] || printf '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":%s}}}}\n' "$(cat "$FAKE_DIR/final-text")" ;;
+        env >> "$FAKE_DIR/agent-env"; sh -c env >> "$FAKE_DIR/child-env"
+        reply="$FAKE_DIR/final-text"
+        if [ -e "$FAKE_DIR/agent-note" ]; then
+          reply="$FAKE_DIR/agent-note"
+          printf '{"content":%s,"context_ref":"%s"}' "$(cat "$FAKE_DIR/agent-note")" "${HIVE_HANDOFF_CONTEXT_REF:-}" | curl -s -o /dev/null -X PUT --data-binary @- "$HIVE_URL/v1/agents/me/handoff"
+        fi
+        [ ! -e "$reply" ] || printf '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":%s}}}}\n' "$(cat "$reply")" ;;
       esac
       (while [ -e "$FAKE_DIR/hold" ]; do sleep 0.02; done
        stop=end_turn; [ ! -e "$FAKE_DIR/stop-reason" ] || stop=$(cat "$FAKE_DIR/stop-reason")

@@ -174,3 +174,86 @@ func TestProvisioningCarriesTheWriterProofAndNoteVersion(t *testing.T) {
 		t.Fatal("the writer proof reached a log line or the prompt")
 	}
 }
+
+// truncated answers status with a body cut short, so reading it fails.
+func truncated(w http.ResponseWriter, status int) {
+	w.Header().Set("Content-Length", "100")
+	w.WriteHeader(status)
+	_, _ = w.Write([]byte(`{"co`))
+}
+
+// A received 409/412 is final even when its body cannot be read: it is never
+// turned into a retryable transport error that sends the note again.
+func TestTerminalStatusWinsOverABodyError(t *testing.T) {
+	for _, tc := range []struct {
+		method string
+		status int
+		want   error
+	}{
+		{http.MethodPut, http.StatusConflict, ErrHandoffStale},
+		{http.MethodPut, http.StatusPreconditionFailed, ErrHandoffStale},
+		{http.MethodDelete, http.StatusPreconditionFailed, ErrHandoffChanged},
+		{http.MethodDelete, http.StatusNoContent, nil},
+	} {
+		t.Run(fmt.Sprintf("%s %d", tc.method, tc.status), func(t *testing.T) {
+			sends := 0
+			c := handoffClient(t, func(w http.ResponseWriter, r *http.Request) {
+				sends++
+				if tc.status == http.StatusNoContent {
+					// 204 has no body; cut off a 200 instead.
+					truncated(w, http.StatusOK)
+					return
+				}
+				truncated(w, tc.status)
+			})
+			var err error
+			if tc.method == http.MethodPut {
+				_, err = c.Put(context.Background(), "note")
+			} else {
+				err = c.Delete(context.Background(), "nv-1")
+			}
+			if !errors.Is(err, tc.want) && !(tc.want == nil && err == nil) {
+				t.Fatalf("err %v, want %v", err, tc.want)
+			}
+			if sends != 1 {
+				t.Fatalf("sent %d times, want once", sends)
+			}
+		})
+	}
+	// A 2xx PUT whose receipt cannot be read is not sent again either.
+	sends := 0
+	c := handoffClient(t, func(w http.ResponseWriter, r *http.Request) {
+		sends++
+		truncated(w, http.StatusOK)
+	})
+	if _, err := c.Put(context.Background(), "note"); err == nil || sends != 1 {
+		t.Fatalf("err %v after %d sends, want an error after one", err, sends)
+	}
+}
+
+// Redirects are never followed: Go would replay the PUT body, with the writer
+// proof, to the redirect target.
+func TestHandoffClientFollowsNoRedirect(t *testing.T) {
+	for _, status := range []int{http.StatusTemporaryRedirect, http.StatusPermanentRedirect, http.StatusFound} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				t.Errorf("redirect followed: %s %s", r.Method, r.URL)
+			}))
+			t.Cleanup(target.Close)
+			sends := 0
+			c := handoffClient(t, func(w http.ResponseWriter, r *http.Request) {
+				sends++
+				http.Redirect(w, r, target.URL+"/v1/agents/me/handoff", status)
+			})
+			if _, err := c.Put(context.Background(), "note"); err == nil {
+				t.Fatal("a redirected PUT succeeded")
+			}
+			if err := c.Delete(context.Background(), "nv-1"); err == nil {
+				t.Fatal("a redirected DELETE succeeded")
+			}
+			if sends != 2 {
+				t.Fatalf("sent %d times, want once each", sends)
+			}
+		})
+	}
+}

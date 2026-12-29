@@ -23,10 +23,6 @@ const MaxHandoffBytes = 32 << 10
 
 const handoffAttempts = 3
 
-// HandoffContextEnv carries the session's writer proof to the hive CLI, which
-// sends it with `hive handoff set`. It is never a command-line argument.
-const HandoffContextEnv = "HIVE_HANDOFF_CONTEXT_REF"
-
 var (
 	// ErrHandoffUnsupported means this Hive predates the handoff endpoints.
 	ErrHandoffUnsupported = errors.New("hive has no handoff endpoints")
@@ -75,6 +71,9 @@ func NewHandoffClient(baseURL, token string, tlsCfg config.TLSConfig, interval t
 	if err != nil {
 		return nil, err
 	}
+	// Never follow redirects: Go would send the PUT body (with the writer
+	// proof) again to the redirect target. A 3xx is a failed request.
+	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &HandoffClient{
 		http:       httpClient,
 		endpoint:   strings.TrimRight(baseURL, "/") + "/v1/agents/me/handoff",
@@ -110,13 +109,14 @@ func (c *HandoffClient) Put(ctx context.Context, content string) (HandoffNote, e
 		return note, err
 	}
 	status, body, err := c.do(ctx, http.MethodPut, payload, "")
+	// A received status is final, also when its body could not be read.
 	switch {
-	case err != nil:
-		return note, err
 	case status == http.StatusConflict, status == http.StatusPreconditionFailed:
 		return note, ErrHandoffStale
 	case status == http.StatusMethodNotAllowed, status == http.StatusNotImplemented:
 		return note, ErrHandoffUnsupported
+	case err != nil:
+		return note, err
 	case status < 200 || status >= 300:
 		return note, fmt.Errorf("put handoff note: HTTP %d", status)
 	}
@@ -137,15 +137,16 @@ func (c *HandoffClient) Delete(ctx context.Context, version string) error {
 		return errors.New("delete handoff note: no note version")
 	}
 	status, _, err := c.do(ctx, http.MethodDelete, nil, `"`+version+`"`)
+	// A received status is final, also when its body could not be read.
 	switch {
-	case err != nil:
-		return err
 	case status >= 200 && status < 300:
 		return nil
 	case status == http.StatusPreconditionFailed:
 		return ErrHandoffChanged
 	case status == http.StatusNotFound, status == http.StatusMethodNotAllowed, status == http.StatusNotImplemented:
 		return ErrHandoffUnsupported
+	case err != nil:
+		return err
 	}
 	return fmt.Errorf("delete handoff note: HTTP %d", status)
 }
@@ -167,7 +168,10 @@ func validNoteVersion(v string) bool {
 func (c *HandoffClient) do(ctx context.Context, method string, payload []byte, ifMatch string) (int, []byte, error) {
 	for attempt := 1; ; attempt++ {
 		status, body, err := c.once(ctx, method, payload, ifMatch)
-		retryable := err != nil || (status >= 500 && status != http.StatusNotImplemented)
+		// Only a request that got no status, or a 5xx, is sent again: a
+		// received 2xx/4xx (409/412 above all) is final even if reading its
+		// body failed.
+		retryable := (err != nil && status == 0) || (status >= 500 && status != http.StatusNotImplemented)
 		if !retryable || attempt == handoffAttempts || ctx.Err() != nil {
 			return status, body, err
 		}

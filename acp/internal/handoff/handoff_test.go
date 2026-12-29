@@ -19,17 +19,8 @@ type fakeStore struct {
 	note      *hive.HandoffNote
 	version   int
 	ops       []string
-	getErr    error
 	deleteErr error
 	putErr    error
-}
-
-func (s *fakeStore) Get(context.Context) (hive.HandoffNote, bool, error) {
-	s.ops = append(s.ops, "get")
-	if s.getErr != nil || s.note == nil {
-		return hive.HandoffNote{}, false, s.getErr
-	}
-	return *s.note, true, nil
 }
 
 func (s *fakeStore) Put(_ context.Context, content string) (hive.HandoffNote, error) {
@@ -87,14 +78,16 @@ func (f *fixture) wantOps(want string) {
 
 func noPrompt(context.Context) (string, error) { return "", nil }
 
-// turn returns a TurnFunc writing note (if any) and falling back to fallback.
-func (f *fixture) turn(note, fallback string, fallbackErr error) TurnFunc {
+// turn returns a TurnFunc during which another session writes other (if
+// any), replying reply.
+func (f *fixture) turn(other, reply string, replyErr error) TurnFunc {
 	return func(ctx context.Context, _ string) func(context.Context) (string, error) {
 		f.store.ops = append(f.store.ops, "turn")
-		if note != "" {
-			_, _ = f.store.Put(ctx, note)
+		if other != "" {
+			_, _ = f.store.Put(ctx, other)
+			f.store.ops = f.store.ops[:len(f.store.ops)-1]
 		}
-		return func(context.Context) (string, error) { return fallback, fallbackErr }
+		return func(context.Context) (string, error) { return reply, replyErr }
 	}
 }
 
@@ -225,27 +218,23 @@ func TestSave(t *testing.T) {
 	long := strings.Repeat("é", hive.MaxHandoffBytes)
 	for _, tc := range []struct {
 		name         string
-		note, text   string
+		text         string
 		textErr      error
-		getErr       error
-		deleteErr    error
 		putErr       error
 		noContext    bool
 		ops, content string
 	}{
-		{name: "agent note wins", note: "mine", text: "fallback", ops: "get turn put get", content: "mine"},
-		{name: "fallback", text: " fallback ", ops: "get turn get put", content: "fallback"},
-		{name: "oversized fallback", text: long, ops: "get turn get put", content: "é"},
-		{name: "empty fallback", text: " \n", ops: "get turn get"},
-		{name: "failed fallback", text: "partial", textErr: errors.New("x"), ops: "get turn get"},
-		{name: "unreadable old note skips the handoff", note: "mine", text: "fallback", getErr: errors.New("x"), ops: "get"},
-		{name: "stale proof discards the fallback", text: "fallback", putErr: hive.ErrHandoffStale, ops: "get turn get put"},
+		{name: "reply is saved", text: " my note ", ops: "turn put", content: "my note"},
+		{name: "oversized reply", text: long, ops: "turn put", content: "é"},
+		{name: "empty reply", text: " \n", ops: "turn"},
+		{name: "failed reply", text: "partial", textErr: errors.New("x"), ops: "turn"},
+		{name: "stale proof discards the reply", text: "note", putErr: hive.ErrHandoffStale, ops: "turn put"},
 		{name: "no turns", noContext: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t, "")
-			f.store.getErr, f.store.deleteErr, f.store.putErr = tc.getErr, tc.deleteErr, tc.putErr
-			f.open().Save(context.Background(), !tc.noContext, noPrompt, f.turn(tc.note, tc.text, tc.textErr))
+			f.store.putErr = tc.putErr
+			f.open().Save(context.Background(), !tc.noContext, noPrompt, f.turn("", tc.text, tc.textErr))
 			f.wantOps(tc.ops)
 			got := ""
 			if f.store.note != nil {
@@ -259,6 +248,18 @@ func TestSave(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A stale proof is final: the reply is sent once and never again.
+func TestStaleProofIsNotRetried(t *testing.T) {
+	f := newFixture(t, "")
+	f.store.putErr = hive.ErrHandoffStale
+	k := f.open()
+	k.Save(context.Background(), true, noPrompt, f.turn("", "note", nil))
+	if !k.DrainEnded(context.Background()) {
+		t.Fatal("the drain ran a handoff turn")
+	}
+	f.wantOps("turn put")
 }
 
 func TestSavePrompt(t *testing.T) {
@@ -279,9 +280,12 @@ func TestSavePrompt(t *testing.T) {
 				got = p
 				return func(context.Context) (string, error) { return "", nil }
 			})
-		if got != tc.want+fallbackInstruction {
+		if got != tc.want+replyInstruction {
 			t.Errorf("prompt %q, want %q", got, tc.want)
 		}
+	}
+	if strings.Contains(defaultPrompt, "hive handoff set") {
+		t.Fatal("the built-in prompt sends the agent to the hive CLI, which has no writer proof")
 	}
 }
 
@@ -294,7 +298,7 @@ func TestUnsupportedHiveIsLoggedOnce(t *testing.T) {
 	f.store.deleteErr, f.store.ops = hive.ErrHandoffUnsupported, nil
 	f.log.Reset()
 	for range 2 {
-		k.Save(context.Background(), true, noPrompt, f.turn("x", "x", nil))
+		k.Save(context.Background(), true, noPrompt, f.turn("", "x", nil))
 	}
 	f.wantOps("delete")
 	if n := strings.Count(f.log.String(), "\n"); n != 1 {
@@ -313,7 +317,7 @@ func TestUnfencedHiveSavesAndResumesNothing(t *testing.T) {
 	if k.Pending() {
 		t.Fatal("an unverified note was resumed")
 	}
-	k.Save(context.Background(), true, noPrompt, f.turn("x", "x", nil))
+	k.Save(context.Background(), true, noPrompt, f.turn("", "x", nil))
 	k.End(context.Background(), true)
 	if k.DrainEnded(context.Background()) {
 		t.Fatal("no handoff turn may run without a writer proof")
@@ -334,8 +338,9 @@ func TestUnverifiedNoteIsNotResumed(t *testing.T) {
 	f.wantOps("")
 }
 
-// Save removes a note it knows by its version before the turn, but leaves a
-// note it does not know (written elsewhere) to be replaced.
+// Save removes a note it knows by its version before the turn, and never
+// fetches a note: one it does not know (written elsewhere) is replaced by the
+// reply, not deleted.
 func TestSaveDeletesOnlyKnownOldNotes(t *testing.T) {
 	f := newFixture(t, "known")
 	k := f.open()
@@ -344,7 +349,7 @@ func TestSaveDeletesOnlyKnownOldNotes(t *testing.T) {
 	k.note = nil // as after MaxAttempts
 	f.store.ops = nil
 	k.Save(context.Background(), true, noPrompt, f.turn("", "", nil))
-	f.wantOps("delete get turn get")
+	f.wantOps("delete turn")
 	if f.store.note != nil {
 		t.Fatal("the known old note survived")
 	}
@@ -354,14 +359,31 @@ func TestSaveDeletesOnlyKnownOldNotes(t *testing.T) {
 	_, _ = f.store.Put(context.Background(), "unknown")
 	f.store.ops = nil
 	k.Save(context.Background(), true, noPrompt, f.turn("", "", nil))
-	f.wantOps("get turn get")
+	f.wantOps("turn")
 	if f.store.note == nil || f.store.note.Content != "unknown" {
 		t.Fatal("an unknown note was deleted")
 	}
-	k.Save(context.Background(), true, noPrompt, f.turn("", "fallback", nil))
-	if f.store.note == nil || f.store.note.Content != "fallback" {
-		t.Fatalf("the unknown old note was taken for the agent's note: %+v", f.store.note)
+}
+
+// When Hive answers the pre-turn delete with 412, another session wrote a
+// newer note: the save stops, no turn runs, and that note is not replaced.
+func TestSaveStopsWhenTheOldNoteWasReplaced(t *testing.T) {
+	f := newFixture(t, "known")
+	k := f.open()
+	k.Begin()
+	k.End(context.Background(), false)
+	k.note = nil
+	_, _ = f.store.Put(context.Background(), "winner") // session B
+	f.store.ops = nil
+	k.Save(context.Background(), true, noPrompt, f.turn("", "loser", nil))
+	f.wantOps("delete")
+	if f.store.note == nil || f.store.note.Content != "winner" {
+		t.Fatalf("the winner was replaced: %+v", f.store.note)
 	}
+	if k.DrainEnded(context.Background()) {
+		t.Fatal("no handoff turn ran")
+	}
+	f.wantOps("delete")
 }
 
 // A stale version never deletes a replacement.
@@ -376,39 +398,45 @@ func TestRetireLeavesAReplacement(t *testing.T) {
 	}
 }
 
-// A drain cut off before its note was observed fetches no note just to
-// delete it: the next boot discards a note of another version than the one
-// before the turn, by the version its provisioning shows.
-func TestDrainEndedMarksTheNoteOfACutOffTurn(t *testing.T) {
+// A note another session (B) writes while A's handoff turn runs is never
+// taken for A's: A retires only the version its own PUT receipt names, so
+// ending A's drain leaves B's later note alone, and a cut-off A deletes
+// nothing at all.
+func TestDrainEndedRetiresOnlyTheReceiptOfThisDrain(t *testing.T) {
+	// B writes during A's turn, then A saves; B writes again before A's drain ends.
 	f := newFixture(t, "")
 	k := f.open()
+	k.Save(context.Background(), true, noPrompt, f.turn("B during turn", "A's note", nil))
+	if f.store.note == nil || f.store.note.Content != "A's note" {
+		t.Fatalf("stored %+v", f.store.note)
+	}
+	_, _ = f.store.Put(context.Background(), "B after")
+	f.store.ops = nil
+	if !k.DrainEnded(context.Background()) {
+		t.Fatal("the drain ran a handoff turn")
+	}
+	f.wantOps("delete")
+	if f.store.note == nil || f.store.note.Content != "B after" {
+		t.Fatalf("B's note was deleted: %+v", f.store.note)
+	}
+
+	// A is cut off during its turn while B writes: A has no receipt and
+	// deletes nothing, then or at the next boot.
+	f = newFixture(t, "")
+	k = f.open()
 	ctx, cancel := context.WithCancel(context.Background())
 	k.Save(ctx, true, noPrompt, func(ctx context.Context, p string) func(context.Context) (string, error) {
 		defer cancel()
-		return f.turn("half", "", nil)(ctx, p)
+		return f.turn("B during turn", "A's note", nil)(ctx, p)
 	})
 	f.store.ops = nil
-	if !k.DrainEnded(context.Background()) || f.store.note == nil {
-		t.Fatal("expected the note to stay until the next boot")
+	if !k.DrainEnded(context.Background()) {
+		t.Fatal("the drain ran a handoff turn")
 	}
+	k2 := f.open()
 	f.wantOps("")
-	if f.open().Pending() || f.store.note != nil {
-		t.Fatal("the stale note of the cut-off turn was resumed or kept")
-	}
-	f.wantOps("delete")
-
-	// A note observed by a later drain ends the marker.
-	f = newFixture(t, "")
-	k = f.open()
-	ctx, cancel = context.WithCancel(context.Background())
-	k.Save(ctx, true, noPrompt, func(ctx context.Context, p string) func(context.Context) (string, error) {
-		defer cancel()
-		return f.turn("half", "", nil)(ctx, p)
-	})
-	k.DrainEnded(context.Background())
-	k.Save(context.Background(), true, noPrompt, f.turn("fresh", "", nil))
-	if k := f.open(); !k.Due() || f.store.note == nil || f.store.note.Content != "fresh" {
-		t.Fatalf("the note of a later drain was not resumed: %+v", f.store.note)
+	if f.store.note == nil || f.store.note.Content != "B during turn" || !k2.Due() {
+		t.Fatalf("B's note was deleted or not resumed: %+v", f.store.note)
 	}
 }
 
@@ -418,7 +446,7 @@ func TestDrainEndedRemovesTheNoteOfThisDrain(t *testing.T) {
 	if k.DrainEnded(context.Background()) {
 		t.Fatal("no handoff turn ran")
 	}
-	k.Save(context.Background(), true, noPrompt, f.turn("mine", "", nil))
+	k.Save(context.Background(), true, noPrompt, f.turn("", "mine", nil))
 	stopping, cancel := context.WithCancel(context.Background())
 	cancel()
 	if k.DrainEnded(stopping) || f.store.note == nil {
@@ -437,19 +465,31 @@ func TestDrainEndedRemovesTheNoteOfThisDrain(t *testing.T) {
 	}
 }
 
-func TestCancelledDrainStoresNothingMore(t *testing.T) {
+// A drain cancelled during the turn saves nothing; one cancelled while the
+// PUT runs still gets the receipt, so the note is retired when work resumes.
+func TestCancelledDrain(t *testing.T) {
 	f := newFixture(t, "")
 	k := f.open()
 	ctx, cancel := context.WithCancel(context.Background())
 	k.Save(ctx, true, noPrompt, func(ctx context.Context, p string) func(context.Context) (string, error) {
 		cancel()
-		return f.turn("half", "fallback", nil)(ctx, p)
+		return f.turn("", "reply", nil)(ctx, p)
 	})
-	f.wantOps("get turn put")
-	if !k.DrainEnded(context.Background()) {
-		t.Fatal("the drain ran a handoff turn")
+	f.wantOps("turn")
+	if !k.DrainEnded(context.Background()) || f.store.note != nil {
+		t.Fatal("the cut-off turn's reply was saved")
 	}
-	if f.open().Pending() || f.store.note != nil {
-		t.Fatal("note of the cancelled drain resumed or kept")
+
+	f = newFixture(t, "")
+	k = f.open()
+	ctx, cancel = context.WithCancel(context.Background())
+	k.Save(ctx, true, noPrompt, func(ctx context.Context, p string) func(context.Context) (string, error) {
+		return func(context.Context) (string, error) { cancel(); return "reply", nil }
+	})
+	if f.store.note == nil {
+		t.Fatal("the PUT was cut off")
+	}
+	if !k.DrainEnded(context.Background()) || f.store.note != nil {
+		t.Fatal("the note of the cancelled drain was kept")
 	}
 }

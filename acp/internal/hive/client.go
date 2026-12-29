@@ -140,9 +140,10 @@ type ProvisioningResponse struct {
 	Handoff *HandoffNote `json:"handoff,omitempty"`
 	// HandoffContextRef is the session's writer proof for handoff notes
 	// (Hive binds it to the agent, this session and the agent's
-	// authorization generation). SECRET: it goes only into PUT
-	// /v1/agents/me/handoff and the hive CLI's HandoffContextEnv, never into a
-	// URL, an argument, a log, a prompt or a note. Empty from an older Hive.
+	// authorization generation). SECRET: it stays in the runner and goes only
+	// into the runner's own PUT /v1/agents/me/handoff, never into the agent's
+	// or any child's environment, a URL, an argument, a log, a prompt or a
+	// note. Empty from an older Hive.
 	HandoffContextRef string `json:"-"`
 	// ShutdownHandoffPrompt asks the agent to write that note.
 	ShutdownHandoffPrompt string `json:"shutdown_handoff_prompt,omitempty"`

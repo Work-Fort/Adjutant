@@ -191,6 +191,9 @@ func run() (exitCode int) {
 		return 1
 	}
 	holdTarget = readHoldTarget(os.Getenv)
+	// The handoff writer proof stays inside the runner: a copy inherited from
+	// whatever started it reaches no child (spawn denies it as well).
+	_ = os.Unsetenv(spawn.HandoffProofEnv)
 
 	fs := flag.NewFlagSet("adjutant-acp", flag.ContinueOnError)
 	authKeeperFlag := fs.Bool("auth-keeper", false, "run single-writer OAuth credential keeper instead of ACP worker")
@@ -612,11 +615,6 @@ func run() (exitCode int) {
 		// The tool bindings as they are now: a reload's change reaches the
 		// agent's tools when its session next starts.
 		env = append(env, bindings.Environ(cfg)...)
-		// The session's handoff writer proof, for `hive handoff set`.
-		if handoffContextRef != "" {
-			record.AddSecrets([]string{handoffContextRef}, nil)
-			env = append(env, hive.HandoffContextEnv+"="+handoffContextRef)
-		}
 		dropEnv := append(cfg.AccountEnv(), cfg.ModelEnv()...)
 		if err := holdGate.Admit("agent session start"); err != nil {
 			return err
@@ -1019,8 +1017,8 @@ func run() (exitCode int) {
 	})
 	credentialsSynced := false // by a handoff turn, which keeps its session
 
-	// handoffTurn asks the live session for its note. The fallback is the
-	// agent's final message.
+	// handoffTurn asks the live session for its note: the reply is the note, which
+	// the Keeper saves with the writer proof the agent never sees.
 	handoffTurn := func(ctx context.Context, prompt string) func(context.Context) (string, error) {
 		changed, err := syncWorkerCredentials(cfg, creds)
 		if err != nil {

@@ -35,6 +35,7 @@ type handoffHive struct {
 	prompt       string   // shutdown_handoff_prompt
 	legacy       bool     // no handoff fields or endpoints
 	refuseDelete bool
+	refused      int    // PUTs refused for a missing or wrong writer proof
 	sticky       string // provisioning keeps returning this note
 	wakeable     bool   // provisioning says "wakeable": true
 }
@@ -83,6 +84,7 @@ func newHandoffHive(t *testing.T, runtime string) *handoffHive {
 				return
 			}
 			if in.ContextRef != handoffProof {
+				f.refused++
 				http.Error(w, "stale proof", http.StatusConflict)
 				return
 			}
@@ -394,30 +396,89 @@ func TestNoteIsClearedWhenWorkResumes(t *testing.T) {
 		h.waitFor("note removal", func() bool { return hive.note() == "" })
 		h.sigterm(5 * time.Second)
 	})
-	// The note of a turn cut off before it was observed is not fetched just
-	// to delete it: the next boot discards it by its provisioned version.
+	// A drain cancelled during its handoff turn saved nothing: the agent's
+	// own CLI write carries no proof and Hive refuses it, and the runner only
+	// saves the reply of a turn that ran to its end.
 	t.Run("cancel mid-turn", func(t *testing.T) {
-		h, hive, logs := handoffDaemon(t, nil)
+		h, hive, _ := handoffDaemon(t, nil)
 		h.agentSaves(noteContent)
 		h.start()
 		h.work()
-		h.hold() // after the agent saved its note, before its turn ends
+		h.hold() // after the agent tried to save its note, before its turn ends
 		h.requireDrainStarted()
-		h.waitFor("note", func() bool { return hive.note() != "" })
+		h.waitFor("the agent's CLI attempt", func() bool {
+			var n int
+			hive.set(func() { n = hive.refused })
+			return n > 0
+		})
 		h.requireDrain("running", "--cancel")
 		h.release()
 		h.work()
 		h.sigterm(5 * time.Second)
-		if got := hive.calls(); got != "PUT" {
-			t.Fatalf("hive calls %q", got)
+		if got := hive.calls(); got != "" || hive.note() != "" {
+			t.Fatalf("hive calls %q, note %q", got, hive.note())
 		}
+	})
+	// Another session (B) writing while this drain runs: the drain retires
+	// only the version of its own PUT receipt, so B's later note stays.
+	t.Run("another session writes", func(t *testing.T) {
+		h, hive, _ := handoffDaemon(t, nil)
+		h.agentSaves(noteContent)
 		h.start()
-		h.waitFor("note removal", func() bool { return hive.note() == "" })
-		if !strings.Contains(logs.String(), "ended without a restart; removing it") {
-			t.Fatal("the stale note was not discarded at boot")
+		h.work()
+		h.hold()
+		h.requireDrainStarted()
+		hive.put("B during the turn")
+		h.release()
+		h.waitStatus("drained")
+		if hive.note() != noteContent {
+			t.Fatalf("note %q", hive.note())
+		}
+		hive.put("B after the turn")
+		h.requireDrain("running", "--cancel")
+		h.waitFor("the delete", func() bool { return strings.Contains(hive.calls(), "DELETE") })
+		if got := hive.calls(); got != "PUT PUT PUT DELETE" || hive.note() != "B after the turn" {
+			t.Fatalf("hive calls %q, note %q", got, hive.note())
 		}
 		h.sigterm(5 * time.Second)
 	})
+}
+
+// The writer proof never leaves the runner: not to the agent, not to a
+// command the agent runs during the handoff turn, not after a new session
+// (reload), and a copy inherited by the runner is scrubbed too. The runner's
+// own PUT still carries it.
+func TestHandoffProofStaysInTheRunner(t *testing.T) {
+	const inherited = "SENTINEL-INHERITED-PROOF"
+	h, hive, _ := handoffDaemon(t, map[string]string{"HIVE_HANDOFF_CONTEXT_REF": inherited})
+	h.agentSaves(noteContent)
+	h.start()
+	h.work()
+	h.drained()
+	if hive.note() != noteContent {
+		t.Fatalf("note %q: the runner's PUT did not carry the proof", hive.note())
+	}
+	h.requireDrain("running", "--cancel")
+	h.waitFor("note removal", func() bool { return hive.note() == "" })
+	h.forceRefresh() // a new session, as after a reload
+	h.drained()
+	var refused int
+	hive.set(func() { refused = hive.refused })
+	if refused != 2 {
+		t.Fatalf("%d CLI writes refused, want 2 (one per handoff turn)", refused)
+	}
+	for _, name := range []string{"agent-env", "child-env"} {
+		env := readFile(t, filepath.Join(h.root, name))
+		if strings.Count(env, "HIVE_URL=") != 2 {
+			t.Fatalf("%s: want two handoff turns recorded:\n%s", name, env)
+		}
+		for _, leak := range []string{handoffProof, inherited, "HIVE_HANDOFF_CONTEXT_REF"} {
+			if strings.Contains(env, leak) {
+				t.Fatalf("%s carries %q", name, leak)
+			}
+		}
+	}
+	h.sigterm(5 * time.Second)
 }
 
 func TestFailedResumeKeepsNoteAndIsBounded(t *testing.T) {
