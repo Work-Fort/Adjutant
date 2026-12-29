@@ -139,6 +139,10 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		return 1
 	}
 	holdTarget = readHoldTarget(os.Getenv)
+	// The handoff writer proof comes from provisioning and stays runner-side:
+	// one inherited from the environment is dropped, so that no child (nor
+	// any library reading the environment) sees it.
+	_ = os.Unsetenv(hive.HandoffContextEnv)
 
 	if len(args) > 0 && args[0] == "models" {
 		return runModels(args[1:], stdout)
@@ -430,6 +434,13 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 	var bindings toolBindings
 	bindings.Set(prov.ToolBindings)
 	bashEnv = append(bashEnv, bindings.Environ(cfg)...)
+	// The session's handoff writer proof stays runner-side: no shell, job,
+	// worker or one-shot ever gets it. Only the save_handoff tool of an
+	// authorized handoff turn uses it (handoffTurn), through the Keeper. It stays the one of this boot also when
+	// provisioning is read again, so that Hive refuses notes derived from
+	// history built with permissions the agent has lost since, and it is
+	// dropped for good on a revocation (Keeper.Revoke turns writes off in the
+	// Keeper and its HandoffClient for the rest of the boot).
 	var author gitauthor.Author       // of a worker
 	var reporter *handinreport.Sender // posts a worker's hand-in report
 	if flowWorker {
@@ -451,11 +462,11 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 	headlessDefault := *promptFile != "" && !cfg.BootstrapFileSet
 	var note *handoff.Keeper // nil (does nothing) without Hive and for one-shot runs
 	if cfg.HiveURL != "" && !oneShot {
-		store, err := hive.NewHandoffClient(cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, cfg.HiveRetryInterval)
+		store, err := hive.NewHandoffClient(cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, cfg.HiveRetryInterval, prov.HandoffContextRef)
 		if err != nil {
 			log.Printf("adjutant-native: handoff notes unavailable: %v", err)
 		} else {
-			note = handoff.Open(ctx, store, prov.Handoff, cfg.StateDir, logf)
+			note = handoff.Open(ctx, store, prov.Handoff, cfg.StateDir, prov.HandoffContextRef != "", logf)
 		}
 	}
 	promptName, promptProv := agentName, prov
@@ -506,6 +517,13 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		// fails otherwise is an error: the runner then sends nothing built
 		// from the history rather than the last known, unverified prompt.
 		loaded := newLoadedContext(prov)
+		// dropHandoffProof turns the save_handoff tool off once permissions
+		// were revoked (also mid handoff turn); note.Revoke has turned
+		// handoff writes off for the rest of the boot, so no note derived
+		// from the revoked history is written, also after access returns.
+		dropHandoffProof := func() {
+			runner.SetHandoffSaver(nil)
+		}
 		runner.SetAuthorizationRefresher(func(refreshCtx context.Context) (loop.Authorization, error) {
 			q := memoryQuery(cfg, model)
 			refreshed, refErr := fetchProvisioning(refreshCtx, cfg, 2, q)
@@ -516,6 +534,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 				}
 				log.Printf("adjutant-native: Hive rejected the agent; discarding the conversation and all Hive context: %v", refErr)
 				note.Revoke(refreshCtx)
+				dropHandoffProof()
 				promptProv = withoutHiveContext(promptProv)
 				loaded = newLoadedContext(promptProv)
 				return loop.Authorization{SystemPrompt: systemPrompt(), Revoked: true}, nil
@@ -527,6 +546,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 				// The pending handoff note came from the revoked context: no
 				// rebuild of the prompt may carry it again.
 				note.Revoke(refreshCtx)
+				dropHandoffProof()
 				loaded = newLoadedContext(refreshed)
 			} else {
 				loaded.add(refreshed)
@@ -671,6 +691,14 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		started := time.Now()
 		state.Begin()
 		var err error
+		if note.CanSave() {
+			// The agent saves its note with the save_handoff tool, which
+			// Puts it runner-side: the proof never reaches a tool process,
+			// and the Put receipt names the note as this drain's. A
+			// revocation during the turn turns it off (dropHandoffProof).
+			runner.SetHandoffSaver(note.SaveFromTurn)
+			defer runner.SetHandoffSaver(nil)
+		}
 		turnID := inTurn(func() { _, err = runner.HandleBurstAbortingOnRevocation(turnCtx, prompt+background.HandoffNotice()) })
 		live.Progress()
 		state.End()

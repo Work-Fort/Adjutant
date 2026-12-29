@@ -204,3 +204,15 @@ func reloadConfig(base config.Config, p *config.Profile, model string) (config.C
 	}
 	return next, nextModel, client, nil
 }
+
+// withoutEnv returns env without the entries of key, and whether there were any.
+func withoutEnv(env []string, key string) ([]string, bool) {
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		if strings.HasPrefix(kv, key+"=") {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out, len(out) != len(env)
+}

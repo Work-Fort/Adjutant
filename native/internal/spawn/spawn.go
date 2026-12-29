@@ -123,8 +123,10 @@ var (
 	runnerKeys     = set("LANG", "TZ", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR")
 	runnerPrefixes = []string{"LC_", "SHARKFIN_", "FLOW_"}
 
-	// denied never reaches any child, not even as an explicit value.
-	denied = set("DBUS_SESSION_BUS_ADDRESS", "ADJUTANT_WORKER_TRACE_JSON", "XDG_RUNTIME_DIR")
+	// denied never reaches any child, not even as an explicit value. The
+	// handoff writer proof stays runner-side (the save_handoff tool), so it
+	// is denied even under the allowed HIVE_ prefix.
+	denied = set("DBUS_SESSION_BUS_ADDRESS", "ADJUTANT_WORKER_TRACE_JSON", "XDG_RUNTIME_DIR", "HIVE_HANDOFF_CONTEXT_REF")
 )
 
 // testPrefixes are extra inherited prefixes for both kinds, set only by tests
