@@ -38,7 +38,7 @@ func TestHandoffRoundTrip(t *testing.T) {
 		case http.MethodPut:
 			var in struct {
 				Content    string `json:"content"`
-				ContextRef string `json:"contextRef"`
+				ContextRef string `json:"context_ref"`
 			}
 			body, _ := io.ReadAll(r.Body)
 			if err := json.Unmarshal(body, &in); err != nil {

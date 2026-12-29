@@ -408,9 +408,20 @@ func TestCancelledDrainStoresNothingMore(t *testing.T) {
 		return f.turn("half", "fallback", nil)(ctx, p)
 	})
 	f.wantOps("get turn put")
-	if !k.DrainEnded(context.Background()) || f.store.note != nil {
-		t.Fatal("note of the cancelled drain kept")
+	f.store.ops = nil
+	if !k.DrainEnded(context.Background()) {
+		t.Fatal("expected the drain's note to be retired")
 	}
+	// Its version was never observed: it is not looked up just to delete it,
+	// and no later boot here resumes it.
+	f.wantOps("")
+	if f.store.note == nil {
+		t.Fatal("fixture: the note should still be in Hive")
+	}
+	if f.open().Pending() {
+		t.Fatal("note of the cancelled drain resumed")
+	}
+	f.wantOps("")
 }
 
 // A revocation drops a pending note for good: it leaves every later prompt,
@@ -494,28 +505,21 @@ func TestRevokeDuringHandoffTurnPersistsDiscardMarker(t *testing.T) {
 		t.Fatal("note content in the state file")
 	}
 
-	// Restart with reads restored, but DELETE still refused: not resumed, marker kept.
+	// Restarts with reads and DELETE restored: the note's version was never
+	// observed, so it is neither resumed nor deleted (Hive's revocation fence
+	// invalidates it); the marker stays.
 	f.store.getErr = nil
-	f.store.ops = nil
-	k = f.open()
-	if k.Pending() || strings.Contains(k.Extend("base"), canary) {
-		t.Fatal("a note written from revoked context was resumed")
-	}
-	f.wantOps("delete")
-	if !k.state.DiscardPending {
-		t.Fatal("marker cleared although the delete failed")
-	}
-
-	// Next restart with DELETE allowed: still not resumed, removed, marker cleared.
 	f.store.deleteErr = nil
-	f.store.ops = nil
-	k = f.open()
-	if k.Pending() || strings.Contains(k.Extend("base"), canary) {
-		t.Fatal("a note written from revoked context was resumed")
-	}
-	f.wantOps("delete")
-	if f.store.note != nil || k.state.DiscardPending {
-		t.Fatalf("note %v, marker %v after a confirmed delete", f.store.note, k.state.DiscardPending)
+	for range 2 {
+		f.store.ops = nil
+		k = f.open()
+		if k.Pending() || strings.Contains(k.Extend("base"), canary) {
+			t.Fatal("a note written from revoked context was resumed")
+		}
+		f.wantOps("")
+		if !k.state.DiscardPending {
+			t.Fatal("marker cleared although the note is still in Hive")
+		}
 	}
 
 	// A later legitimate drain writes a new note, which the next boot resumes.
@@ -544,5 +548,27 @@ func TestSaveClearsDiscardMarkerAfterConfirmedDelete(t *testing.T) {
 	}
 	if !f.open().Pending() {
 		t.Fatal("the fresh note was not resumed")
+	}
+}
+
+// A discard marker whose note version was never observed never deletes the
+// version Save reads: that read only tells the turn's note apart. The new
+// note of the turn ends the marker.
+func TestSaveNeverDeletesAVersionReadJustNow(t *testing.T) {
+	f := newFixture(t, "note of unknown origin")
+	f.store.ops = nil
+	marker := &Keeper{path: filepath.Join(f.dir, StateFile), state: resumeState{DiscardPending: true}}
+	if err := marker.save(); err != nil {
+		t.Fatal(err)
+	}
+	k := f.open()
+	if k.Pending() {
+		t.Fatal("note resumed despite the discard marker")
+	}
+	f.wantOps("")
+	k.Save(context.Background(), true, noPrompt, f.turn("fresh note", "", nil))
+	f.wantOps("get turn put get")
+	if k.state.DiscardPending {
+		t.Fatal("marker kept after a fresh note of this host")
 	}
 }

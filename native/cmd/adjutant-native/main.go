@@ -513,6 +513,16 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		// fails otherwise is an error: the runner then sends nothing built
 		// from the history rather than the last known, unverified prompt.
 		loaded := newLoadedContext(prov)
+		// dropHandoffProof takes the session's handoff writer proof out of
+		// the bash tool's environment once permissions were revoked: the
+		// agent's CLI then writes no note derived from the revoked history.
+		// It is never replaced by a refreshed one for the same history.
+		dropHandoffProof := func() {
+			if env, dropped := withoutEnv(bashEnv, hive.HandoffContextEnv); dropped {
+				bashEnv = env
+				runner.SetBashEnv(bashEnv)
+			}
+		}
 		runner.SetAuthorizationRefresher(func(refreshCtx context.Context) (loop.Authorization, error) {
 			q := memoryQuery(cfg, model)
 			refreshed, refErr := fetchProvisioning(refreshCtx, cfg, 2, q)
@@ -523,6 +533,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 				}
 				log.Printf("adjutant-native: Hive rejected the agent; discarding the conversation and all Hive context: %v", refErr)
 				note.Revoke(refreshCtx)
+				dropHandoffProof()
 				promptProv = withoutHiveContext(promptProv)
 				loaded = newLoadedContext(promptProv)
 				return loop.Authorization{SystemPrompt: systemPrompt(), Revoked: true}, nil
@@ -534,6 +545,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 				// The pending handoff note came from the revoked context: no
 				// rebuild of the prompt may carry it again.
 				note.Revoke(refreshCtx)
+				dropHandoffProof()
 				loaded = newLoadedContext(refreshed)
 			} else {
 				loaded.add(refreshed)

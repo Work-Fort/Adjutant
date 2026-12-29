@@ -370,6 +370,15 @@ func (r *Runner) Reconfigure(client Completer, model string, cfg config.Config, 
 	}
 }
 
+// SetBashEnv gives the default bash tool another environment between turns,
+// keeping client, model, config and token measurements. It does nothing with
+// a custom bash executor.
+func (r *Runner) SetBashEnv(bashEnv []string) {
+	if r.defaultBash {
+		r.execBash = defaultBashExecutor(r.cfg.Workspace, r.cfg.BashTimeout, r.cfg.BashMaxOutputBytes, bashEnv)
+	}
+}
+
 // LastTurnUsage returns LLM token usage accumulated across every completion
 // (tool steps and compaction) of the most recent HandleBurst call, including
 // partial usage when the burst ended in an error.

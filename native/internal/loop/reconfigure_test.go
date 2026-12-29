@@ -49,3 +49,16 @@ func TestReconfigureKeepsHistory(t *testing.T) {
 		t.Fatalf("history not kept: %+v", seen)
 	}
 }
+
+func TestSetBashEnvReplacesTheEnvironment(t *testing.T) {
+	cfg := testConfig()
+	cfg.Workspace = t.TempDir()
+	r := NewRunner(fakeCompleter{}, "m", "system", cfg, []string{"HIVE_HANDOFF_CONTEXT_REF=proof"}, nil)
+	if out := r.runBash(context.Background(), `{"command":"echo ref=$HIVE_HANDOFF_CONTEXT_REF"}`); !strings.Contains(out, "ref=proof") {
+		t.Fatalf("bash env missing the variable: %q", out)
+	}
+	r.SetBashEnv([]string{"OTHER=1"})
+	if out := r.runBash(context.Background(), `{"command":"echo ref=$HIVE_HANDOFF_CONTEXT_REF"}`); strings.Contains(out, "proof") {
+		t.Fatalf("bash env still has the variable: %q", out)
+	}
+}

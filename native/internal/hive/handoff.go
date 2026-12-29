@@ -105,7 +105,7 @@ func (c *HandoffClient) Get(ctx context.Context) (note HandoffNote, found bool, 
 // writer proof. ErrHandoffStale: Hive refused the proof; discard the content.
 func (c *HandoffClient) Put(ctx context.Context, content string) (HandoffNote, error) {
 	var note HandoffNote
-	payload, err := protojson.Marshal(&hivev1.PutHandoffRequest{Content: content, ContextRef: c.contextRef})
+	payload, err := protojson.MarshalOptions{UseProtoNames: true}.Marshal(&hivev1.PutHandoffRequest{Content: content, ContextRef: c.contextRef})
 	if err != nil {
 		return note, err
 	}

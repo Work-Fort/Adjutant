@@ -104,7 +104,7 @@ func newHandoffHive(t *testing.T, runtime string) *handoffHive {
 		case http.MethodPut:
 			var in struct {
 				Content    string `json:"content"`
-				ContextRef string `json:"contextRef"`
+				ContextRef string `json:"context_ref"`
 			}
 			if json.NewDecoder(r.Body).Decode(&in) != nil || in.Content == "" {
 				http.Error(w, "bad content", http.StatusBadRequest)

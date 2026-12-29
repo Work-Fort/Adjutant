@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Adjutant/native/internal/config"
+	"github.com/Work-Fort/Adjutant/native/internal/hive"
 )
 
 // profileHive serves a mutable profile and records applied-profile reports.
@@ -409,5 +410,16 @@ func TestMemoryWindowStartupAndRefresh(t *testing.T) {
 			}
 			h.sigterm(5 * time.Second)
 		})
+	}
+}
+
+func TestWithoutEnvDropsTheHandoffProof(t *testing.T) {
+	env := []string{"A=1", hive.HandoffContextEnv + "=proof", hive.HandoffContextEnv + "X=keep"}
+	got, dropped := withoutEnv(env, hive.HandoffContextEnv)
+	if !dropped || strings.Join(got, ",") != "A=1,"+hive.HandoffContextEnv+"X=keep" {
+		t.Fatalf("withoutEnv = %q, %v", got, dropped)
+	}
+	if _, dropped := withoutEnv(got, hive.HandoffContextEnv); dropped {
+		t.Fatal("dropped again")
 	}
 }
