@@ -45,6 +45,10 @@ while IFS= read -r line; do
       fi ;;
     *'"method":"session/prompt"'*)
       printf '%s\n' "$line" >> "$FAKE_DIR/prompts"
+      if rm "$FAKE_DIR/fail-prompt-once" 2>/dev/null; then
+        printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32603,"message":"Internal error"}}\n' "$id"
+        continue
+      fi
       [ ! -e "$FAKE_DIR/update" ] || cat "$FAKE_DIR/update"
       printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id" ;;
   esac
@@ -58,6 +62,8 @@ type profileHive struct {
 	runtime string // of the agent record; empty: acp
 	fetches int
 	reports []string // applied-profile reports: "<revision> <harness> <model>"
+	status  int      // non-zero: provisioning answers with this HTTP status; <0 drops the connection
+	memory  string   // agent memory content, if any
 }
 
 func (p *profileHive) set(profile string) {
@@ -130,7 +136,21 @@ func newProfileDaemon(t *testing.T, profile string, env map[string]string) *prof
 			return
 		}
 		p.fetches++
-		fmt.Fprintf(w, `{"agent":{"id":"widget-dev","name":"Widget Dev","runtime":%q},"profile":%s}`, cmp.Or(p.runtime, "acp"), p.profile)
+		if p.status < 0 { // unreachable: the connection drops without an answer
+			if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+				_ = conn.Close()
+			}
+			return
+		}
+		if p.status != 0 {
+			http.Error(w, "refused", p.status)
+			return
+		}
+		memory := ""
+		if p.memory != "" {
+			memory = fmt.Sprintf(`,"memory":[{"ID":"doc_1","Kind":"agent","Title":"Notes","Content":%q}]`, p.memory)
+		}
+		fmt.Fprintf(w, `{"agent":{"id":"widget-dev","name":"Widget Dev","runtime":%q},"profile":%s%s}`, cmp.Or(p.runtime, "acp"), p.profile, memory)
 	}))
 	t.Cleanup(srv.Close)
 

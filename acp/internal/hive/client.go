@@ -135,6 +135,10 @@ type ProvisioningResponse struct {
 	// nil without a grant and with older Hive servers. They name where a tool
 	// finds its credential, never the credential itself.
 	ToolBindings ToolBindings `json:"tool_bindings,omitempty"`
+	// ScopeFallback is true when the provisioning endpoint answered HTTP 403
+	// and the answer comes from /v1/agents/me: the identity lacks the
+	// provisioning scope. It is never read from Hive.
+	ScopeFallback bool `json:"-"`
 	// Handoff is the agent's note from before its last restart. It is not part
 	// of FormatProvisioning: it may only be shown until it was resumed once.
 	Handoff *HandoffNote `json:"handoff,omitempty"`
@@ -249,6 +253,18 @@ func FetchProvisioning(ctx context.Context, baseURL, token string, tlsCfg config
 
 // FetchProvisioningFor is FetchProvisioning with the model the agent runs.
 func FetchProvisioningFor(ctx context.Context, baseURL, token string, tlsCfg config.TLSConfig, attempts int, interval time.Duration, q ProvisioningQuery, expectedRuntimes ...string) (ProvisioningResponse, error) {
+	return fetchProvisioningFor(ctx, baseURL, token, tlsCfg, attempts, interval, q, true, expectedRuntimes...)
+}
+
+// RefreshProvisioningFor is FetchProvisioningFor for a runner that booted on
+// the full provisioning answer: HTTP 403 then means Hive revoked the
+// authorization, so it is returned as an error (AuthorizationRejected) instead
+// of falling back to /v1/agents/me.
+func RefreshProvisioningFor(ctx context.Context, baseURL, token string, tlsCfg config.TLSConfig, attempts int, interval time.Duration, q ProvisioningQuery, expectedRuntimes ...string) (ProvisioningResponse, error) {
+	return fetchProvisioningFor(ctx, baseURL, token, tlsCfg, attempts, interval, q, false, expectedRuntimes...)
+}
+
+func fetchProvisioningFor(ctx context.Context, baseURL, token string, tlsCfg config.TLSConfig, attempts int, interval time.Duration, q ProvisioningQuery, fallback403 bool, expectedRuntimes ...string) (ProvisioningResponse, error) {
 	httpClient, err := newHTTPClient(tlsCfg)
 	if err != nil {
 		return ProvisioningResponse{}, err
@@ -260,7 +276,7 @@ func FetchProvisioningFor(ctx context.Context, baseURL, token string, tlsCfg con
 	}
 	statusCode, body, err := fetchWithRetry(ctx, httpClient, endpoint, token, attempts, interval)
 	if err != nil {
-		if statusCode == http.StatusForbidden || statusCode == http.StatusNotFound {
+		if statusCode == http.StatusForbidden && fallback403 || statusCode == http.StatusNotFound {
 			log.Printf("hive: %s returned HTTP %d; falling back to /v1/agents/me. No profile: this identity lacks the provisioning scope, so the profile set in Hive is NOT applied and env config is used", endpoint, statusCode)
 			info, meErr := FetchMe(ctx, baseURL, token, tlsCfg, attempts, interval, expectedRuntimes...)
 			if meErr != nil {
@@ -272,6 +288,7 @@ func FetchProvisioningFor(ctx context.Context, baseURL, token string, tlsCfg con
 					Runtime: info.Runtime,
 					Model:   info.Model,
 				},
+				ScopeFallback: statusCode == http.StatusForbidden,
 			}, nil
 		}
 		return ProvisioningResponse{}, err
@@ -372,10 +389,26 @@ func fetchOnce(ctx context.Context, client *http.Client, endpoint, token string)
 	}
 
 	if resp.StatusCode >= 500 {
-		return resp.StatusCode, body, true, fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(body))
+		return resp.StatusCode, body, true, &HTTPError{Status: resp.StatusCode, Body: string(body)}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return resp.StatusCode, body, false, fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(body))
+		return resp.StatusCode, body, false, &HTTPError{Status: resp.StatusCode, Body: string(body)}
 	}
 	return resp.StatusCode, body, false, nil
+}
+
+// HTTPError is an answer of Hive's agent endpoints that is not a success.
+type HTTPError struct {
+	Status int
+	Body   string
+}
+
+func (e *HTTPError) Error() string { return fmt.Sprintf("HTTP %d: %s", e.Status, e.Body) }
+
+// AuthorizationRejected reports whether err is Hive refusing the agent's
+// credential or permissions (HTTP 401 or 403). Unlike an outage it does not
+// go away by retrying.
+func AuthorizationRejected(err error) bool {
+	var h *HTTPError
+	return errors.As(err, &h) && (h.Status == http.StatusUnauthorized || h.Status == http.StatusForbidden)
 }

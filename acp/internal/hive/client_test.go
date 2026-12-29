@@ -207,3 +207,39 @@ func TestFormatProvisioningOrderingAndMemoryCap(t *testing.T) {
 		t.Fatalf("overflow memory body should not be inlined")
 	}
 }
+
+// A runner that booted on the full answer reads 403 as a revocation; 401 and
+// 403 are authorization rejections, 503 and network errors are not.
+func TestRefreshProvisioningDoesNotFallBackOn403(t *testing.T) {
+	var status atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/agents/me/provisioning":
+			w.WriteHeader(int(status.Load()))
+		case "/v1/agents/me":
+			_, _ = w.Write([]byte(`{"Name":"acp-fallback","Runtime":"acp"}`))
+		}
+	}))
+	defer srv.Close()
+
+	status.Store(http.StatusForbidden)
+	got, err := FetchProvisioningFor(context.Background(), srv.URL, "tok", config.TLSConfig{}, 1, time.Millisecond, ProvisioningQuery{})
+	if err != nil || !got.ScopeFallback {
+		t.Fatalf("boot fetch: %+v, %v; want the scope fallback", got, err)
+	}
+	for _, tc := range []struct {
+		status   int
+		rejected bool
+	}{{http.StatusForbidden, true}, {http.StatusUnauthorized, true}, {http.StatusServiceUnavailable, false}} {
+		status.Store(int32(tc.status))
+		_, err := RefreshProvisioningFor(context.Background(), srv.URL, "tok", config.TLSConfig{}, 2, time.Millisecond, ProvisioningQuery{})
+		if err == nil || AuthorizationRejected(err) != tc.rejected {
+			t.Errorf("status %d: err %v, rejected=%v, want %v", tc.status, err, AuthorizationRejected(err), tc.rejected)
+		}
+	}
+	srv.Close()
+	_, err = RefreshProvisioningFor(context.Background(), srv.URL, "tok", config.TLSConfig{}, 1, time.Millisecond, ProvisioningQuery{})
+	if err == nil || AuthorizationRejected(err) {
+		t.Errorf("unreachable: err %v must not be an authorization rejection", err)
+	}
+}

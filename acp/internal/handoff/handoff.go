@@ -137,6 +137,17 @@ func Open(ctx context.Context, store Store, note *hive.HandoffNote, stateDir str
 // Pending reports whether there is a note that no successful turn has used yet.
 func (k *Keeper) Pending() bool { return k != nil && k.note != nil }
 
+// Revoke drops the note to be resumed: Hive refused the agent's
+// authorization, so no later session of this boot is given it. The note stays
+// in Hive, which fences it against the lost permissions.
+func (k *Keeper) Revoke() {
+	if k == nil || k.note == nil {
+		return
+	}
+	k.logf("handoff: not resuming the note of %s: Hive rejected the agent's authorization", k.note.UpdatedAt)
+	k.note = nil
+}
+
 // Due reports whether a resume turn should start without waiting for a message.
 func (k *Keeper) Due() bool { return k.Pending() && !k.tried }
 

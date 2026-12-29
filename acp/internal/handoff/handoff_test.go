@@ -493,3 +493,20 @@ func TestCancelledDrain(t *testing.T) {
 		t.Fatal("the note of the cancelled drain was kept")
 	}
 }
+
+// A rejected authorization drops the pending note: no later session of this
+// boot gets it, and it stays in Hive.
+func TestRevokeDropsThePendingNote(t *testing.T) {
+	f := newFixture(t, "SECRET-NOTE")
+	k := f.open()
+	if !k.Due() {
+		t.Fatal("expected a resume turn")
+	}
+	k.Revoke()
+	if k.Pending() || k.Due() || k.Extend("base") != "base" {
+		t.Fatal("a revoked note must not reach a session")
+	}
+	f.wantOps("")
+	var nilKeeper *Keeper
+	nilKeeper.Revoke()
+}

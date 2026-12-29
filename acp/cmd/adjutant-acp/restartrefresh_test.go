@@ -1,0 +1,102 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"net/http"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+func (p *profileHive) serve(status int, memory string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.status, p.memory = status, memory
+}
+
+// restartDaemon runs a first turn on provisioning with memory MEM-OLD, then
+// makes Hive answer with status and fails the next prompt, so that the
+// runner has to restart the session while Hive refuses or is down.
+func restartDaemon(t *testing.T, status int) *profileDaemon {
+	t.Helper()
+	d := newProfileDaemon(t, claudeProfile("opus-y", "claude", 4), map[string]string{"ADJUTANT_ACP_MODE": "claude"})
+	d.hive.serve(0, "MEM-OLD")
+	d.start()
+	d.waitReady(4)
+	d.turn("first")
+	if p := d.prompts(); !strings.Contains(p[0], "MEM-OLD") {
+		t.Fatalf("the first prompt lacks the boot memory: %q", p[0])
+	}
+	d.waitFor("the end of the first turn", func() bool { return d.turnsDone() >= 1 })
+	d.hive.serve(status, "MEM-NEW")
+	d.write("fail-prompt-once", "")
+	d.deliverFrom("second.msg", "x", 2, "a", "agent", "second") // fails: the session is closed and must start again
+	d.waitFor("the refused restart", func() bool {
+		return strings.Contains(d.logs.String(), "not restarting the agent session")
+	})
+	return d
+}
+
+// requireNoStaleSession checks that the refused restart spawned no agent and
+// sent no prompt.
+func requireNoStaleSession(t *testing.T, d *profileDaemon) {
+	t.Helper()
+	if d.starts() != 1 {
+		t.Errorf("agent started %d times, want 1: a session started on the stale provisioning", d.starts())
+	}
+	if n := len(d.prompts()); n != 2 {
+		t.Errorf("%d prompts, want 2 (none after the refused restart)", n)
+	}
+}
+
+func TestRestartAuthRejected(t *testing.T) {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			d := restartDaemon(t, status)
+			if want := "hive rejected the agent's authorization"; !strings.Contains(d.logs.String(), want) {
+				t.Errorf("log lacks %q", want)
+			}
+			// 403 is a revocation here, not the boot's missing scope.
+			if strings.Contains(d.logs.String(), "falling back to /v1/agents/me") {
+				t.Error("the restart fell back to /v1/agents/me")
+			}
+			// Another message does not start a session either.
+			d.deliverFrom("third.msg", "x", 3, "a", "agent", "third")
+			d.waitFor("the second refused restart", func() bool {
+				return strings.Count(d.logs.String(), "not restarting the agent session") >= 2
+			})
+			requireNoStaleSession(t, d)
+		})
+	}
+}
+
+func TestRestartHiveDown(t *testing.T) {
+	for _, status := range []int{http.StatusServiceUnavailable, -1} {
+		name := "down"
+		if status > 0 {
+			name = strconv.Itoa(status)
+		}
+		t.Run(name, func(t *testing.T) {
+			d := restartDaemon(t, status)
+			if want := "hive provisioning refresh failed on session restart"; !strings.Contains(d.logs.String(), want) {
+				t.Errorf("log lacks %q", want)
+			}
+			requireNoStaleSession(t, d)
+
+			// Hive is back with new provisioning: the next session starts on it.
+			d.hive.serve(0, "MEM-NEW")
+			d.deliverFrom("third.msg", "x", 3, "a", "agent", "third")
+			d.waitPrompts(3)
+			d.waitReady(4)
+			if d.starts() != 2 {
+				t.Errorf("agent started %d times, want 2", d.starts())
+			}
+			p := d.prompts()
+			last := p[len(p)-1]
+			if !strings.Contains(last, "MEM-NEW") || strings.Contains(last, "MEM-OLD") {
+				t.Errorf("the restarted session did not get the fresh provisioning: %q", last)
+			}
+		})
+	}
+}

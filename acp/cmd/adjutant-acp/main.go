@@ -366,6 +366,13 @@ func run() (exitCode int) {
 	// again, so that Hive refuses notes derived from history built with
 	// permissions the agent has lost since.
 	var handoffContextRef string
+	// bootScopeFallback: the boot answer came from /v1/agents/me (HTTP 403,
+	// no provisioning scope), so a 403 later is not a revocation.
+	bootScopeFallback := false
+	// revokeHandoff drops a pending handoff note once Hive rejects the
+	// agent's authorization (set when the note keeper opens).
+	handoffRevoked := false
+	revokeHandoff := func() { handoffRevoked = true }
 	hookAgent := resolvePromptDoneAgent(cfg, prov)
 	if cfg.HiveURL != "" {
 		prov, err = fetchProvisioning(ctx, base, cfg.HiveRetryAttempts, hive.ProvisioningQuery{})
@@ -384,6 +391,7 @@ func run() (exitCode int) {
 			return runtimeswitch.ExitCode
 		}
 		bindings.Set(prov.ToolBindings)
+		bootScopeFallback = prov.ScopeFallback
 		handoffContextRef = prov.HandoffContextRef
 		if prov.Agent.Name != "" {
 			agentName = prov.Agent.Name
@@ -585,20 +593,27 @@ func run() (exitCode int) {
 		}
 		if sessionStarts > 0 && cfg.HiveURL != "" {
 			sent := runQuery()
-			refreshed, refErr := fetchProvisioning(ctx, base, 2, sent)
+			refreshed, refErr := refreshProvisioning(ctx, base, 2, sent, bootScopeFallback)
 			if refErr != nil {
-				log.Printf("adjutant-acp: provisioning refresh failed on session restart: %v", refErr)
-			} else {
-				provSent, provGot = sent, refreshed
-				bindings.Set(refreshed.ToolBindings)
-				refName := cfg.AgentName
-				if refreshed.Agent.Name != "" {
-					refName = refreshed.Agent.Name
+				// Fail closed: never restart on the bootstrap and tool
+				// bindings of before. A rejected authorization also drops
+				// the handoff note; an outage is retried with the next start.
+				err := restartRefreshError(refErr)
+				if errors.Is(err, errRestartAuthorization) {
+					revokeHandoff()
 				}
-				setWebhookAgentID(refreshed.Agent.ID)
-				hookAgent = resolvePromptDoneAgent(cfg, refreshed)
-				bootstrap = compose(refName, refreshed)
+				log.Printf("adjutant-acp: not restarting the agent session: %v", err)
+				return err
 			}
+			provSent, provGot = sent, refreshed
+			bindings.Set(refreshed.ToolBindings)
+			refName := cfg.AgentName
+			if refreshed.Agent.Name != "" {
+				refName = refreshed.Agent.Name
+			}
+			setWebhookAgentID(refreshed.Agent.ID)
+			hookAgent = resolvePromptDoneAgent(cfg, refreshed)
+			bootstrap = compose(refName, refreshed)
 		}
 		if _, err := syncWorkerCredentials(cfg, creds); err != nil {
 			return fmt.Errorf("sync shared credentials: %w", err)
@@ -704,7 +719,14 @@ func run() (exitCode int) {
 			q := runningQuery(cfg, realModel)
 			running.Store(&q)
 			if needsRefetch(provGot, provSent, q) {
-				again, refErr := fetchProvisioning(ctx, base, 2, q)
+				again, refErr := refreshProvisioning(ctx, base, 2, q, bootScopeFallback)
+				if refErr != nil && hive.AuthorizationRejected(refErr) {
+					revokeHandoff()
+					_ = c.Close()
+					err := fmt.Errorf("%w: %w", errRestartAuthorization, refErr)
+					log.Printf("adjutant-acp: not starting the agent session: %v", err)
+					return err
+				}
 				if refErr != nil {
 					log.Printf("adjutant-acp: provisioning refetch for model %q failed (the memory stays composed for %q): %v", q.Model, provGot.Model, refErr)
 				} else {
@@ -877,6 +899,10 @@ func run() (exitCode int) {
 			log.Printf("adjutant-acp: handoff notes unavailable: %v", err)
 		} else {
 			note = handoff.Open(ctx, store, prov.Handoff, cfg.StateDir, handoffContextRef != "", logf)
+			if handoffRevoked {
+				note.Revoke()
+			}
+			revokeHandoff = note.Revoke
 		}
 	}
 
@@ -997,7 +1023,7 @@ func run() (exitCode int) {
 			Logf:    logf,
 			Applied: func() int64 { return cfg.ProfileRevision },
 			Fetch: func(ctx context.Context) (*config.Profile, error) {
-				p, err := fetchProvisioning(ctx, base, 1, runQuery())
+				p, err := refreshProvisioning(ctx, base, 1, runQuery(), bootScopeFallback)
 				return p.Profile, err
 			},
 			Apply:   func(_ context.Context, p *config.Profile) error { return reloadProfile(p) },
