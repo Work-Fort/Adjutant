@@ -68,10 +68,11 @@ func newHandoffHive(t *testing.T, runtime string) *handoffHive {
 		}
 		if !f.legacy {
 			out["shutdown_handoff_prompt"] = f.prompt
+			out["handoff_context_ref"] = handoffProof
 			if f.content != "" {
 				out["handoff"] = f.noteLocked()
 			} else if f.sticky != "" {
-				out["handoff"] = map[string]string{"content": f.sticky, "updated_at": "sticky"}
+				out["handoff"] = map[string]string{"content": f.sticky, "updated_at": "sticky", "note_version": "nv-sticky"}
 			}
 		}
 		_ = json.NewEncoder(w).Encode(out)
@@ -101,9 +102,16 @@ func newHandoffHive(t *testing.T, runtime string) *handoffHive {
 				return
 			}
 		case http.MethodPut:
-			var in struct{ Content string }
+			var in struct {
+				Content    string `json:"content"`
+				ContextRef string `json:"contextRef"`
+			}
 			if json.NewDecoder(r.Body).Decode(&in) != nil || in.Content == "" {
 				http.Error(w, "bad content", http.StatusBadRequest)
+				return
+			}
+			if in.ContextRef != handoffProof {
+				http.Error(w, "stale proof", http.StatusConflict)
 				return
 			}
 			f.putLocked(in.Content)
@@ -111,6 +119,10 @@ func newHandoffHive(t *testing.T, runtime string) *handoffHive {
 			f.ops = append(f.ops, "DELETE")
 			if f.refuseDelete {
 				http.Error(w, "no", http.StatusForbidden)
+				return
+			}
+			if f.content != "" && r.Header.Get("If-Match") != `"`+f.noteVersion()+`"` {
+				http.Error(w, "other version", http.StatusPreconditionFailed)
 				return
 			}
 			f.content = ""
@@ -131,8 +143,13 @@ func (f *handoffHive) putLocked(content string) {
 }
 
 func (f *handoffHive) noteLocked() map[string]string {
-	return map[string]string{"agent_id": "a", "content": f.content, "updated_at": f.updatedAt()}
+	return map[string]string{"agent_id": "a", "content": f.content, "updated_at": f.updatedAt(), "note_version": f.noteVersion()}
 }
+
+func (f *handoffHive) noteVersion() string { return fmt.Sprintf("nv-%d", f.version) }
+
+// handoffProof is the fake Hive's writer proof for the session.
+const handoffProof = "proof-of-this-session"
 
 func (f *handoffHive) updatedAt() string { return fmt.Sprintf("2026-12-15T06:00:%02dZ", f.version) }
 
@@ -266,7 +283,7 @@ func TestHandoffAcrossRestart(t *testing.T) {
 	h.requireNotSent(2, "queued-message")
 	h.requireSent(3, "queued-message")
 	h.requireNotSent(3, resumeMarker)
-	if got := hive.calls(); got != "DELETE PUT DELETE" {
+	if got := hive.calls(); got != "PUT DELETE" {
 		t.Fatalf("hive calls %q", got)
 	}
 	h.sigterm(5 * time.Second)
@@ -296,7 +313,7 @@ func TestHandoffWithoutUsableFallbackStoresNothing(t *testing.T) {
 	h.start()
 	h.work()
 	h.drained()
-	if got := hive.calls(); got != "DELETE" {
+	if got := hive.calls(); got != "" {
 		t.Fatalf("hive calls %q", got)
 	}
 	h.sigterm(5 * time.Second)
@@ -370,7 +387,7 @@ func TestNoHandoffTurn(t *testing.T) {
 			t.Fatalf("%d prompts", len(h.prompts()))
 		}
 		h.requireNotSent(1, "cancelled")
-		if n := strings.Count(logs.String(), "does not support handoff notes"); n != 1 {
+		if n := strings.Count(logs.String(), "does not bind handoff notes"); n != 1 {
 			t.Fatalf("logged %d times, want once", n)
 		}
 		h.sigterm(5 * time.Second)
@@ -459,7 +476,7 @@ func TestNextTurnRetriesFailedResume(t *testing.T) {
 	h.sigterm(5 * time.Second)
 }
 
-// The old note must be gone before the new handoff turn can write one.
+// The used note is removed by its version before the new handoff turn writes one.
 func TestDrainDuringResumeTurn(t *testing.T) {
 	h, hive, _ := handoffDaemon(t, nil)
 	hive.put("old note")
@@ -470,7 +487,7 @@ func TestDrainDuringResumeTurn(t *testing.T) {
 	h.requireDrainStarted()
 	h.release()
 	h.waitStatus("drained")
-	if got := hive.calls(); got != "PUT DELETE DELETE PUT" || hive.note() != noteContent {
+	if got := hive.calls(); got != "PUT DELETE PUT" || hive.note() != noteContent {
 		t.Fatalf("hive calls %q, note %q", got, hive.note())
 	}
 	h.sigterm(5 * time.Second)

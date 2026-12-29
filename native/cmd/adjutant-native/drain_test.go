@@ -206,7 +206,7 @@ func (h *daemonHarness) complete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if agentNote != "" && strings.Contains(last, handoffMarker) {
-		body, _ := json.Marshal(map[string]string{"content": agentNote})
+		body, _ := json.Marshal(map[string]string{"content": agentNote, "contextRef": handoffProof}) // as `hive handoff set` does
 		put, _ := http.NewRequest(http.MethodPut, os.Getenv("HIVE_URL")+"/v1/agents/me/handoff", bytes.NewReader(body))
 		if resp, err := http.DefaultClient.Do(put); err == nil {
 			resp.Body.Close()
