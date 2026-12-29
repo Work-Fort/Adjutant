@@ -36,7 +36,7 @@ const (
 	// ResumePrompt starts the resume turn.
 	ResumePrompt = `[You were restarted. The handoff note you saved before the restart is in your instructions under "Handoff Note". Check the current state first, because the note may be out of date, then continue the unfinished work. If nothing is left to do, stop here.]`
 	// CancelledNotice tells a session that its announced restart is off.
-	CancelledNotice = "[The restart announced earlier was cancelled and your handoff note was removed; carry on as normal.]\n\n"
+	CancelledNotice = "[The restart announced earlier was cancelled; your handoff note will not be resumed. Carry on as normal.]\n\n"
 
 	defaultPrompt = "You are about to be restarted and will lose this conversation. Save a short Markdown handoff note for your next session by piping it to `hive handoff set --content-file -` (at most 32 KiB). " +
 		"Cover the active task, what is done, key decisions, uncommitted or unpushed work and where it is, anything you are waiting for, and the exact next steps. Do not start new work, and never include secrets."

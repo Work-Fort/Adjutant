@@ -342,3 +342,32 @@ func TestChildDoesNotSeeInheritedFD(t *testing.T) {
 		})
 	}
 }
+
+// The handoff writer proof never comes from the runner's environment, though
+// HIVE_ is inherited: only an explicit value passes, and a real child sees
+// exactly that.
+func TestToolEnvScrubsInheritedHandoffProof(t *testing.T) {
+	const key = "HIVE_HANDOFF_CONTEXT_REF"
+	environ := []string{"PATH=/bin", "HIVE_URL=http://hive", key + "=inherited-sentinel"}
+	env := envMap(toolEnv(environ, nil))
+	if _, ok := env[key]; ok || env["HIVE_URL"] != "http://hive" {
+		t.Fatalf("inherited proof passed or HIVE_URL dropped: %v", env)
+	}
+	if got := envMap(toolEnv(environ, []string{key + "=explicit"}))[key]; got != "explicit" {
+		t.Fatalf("explicit proof %q, want explicit", got)
+	}
+
+	t.Setenv(key, "inherited-sentinel")
+	for _, tc := range []struct {
+		env  []string
+		want string
+	}{{nil, ""}, {ToolEnv(), ""}, {ToolEnv(key + "=explicit"), "explicit"}} {
+		out, err := Tool(context.Background(), t.TempDir(), tc.env, "/bin/sh", "-c", `printf %s "$`+key+`"`).Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(out) != tc.want {
+			t.Fatalf("child saw proof %q, want %q", out, tc.want)
+		}
+	}
+}

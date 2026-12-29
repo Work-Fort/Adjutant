@@ -402,7 +402,12 @@ func TestNoteIsClearedWhenWorkResumes(t *testing.T) {
 		h.work()
 		h.drained()
 		h.requireDrain("running", "--cancel")
-		h.waitFor("note removal", func() bool { return hive.note() == "" })
+		// The agent wrote the note itself: the runner never got a receipt
+		// for it, so it is not deleted, only kept from being resumed here.
+		h.waitDiscardMarker()
+		if hive.note() != noteContent {
+			t.Fatal("a note without this runner's write receipt was deleted")
+		}
 		h.work()
 		h.requireSent(2, "restart announced earlier was cancelled", "some-work")
 		// The next drain writes a new note.
@@ -419,7 +424,10 @@ func TestNoteIsClearedWhenWorkResumes(t *testing.T) {
 		h.work()
 		h.drained()
 		h.waitStatus("running")
-		h.waitFor("note removal", func() bool { return hive.note() == "" })
+		h.waitDiscardMarker()
+		if hive.note() != noteContent {
+			t.Fatal("a note without this runner's write receipt was deleted")
+		}
 		h.sigterm(5 * time.Second)
 	})
 	t.Run("cancel mid-turn", func(t *testing.T) {
@@ -539,4 +547,73 @@ func TestWorkerIgnoresHandoffNote(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(h.state, "handoff-resume.json")); err == nil {
 		t.Fatal("worker wrote resume state")
 	}
+}
+
+func (h *daemonHarness) waitDiscardMarker() {
+	h.t.Helper()
+	h.waitFor("discard marker", func() bool {
+		data, _ := os.ReadFile(filepath.Join(h.state, "handoff-resume.json"))
+		return strings.Contains(string(data), `"discard_pending":true`)
+	})
+}
+
+// bashEnvValue returns the value of key in the bash tool's saved environment.
+func (h *daemonHarness) bashEnvValue(key string) (string, bool) {
+	h.t.Helper()
+	data, err := os.ReadFile(filepath.Join(h.state, "bash.env"))
+	if err != nil {
+		h.t.Fatalf("no bash environment saved: %v", err)
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if v, ok := strings.CutPrefix(line, key+"="); ok {
+			return v, true
+		}
+	}
+	return "", false
+}
+
+func (h *daemonHarness) envTurn() {
+	h.t.Helper()
+	_ = os.Remove(filepath.Join(h.state, "bash.env"))
+	n := h.turnsDone()
+	h.deliver(fmt.Sprintf("env%d.msg", n), "ENV-TOOL")
+	h.waitFor("env turn", func() bool { return h.turnsDone() == n+1 })
+}
+
+// The writer proof reaches the foreground bash tool of an authorized handoff
+// turn only: never an ordinary turn, never from the runner's own environment,
+// and never after a revocation.
+func TestHandoffProofOnlyInTheHandoffTurn(t *testing.T) {
+	const inherited = "inherited-sentinel-proof"
+	t.Setenv("HIVE_HANDOFF_CONTEXT_REF", inherited)
+	h, hive, _ := handoffDaemon(t, refreshEnv)
+	hive.set(func() { hive.prompt = handoffMarker + " ENV-TOOL" })
+	h.fallsBackTo("compacted")
+	h.start()
+
+	h.envTurn()
+	if v, ok := h.bashEnvValue("HIVE_HANDOFF_CONTEXT_REF"); ok {
+		t.Fatalf("ordinary turn got a proof %q", v)
+	}
+
+	_ = os.Remove(filepath.Join(h.state, "bash.env"))
+	h.drained()
+	if v, _ := h.bashEnvValue("HIVE_HANDOFF_CONTEXT_REF"); v != handoffProof {
+		t.Fatalf("handoff turn got proof %q, want the session's", v)
+	}
+	h.requireDrain("running", "--cancel")
+
+	h.envTurn()
+	if v, ok := h.bashEnvValue("HIVE_HANDOFF_CONTEXT_REF"); ok {
+		t.Fatalf("turn after the handoff turn got a proof %q", v)
+	}
+
+	hive.set(func() { forbidAgent(hive) })
+	h.forceRefresh()
+	hive.set(func() { hive.provStatus = 0 })
+	h.envTurn()
+	if v, ok := h.bashEnvValue("HIVE_HANDOFF_CONTEXT_REF"); ok {
+		t.Fatalf("turn after the revocation got a proof %q", v)
+	}
+	h.sigterm(5 * time.Second)
 }
