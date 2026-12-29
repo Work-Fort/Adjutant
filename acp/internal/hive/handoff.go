@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	hivev1 "github.com/Work-Fort/Proto/gen/go/workfort/hive/v1"
@@ -34,6 +35,9 @@ var (
 	// ErrHandoffChanged means the note is another version by now (HTTP 412 on
 	// DELETE): nothing was deleted.
 	ErrHandoffChanged = errors.New("the handoff note changed since it was read")
+	// ErrHandoffWritesDisabled means DisableWrites was called: Hive rejected
+	// the agent's authorization in this boot, so nothing was sent.
+	ErrHandoffWritesDisabled = errors.New("handoff writes are disabled for this boot: hive rejected the agent's authorization")
 )
 
 // HandoffNote is the note an agent left for its next boot. Version is Hive's
@@ -60,7 +64,14 @@ type HandoffClient struct {
 	token      string
 	interval   time.Duration
 	contextRef string // writer proof of the boot provisioning; secret
+	writesOff  atomic.Bool
 }
+
+// DisableWrites makes every later Put and Delete fail with
+// ErrHandoffWritesDisabled without a request: Hive rejected the agent's
+// authorization, and the writer proof of this boot is not sent again, also
+// if the authorization is restored later.
+func (c *HandoffClient) DisableWrites() { c.writesOff.Store(true) }
 
 // NewHandoffClient returns a client for the Hive at baseURL. contextRef is the
 // boot provisioning's handoff_context_ref: every Put sends it unchanged, also
@@ -104,6 +115,9 @@ func (c *HandoffClient) Get(ctx context.Context) (note HandoffNote, found bool, 
 // writer proof. ErrHandoffStale: Hive refused the proof; discard the content.
 func (c *HandoffClient) Put(ctx context.Context, content string) (HandoffNote, error) {
 	var note HandoffNote
+	if c.writesOff.Load() {
+		return note, ErrHandoffWritesDisabled
+	}
 	payload, err := protojson.MarshalOptions{UseProtoNames: true}.Marshal(&hivev1.PutHandoffRequest{Content: content, ContextRef: c.contextRef})
 	if err != nil {
 		return note, err
@@ -133,6 +147,9 @@ func (c *HandoffClient) Put(ctx context.Context, content string) (HandoffNote, e
 // the note alone, and Hive itself invalidates notes of revoked permissions.
 // Hive answers 204 even without a note, so a 404 means the endpoint is missing.
 func (c *HandoffClient) Delete(ctx context.Context, version string) error {
+	if c.writesOff.Load() {
+		return ErrHandoffWritesDisabled
+	}
 	if !validNoteVersion(version) {
 		return errors.New("delete handoff note: no note version")
 	}

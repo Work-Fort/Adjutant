@@ -4,6 +4,8 @@ package main
 
 import (
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -96,6 +98,82 @@ func TestRestartHiveDown(t *testing.T) {
 			last := p[len(p)-1]
 			if !strings.Contains(last, "MEM-NEW") || strings.Contains(last, "MEM-OLD") {
 				t.Errorf("the restarted session did not get the fresh provisioning: %q", last)
+			}
+		})
+	}
+}
+
+// bootRetryDaemon fails the first session start of the boot (the agent
+// refuses the model), then makes Hive answer with status. It returns once a
+// retry was refused on that answer and the agent would start again.
+func bootRetryDaemon(t *testing.T, status int) *profileDaemon {
+	t.Helper()
+	d := newProfileDaemon(t, claudeProfile("opus-y", "claude", 4), map[string]string{"ADJUTANT_ACP_MODE": "claude"})
+	d.hive.serve(0, "MEM-OLD")
+	d.write("refuse", "")
+	d.start()
+	d.waitError("Model not found")
+	d.hive.serve(status, "MEM-NEW")
+	// Retries are serial: once one refresh failed on status, every later
+	// one does too, so no start is under way when the agent is fixed.
+	before := strings.Count(d.logs.String(), "not starting the agent session")
+	d.waitFor("a refused retry", func() bool {
+		return strings.Count(d.logs.String(), "not starting the agent session") > before
+	})
+	if err := os.Remove(filepath.Join(d.root, "refuse")); err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+// requireNoBootRetry checks that, while Hive refuses the refresh, the boot
+// retries start no agent on the provisioning read before.
+func requireNoBootRetry(t *testing.T, d *profileDaemon) {
+	t.Helper()
+	starts := d.starts()
+	before := strings.Count(d.logs.String(), "not starting the agent session")
+	d.waitFor("two more refused retries", func() bool {
+		return strings.Count(d.logs.String(), "not starting the agent session") >= before+2
+	})
+	if d.starts() != starts || d.status().Ready {
+		t.Fatalf("agent started %d times (want %d), ready %t: a boot retry started on the stale provisioning", d.starts(), starts, d.status().Ready)
+	}
+}
+
+func TestBootRetryAuthRejected(t *testing.T) {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			d := bootRetryDaemon(t, status)
+			requireNoBootRetry(t, d)
+			if want := "hive rejected the agent's authorization"; !strings.Contains(d.logs.String(), want) {
+				t.Errorf("log lacks %q", want)
+			}
+			if strings.Contains(d.logs.String(), "falling back to /v1/agents/me") {
+				t.Error("the boot retry fell back to /v1/agents/me")
+			}
+		})
+	}
+}
+
+func TestBootRetryHiveDown(t *testing.T) {
+	for _, status := range []int{http.StatusServiceUnavailable, -1} {
+		name := "down"
+		if status > 0 {
+			name = strconv.Itoa(status)
+		}
+		t.Run(name, func(t *testing.T) {
+			d := bootRetryDaemon(t, status)
+			requireNoBootRetry(t, d)
+			if want := "hive provisioning refresh failed on session restart"; !strings.Contains(d.logs.String(), want) {
+				t.Errorf("log lacks %q", want)
+			}
+			// Hive is back with new provisioning: the session starts on it.
+			d.hive.serve(0, "MEM-NEW")
+			d.waitReady(4)
+			d.turn("first")
+			p := d.prompts()
+			if last := p[len(p)-1]; !strings.Contains(last, "MEM-NEW") || strings.Contains(last, "MEM-OLD") {
+				t.Errorf("the session did not start on the fresh provisioning: %q", last)
 			}
 		})
 	}

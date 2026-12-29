@@ -22,7 +22,7 @@ import (
 
 // fakeProfileACP is an agent with a model option. It logs its arguments,
 // environment and the requested models to $FAKE_DIR/<name>.*, and refuses
-// bad-model like Claude Code does.
+// bad-model like Claude Code does (any model while $FAKE_DIR/refuse exists).
 const fakeProfileACP = `#!/usr/bin/env bash
 log="$FAKE_DIR/$(basename "$0")"
 echo "$*" >> "$log.args"
@@ -38,7 +38,7 @@ while IFS= read -r line; do
       echo "$value" >> "$log.models"
       if [ -e "$FAKE_DIR/empty-ack" ]; then
         printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
-      elif [ "$value" = bad-model ] || rm "$FAKE_DIR/refuse-once" 2>/dev/null; then
+      elif [ "$value" = bad-model ] || [ -e "$FAKE_DIR/refuse" ] || rm "$FAKE_DIR/refuse-once" 2>/dev/null; then
         printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32603,"message":"Internal error","data":{"details":"Model not found, key sk-ant-api-LEAK"}}}\n' "$id"
       else
         printf '{"jsonrpc":"2.0","id":%s,"result":{"configOptions":[{"id":"model","currentValue":"%s"}]}}\n' "$id" "$value"

@@ -257,3 +257,23 @@ func TestHandoffClientFollowsNoRedirect(t *testing.T) {
 		})
 	}
 }
+
+// After DisableWrites no Put or Delete reaches Hive, so the boot's writer
+// proof is never sent again.
+func TestHandoffDisableWrites(t *testing.T) {
+	calls := 0
+	c := handoffClient(t, func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.WriteHeader(http.StatusNoContent)
+	})
+	c.DisableWrites()
+	if _, err := c.Put(context.Background(), "note"); !errors.Is(err, ErrHandoffWritesDisabled) {
+		t.Errorf("put: %v, want ErrHandoffWritesDisabled", err)
+	}
+	if err := c.Delete(context.Background(), "nv1"); !errors.Is(err, ErrHandoffWritesDisabled) {
+		t.Errorf("delete: %v, want ErrHandoffWritesDisabled", err)
+	}
+	if calls != 0 {
+		t.Fatalf("%d requests reached Hive after DisableWrites", calls)
+	}
+}
