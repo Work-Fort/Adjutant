@@ -191,6 +191,9 @@ func run() (exitCode int) {
 		return 1
 	}
 	holdTarget = readHoldTarget(os.Getenv)
+	// The handoff writer proof stays inside the runner: a copy inherited from
+	// whatever started it reaches no child (spawn denies it as well).
+	_ = os.Unsetenv(spawn.HandoffProofEnv)
 
 	fs := flag.NewFlagSet("adjutant-acp", flag.ContinueOnError)
 	authKeeperFlag := fs.Bool("auth-keeper", false, "run single-writer OAuth credential keeper instead of ACP worker")
@@ -358,6 +361,11 @@ func run() (exitCode int) {
 	agentName := cfg.AgentName
 	var prov hive.ProvisioningResponse
 	var bindings toolBindings // Hive tool bindings, for websearch
+	// handoffContextRef is the boot provisioning's handoff writer proof
+	// (secret). It stays the one of this boot also when provisioning is read
+	// again, so that Hive refuses notes derived from history built with
+	// permissions the agent has lost since.
+	var handoffContextRef string
 	hookAgent := resolvePromptDoneAgent(cfg, prov)
 	if cfg.HiveURL != "" {
 		prov, err = fetchProvisioning(ctx, base, cfg.HiveRetryAttempts, hive.ProvisioningQuery{})
@@ -376,6 +384,7 @@ func run() (exitCode int) {
 			return runtimeswitch.ExitCode
 		}
 		bindings.Set(prov.ToolBindings)
+		handoffContextRef = prov.HandoffContextRef
 		if prov.Agent.Name != "" {
 			agentName = prov.Agent.Name
 			setWebhookAgent(agentName)
@@ -863,11 +872,11 @@ func run() (exitCode int) {
 
 	var note *handoff.Keeper // nil (does nothing) without Hive and in worker mode
 	if cfg.HiveURL != "" && !cfg.WorkerMode() {
-		store, err := hive.NewHandoffClient(cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, cfg.HiveRetryInterval)
+		store, err := hive.NewHandoffClient(cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, cfg.HiveRetryInterval, handoffContextRef)
 		if err != nil {
 			log.Printf("adjutant-acp: handoff notes unavailable: %v", err)
 		} else {
-			note = handoff.Open(ctx, store, prov.Handoff, cfg.StateDir, logf)
+			note = handoff.Open(ctx, store, prov.Handoff, cfg.StateDir, handoffContextRef != "", logf)
 		}
 	}
 
@@ -1008,8 +1017,8 @@ func run() (exitCode int) {
 	})
 	credentialsSynced := false // by a handoff turn, which keeps its session
 
-	// handoffTurn asks the live session for its note. The fallback is the
-	// agent's final message.
+	// handoffTurn asks the live session for its note: the reply is the note, which
+	// the Keeper saves with the writer proof the agent never sees.
 	handoffTurn := func(ctx context.Context, prompt string) func(context.Context) (string, error) {
 		changed, err := syncWorkerCredentials(cfg, creds)
 		if err != nil {

@@ -332,3 +332,26 @@ func TestToolEnvBaseRemoves(t *testing.T) {
 		t.Errorf("GIT_SSL_CERT=%q", v)
 	}
 }
+
+// The handoff writer proof reaches no child: not inherited (HIVE_* is
+// allowlisted otherwise), not as an explicit value, not in a whole or base
+// environment, and not in a runner helper.
+func TestHandoffProofReachesNoChild(t *testing.T) {
+	const sentinel = HandoffProofEnv + "=SENTINEL-PROOF"
+	parent := []string{"PATH=/bin", "HOME=/root", "HIVE_URL=http://hive", sentinel}
+	envs := map[string][]string{
+		"inherited": ToolEnv(parent, Options{}),
+		"explicit":  ToolEnv(parent, Options{Env: []string{sentinel}}),
+		"base":      ToolEnv(parent, Options{Base: parent}),
+		"whole":     ToolEnv(parent, Options{Environ: parent}),
+		"runner":    RunnerEnv(parent, Options{Env: []string{sentinel}}),
+	}
+	for name, env := range envs {
+		if strings.Contains(strings.Join(env, "\n"), "SENTINEL-PROOF") {
+			t.Errorf("%s: the proof reached the child: %q", name, env)
+		}
+	}
+	if !slices.Contains(envs["inherited"], "HIVE_URL=http://hive") {
+		t.Fatal("other HIVE_* variables must still reach tools")
+	}
+}

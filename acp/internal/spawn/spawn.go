@@ -151,10 +151,18 @@ var toolAllowPrefix = []string{
 }
 
 // toolDeny are never passed to a tool, inherited or explicit.
+// HIVE_HANDOFF_CONTEXT_REF is the hive CLI's handoff writer proof: the runner
+// keeps it to itself and saves notes itself, so no child ever carries one
+// (also not one inherited from whatever started the runner).
 var toolDeny = []string{
 	"DBUS_SESSION_BUS_ADDRESS",
 	"ADJUTANT_WORKER_TRACE_JSON",
+	HandoffProofEnv,
 }
+
+// HandoffProofEnv is the variable the hive CLI reads a handoff writer proof
+// from. No child of the runner, tool or helper, ever gets it.
+const HandoffProofEnv = "HIVE_HANDOFF_CONTEXT_REF"
 
 // toolNoInherit are inherited variables a tool never keeps even though a
 // prefix matches; an explicit value (for example a sign-in's own runtime
@@ -280,7 +288,7 @@ func RunnerEnv(parent []string, opts Options) []string {
 	}
 	keep := func(kv string) bool {
 		name, _, _ := strings.Cut(kv, "=")
-		if strings.HasPrefix(name, "LD_") || strings.HasPrefix(name, "GIT_") || name == "PATH" {
+		if strings.HasPrefix(name, "LD_") || strings.HasPrefix(name, "GIT_") || name == "PATH" || name == HandoffProofEnv {
 			return false
 		}
 		if split && (name == "HOME" || strings.HasPrefix(name, "XDG_") || name == "TMPDIR") {
