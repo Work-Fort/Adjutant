@@ -431,7 +431,15 @@ func TestNoteIsClearedWhenWorkResumes(t *testing.T) {
 		h.requireDrainStarted()
 		h.waitFor("note", func() bool { return hive.note() != "" })
 		h.requireDrain("running", "--cancel")
-		h.waitFor("note removal", func() bool { return hive.note() == "" })
+		// The note's version was never observed, so it is not fetched just
+		// to delete it: it stays in Hive under a local discard marker.
+		h.waitFor("discard marker", func() bool {
+			data, _ := os.ReadFile(filepath.Join(h.state, "handoff-resume.json"))
+			return strings.Contains(string(data), `"discard_pending":true`)
+		})
+		if hive.note() == "" {
+			t.Fatal("a note of unobserved version was deleted")
+		}
 		h.release()
 		h.work()
 		h.sigterm(5 * time.Second)
