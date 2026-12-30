@@ -10,11 +10,11 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/Work-Fort/Adjutant/native/internal/config"
 	"github.com/Work-Fort/Adjutant/native/internal/network"
+	"github.com/Work-Fort/Adjutant/native/internal/spawn"
 )
 
 // maxReplyBytes bounds what is kept of adjutant-native's stdout.
@@ -54,12 +54,9 @@ func (f fixture) runNative(ctx context.Context, o options, port uint32) error {
 		return fail(exitRefused, "%w", err)
 	}
 	var reply cappedBuffer
-	cmd := exec.CommandContext(ctx, f.nativeBin, "--prompt-file", f.promptFile)
-	cmd.Env = env
-	cmd.Dir = f.workspace
+	// With an explicit environment, spawn.Tool adds nothing to it.
+	cmd := spawn.Tool(ctx, f.workspace, env, f.nativeBin, "--prompt-file", f.promptFile)
 	cmd.Stdout = &reply
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = 5 * time.Second
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
