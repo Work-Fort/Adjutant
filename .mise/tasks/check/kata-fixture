@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Check a built Kata fixture image against the adjutant-native image it was built from"
+#USAGE arg "<image>" help="fixture image, e.g. adjutant-kata-fixture:local"
+#USAGE arg "<native-image>" help="adjutant-native image, e.g. adjutant-native:local"
+set -euo pipefail
+export LC_ALL=C
+
+image="${1:-${usage_image:?usage: check/kata-fixture <image> <native-image>}}"
+native="${2:-${usage_native_image:?usage: check/kata-fixture <image> <native-image>}}"
+
+work="$(mktemp -d)"
+containers=()
+cleanup() {
+  if [ "${#containers[@]}" -gt 0 ]; then
+    docker rm -f "${containers[@]}" >/dev/null
+  fi
+  rm -rf "$work"
+}
+trap cleanup EXIT
+
+die() {
+  echo "::error::${image}: $*" >&2
+  exit 1
+}
+
+user="$(docker image inspect --format '{{.Config.User}}' "$image")"
+[ "$user" = 1000:1000 ] || die "user is '${user}', expected 1000:1000"
+
+fixture_ctr="$(docker create "$image")"
+containers+=("$fixture_ctr")
+native_ctr="$(docker create "$native")"
+containers+=("$native_ctr")
+docker export -o "$work/fixture.tar" "$fixture_ctr"
+docker export -o "$work/native.tar" "$native_ctr"
+
+# Columns: mode, uid/gid, size, date, time, name.
+tar --numeric-owner -tvf "$work/fixture.tar" > "$work/files"
+if awk '$1 ~ /[sS]/' "$work/files" | grep .; then
+  die "setuid or setgid files"
+fi
+if grep -aq 'SCHILY.xattr.security.capability' "$work/fixture.tar"; then
+  die "file capabilities"
+fi
+for dir in tmp workspace home/agent; do
+  awk -v dir="$dir/" '$6 == dir && $1 ~ /^drwx/ && $2 == "1000/1000" { ok = 1 } END { exit !ok }' "$work/files" ||
+    die "/${dir} is not a directory writable by 1000:1000"
+done
+# Nothing else may belong to the user the workload runs as.
+if awk '$2 != "0/0" && $6 !~ /^(tmp|workspace|home|home\/agent)\/$/' "$work/files" | grep .; then
+  die "unexpected files not owned by root"
+fi
+# The workload's user must be able to reach the root-owned files. dev, proc and
+# sys come from docker, not from the image.
+if awk '$1 ~ /^d/ && $2 == "0/0" && $1 !~ /^drwxr-xr-x/ && $6 !~ /^(dev|proc|sys)\//' "$work/files" | grep .; then
+  die "root-owned directories that are not 0755"
+fi
+for entry in \
+  '-r--r--r-- usr/local/share/adjutant-kata-fixture/prompt.txt' \
+  '-rw-r--r-- etc/passwd' \
+  '-rw-r--r-- etc/group' \
+  '-rwxr-xr-x usr/local/bin/adjutant-kata-fixture'; do
+  awk -v entry="$entry" '$2 == "0/0" && $1 " " $6 == entry { ok = 1 } END { exit !ok }' "$work/files" ||
+    die "missing, or wrong mode or owner: ${entry}"
+done
+if awk '{ print $6 }' "$work/files" | grep -E '^out(/|$)'; then
+  die "/out exists: a missing output mount would go unnoticed"
+fi
+
+mkdir "$work/fixture" "$work/native"
+tar -xf "$work/fixture.tar" -C "$work/fixture" usr/local/bin/adjutant-native
+tar -xf "$work/native.tar" -C "$work/native" usr/local/bin/adjutant-native
+cmp "$work/fixture/usr/local/bin/adjutant-native" "$work/native/usr/local/bin/adjutant-native" ||
+  die "adjutant-native is not the binary of ${native}"
+if tar -tf "$work/native.tar" | grep kata-fixture; then
+  die "${native} contains fixture files"
+fi
+
+# Runs one launcher in the image and expects an exit code: see the exit codes
+# in native/cmd/adjutant-kata-fixture/main.go.
+out_opts=uid=1000,gid=1000,mode=0700
+expect() {
+  local want="$1" code=0
+  shift
+  docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
+    --tmpfs "/out:${out_opts}" "$@" || code=$?
+  [ "$code" = "$want" ] || die "exit ${code}, expected ${want}: $*"
+}
+args=(--model m --max-output-tokens 16 --harness openai-loop --out /out/marker.json)
+handoff=(-e NEXUS_VSOCK_HOST_CID=2 -e NEXUS_VSOCK_INFERENCE_PORT=5000)
+expect 0 --entrypoint /usr/local/bin/adjutant-native "$image" --version
+expect 2 "$image" "${args[@]}"
+expect 2 -e NEXUS_VSOCK_HOST_CID=2 -e NEXUS_VSOCK_INFERENCE_PORT=1024 "$image" "${args[@]}"
+# Nobody serves the port: adjutant-native starts (exit 3, not 2) and fails.
+expect 3 "${handoff[@]}" "$image" "${args[@]}"
+expect 5 "${handoff[@]}" "$image" --mode off-route "${args[@]}"
+expect 6 "${handoff[@]}" "$image" --mode cancel-stream "${args[@]}"
+# Nexus's /out belongs to another user and is write and search only (0733).
+# The launcher must accept it: a refusal is exit 2.
+out_opts=uid=0,gid=0,mode=0733
+expect 3 "${handoff[@]}" "$image" "${args[@]}"
+echo "${image} OK (1000:1000, no setuid or capabilities, adjutant-native of ${native})"

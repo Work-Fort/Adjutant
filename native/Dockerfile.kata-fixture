@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: Apache-2.0
+
+# Workload of Nexus's trusted Kata inference fixture (adjutant-kata-fixture):
+# the launcher, its read-only prompt and adjutant-native copied unchanged from
+# a published image. Test-only: nothing of it goes into adjutant-native. See
+# native/README.md, "Kata inference fixture".
+
+# The adjutant-native image to take the binary from. Releases pass the digest
+# they have just published.
+ARG NATIVE_IMAGE=adjutant-native:local
+
+FROM --platform=$BUILDPLATFORM golang:1.26-bookworm AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+ARG TARGETOS
+ARG TARGETARCH
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
+    go build -trimpath -ldflags="-s -w" -o /out/adjutant-kata-fixture ./cmd/adjutant-kata-fixture
+# The root-owned files with their directories, every mode set here: COPY --chmod
+# also applies to the parent directories it creates, which UID 1000 then cannot
+# search.
+RUN mkdir /empty \
+    && install -d -m 0755 /rootfs /rootfs/etc /rootfs/usr /rootfs/usr/local \
+        /rootfs/usr/local/bin /rootfs/usr/local/share /rootfs/usr/local/share/adjutant-kata-fixture \
+    && echo 'agent:x:1000:1000:Adjutant agent:/home/agent:/sbin/nologin' > /out/passwd \
+    && echo 'agent:x:1000:' > /out/group \
+    && install -m 0644 /out/passwd /out/group /rootfs/etc/ \
+    && install -m 0755 /out/adjutant-kata-fixture /rootfs/usr/local/bin/ \
+    && install -m 0444 cmd/adjutant-kata-fixture/prompt.txt /rootfs/usr/local/share/adjutant-kata-fixture/
+
+FROM ${NATIVE_IMAGE} AS native
+
+# No shell, no package and no RUN: the image holds two static programs, and
+# both platforms build without emulation. There is no /out either, so a run
+# without the host's output mount fails instead of losing its marker.
+FROM scratch
+COPY --from=build /rootfs/ /
+COPY --from=build --chown=1000:1000 /empty/ /tmp/
+COPY --from=build --chown=1000:1000 /empty/ /workspace/
+COPY --from=build --chown=1000:1000 /empty/ /home/agent/
+COPY --from=native /usr/local/bin/adjutant-native /usr/local/bin/adjutant-native
+ENV PATH=/usr/local/bin HOME=/home/agent
+USER 1000:1000
+WORKDIR /workspace
+ENTRYPOINT ["/usr/local/bin/adjutant-kata-fixture"]
