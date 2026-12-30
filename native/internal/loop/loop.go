@@ -57,8 +57,8 @@ type Runner struct {
 	model            string
 	cfg              config.Config
 	execBash         BashExecutor
-	defaultBash      bool // execBash is defaultBashExecutor, rebuilt by Reconfigure
-	tools            []llm.Tool
+	defaultBash      bool          // execBash is defaultBashExecutor, rebuilt by Reconfigure
+	registry         *ToolRegistry // the tools advertised and dispatched; never shared with another Runner
 	history          []llm.Message
 	lastPromptTokens int
 	unseen           int           // trailing user messages of this turn that no completion answered
@@ -68,6 +68,7 @@ type Runner struct {
 	measured         measuredPrompt
 	turnUsage        llm.Usage
 	authRefresher    AuthorizationRefresher
+	preDispatchAuth  bool // refresh the authorization before each tool call
 	steerFn          func() string
 	noticeFn         func(int) string
 	holdFn           func(command string) string
@@ -170,17 +171,23 @@ type Authorization struct {
 // history (fail closed) and keeps the history unchanged.
 type AuthorizationRefresher func(ctx context.Context) (Authorization, error)
 
-// ErrAuthorizationRevoked is returned by SummarizeForHandoff when context
-// loaded earlier was revoked: the conversation was discarded, not summarized.
+// ErrAuthorizationRevoked is returned by SummarizeForHandoff and by a burst
+// that must not go on when context loaded earlier was revoked: the
+// conversation was discarded, not summarized, and no further tool ran.
 var ErrAuthorizationRevoked = errors.New("authorization revoked: the conversation was discarded")
 
 // ErrAuthorizationUnverified wraps an AuthorizationRefresher error: nothing
-// built from the history was sent and the history is unchanged.
+// built from the history was sent and no tool ran. The history is unchanged,
+// except that a burst stopped before a tool call answers the calls that did
+// not run (see SetPreDispatchAuthorization).
 var ErrAuthorizationUnverified = errors.New("authorization could not be verified")
 
 // revokedNotice replaces the discarded conversation after a revocation. It is
 // written by the runner and holds nothing from the old history.
 const revokedNotice = "[adjutant] The earlier conversation was discarded because access to some of the context it used was revoked. Continue from the current instructions only."
+
+// notDispatched answers a tool call that the pre-dispatch fence stopped.
+const notDispatched = "error: not executed: authorization could not be verified"
 
 // SetAuthorizationRefresher registers fn, run before every compaction and
 // handoff summary (and by RefreshAuthorization), so that no request built from
@@ -193,6 +200,18 @@ func (r *Runner) SetAuthorizationRefresher(fn AuthorizationRefresher) {
 // callers that suspend it around a compaction they refreshed for themselves.
 func (r *Runner) AuthorizationRefresher() AuthorizationRefresher {
 	return r.authRefresher
+}
+
+// SetPreDispatchAuthorization makes the runner refresh the authorization right
+// before each tool call of a burst (on for NewSharedHostRunner, off for
+// NewRunner). A tool runs only if that succeeds without a revocation:
+//   - A revocation discards the history and ends the burst with
+//     ErrAuthorizationRevoked.
+//   - An error, or no AuthorizationRefresher at all, ends the burst with
+//     ErrAuthorizationUnverified. The history is kept, and the calls that did
+//     not run are answered as such.
+func (r *Runner) SetPreDispatchAuthorization(on bool) {
+	r.preDispatchAuth = on
 }
 
 // RefreshAuthorization runs the AuthorizationRefresher (if any) and applies
@@ -354,7 +373,9 @@ func (r *Runner) appendPendingSteer() bool {
 	return true
 }
 
-// NewRunner constructs a Runner with the given system prompt and optional extra env for bash.
+// NewRunner constructs a standalone Runner with the local tools (bash,
+// view_image, save_handoff and record_summary), the given system prompt and
+// optional extra env for bash.
 func NewRunner(client Completer, model, systemPrompt string, cfg config.Config, bashEnv []string, customBash BashExecutor) *Runner {
 	defaultBash := customBash == nil
 	if defaultBash {
@@ -366,7 +387,29 @@ func NewRunner(client Completer, model, systemPrompt string, cfg config.Config, 
 		cfg:         cfg,
 		execBash:    customBash,
 		defaultBash: defaultBash,
-		tools:       defaultTools(),
+		registry:    localTools(),
+		history: []llm.Message{
+			{Role: "system", Content: systemPrompt},
+		},
+	}
+}
+
+// NewSharedHostRunner constructs a Runner for a process that hosts sessions of
+// several Forts. It has only the tools in registry, which is copied (nil means
+// NewToolRegistry), so no bash or view_image. Before each tool call it asks
+// authorize; see SetPreDispatchAuthorization. A nil authorize fails every tool
+// call until SetAuthorizationRefresher sets one.
+func NewSharedHostRunner(client Completer, model, systemPrompt string, cfg config.Config, registry *ToolRegistry, authorize AuthorizationRefresher) *Runner {
+	if registry == nil {
+		registry = NewToolRegistry()
+	}
+	return &Runner{
+		client:          client,
+		model:           model,
+		cfg:             cfg,
+		registry:        registry.clone(),
+		authRefresher:   authorize,
+		preDispatchAuth: true,
 		history: []llm.Message{
 			{Role: "system", Content: systemPrompt},
 		},
@@ -607,8 +650,18 @@ func (r *Runner) HandleBurstWithRawInput(ctx context.Context, burstText, rawFres
 			return assistantMsg.Content, nil
 		}
 
-		for _, tc := range assistantMsg.ToolCalls {
+		for i, tc := range assistantMsg.ToolCalls {
 			r.progress()
+			if err := r.authorizeDispatch(ctx); err != nil {
+				if errors.Is(err, ErrAuthorizationUnverified) {
+					// The history is kept: answer the calls that did not
+					// run, or the provider would reject a later request.
+					for _, skipped := range assistantMsg.ToolCalls[i:] {
+						r.history = append(r.history, llm.Message{Role: "tool", ToolCallID: skipped.ID, Content: notDispatched})
+					}
+				}
+				return "", err
+			}
 			if r.observer != nil {
 				r.observer.ToolCalled()
 			}
@@ -646,7 +699,7 @@ func (r *Runner) turnRequest() llm.ChatRequest {
 	return llm.ChatRequest{
 		Model:                 r.model,
 		Messages:              r.history,
-		Tools:                 r.tools,
+		Tools:                 r.registry.tools,
 		ToolChoice:            "auto",
 		ReasoningBudgetTokens: r.cfg.ReasoningBudgetTokens,
 		ReasoningEffort:       r.cfg.ReasoningEffort,
@@ -671,23 +724,42 @@ func (r *Runner) serverCompactTrigger() int {
 	return trigger
 }
 
-// runToolCall returns a message with the content of the result.
+// runToolCall returns a message with the content of the result. The session's
+// registry is the only way to a tool: a name that is not in it, also one of a
+// built-in tool, is answered with an error and nothing runs.
 func (r *Runner) runToolCall(ctx context.Context, tc llm.ToolCall) llm.Message {
 	if r.toolInterceptor != nil {
 		if out, ok := r.toolInterceptor(ctx, tc.Function.Name, tc.Function.Arguments); ok {
 			return llm.Message{Content: out}
 		}
 	}
-	if tc.Function.Name == "view_image" {
-		var args struct {
-			Path string `json:"path"`
-		}
-		if err := json.Unmarshal([]byte(tc.Function.Arguments), &args); err != nil {
-			return llm.Message{Content: fmt.Sprintf("error: invalid view_image arguments: %v", err)}
-		}
-		return viewImage(r.cfg.Workspace, args.Path)
+	run, ok := r.registry.handlers[tc.Function.Name]
+	if !ok {
+		return llm.Message{Content: fmt.Sprintf("error: unknown tool %q", tc.Function.Name)}
 	}
-	return llm.Message{Content: r.runTextToolCall(ctx, tc)}
+	return run(r, ctx, tc.Function.Arguments)
+}
+
+// authorizeDispatch is the pre-dispatch fence: with SetPreDispatchAuthorization
+// it refreshes the authorization and returns an error unless the next tool
+// call may run. A revocation has then discarded the history.
+func (r *Runner) authorizeDispatch(ctx context.Context) error {
+	if !r.preDispatchAuth {
+		return nil
+	}
+	if r.authRefresher == nil {
+		return fmt.Errorf("tool dispatch: %w: no authorization refresher", ErrAuthorizationUnverified)
+	}
+	revoked, err := r.RefreshAuthorization(ctx)
+	switch {
+	case errors.Is(err, ErrAuthorizationUnverified):
+		return fmt.Errorf("tool dispatch: %w", err)
+	case err != nil: // an unusable result, such as a revocation without a prompt
+		return fmt.Errorf("tool dispatch: %w: %w", ErrAuthorizationUnverified, err)
+	case revoked:
+		return ErrAuthorizationRevoked
+	}
+	return nil
 }
 
 // runBash returns the result of the bash tool.
@@ -715,31 +787,6 @@ func (r *Runner) runBash(ctx context.Context, arguments string) (result string) 
 		}
 	}
 	return r.execBash(ctx, args.Command)
-}
-
-func (r *Runner) runTextToolCall(ctx context.Context, tc llm.ToolCall) string {
-	switch tc.Function.Name {
-	case "bash":
-		return r.runBash(ctx, tc.Function.Arguments)
-	case "record_summary":
-		return "summary recorded"
-	case "save_handoff":
-		if r.handoffSave == nil {
-			return "error: save_handoff works only when you are asked for a handoff note before a restart"
-		}
-		var args struct {
-			Content string `json:"content"`
-		}
-		if err := json.Unmarshal([]byte(tc.Function.Arguments), &args); err != nil {
-			return fmt.Sprintf("error: invalid save_handoff arguments: %v", err)
-		}
-		if strings.TrimSpace(args.Content) == "" {
-			return "error: content must not be empty"
-		}
-		return r.handoffSave(ctx, args.Content)
-	default:
-		return fmt.Sprintf("error: unknown tool %q", tc.Function.Name)
-	}
 }
 
 // Withdraw removes the messages of the last, failed HandleBurst that no
@@ -879,7 +926,7 @@ func (r *Runner) summarizeInput(ctx context.Context, compactMsgs []llm.Message, 
 	resp, err := r.complete(ctx, true, nil, llm.ChatRequest{
 		Model:                 r.model,
 		Messages:              compactMsgs,
-		Tools:                 r.tools,
+		Tools:                 r.registry.tools,
 		ToolChoice:            "auto",
 		ReasoningBudgetTokens: r.cfg.CompactReasoningBudgetTokens,
 		ReasoningEffort:       r.cfg.CompactReasoningEffort,
@@ -899,7 +946,7 @@ func (r *Runner) summarizeInput(ctx context.Context, compactMsgs []llm.Message, 
 		retryResp, retryErr := r.complete(ctx, true, nil, llm.ChatRequest{
 			Model:                 r.model,
 			Messages:              retryMsgs,
-			Tools:                 r.tools,
+			Tools:                 r.registry.tools,
 			ToolChoice:            "auto",
 			ReasoningBudgetTokens: r.cfg.CompactReasoningBudgetTokens,
 			ReasoningEffort:       r.cfg.CompactReasoningEffort,
@@ -1079,79 +1126,6 @@ func (r *Runner) estimateTokens() int {
 		images += len(m.Images)
 	}
 	return totalChars/4 + images*imageTokens
-}
-
-func defaultTools() []llm.Tool {
-	return []llm.Tool{
-		{
-			Type: "function",
-			Function: llm.ToolFunction{
-				Name:        "bash",
-				Description: "Execute a bash command inside the workspace. Use installed CLI tools such as sharkfin, git, mise, jq, and curl.",
-				Parameters: map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"command": map[string]any{
-							"type":        "string",
-							"description": "Shell command to execute via bash -lc",
-						},
-					},
-					"required": []string{"command"},
-				},
-			},
-		},
-		{
-			Type: "function",
-			Function: llm.ToolFunction{
-				Name:        "view_image",
-				Description: "Open a local PNG, JPEG, WebP or GIF file, such as a screenshot, and see it as an image.",
-				Parameters: map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"path": map[string]any{
-							"type":        "string",
-							"description": "Path of the image file, absolute or relative to the workspace",
-						},
-					},
-					"required": []string{"path"},
-				},
-			},
-		},
-		{
-			Type: "function",
-			Function: llm.ToolFunction{
-				Name:        "save_handoff",
-				Description: "Save your handoff note for your next session before a restart (Markdown, at most 32 KiB). It works only when you are asked for a handoff note; it replaces any earlier note.",
-				Parameters: map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"content": map[string]any{
-							"type":        "string",
-							"description": "The complete handoff note",
-						},
-					},
-					"required": []string{"content"},
-				},
-			},
-		},
-		{
-			Type: "function",
-			Function: llm.ToolFunction{
-				Name:        "record_summary",
-				Description: "Record a concise handoff summary when asked to compact conversation history.",
-				Parameters: map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"summary": map[string]any{
-							"type":        "string",
-							"description": "Concise handoff summary preserving active task, decisions, edited files, and next steps",
-						},
-					},
-					"required": []string{"summary"},
-				},
-			},
-		},
-	}
 }
 
 func defaultBashExecutor(workspace string, timeout time.Duration, maxBytes int, extraEnv []string) BashExecutor {
