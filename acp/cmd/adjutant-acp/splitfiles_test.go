@@ -222,9 +222,36 @@ func TestFailedDropStopsEveryMode(t *testing.T) {
 		t.Error("keeper: a drop without privileges passed")
 	}
 	isolation = privdrop.Result{Dropped: true, Err: errors.New("test")}
-	t.Setenv("FLOW_WORK_ITEM_ID", "")
-	if code := run(); code != 1 {
-		t.Errorf("runner: exit %d after a failed drop", code)
+	// With a work item, too: nothing is started to report the failure to Flow.
+	started := filepath.Join(t.TempDir(), "started")
+	flow := filepath.Join(t.TempDir(), "flow")
+	if err := os.WriteFile(flow, []byte("#!/bin/sh\ntouch '"+started+"'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ADJUTANT_FLOW_BIN", flow)
+	t.Setenv("PATH", filepath.Dir(flow)+":"+os.Getenv("PATH"))
+	for _, item := range []string{"", "wi_1"} {
+		t.Setenv("FLOW_WORK_ITEM_ID", item)
+		if code := run(); code != 1 {
+			t.Errorf("runner: exit %d after a failed drop", code)
+		}
+	}
+	if _, err := os.Stat(started); err == nil {
+		t.Error("a program was started after a failed drop")
+	}
+}
+
+// Without its folder the backup is off in a split-UID run; it never falls back to
+// a path or to reading the tool user's files itself.
+func TestBackupOffWithoutItsFolder(t *testing.T) {
+	t.Cleanup(func() { isolation = privdrop.Result{} })
+	isolation = privdrop.Result{Dropped: true}
+	state := t.TempDir()
+	if newClaudeBackup(config.Config{StateDir: state, ClaudeConfigDir: t.TempDir()}, t.Logf) != nil {
+		t.Error("a backup without the runner's folder")
+	}
+	if left, _ := os.ReadDir(state); len(left) != 0 {
+		t.Errorf("wrote %v", left)
 	}
 }
 
@@ -233,11 +260,19 @@ func TestBackupFolderSetup(t *testing.T) {
 	state := t.TempDir()
 	dir := filepath.Join(state, claudeBackupDir)
 	for range 2 { // new, then its own from an earlier start
-		if err := makeRunnerDir(state, claudeBackupDir, uid, gid); err != nil {
+		root, err := makeRunnerDir(state, claudeBackupDir, uid, gid)
+		if err != nil {
 			t.Fatal(err)
 		}
-		if !ownedPrivate(dir) {
-			t.Fatal("not a private folder")
+		opened, err := root.Stat(".")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info, err := os.Lstat(dir); err != nil || !os.SameFile(info, opened) || info.Mode().Perm() != 0o700 {
+			t.Fatalf("opened another folder or not a private one: %v %v", info, err)
+		}
+		if err := root.Close(); err != nil {
+			t.Fatal(err)
 		}
 	}
 	// Symlinks at any level are not followed.
@@ -249,7 +284,7 @@ func TestBackupFolderSetup(t *testing.T) {
 		if err := errors.Join(os.RemoveAll(link), os.Symlink(target, link)); err != nil {
 			t.Fatal(err)
 		}
-		if err := makeRunnerDir(state, claudeBackupDir, uid, gid); err == nil {
+		if _, err := makeRunnerDir(state, claudeBackupDir, uid, gid); err == nil {
 			t.Errorf("followed %s", link)
 		}
 	}
@@ -257,7 +292,7 @@ func TestBackupFolderSetup(t *testing.T) {
 	if err := os.Symlink(target, linked); err != nil {
 		t.Fatal(err)
 	}
-	if err := makeRunnerDir(linked, claudeBackupDir, uid, gid); err == nil {
+	if _, err := makeRunnerDir(linked, claudeBackupDir, uid, gid); err == nil {
 		t.Error("followed a symlinked state folder")
 	}
 	if info, _ := os.Stat(target); info.Mode().Perm() != 0o755 {
@@ -275,7 +310,7 @@ func TestBackupFolderSetup(t *testing.T) {
 	if err := os.MkdirAll(kept, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	_ = makeRunnerDir(state, claudeBackupDir, uid+1, gid) // cannot chown here
+	_, _ = makeRunnerDir(state, claudeBackupDir, uid+1, gid) // cannot chown here
 	if old, _ := filepath.Glob(filepath.Join(state, ".adjutant-backup.old-*", "claude", "kept")); len(old) != 1 {
 		t.Errorf("the earlier backup is not kept: %v", old)
 	}

@@ -5,6 +5,7 @@ package claudebackup
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -46,9 +47,15 @@ type Stats struct {
 	Failed int // files that could not be copied (logged)
 }
 
-// Backup mirrors a Source into Dir. One pass runs at a time.
+// Backup mirrors a Source into a folder. One pass runs at a time.
+//
+// All file work goes through an os.Root, an open folder: whatever happens to the
+// path of the folder meanwhile, and whatever symlinks are in it, a pass reads and
+// writes nothing outside the folder it opened.
 type Backup struct {
-	Dir    string
+	Dir string // opened for each pass; not used by NewIn
+	// root is the folder of NewIn, open for as long as the Backup is used.
+	root   *os.Root
 	Source Source
 	// Logf gets errors with paths only, never contents; may be nil.
 	Logf func(string, ...any)
@@ -61,6 +68,29 @@ type Backup struct {
 // New returns a Backup of src into dir.
 func New(dir string, src Source, logf func(string, ...any)) *Backup {
 	return &Backup{Dir: dir, Source: src, Logf: logf, sem: make(chan struct{}, 1)}
+}
+
+// NewIn is New for a folder that is already open, for a folder whose parents
+// another user can change. The caller checked it; it must have mode 0700.
+func NewIn(root *os.Root, src Source, logf func(string, ...any)) *Backup {
+	b := New("", src, logf)
+	b.root = root
+	return b
+}
+
+// open returns the folder of this pass and what closes it.
+func (b *Backup) open() (*os.Root, func(), error) {
+	if b.root != nil {
+		return b.root, func() {}, nil
+	}
+	if err := os.MkdirAll(b.Dir, 0o700); err != nil {
+		return nil, nil, err
+	}
+	root, err := os.OpenRoot(b.Dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	return root, func() { _ = root.Close() }, nil
 }
 
 func (b *Backup) logf(format string, args ...any) {
@@ -91,23 +121,27 @@ func (b *Backup) Run(ctx context.Context) (Stats, error) {
 	defer func() { <-b.sem }()
 
 	var st Stats
-	files := filepath.Join(b.Dir, FilesDir)
-	if err := os.MkdirAll(files, 0o700); err != nil {
+	root, done, err := b.open()
+	if err != nil {
 		return st, err
 	}
-	for _, d := range []string{b.Dir, files} {
-		if err := os.Chmod(d, 0o700); err != nil {
+	defer done()
+	if err := root.MkdirAll(FilesDir, 0o700); err != nil {
+		return st, err
+	}
+	for _, d := range []string{".", FilesDir} {
+		if err := root.Chmod(d, 0o700); err != nil {
 			return st, err
 		}
 	}
-	index := b.loadIndex()
+	index := b.loadIndex(root)
 	known := make(map[string]FileInfo, len(index))
 	for p, e := range index {
 		known[p] = FileInfo{Path: p, Size: e.Size, MtimeNS: e.MtimeNS}
 	}
 	dirty := false
-	err := b.Source.Changed(ctx, known, func(fi FileInfo, r io.Reader) error {
-		e, kept, err := b.store(files, fi, index[fi.Path], index, r)
+	err = b.Source.Changed(ctx, known, func(fi FileInfo, r io.Reader) error {
+		e, kept, err := b.store(root, fi, index[fi.Path], index, r)
 		if err != nil {
 			if errors.Is(err, errStream) {
 				return err
@@ -126,7 +160,7 @@ func (b *Backup) Run(ctx context.Context) (Stats, error) {
 		return nil
 	})
 	if dirty {
-		if serr := b.saveIndex(index); serr != nil {
+		if serr := saveIndex(root, index); serr != nil {
 			b.logf("claude backup: index: %v", serr)
 		}
 	}
@@ -139,19 +173,19 @@ var errStream = errors.New("source stream")
 // store writes the content of fi from r to its copy. When the copy holds
 // something that the new content does not start with, the copy is renamed
 // to <name>.prev-<time> first (kept reports that).
-func (b *Backup) store(files string, fi FileInfo, old entry, index map[string]entry, r io.Reader) (entry, bool, error) {
-	target := filepath.Join(files, filepath.FromSlash(fi.Path))
-	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+func (b *Backup) store(root *os.Root, fi FileInfo, old entry, index map[string]entry, r io.Reader) (entry, bool, error) {
+	target := filepath.Join(FilesDir, filepath.FromSlash(fi.Path))
+	if err := root.MkdirAll(filepath.Dir(target), 0o700); err != nil {
 		return entry{}, false, err
 	}
 	// The copy may exist without an index entry (a lost index): learn it.
 	_, indexed := index[fi.Path]
-	if info, err := os.Lstat(target); err == nil {
+	if info, err := root.Lstat(target); err == nil {
 		if !info.Mode().IsRegular() {
 			return entry{}, false, fmt.Errorf("copy is not a regular file")
 		}
 		if !indexed || old.Bytes != info.Size() {
-			n, sum, err := hashFile(target)
+			n, sum, err := hashFile(root, target)
 			if err != nil {
 				return entry{}, false, err
 			}
@@ -162,16 +196,11 @@ func (b *Backup) store(files string, fi FileInfo, old entry, index map[string]en
 		indexed = false
 	}
 
-	tmp, err := os.CreateTemp(filepath.Dir(target), ".tmp-*")
+	tmp, tmpName, err := createTemp(root, filepath.Dir(target))
 	if err != nil {
 		return entry{}, false, err
 	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName) // after a rename there is nothing left to remove
-	if err := tmp.Chmod(0o600); err != nil {
-		tmp.Close()
-		return entry{}, false, err
-	}
+	defer root.Remove(tmpName) // after a rename there is nothing left to remove
 	full := sha256.New()
 	prefix := &prefixHash{h: sha256.New(), left: old.Bytes}
 	n, err := io.Copy(io.MultiWriter(tmp, full, prefix), r)
@@ -198,16 +227,16 @@ func (b *Backup) store(files string, fi FileInfo, old entry, index map[string]en
 			// copy holds all of the old one.
 		default:
 			prev := target + PrevMarker + b.now().UTC().Format(prevLayout)
-			if err := os.Rename(target, prev); err != nil {
+			if err := root.Rename(target, prev); err != nil {
 				return entry{}, false, err
 			}
 			kept = true
 		}
 	}
-	if err := os.Rename(tmpName, target); err != nil {
+	if err := root.Rename(tmpName, target); err != nil {
 		return entry{}, false, err
 	}
-	syncDir(filepath.Dir(target))
+	syncDir(root, filepath.Dir(target))
 	return e, kept, nil
 }
 
@@ -226,8 +255,15 @@ func (p *prefixHash) Write(b []byte) (int, error) {
 	return len(b), nil
 }
 
-func hashFile(path string) (int64, string, error) {
-	f, err := os.Open(path)
+// createTemp makes a new file with mode 0600 in dir and returns its name in root.
+func createTemp(root *os.Root, dir string) (*os.File, string, error) {
+	name := filepath.Join(dir, ".tmp-"+rand.Text())
+	f, err := root.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+	return f, name, err
+}
+
+func hashFile(root *os.Root, path string) (int64, string, error) {
+	f, err := root.Open(path)
 	if err != nil {
 		return 0, "", err
 	}
@@ -240,9 +276,9 @@ func hashFile(path string) (int64, string, error) {
 	return n, hex.EncodeToString(h.Sum(nil)), nil
 }
 
-func (b *Backup) loadIndex() map[string]entry {
+func (b *Backup) loadIndex(root *os.Root) map[string]entry {
 	index := map[string]entry{}
-	data, err := os.ReadFile(filepath.Join(b.Dir, IndexFile))
+	data, err := root.ReadFile(IndexFile)
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
 			b.logf("claude backup: read index: %v", err)
@@ -262,24 +298,20 @@ func (b *Backup) loadIndex() map[string]entry {
 	return index
 }
 
-func (b *Backup) saveIndex(index map[string]entry) error {
+func saveIndex(root *os.Root, index map[string]entry) error {
 	data, err := json.Marshal(index)
 	if err != nil {
 		return err
 	}
-	return writeAtomic(filepath.Join(b.Dir, IndexFile), data)
+	return writeAtomic(root, IndexFile, data)
 }
 
-func writeAtomic(path string, data []byte) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".tmp-*")
+func writeAtomic(root *os.Root, path string, data []byte) error {
+	tmp, name, err := createTemp(root, filepath.Dir(path))
 	if err != nil {
 		return err
 	}
-	defer os.Remove(tmp.Name())
-	if err := tmp.Chmod(0o600); err != nil {
-		tmp.Close()
-		return err
-	}
+	defer root.Remove(name)
 	if _, err := io.Copy(tmp, bytes.NewReader(data)); err != nil {
 		tmp.Close()
 		return err
@@ -291,15 +323,15 @@ func writeAtomic(path string, data []byte) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp.Name(), path); err != nil {
+	if err := root.Rename(name, path); err != nil {
 		return err
 	}
-	syncDir(filepath.Dir(path))
+	syncDir(root, filepath.Dir(path))
 	return nil
 }
 
-func syncDir(dir string) {
-	if d, err := os.Open(dir); err == nil {
+func syncDir(root *os.Root, dir string) {
+	if d, err := root.Open(dir); err == nil {
 		_ = d.Sync()
 		_ = d.Close()
 	}

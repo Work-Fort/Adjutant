@@ -116,6 +116,29 @@ func rootStartChild(t *testing.T) {
 			t.Errorf("%s for the tool user: %s, %v", f, got, err)
 		}
 	}
+	// A tool moves the backup folder away and puts a link to the runner's own state
+	// in its place: the backup goes on in the folder it opened before the drop.
+	if out, err := tool(`mkdir -p "$D/claude/projects/p" && echo hi > "$D/claude/projects/p/s.jsonl" &&
+		mv "$D/.adjutant-backup" "$D/moved" && mkdir "$D/.adjutant-backup" && ln -s "$S" "$D/.adjutant-backup/claude"`,
+		"D="+state, "S="+cfg.StateDir); err != nil {
+		t.Fatalf("move the backup: %s %v", out, err)
+	}
+	if b := newClaudeBackup(cfg, t.Logf); b == nil {
+		t.Error("no backup")
+	} else if st, err := b.b.Run(t.Context()); err != nil || st.Copied != 1 || st.Failed != 0 {
+		t.Errorf("backup: %+v %v", st, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(state, "moved", "claude", "files", "projects", "p", "s.jsonl")); err != nil || string(got) != "hi\n" {
+		t.Errorf("copy in the opened folder: %q %v", got, err)
+	}
+	for _, f := range []string{"files", "index.json"} {
+		if _, err := os.Lstat(filepath.Join(cfg.StateDir, f)); !os.IsNotExist(err) {
+			t.Errorf("the backup wrote %s into the runner's state: %v", f, err)
+		}
+	}
+	if out, err := tool(`ls "$D/moved/claude"`, "D="+state); err == nil {
+		t.Errorf("a tool can read the backup: %s", out)
+	}
 	// A tool plants a symlink to a runner file as the shared sign-in.
 	secret := filepath.Join(cfg.StateDir, "runner-secret")
 	if err := os.WriteFile(secret, []byte("runner only"), 0o600); err != nil {

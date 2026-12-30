@@ -286,15 +286,18 @@ func toolAttr() *syscall.SysProcAttr {
 }
 
 // Runner returns a command for a runner helper. bin is resolved to an absolute
-// path with the runner's PATH; once the runner can switch identities it must be
-// owned by root and not writable by group or others, or Start fails. The
-// working directory is the runner HOME (never the workspace) when it exists,
+// path; once the runner can switch identities only through RunnerPATH and folders
+// that nobody but root can change (resolveTrusted), or Start fails. After Block it
+// fails, too. The working directory is the runner HOME (never the workspace) when it exists,
 // and env is extra on top of RunnerEnv.
 func Runner(ctx context.Context, bin string, extra []string, args ...string) *exec.Cmd {
 	closeStrayFDs()
 	path, err := resolve(bin)
 	cmd := exec.CommandContext(ctx, path, args...)
 	if err != nil {
+		cmd.Err = err
+	}
+	if err := Blocked(); err != nil {
 		cmd.Err = err
 	}
 	cmd.Env = RunnerEnv(extra...)
@@ -313,39 +316,25 @@ func resolve(bin string) (string, error) {
 	if bin == "" {
 		return "", fmt.Errorf("spawn: empty runner binary")
 	}
-	path := bin
-	if !filepath.IsAbs(path) {
-		p, err := exec.LookPath(bin)
+	if isPrivileged() {
+		path, err := resolveTrusted(bin, RunnerPATH)
 		if err != nil {
 			return bin, err
 		}
-		if path, err = filepath.Abs(p); err != nil {
-			return bin, err
-		}
+		return path, nil
 	}
-	if isPrivileged() {
-		if err := checkOwner(path); err != nil {
-			return path, err
-		}
+	if filepath.IsAbs(bin) {
+		return bin, nil
+	}
+	p, err := exec.LookPath(bin)
+	if err != nil {
+		return bin, err
+	}
+	path, err := filepath.Abs(p)
+	if err != nil {
+		return bin, err
 	}
 	return path, nil
-}
-
-// checkOwner requires path (after symlinks) to be owned by root and not
-// writable by group or others.
-func checkOwner(path string) error {
-	real, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return err
-	}
-	var st syscall.Stat_t
-	if err := syscall.Stat(real, &st); err != nil {
-		return err
-	}
-	if st.Uid != 0 || st.Mode&0o022 != 0 {
-		return fmt.Errorf("spawn: runner binary %s must be owned by root and not writable by group or others", real)
-	}
-	return nil
 }
 
 // KillGroup kills what is left of the process group of a started cmd.

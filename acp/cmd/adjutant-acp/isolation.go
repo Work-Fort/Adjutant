@@ -17,7 +17,6 @@ import (
 
 	"github.com/Work-Fort/Adjutant/acp/internal/check"
 	"github.com/Work-Fort/Adjutant/acp/internal/config"
-	"github.com/Work-Fort/Adjutant/acp/internal/handinreport"
 	"github.com/Work-Fort/Adjutant/acp/internal/network"
 	"github.com/Work-Fort/Adjutant/acp/internal/privdrop"
 	"github.com/Work-Fort/Adjutant/acp/internal/spawn"
@@ -152,25 +151,26 @@ func isHelper(args []string) bool {
 // setupIsolation runs once at the start of the runner, before it starts
 // goroutines that do work. As root it drops to the runner identity, moves
 // runner state to /var/lib/adjutant and migrates the old state through the
-// tool-identity reader. A failed drop or self-check blocks every tool spawn.
+// tool-identity reader. After a failed drop or self-check no program starts.
 func setupIsolation() {
 	if os.Geteuid() != 0 {
 		return
 	}
-	if exe, err := os.Executable(); err == nil {
-		selfExe = exe
+	exe, err := os.Executable()
+	if err != nil { // no helper could run as the tool user
+		isolationError(fmt.Errorf("find the runner binary: %w", err))
+		return
 	}
+	selfExe = exe
 	backupState := strings.TrimSpace(os.Getenv("ADJUTANT_STATE_DIR"))
 	if backupState == "" {
 		backupState = "/state"
 	}
-	claudeBackupState = backupState
 	prepareClaudeBackupDir(backupState)
 	prepareToolSocketDir()
 	isolation = privdrop.Setup()
 	if isolation.Err != nil {
-		spawn.Block(isolation.Err)
-		log.Printf("adjutant-acp: %s: %v", privdrop.FailureNote, isolation.Err)
+		isolationError(isolation.Err)
 		return
 	}
 	if !isolation.Capture {
@@ -182,9 +182,7 @@ func setupIsolation() {
 	}
 	newState := filepath.Join(privdrop.Home, "state")
 	toolStateDir = keepProviderDirs(oldState)
-	if selfExe != "" {
-		toolfs.Use(toolStarter)
-	}
+	toolfs.Use(toolStarter)
 	if toolDirReady {
 		network.UseToolDir(toolsock.DefaultDir)
 	}
@@ -198,7 +196,7 @@ func setupIsolation() {
 		log.Printf("adjutant-acp: runner state directory: %v", err)
 		return
 	}
-	if filepath.Clean(oldState) == newState || selfExe == "" {
+	if filepath.Clean(oldState) == newState {
 		return
 	}
 	kept, err := privdrop.Migrate(privdrop.ToolReader(context.Background(), toolStarter, oldState), newState)
@@ -208,32 +206,26 @@ func setupIsolation() {
 	log.Printf("adjutant-acp: state migration kept %d file(s)", len(kept))
 }
 
+// isolationError records a failed drop: from here on no program starts.
+func isolationError(err error) {
+	isolation.Err = err
+	spawn.Block(err)
+	log.Printf("adjutant-acp: %s: %v", privdrop.FailureNote, err)
+}
+
 // toolStarter starts the runner binary as a spawn.Tool helper.
 func toolStarter(ctx context.Context, args ...string) *exec.Cmd {
 	return spawn.Tool(ctx, selfExe, args, spawn.Options{Dir: "/"})
 }
 
-// isolationFailed reports a failed drop to Flow (as a comment on the work
-// item, through the runner's own flow helper) and tells run to stop.
+// isolationFailed tells run to stop after a failed drop. Nothing is started, not
+// even to report it: the process may still be root or have only part of its new
+// identity. Whoever started the runner sees the log line and exit code 1.
 func isolationFailed() bool {
 	if isolation.Err == nil {
 		return false
 	}
-	if item := strings.TrimSpace(os.Getenv("FLOW_WORK_ITEM_ID")); item != "" {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		flowBin := strings.TrimSpace(os.Getenv("ADJUTANT_FLOW_BIN"))
-		if flowBin == "" {
-			flowBin = "flow"
-		}
-		handinreport.New(handinreport.Options{
-			FlowBin:  flowBin,
-			ItemID:   item,
-			Attempts: 3,
-			Interval: 2 * time.Second,
-			Logf:     func(f string, a ...any) { log.Printf("adjutant-acp: "+f, a...) },
-		}).Deliver(ctx, "Hand-in notes: "+privdrop.FailureNote+"\n\nThe runner could not drop privileges or the self-check failed, so no tool was started. Flow keeps the isolation status unverified.\n")
-	}
+	log.Printf("adjutant-acp: %s: the runner stops without starting any program", privdrop.FailureNote)
 	return true
 }
 
@@ -241,7 +233,7 @@ func isolationFailed() bool {
 // identity it kills every tool process until /proc shows none (at most 10
 // passes) and logs only a count.
 func teardownIsolation() {
-	if !isolation.Dropped || isolation.Err != nil || selfExe == "" {
+	if !isolation.Dropped || isolation.Err != nil {
 		return
 	}
 	if clean, left := privdrop.Reaper(context.Background(), toolStarter); !clean {

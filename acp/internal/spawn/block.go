@@ -7,16 +7,17 @@ import (
 	"sync/atomic"
 )
 
-// ErrIsolation is wrapped by the error of every Tool command once the runner
+// ErrIsolation is wrapped by the error of every command once the runner
 // failed to drop privileges or the self-check failed (design wi_b3fc4cb1 §3:
-// fail closed, no tool spawns).
-var ErrIsolation = errors.New("isolation_setup_failed: tools are not started")
+// fail closed, no child starts).
+var ErrIsolation = errors.New("isolation_setup_failed: no program is started")
 
 var blocked atomic.Pointer[error]
 
-// Block makes every later Tool command fail to start with an error wrapping
-// ErrIsolation. Runner helpers are not affected, so the runner can still
-// report the failure to Flow.
+// Block makes every later Tool and Runner command fail to start with an error
+// wrapping ErrIsolation: after a failed drop the process may still be root or have
+// only part of its new identity, so it must not start anything, not even to report
+// the failure.
 func Block(cause error) {
 	err := errors.Join(ErrIsolation, cause)
 	blocked.Store(&err)
