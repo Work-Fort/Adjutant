@@ -325,6 +325,12 @@ func (l *streamLifecycle) observe(typ string, index int64, stopReason string) {
 			l.invalid = true
 		}
 		l.openBlocks[index] = true
+	case "content_block_delta":
+		// A delta belongs to an open block: never to an unopened or
+		// already closed index, nor after the final message_delta.
+		if !l.openBlocks[index] || l.sawDelta {
+			l.invalid = true
+		}
 	case "content_block_stop":
 		if !l.openBlocks[index] {
 			l.invalid = true
@@ -335,6 +341,10 @@ func (l *streamLifecycle) observe(typ string, index int64, stopReason string) {
 			l.invalid = true
 		}
 		if stopReason != "" {
+			// The final message_delta comes after every block closed.
+			if len(l.openBlocks) > 0 {
+				l.invalid = true
+			}
 			l.sawDelta = true
 		}
 	case "message_stop":
