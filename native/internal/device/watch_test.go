@@ -809,22 +809,36 @@ func TestGuestRemoval(t *testing.T) {
 	}
 }
 
-// A new lease on the same endpoint is the new lease's: it stays selected, and
-// the runner tracks the new lease ID.
+// Inherited serial and browser selections are cleared at once when there is
+// no snapshot, while the legacy phone of NEXUS_DEVICE_ADB stays.
+func TestNoSnapshotClearsInheritedGuests(t *testing.T) {
+	l := newLab(t, map[string]string{AddrEnv: phoneA, SerialAddrEnv: serialB, BrowserAddrEnv: browserB})
+	w := l.boot()
+	l.want(phoneA, phoneA)
+	l.wantGuests("", "")
+	w.step(context.Background()) // still absent on the next poll
+	l.want(phoneA, phoneA)
+	l.wantGuests("", "")
+
+	l.write(snap(1, lent(phoneA), serial(serialA), browser(browserA)))
+	steps(w)
+	l.want(phoneA, phoneA)
+	l.wantGuests(serialA, browserA)
+}
+
+// A rotated lease comes with a new endpoint (Nexus never reuses one within a
+// VM run): the selection moves to it in one step.
 func TestGuestLeaseRotation(t *testing.T) {
 	l := newLab(t, nil)
-	l.write(snap(1, guest(kindSerial, serialA, "one", true, "")))
+	l.write(snap(1, guest(kindSerial, serialA, "one", true, ""), guest(kindBrowser, browserA, "one-b", true, "")))
 	w := l.boot()
-	l.wantGuests(serialA, "")
-	l.write(snap(2, guest(kindSerial, serialA, "two", true, "")))
+	l.wantGuests(serialA, browserA)
+	l.write(snap(2, guest(kindSerial, serialB, "two", true, ""), guest(kindBrowser, browserB, "two-b", true, "")))
 	w.step(context.Background())
-	l.wantGuests(serialA, "")
-	if got := w.guests[kindSerial]; got != serialA+" two" {
+	l.wantGuests(serialB, browserB)
+	if got := w.guests[kindSerial]; got != serialB+" two" {
 		t.Fatalf("tracked %q, want the new lease", got)
 	}
-	l.write(snap(3, guest(kindSerial, serialB, "three", true, "")))
-	w.step(context.Background())
-	l.wantGuests(serialB, "")
 }
 
 func TestParseEndpointDurations(t *testing.T) {

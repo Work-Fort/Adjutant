@@ -124,6 +124,7 @@ func newWatcher(o Options) *watcher {
 // connect at once.
 func (w *watcher) boot(ctx context.Context) {
 	if _, err := os.Stat(w.o.File); errors.Is(err, fs.ErrNotExist) {
+		w.updateGuests(&snapshot{}) // only a snapshot selects serial and browser
 		w.attachEnv(ctx)
 		return
 	}
@@ -187,6 +188,7 @@ func (w *watcher) step(ctx context.Context) time.Duration {
 	data, err := w.read()
 	if !w.adopted {
 		if errors.Is(err, fs.ErrNotExist) {
+			w.updateGuests(&snapshot{})
 			if w.envPending {
 				w.attachEnv(ctx)
 			}
