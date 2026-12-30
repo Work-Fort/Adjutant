@@ -59,7 +59,7 @@ func TestStatusJSONBackgroundTasks(t *testing.T) {
 		name  string
 		known bool
 		tasks []Task
-		want  int // listed; -1: key missing
+		want  int // listed; 0: no list; -1: no count either
 		count int
 	}{
 		{"unknown", false, []Task{{"x", "y"}}, -1, 0},
@@ -88,8 +88,8 @@ func TestStatusJSONBackgroundTasks(t *testing.T) {
 					}
 					return
 				}
-				arr, ok := list.([]any)
-				if !has || !ok || len(arr) != tc.want || !hasCount || int(got["background_task_count"].(float64)) != tc.count {
+				arr, _ := list.([]any)
+				if has != (tc.want > 0) || len(arr) != tc.want || !hasCount || int(got["background_task_count"].(float64)) != tc.count {
 					t.Fatalf("got %v", got)
 				}
 				if tc.want > 0 {
@@ -118,8 +118,9 @@ func TestTaskDisappearsWhenItEnds(t *testing.T) {
 		t.Fatalf("count %v", got)
 	}
 	src.set(true)
-	if got := statusOf(t, ctl)["background_tasks"]; len(got.([]any)) != 0 {
-		t.Fatalf("tasks %v", got)
+	got := statusOf(t, ctl)
+	if _, has := got["background_tasks"]; has || got["background_task_count"] != float64(0) {
+		t.Fatalf("status %v", got)
 	}
 }
 

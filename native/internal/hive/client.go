@@ -122,6 +122,11 @@ type ProvisioningResponse struct {
 	BasePrompts   []ProvisioningBasePrompt `json:"base_prompts"`
 	// ReferenceCounts is all zero with Hive servers older than v0.53.0.
 	ReferenceCounts ReferenceCounts `json:"reference_counts"`
+	// MemoryDisabled is true when the agent's team or project turned Hive
+	// memory off: Hive then sends no memory at any level and refuses memory
+	// writes, so the prompt says nothing about memory. It is false with Hive
+	// servers that do not send it.
+	MemoryDisabled bool `json:"memory_disabled,omitempty"`
 	// ToolBindings are the tool accounts granted to the agent (Hive v0.100.0+),
 	// nil without a grant and with older Hive servers. They name where a tool
 	// finds its credential, never the credential itself.
@@ -129,6 +134,12 @@ type ProvisioningResponse struct {
 	// Handoff is the agent's note from before its last restart. It is not part
 	// of FormatProvisioning: it may only be shown until it was resumed once.
 	Handoff *HandoffNote `json:"handoff,omitempty"`
+	// HandoffContextRef is the session's writer proof for handoff notes
+	// (Hive binds it to the agent, this session and the agent's
+	// authorization generation). SECRET: it goes only into PUT
+	// /v1/agents/me/handoff and the hive CLI's HandoffContextEnv, never into a
+	// URL, an argument, a log, a prompt or a note. Empty from an older Hive.
+	HandoffContextRef string `json:"-"`
 	// ShutdownHandoffPrompt asks the agent to write that note.
 	ShutdownHandoffPrompt string `json:"shutdown_handoff_prompt,omitempty"`
 	// Wakeable is true when Hive keeps a wake spec for the agent (see CanWake).

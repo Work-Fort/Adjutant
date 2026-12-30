@@ -1,0 +1,125 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	adjutantv1 "github.com/Work-Fort/Proto/gen/go/workfort/adjutant/v1"
+	"github.com/Work-Fort/Proto/wire"
+
+	"github.com/Work-Fort/Adjutant/acp/internal/config"
+	"github.com/Work-Fort/Adjutant/acp/internal/drain"
+	"github.com/Work-Fort/Adjutant/acp/internal/webhook"
+)
+
+// Both events carry Hive's agent ID, follow a refresh, and leave it empty
+// without one instead of using a name.
+func TestWebhookAgentID(t *testing.T) {
+	sink := withWebhooks(t, webhook.EventTurnFinished)
+	t.Setenv("ADJUTANT_AGENT_NAME", "slug")
+	setWebhookAgent("Display Name")
+	want := []string{"", "id-1", "id-2", ""}
+	for i, id := range want {
+		if i > 0 { // the first event is sent before any provisioning
+			setWebhookAgentID(" " + id + " ")
+		}
+		if s := agentState(drain.Change{}, ""); s.AgentID != id || s.AgentName != "Display Name" {
+			t.Errorf("state agent ID %q name %q, want ID %q", s.AgentID, s.AgentName, id)
+		}
+		emitTurnFinished(config.Config{}, "Display Name", time.Second, "ok", nil)
+	}
+	webhooks.Close(context.Background())
+
+	bodies := sink.list()
+	if len(bodies) != len(want) {
+		t.Fatalf("%d webhooks, want %d", len(bodies), len(want))
+	}
+	for i, b := range bodies {
+		var ev adjutantv1.TurnFinished
+		if _, _, err := wire.UnmarshalStandardWebhook(b, &ev); err != nil {
+			t.Fatal(err)
+		}
+		if ev.GetAgentId() != want[i] || ev.GetAgentName() != "Display Name" {
+			t.Errorf("turn %d: agent_id %q name %q, want ID %q", i, ev.GetAgentId(), ev.GetAgentName(), want[i])
+		}
+	}
+}
+
+// A runner takes the ID from Hive's first answer and from later refreshes,
+// for its webhooks and its prompt_done hook, and labels both events with
+// Flow's attribution.
+func TestRunnerReportsHiveAgentID(t *testing.T) {
+	sink := &webhookSink{}
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		sink.mu.Lock()
+		defer sink.mu.Unlock()
+		sink.bodies = append(sink.bodies, body)
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { webhooks = nil; turnSession.Store(nil); webhookAgent.Store(nil); webhookAgentID.Store(nil) })
+
+	h, hive, _ := handoffDaemon(t, map[string]string{
+		"ADJUTANT_WEBHOOK_URLS": srv.URL,
+		"FLOW_WORKER_RUN_ID":    "run_1",
+		"FLOW_TEAM_ID":          " team_1 ",
+		"FLOW_PROJECT_ID":       "",
+	})
+	dir := t.TempDir()
+	ids := filepath.Join(dir, "ids")
+	hook := filepath.Join(dir, "hook")
+	script := "#!/usr/bin/env bash\necho \"$ADJUTANT_AGENT_ID $FLOW_WORKER_RUN_ID\" >> '" + ids + "'\n" +
+		"echo \"$ADJUTANT_HOOK_EVENT $ADJUTANT_TURN_STATUS\" >> '" + h.hookLog + "'\n" // the harness counts turns there
+	if err := os.WriteFile(hook, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range refreshEnv {
+		t.Setenv(k, v)
+	}
+	t.Setenv("ADJUTANT_PROMPT_DONE_HOOK", hook)
+	hive.set(func() { hive.agentID = "id-1" })
+	h.start()
+	h.work()
+	hive.set(func() { hive.agentID = "id-2" })
+	h.forceRefresh()
+	h.sigterm(10 * time.Second)
+
+	hookIDs := strings.Split(strings.TrimSpace(readFile(t, ids)), "\n")
+	if hookIDs[0] != "id-1 run_1" || hookIDs[len(hookIDs)-1] != "id-2 run_1" {
+		t.Errorf("hook agent IDs %q, want the first id-1 and the last id-2", hookIDs)
+	}
+	var turns, states []string
+	for _, b := range sink.list() {
+		var turn adjutantv1.TurnFinished
+		var state adjutantv1.AgentStateChanged
+		var labels map[string]string
+		if typ, _, err := wire.UnmarshalStandardWebhook(b, &turn); err == nil && typ == webhook.EventTurnFinished {
+			turns = append(turns, turn.GetAgentId())
+			labels = turn.GetLabels()
+		} else if _, _, err := wire.UnmarshalStandardWebhook(b, &state); err != nil {
+			t.Fatal(err)
+		} else {
+			states = append(states, state.GetState()+":"+state.GetAgentId())
+			labels = state.GetLabels()
+		}
+		if _, ok := labels["flow_project_id"]; ok || labels["flow_worker_run"] != "run_1" || labels["flow_team_id"] != "team_1" {
+			t.Errorf("labels %v", labels)
+		}
+	}
+	if len(turns) < 2 || turns[0] != "id-1" || turns[len(turns)-1] != "id-2" {
+		t.Errorf("turn agent IDs %q, want the first id-1 and the last id-2", turns)
+	}
+	// Hive has not answered yet at the first event.
+	if len(states) < 3 || states[0] != "starting:" || states[1] != "running:id-1" || states[len(states)-1] != "stopped:id-2" {
+		t.Errorf("states %q", states)
+	}
+}

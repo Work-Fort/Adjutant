@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -29,6 +30,10 @@ var webhooks *webhook.Emitter
 
 // webhookAgent is the agent name reported in agent.state_changed events.
 var webhookAgent atomic.Pointer[string]
+
+// webhookAgentID is Hive's stable agent ID reported in both events; empty when
+// Hive provided none. A name never takes its place.
+var webhookAgentID atomic.Pointer[string]
 
 // asleep is set when the runner exits to go to sleep: its last
 // agent.state_changed (state stopped) then has reason idle.Reason.
@@ -59,7 +64,7 @@ func startWebhooks(cfg config.Config, logf func(string, ...any)) *webhook.Emitte
 	return webhook.New(webhook.Options{
 		Config: cfg.Webhook,
 		Client: client,
-		Labels: webhook.DefaultLabels(os.Getenv("ADJUTANT_AGENT_NAME"), cfg.Workspace, cfg.FlowWorkItemID, cfg.FlowInstanceID),
+		Labels: webhook.DefaultLabels(os.Getenv("ADJUTANT_AGENT_NAME"), cfg.Workspace, cfg.FlowWorkItemID, cfg.FlowInstanceID, webhook.FlowAttributionFromEnv(os.Getenv)),
 		Logf:   logf,
 		Redact: profileboot.Sanitize,
 	})
@@ -112,6 +117,7 @@ func agentState(ch drain.Change, state string) webhook.State {
 		state = runnerState(ch.State, ch.Boot.Ready)
 	}
 	s := webhook.State{
+		AgentID:         currentWebhookAgentID(),
 		Runtime:         webhookRuntime,
 		PreviousState:   runnerState(ch.Previous, ch.PreviousReady),
 		State:           state,
@@ -151,6 +157,7 @@ func emitTurnFinished(cfg config.Config, agentName string, dur time.Duration, st
 	}
 	finished := time.Now()
 	t := webhook.Turn{
+		AgentID:         currentWebhookAgentID(),
 		AgentName:       agentName,
 		Runtime:         webhookRuntime,
 		Harness:         cfg.Harness(),
@@ -185,3 +192,16 @@ func turnErrorDetail(cfg config.Config, status string, err error) string {
 }
 
 func setWebhookAgent(name string) { webhookAgent.Store(&name) }
+
+// setWebhookAgentID records the agent ID of a provisioning response.
+func setWebhookAgentID(id string) {
+	id = strings.TrimSpace(id)
+	webhookAgentID.Store(&id)
+}
+
+func currentWebhookAgentID() string {
+	if id := webhookAgentID.Load(); id != nil {
+		return *id
+	}
+	return ""
+}

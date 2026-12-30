@@ -44,7 +44,7 @@ jobs:
           default_bump: false
           release_branches: ^master$
           tag_prefix: v
-          path_filter: native,acp,tools-updater
+          path_filter: native,acp,combined,tools-updater
 
       - name: Check if new tag was created
         id: check_tag
@@ -89,6 +89,18 @@ jobs:
             runner: ubuntu-24.04-arm
             context: ./acp
             file: ./acp/Dockerfile
+          - variant: combined
+            image: ghcr.io/work-fort/adjutant
+            platform: linux/amd64
+            runner: ubuntu-latest
+            context: .
+            file: ./combined/Dockerfile
+          - variant: combined
+            image: ghcr.io/work-fort/adjutant
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+            context: .
+            file: ./combined/Dockerfile
           - variant: tools-updater
             image: ghcr.io/work-fort/adjutant-tools-updater
             platform: linux/amd64
@@ -172,6 +184,8 @@ jobs:
             alias_image: ghcr.io/work-fort/adjutant-openai
           - variant: acp
             image: ghcr.io/work-fort/adjutant-acp
+          - variant: combined
+            image: ghcr.io/work-fort/adjutant
           - variant: tools-updater
             image: ghcr.io/work-fort/adjutant-tools-updater
     steps:

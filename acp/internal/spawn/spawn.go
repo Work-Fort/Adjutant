@@ -126,8 +126,10 @@ var toolAllow = []string{
 	"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY",
 	"http_proxy", "https_proxy", "no_proxy", "all_proxy",
 	"SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE",
-	// Devices a tool may drive (NEXUS_DEVICE_ADB is covered by NEXUS_).
-	"ANDROID_SERIAL", "ADB_VENDOR_KEYS",
+	// Devices a tool may drive (NEXUS_DEVICE_ADB, NEXUS_DEVICE_SERIAL and
+	// NEXUS_DEVICE_BROWSER are covered by NEXUS_). The ADB
+	// key stays with the runner, whose adb server the tools use.
+	"ANDROID_SERIAL",
 	// Provider sign-ins that are tool-owned (out of scope of the threat model).
 	"GH_TOKEN", "GITHUB_TOKEN",
 }
@@ -150,10 +152,18 @@ var toolAllowPrefix = []string{
 }
 
 // toolDeny are never passed to a tool, inherited or explicit.
+// HIVE_HANDOFF_CONTEXT_REF is the hive CLI's handoff writer proof: the runner
+// keeps it to itself and saves notes itself, so no child ever carries one
+// (also not one inherited from whatever started the runner).
 var toolDeny = []string{
 	"DBUS_SESSION_BUS_ADDRESS",
 	"ADJUTANT_WORKER_TRACE_JSON",
+	HandoffProofEnv,
 }
+
+// HandoffProofEnv is the variable the hive CLI reads a handoff writer proof
+// from. No child of the runner, tool or helper, ever gets it.
+const HandoffProofEnv = "HIVE_HANDOFF_CONTEXT_REF"
 
 // toolNoInherit are inherited variables a tool never keeps even though a
 // prefix matches; an explicit value (for example a sign-in's own runtime
@@ -279,7 +289,7 @@ func RunnerEnv(parent []string, opts Options) []string {
 	}
 	keep := func(kv string) bool {
 		name, _, _ := strings.Cut(kv, "=")
-		if strings.HasPrefix(name, "LD_") || strings.HasPrefix(name, "GIT_") || name == "PATH" {
+		if strings.HasPrefix(name, "LD_") || strings.HasPrefix(name, "GIT_") || name == "PATH" || name == HandoffProofEnv {
 			return false
 		}
 		if split && (name == "HOME" || strings.HasPrefix(name, "XDG_") || name == "TMPDIR") {

@@ -18,6 +18,7 @@ import (
 
 	sdk "github.com/anthropics/anthropic-sdk-go"
 	"github.com/anthropics/anthropic-sdk-go/option"
+	"github.com/anthropics/anthropic-sdk-go/packages/param"
 
 	"github.com/Work-Fort/Adjutant/native/internal/config"
 	"github.com/Work-Fort/Adjutant/native/internal/llm"
@@ -30,6 +31,8 @@ const minThinkingTopP = 0.95
 // reservedBodyKeys are never overridden by extra_body.
 var reservedBodyKeys = map[string]bool{
 	"model": true, "messages": true, "tools": true, "stream": true, "system": true,
+	// Server-side compaction is only ever asked for by the runner.
+	"context_management": true,
 }
 
 // Options configure a Client.
@@ -46,10 +49,13 @@ type Options struct {
 	Thinking    string // adaptive (default) | enabled | off
 	Effort      string // optional output_config.effort
 	PromptCache bool
-	MaxRetries  int
-	Temperature *float64
-	TopP        *float64
-	ExtraBody   map[string]json.RawMessage
+	// ServerCompaction lets requests with llm.ChatRequest.ServerCompactTrigger
+	// ask the API to compact the history (beta compact_20260112).
+	ServerCompaction bool
+	MaxRetries       int
+	Temperature      *float64
+	TopP             *float64
+	ExtraBody        map[string]json.RawMessage
 	// HTTPClient overrides the transport (tests).
 	HTTPClient *http.Client
 }
@@ -71,6 +77,19 @@ type modelLimits struct {
 	noAdaptive bool // "adaptive thinking is not supported on this model" (Claude 4.5 and older)
 	noEnabled  bool // "thinking.type.enabled is not supported" (newer models: adaptive only)
 	noEffort   bool // "This model does not support the effort parameter."
+	// noCompaction: the model (or the endpoint, such as a gateway without
+	// the beta) rejected server-side compaction; the loop compacts itself.
+	noCompaction bool
+}
+
+// compactBeta is the beta that enables the compact_20260112 edit.
+const compactBeta = sdk.AnthropicBetaCompact2026_01_12
+
+// ServerCompaction reports whether requests for model may ask the API to
+// compact the history. It turns false for a model once the API rejected
+// compaction for it.
+func (c *Client) ServerCompaction(model string) bool {
+	return c.opts.ServerCompaction && !c.limits(model).noCompaction
 }
 
 // NewClient builds a Messages API client. SDK environment defaults
@@ -112,18 +131,20 @@ func NewClient(o Options) (*Client, error) {
 	return &Client{api: sdk.NewClient(reqOpts...), opts: o}, nil
 }
 
-// API exposes the underlying SDK client (model listing).
-func (c *Client) API() *sdk.Client { return &c.api }
-
 // maxCapabilityRetries bounds how often one Complete call resends a request
 // after learning that the model rejects a thinking or effort control (each
-// 400 names one control, so at most two can be learned).
+// 400 names one control, so at most two can be learned). A rejected server
+// compaction is never resent here: Complete returns
+// llm.ErrServerCompactionUnsupported and the runner rebuilds the request.
 const maxCapabilityRetries = 2
 
 // Complete runs one streamed Messages API request. When the model rejects the
 // configured thinking type or effort with a 400, the request is resent once
 // per learned limit without that control and the limit is remembered for the
-// model.
+// model. When it rejects server-side compaction, that is remembered too, but
+// the request is not resent: Complete returns an error wrapping
+// llm.ErrServerCompactionUnsupported, so that the caller refreshes
+// authorization and rebuilds the request without it.
 func (c *Client) Complete(ctx context.Context, req llm.ChatRequest) (llm.ChatResponse, error) {
 	for attempt := 0; ; attempt++ {
 		params, err := c.buildParams(req)
@@ -140,11 +161,32 @@ func (c *Client) Complete(ctx context.Context, req llm.ChatRequest) (llm.ChatRes
 				return next(req)
 			}))
 		}
-		resp, err := c.stream(ctx, params, keyOpts)
+		compactTrigger := c.compactTrigger(req)
+		if compactTrigger > 0 {
+			// No transparent SDK retry: every resend of a request that may
+			// compact the history goes back to the runner, which refreshes
+			// authorization and rebuilds it first.
+			keyOpts = append(keyOpts, option.WithMaxRetries(0))
+		}
+		var resp llm.ChatResponse
+		if compactTrigger > 0 || hasCompaction(req.Messages) {
+			resp, err = c.streamCompacting(ctx, params, compactTrigger, keyOpts)
+		} else {
+			resp, err = c.stream(ctx, params, keyOpts)
+		}
 		if err == nil {
 			return resp, nil
 		}
+		if compactTrigger > 0 && c.learnCompactionUnsupported(req.Model, err) {
+			// Only the sentinel is wrapped, so that no caller (such as the
+			// image retry on llm.ErrRequestRejected) resends this request.
+			return llm.ChatResponse{}, fmt.Errorf("%w: %v", llm.ErrServerCompactionUnsupported, classifyError(err))
+		}
 		if attempt < maxCapabilityRetries && c.learnUnsupported(req.Model, params, err) {
+			if compactTrigger > 0 {
+				// Not resent here: the runner refreshes and rebuilds first.
+				return llm.ChatResponse{}, fmt.Errorf("%w: %v", llm.ErrCapabilityDowngrade, classifyError(err))
+			}
 			continue
 		}
 		return llm.ChatResponse{}, classifyError(err)
@@ -183,10 +225,140 @@ func (c *Client) learnUnsupported(model string, params sdk.MessageNewParams, err
 	return true
 }
 
+// learnCompactionUnsupported reports whether err is an explicit HTTP 400
+// rejecting the server-side compaction feature (the compact_20260112 edit,
+// context_management or the compact-2026-01-12 beta) and then remembers that
+// model cannot compact. Other errors (validation, overflow, auth, failures
+// after the stream started) are not.
+func (c *Client) learnCompactionUnsupported(model string, err error) bool {
+	var apiErr *sdk.Error
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusBadRequest {
+		return false
+	}
+	if !compactionRejected(apiErr.RawJSON()) {
+		return false
+	}
+	c.mu.Lock()
+	lim := c.unsupported[model]
+	lim.noCompaction = true
+	if c.unsupported == nil {
+		c.unsupported = map[string]modelLimits{}
+	}
+	c.unsupported[model] = lim
+	c.mu.Unlock()
+	log.Printf("adjutant-native: anthropic model %s rejected server-side compaction; the runner compacts the history itself", model)
+	return true
+}
+
+// compactionRejected says whether the body of a 400 rejects the compaction
+// feature itself: it names the feature and says it is not supported.
+func compactionRejected(raw string) bool {
+	var env struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal([]byte(raw), &env)
+	lower := strings.ToLower(env.Error.Message)
+	if lower == "" || strings.Contains(lower, "prompt is too long") {
+		return false
+	}
+	// A field-level validation error (a field path such as
+	// "context_management.edits.0.trigger", an unknown or extra field) is a
+	// malformed request, not a feature the model lacks.
+	for _, s := range []string{"context_management.", ".edits", "edits.", "unknown field", "extra inputs", "field required", "invalid type"} {
+		if strings.Contains(lower, s) {
+			return false
+		}
+	}
+	feature := strings.Contains(lower, "compact") || strings.Contains(lower, "context_management")
+	unsupported := false
+	for _, s := range []string{"not supported", "unsupported", "does not support", "not available", "not enabled"} {
+		if strings.Contains(lower, s) {
+			unsupported = true
+			break
+		}
+	}
+	return feature && unsupported
+}
+
 func (c *Client) limits(model string) modelLimits {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.unsupported[model]
+}
+
+// errStreamTruncated is returned when a stream ended cleanly without a full
+// message lifecycle (message_start, every content block closed, a
+// message_delta with a stop_reason, then message_stop): the reply may be
+// incomplete. The SDK accumulator alone does not catch this, it accepts
+// unfinished blocks and an empty stop reason.
+var errStreamTruncated = errors.New("anthropic stream ended before message_stop")
+
+// streamLifecycle tracks the SSE events of one message so a reply is only
+// committed after a complete, well-ordered stream.
+type streamLifecycle struct {
+	sawStart   bool
+	sawDelta   bool
+	sawStop    bool
+	invalid    bool
+	openBlocks map[int64]bool
+}
+
+func (l *streamLifecycle) observe(typ string, index int64, stopReason string) {
+	if l.openBlocks == nil {
+		l.openBlocks = map[int64]bool{}
+	}
+	if l.sawStop {
+		// Nothing may follow message_stop.
+		l.invalid = true
+		return
+	}
+	switch typ {
+	case "message_start":
+		if l.sawStart {
+			l.invalid = true
+		}
+		l.sawStart = true
+	case "content_block_start":
+		if !l.sawStart || l.sawDelta || l.openBlocks[index] {
+			l.invalid = true
+		}
+		l.openBlocks[index] = true
+	case "content_block_delta":
+		// A delta belongs to an open block: never to an unopened or
+		// already closed index, nor after the final message_delta.
+		if !l.openBlocks[index] || l.sawDelta {
+			l.invalid = true
+		}
+	case "content_block_stop":
+		if !l.openBlocks[index] {
+			l.invalid = true
+		}
+		delete(l.openBlocks, index)
+	case "message_delta":
+		if !l.sawStart {
+			l.invalid = true
+		}
+		if stopReason != "" {
+			// The final message_delta comes after every block closed.
+			if len(l.openBlocks) > 0 {
+				l.invalid = true
+			}
+			l.sawDelta = true
+		}
+	case "message_stop":
+		if !l.sawStart || !l.sawDelta || len(l.openBlocks) > 0 {
+			l.invalid = true
+		}
+		l.sawStop = true
+	}
+}
+
+// complete reports whether the stream finished a whole message whose
+// accumulated stop reason is stopReason.
+func (l *streamLifecycle) complete(stopReason string) bool {
+	return !l.invalid && l.sawStart && l.sawDelta && l.sawStop && len(l.openBlocks) == 0 && stopReason != ""
 }
 
 // stream sends params and accumulates the streamed message. Errors are
@@ -194,8 +366,11 @@ func (c *Client) limits(model string) modelLimits {
 func (c *Client) stream(ctx context.Context, params sdk.MessageNewParams, keyOpts []option.RequestOption) (llm.ChatResponse, error) {
 	stream := c.api.Messages.NewStreaming(ctx, params, append(c.extraBodyOptions(), keyOpts...)...)
 	var msg sdk.Message
+	var life streamLifecycle
 	for stream.Next() {
-		if err := msg.Accumulate(stream.Current()); err != nil {
+		ev := stream.Current()
+		life.observe(ev.Type, ev.Index, string(ev.Delta.StopReason))
+		if err := msg.Accumulate(ev); err != nil {
 			_ = stream.Close()
 			return llm.ChatResponse{}, fmt.Errorf("accumulate messages stream: %w", err)
 		}
@@ -205,7 +380,185 @@ func (c *Client) stream(ctx context.Context, params sdk.MessageNewParams, keyOpt
 		return llm.ChatResponse{}, err
 	}
 	_ = stream.Close()
+	if !life.complete(string(msg.StopReason)) {
+		return llm.ChatResponse{}, errStreamTruncated
+	}
 	return toChatResponse(msg)
+}
+
+// compactTrigger is the server-side compaction trigger of req, or 0 when the
+// request does not ask for one or the model cannot compact.
+func (c *Client) compactTrigger(req llm.ChatRequest) int {
+	if req.ServerCompactTrigger < llm.MinServerCompactTrigger || !c.ServerCompaction(req.Model) {
+		return 0
+	}
+	return req.ServerCompactTrigger
+}
+
+// compactedBlocks are the native blocks of an assistant message that carries a
+// server-side compaction block. Requests whose history holds one go through
+// the beta endpoint, also without a trigger (summaries for a handoff or the
+// loop's own compaction after an overflow).
+type compactedBlocks []sdk.ContentBlockParamUnion
+
+func hasCompaction(msgs []llm.Message) bool {
+	for _, m := range msgs {
+		if _, ok := m.Native.(compactedBlocks); ok {
+			return true
+		}
+	}
+	return false
+}
+
+// streamCompacting sends params through the beta Messages endpoint, with the
+// compact_20260112 context management edit at trigger input tokens when
+// trigger > 0. params
+// are sent as built for the stable endpoint (the beta accepts the same body);
+// compaction blocks kept in the history are sent back verbatim as raw
+// blocks.
+func (c *Client) streamCompacting(ctx context.Context, params sdk.MessageNewParams, trigger int, keyOpts []option.RequestOption) (llm.ChatResponse, error) {
+	body, err := json.Marshal(params)
+	if err != nil {
+		return llm.ChatResponse{}, fmt.Errorf("anthropic request: %w", err)
+	}
+	edit := sdk.BetaContextManagementConfigParam{
+		Edits: []sdk.BetaContextManagementConfigEditUnionParam{{
+			OfCompact20260112: &sdk.BetaCompact20260112EditParam{
+				Trigger: sdk.BetaInputTokensTriggerParam{Value: int64(trigger)},
+			},
+		}},
+	}
+	opts := append(c.extraBodyOptions(), option.WithHeaderAdd("anthropic-beta", string(compactBeta)))
+	if trigger > 0 {
+		opts = append(opts, option.WithJSONSet("context_management", edit))
+	}
+	betaParams := param.Override[sdk.BetaMessageNewParams](json.RawMessage(body))
+	stream := c.api.Beta.Messages.NewStreaming(ctx, betaParams, append(opts, keyOpts...)...)
+	var msg sdk.BetaMessage
+	var life streamLifecycle
+	for stream.Next() {
+		ev := stream.Current()
+		life.observe(ev.Type, ev.Index, string(ev.Delta.StopReason))
+		if err := msg.Accumulate(ev); err != nil {
+			_ = stream.Close()
+			return llm.ChatResponse{}, fmt.Errorf("accumulate messages stream: %w", err)
+		}
+	}
+	if err := stream.Err(); err != nil {
+		_ = stream.Close()
+		return llm.ChatResponse{}, err
+	}
+	_ = stream.Close()
+	if !life.complete(string(msg.StopReason)) {
+		// Never commit a partial reply: no compaction, no tool calls.
+		return llm.ChatResponse{}, errStreamTruncated
+	}
+	return betaToChatResponse(msg)
+}
+
+// betaToChatResponse is toChatResponse for a beta message. Every block is kept
+// in Message.Native as the raw block the API returned, so thinking signatures
+// and compaction blocks go back unchanged.
+func betaToChatResponse(msg sdk.BetaMessage) (llm.ChatResponse, error) {
+	switch msg.StopReason {
+	case sdk.BetaStopReasonRefusal:
+		return llm.ChatResponse{}, fmt.Errorf("anthropic: model refused the request (stop_reason=refusal)")
+	case sdk.BetaStopReasonModelContextWindowExceeded:
+		return llm.ChatResponse{}, fmt.Errorf("%w: stop_reason=model_context_window_exceeded", llm.ErrContextOverflow)
+	}
+	out := llm.Message{Role: "assistant"}
+	var text, thinking strings.Builder
+	native := make([]sdk.ContentBlockParamUnion, 0, len(msg.Content))
+	compacted := false
+	for _, block := range msg.Content {
+		if b, ok := block.AsAny().(sdk.BetaCompactionBlock); ok && (!b.JSON.Content.Valid() || b.Content == "") {
+			// A compaction block without a summary is a failed compaction:
+			// nothing was compacted, the history stays as it is, and the
+			// block is not sent back.
+			continue
+		}
+		raw, err := json.Marshal(block.ToParam())
+		if err != nil {
+			return llm.ChatResponse{}, fmt.Errorf("anthropic response block %s: %w", block.Type, err)
+		}
+		native = append(native, param.Override[sdk.ContentBlockParamUnion](json.RawMessage(raw)))
+		switch b := block.AsAny().(type) {
+		case sdk.BetaTextBlock:
+			text.WriteString(b.Text)
+		case sdk.BetaThinkingBlock:
+			thinking.WriteString(b.Thinking)
+		case sdk.BetaCompactionBlock:
+			compacted = true
+		case sdk.BetaToolUseBlock:
+			args := b.JSON.Input.Raw()
+			if strings.TrimSpace(args) == "" {
+				args = "{}"
+			}
+			out.ToolCalls = append(out.ToolCalls, llm.ToolCall{
+				ID:       b.ID,
+				Type:     "function",
+				Function: llm.FunctionCall{Name: b.Name, Arguments: args},
+			})
+		}
+	}
+	out.Content = text.String()
+	out.ReasoningContent = thinking.String()
+	out.Native = native
+	if compacted {
+		out.Native = compactedBlocks(native)
+	}
+
+	finish := "stop"
+	switch msg.StopReason {
+	case sdk.BetaStopReasonToolUse:
+		finish = "tool_calls"
+	case sdk.BetaStopReasonMaxTokens:
+		finish = "length"
+		log.Printf("adjutant-native: anthropic response hit max_tokens")
+	}
+	usage, contextPrompt, contextCompletion := betaUsage(msg)
+	if d := msg.Usage.OutputTokensDetails; d.JSON.ThinkingTokens.Valid() {
+		thinking := int(d.ThinkingTokens)
+		usage.ReasoningTokens = &thinking
+	}
+	return llm.ChatResponse{ID: msg.ID, Message: out, FinishReason: finish, Usage: usage, Compacted: compacted, ContextPromptTokens: contextPrompt, ContextCompletionTokens: contextCompletion}, nil
+}
+
+// betaUsage returns the billed usage of msg and the size of its context.
+// The top-level usage excludes server-side compaction steps, which are billed
+// as their own iterations: their tokens are added once to the totals (message
+// iterations are already in them). The context the reply was generated from
+// is the input of the last message iteration (the top-level input without
+// iterations), never the billed sum; its output is that of the last message
+// iteration (the top-level output without iterations).
+func betaUsage(msg sdk.BetaMessage) (llm.Usage, int, int) {
+	u := msg.Usage
+	prompt := int(u.InputTokens + u.CacheReadInputTokens + u.CacheCreationInputTokens)
+	completion := int(u.OutputTokens)
+	contextPrompt, contextCompletion := prompt, completion
+	cachedRead := int(u.CacheReadInputTokens)
+	cachedValid := u.JSON.CacheReadInputTokens.Valid() || u.CacheReadInputTokens > 0
+	usage := llm.Usage{Reported: msg.JSON.Usage.Valid()}
+	for _, it := range u.Iterations {
+		switch it.Type {
+		case "compaction":
+			prompt += int(it.InputTokens + it.CacheReadInputTokens + it.CacheCreationInputTokens)
+			completion += int(it.OutputTokens)
+			if it.CacheReadInputTokens > 0 {
+				cachedRead += int(it.CacheReadInputTokens)
+				cachedValid = true
+			}
+		case "message":
+			contextPrompt = int(it.InputTokens + it.CacheReadInputTokens + it.CacheCreationInputTokens)
+			contextCompletion = int(it.OutputTokens)
+		}
+	}
+	usage.PromptTokens, usage.CompletionTokens = prompt, completion
+	usage.TotalTokens = prompt + completion
+	if cachedValid {
+		usage.CachedTokens = &cachedRead
+	}
+	return usage, contextPrompt, contextCompletion
 }
 
 // keyOptions returns the request options that carry the key read from the key
@@ -461,6 +814,9 @@ func mergeUserBlocks(existing, add []sdk.ContentBlockParamUnion) []sdk.ContentBl
 
 func assistantBlocks(m llm.Message) []sdk.ContentBlockParamUnion {
 	if native, ok := m.Native.([]sdk.ContentBlockParamUnion); ok && len(native) > 0 {
+		return native
+	}
+	if native, ok := m.Native.(compactedBlocks); ok && len(native) > 0 {
 		return native
 	}
 	var blocks []sdk.ContentBlockParamUnion

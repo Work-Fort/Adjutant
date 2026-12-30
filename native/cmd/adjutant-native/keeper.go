@@ -145,7 +145,7 @@ func pushPlanModels(ctx context.Context, cfg config.Config, account, accessToken
 	if !complete {
 		log.Printf("adjutant-native: auth-keeper: the model list of %s is not whole: pushing without complete", account)
 	}
-	return len(kept), catalog.PushList(ctx, cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, account, kept, complete)
+	return len(kept), hive.PushModels(ctx, cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, account, kept, complete)
 }
 
 // pushAPIKeyModels reads the models of an API key account with its key and
@@ -182,5 +182,5 @@ func pushAPIKeyModels(ctx context.Context, cfg config.Config, account, kind, bas
 	if !complete {
 		log.Printf("adjutant-native: auth-keeper: the model list of %s is not whole: pushing without complete", account)
 	}
-	return len(kept), catalog.PushList(ctx, cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, account, kept, complete)
+	return len(kept), hive.PushModels(ctx, cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, account, kept, complete)
 }

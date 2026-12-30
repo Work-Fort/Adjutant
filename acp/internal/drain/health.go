@@ -23,7 +23,8 @@ const (
 	// ReasonPromptFailed means prompts fail for any other reason.
 	ReasonPromptFailed Reason = "prompt_failed"
 	// ReasonWatchStalled means the runner's Sharkfin watch loop has failed
-	// for longer than its threshold, so no messages reach the agent.
+	// for longer than its threshold, so no messages reach the agent, or that
+	// its state file cannot be saved.
 	ReasonWatchStalled Reason = "watch_stalled"
 	// ReasonCronFailed means schedules do not reach the agent: a firing was
 	// not saved, the schedules could not be loaded, the local timer is stuck,

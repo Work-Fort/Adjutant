@@ -9,8 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -290,6 +288,10 @@ func (r *Recent) replayRange(ctx context.Context, since, end int64) ([]recentMes
 	cmd.WaitDelay = 500 * time.Millisecond
 	cmd.Stderr = &stderr
 	cmd.Stdout = &lineWriter{line: func(line []byte) {
+		switch frameType(line) {
+		case frameReaction, frameReactionCursor:
+			return // not a delivered message
+		}
 		var m recentMessage
 		if bad || json.Unmarshal(line, &m) != nil || m.Channel == "" {
 			bad = true
@@ -394,10 +396,12 @@ func (r *Recent) call(ctx context.Context, out any, args ...string) error {
 // readCursor returns the ID of the last message `sharkfin watch` delivered.
 // Without a cursor, it delivers only messages sent after it started.
 func readCursor(stateDir string) (int64, bool) {
-	data, err := os.ReadFile(filepath.Join(stateDir, watchStateFile))
-	if err != nil {
-		return 0, false
-	}
-	id, err := strconv.ParseInt(strings.TrimSpace(string(data)), 10, 64)
-	return id, err == nil && id >= 0
+	c, ok := readWatchState(stateDir)
+	return c.msgID, ok
+}
+
+// parseCursor returns the message ID in the contents of a watch state file.
+func parseCursor(data string) (int64, bool) {
+	id, _, ok := parseWatchState(data)
+	return id, ok
 }

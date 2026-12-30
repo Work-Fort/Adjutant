@@ -52,9 +52,10 @@ func withWebhooks(t *testing.T, events ...string) *webhookSink {
 	}
 	webhooks = webhook.New(webhook.Options{
 		Config: webhook.Config{URLs: []string{srv.URL}, Events: events, Timeout: 5 * time.Second},
-		Labels: webhook.DefaultLabels("agent-x", "/home/agent/src/adjutant", "wi_1", "ins_1"),
+		Labels: webhook.DefaultLabels("agent-x", "/home/agent/src/adjutant", "wi_1", "ins_1",
+			webhook.FlowAttribution{WorkerRunID: "run_1", TeamID: "team_1", ProjectID: "proj_1"}),
 	})
-	t.Cleanup(func() { webhooks = nil; turnSession.Store(nil); webhookAgent.Store(nil) })
+	t.Cleanup(func() { webhooks = nil; turnSession.Store(nil); webhookAgent.Store(nil); webhookAgentID.Store(nil) })
 	return s
 }
 
@@ -77,10 +78,10 @@ func TestTurnFinishedAlongsidePromptDone(t *testing.T) {
 	cached := 4
 	usage := llm.Usage{PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15, CachedTokens: &cached, Reported: true}
 
-	if res := runPromptDone(context.Background(), cfg, "agent-x", promptDoneAgent{Slug: "agent-x"}, "gpt-x", usage, 2*time.Second, nil); !res.Ran || res.Err != nil {
+	if res := runPromptDone(context.Background(), cfg, "agent-x", promptDoneAgent{Slug: "agent-x"}, "gpt-x", "turn-1", usage, 2*time.Second, nil); !res.Ran || res.Err != nil {
 		t.Fatalf("hook %+v", res)
 	}
-	runPromptDone(context.Background(), cfg, "agent-x", promptDoneAgent{Slug: "agent-x"}, "gpt-x", llm.Usage{}, time.Second,
+	runPromptDone(context.Background(), cfg, "agent-x", promptDoneAgent{Slug: "agent-x"}, "gpt-x", "", llm.Usage{}, time.Second,
 		errors.New("provider said: invalid key sk-proj-supersecretvalue"))
 	webhooks.Close(context.Background())
 
@@ -100,7 +101,7 @@ func TestTurnFinishedAlongsidePromptDone(t *testing.T) {
 		}
 	}
 	if ok.GetRuntime() != "adjutant-native" || ok.GetHarness() != "openai-loop" || ok.GetProvider() != "openai-compatible" ||
-		ok.GetAccount() != "acct" || ok.GetModel() != "gpt-x" || ok.GetSessionId() != "sess-1" ||
+		ok.GetAccount() != "acct" || ok.GetModel() != "gpt-x" || ok.GetSessionId() != "sess-1" || ok.GetTurnId() != "turn-1" ||
 		ok.GetAgentName() != "agent-x" || ok.GetStatus() != "ok" || ok.GetError() != "" ||
 		ok.GetDuration().AsDuration() != 2*time.Second {
 		t.Errorf("ok turn %v", &ok)
@@ -109,7 +110,8 @@ func TestTurnFinishedAlongsidePromptDone(t *testing.T) {
 	if tok.GetInputTokens() != 10 || tok.GetOutputTokens() != 5 || tok.GetTotalTokens() != 15 || tok.GetCachedInputTokens() != 4 || tok.ReasoningTokens != nil {
 		t.Errorf("tokens %v", tok)
 	}
-	if l := ok.GetLabels(); l["project"] != "adjutant" || l["agent"] != "agent-x" || l["work_item"] != "wi_1" || l["flow_instance"] != "ins_1" {
+	if l := ok.GetLabels(); l["project"] != "adjutant" || l["agent"] != "agent-x" || l["work_item"] != "wi_1" || l["flow_instance"] != "ins_1" ||
+		l["flow_worker_run"] != "run_1" || l["flow_team_id"] != "team_1" || l["flow_project_id"] != "proj_1" {
 		t.Errorf("labels %v", l)
 	}
 	if failed.GetStatus() != "error" || !strings.Contains(failed.GetError(), "invalid key") || failed.GetTokens() != nil {
@@ -141,7 +143,7 @@ func TestAgentStateChangedFromDrain(t *testing.T) {
 	ctl.SetBoot(drain.Boot{ProfileRevision: 4, Ready: true})
 	ctl.Request()
 	ctl.Cancel()
-	runPromptDone(context.Background(), config.Config{}, "agent-y", promptDoneAgent{Slug: "agent-y"}, "m", llm.Usage{}, time.Second, nil) // filtered out
+	runPromptDone(context.Background(), config.Config{}, "agent-y", promptDoneAgent{Slug: "agent-y"}, "m", "", llm.Usage{}, time.Second, nil) // filtered out
 	stopWebhooks(ctl, time.Second)
 
 	var got []string

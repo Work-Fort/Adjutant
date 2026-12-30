@@ -19,8 +19,8 @@ type DefaultSettings struct {
 	ExtraBody       map[string]json.RawMessage `json:"extra_body,omitempty"`
 }
 
-// orNil returns nil when nothing is set, so the push omits default_settings.
-func (s DefaultSettings) orNil() *DefaultSettings {
+// OrNil returns nil when nothing is set, so the push omits default_settings.
+func (s DefaultSettings) OrNil() *DefaultSettings {
 	if s.MaxOutputTokens == 0 && s.Temperature == nil && s.TopP == nil && len(s.ExtraBody) == 0 {
 		return nil
 	}
@@ -83,9 +83,9 @@ func rawObject(raw json.RawMessage) map[string]json.RawMessage {
 
 func (d modelDefaults) settings() *DefaultSettings {
 	var s DefaultSettings
-	s.MaxOutputTokens = parseTokens(string(d.MaxOutputTokens))
+	s.MaxOutputTokens = ParseTokens(string(d.MaxOutputTokens))
 	if s.MaxOutputTokens == 0 {
-		s.MaxOutputTokens = parseTokens(string(rawObject(d.TopProvider)["max_completion_tokens"]))
+		s.MaxOutputTokens = ParseTokens(string(rawObject(d.TopProvider)["max_completion_tokens"]))
 	}
 	params := rawObject(d.DefaultParameters)
 	s.Temperature = parseNumber(string(params["temperature"]), 0, 2)
@@ -102,7 +102,7 @@ func (d modelDefaults) settings() *DefaultSettings {
 		}
 		s.ExtraBody[key] = raw
 	}
-	return s.orNil()
+	return s.OrNil()
 }
 
 const maxFeatures = 64

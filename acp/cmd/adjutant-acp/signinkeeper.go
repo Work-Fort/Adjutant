@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Adjutant/acp/internal/config"
+	"github.com/Work-Fort/Adjutant/acp/internal/hive"
 	"github.com/Work-Fort/Adjutant/acp/internal/signin"
 )
 
@@ -31,7 +32,7 @@ func runSignInKeeper(ctx context.Context, cfg config.Config) int {
 		log.Printf("adjutant-acp: auth-keeper configuration error: HIVE_URL is required with ADJUTANT_AUTH_KEEPER_SHARE_DIR")
 		return 1
 	}
-	api, err := signin.NewClient(cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS)
+	api, err := hive.NewSignInClient(cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS)
 	if err != nil {
 		log.Printf("adjutant-acp: auth-keeper configuration error: %v", err)
 		return 1

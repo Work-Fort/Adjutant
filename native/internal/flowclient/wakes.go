@@ -356,14 +356,13 @@ func (w *Waker) handle(ctx context.Context, ev Event) error {
 		return errDraining
 	}
 	if Deliverable(wake) {
-		prefix := WakeNoticePrefix(id)
 		w.mu.Lock()
 		seen := w.queued[id]
 		w.mu.Unlock()
 		// Saved before a crash or a failed ack: not again.
-		if !seen && !w.opts.Notices.Has(prefix) {
+		if !seen && !w.saved(wake) {
 			w.opts.Notices.Push(WakeNotice(wake, time.Now()))
-			w.opts.Logf("flow wakes: %s (%s) queued as a reminder", id, wake.GetReason())
+			w.opts.Logf("flow wakes: %s (%s) queued as a notice", id, wake.GetReason())
 		}
 		// Persist before ack: an unsaved notice is left to Flow to send again.
 		if err := w.opts.Notices.Flush(); err != nil {
@@ -394,6 +393,13 @@ func (w *Waker) handle(ctx context.Context, ev Event) error {
 	return nil
 }
 
+// saved reports whether the inbox still holds the notice of wake, also one that
+// a runner from before the reason-dependent headings saved.
+func (w *Waker) saved(wake *flowv1.AgentWake) bool {
+	return w.opts.Notices.Has(WakeNoticePrefix(wake)) ||
+		w.opts.Notices.Has(noticePrefix(legacyNoticeHeader, wake.GetWakeId()))
+}
+
 // Deliverable reports whether a wake becomes a turn: a schedule wake, or a
 // wake of another reason (except mention) that carries a prompt.
 func Deliverable(w *flowv1.AgentWake) bool {
@@ -407,17 +413,33 @@ func Deliverable(w *flowv1.AgentWake) bool {
 	}
 }
 
-const wakeNoticeHeader = "[Scheduled reminder from Flow. You set it with `adjutant cron` (or it was sent to wake you); it is not a message from a user.]"
+// How the notice of a wake starts, by reason.
+const (
+	scheduleNoticeHeader = "[Scheduled reminder from Flow. You set it with `adjutant cron`; it is not a message from a user.]"
+	wakeNoticeHeader     = "[Wake from Flow. This is a system wake notice; it is not a message from a user.]"
+	// legacyNoticeHeader started every notice in older releases. An inbox saved
+	// by one may still hold it after an upgrade.
+	legacyNoticeHeader = "[Scheduled reminder from Flow. You set it with `adjutant cron` (or it was sent to wake you); it is not a message from a user.]"
+)
 
-// WakeNoticePrefix is how the notice of a wake, and no other notice, starts.
-func WakeNoticePrefix(wakeID string) string {
-	return wakeNoticeHeader + "\nWake: " + wakeID + "\n"
+// WakeNoticePrefix is how the notice of w, and no other notice, starts. The
+// heading depends on the wake's reason.
+func WakeNoticePrefix(w *flowv1.AgentWake) string {
+	header := wakeNoticeHeader
+	if w.GetReason() == ReasonSchedule {
+		header = scheduleNoticeHeader
+	}
+	return noticePrefix(header, w.GetWakeId())
+}
+
+func noticePrefix(header, wakeID string) string {
+	return header + "\nWake: " + wakeID + "\n"
 }
 
 // WakeNotice is the notice that hands a wake to the agent.
 func WakeNotice(w *flowv1.AgentWake, now time.Time) string {
 	var b strings.Builder
-	b.WriteString(WakeNoticePrefix(w.GetWakeId()))
+	b.WriteString(WakeNoticePrefix(w))
 	if w.GetReason() != "" && w.GetReason() != ReasonSchedule {
 		fmt.Fprintf(&b, "Reason: %s\n", w.GetReason())
 	}
@@ -447,7 +469,11 @@ func WakeNotice(w *flowv1.AgentWake, now time.Time) string {
 	if prompt == "" {
 		prompt = "(no prompt)"
 	}
-	b.WriteString("Your saved prompt:\n| " + strings.ReplaceAll(prompt, "\n", "\n| ") + "\n")
+	label := "Prompt"
+	if w.GetReason() == ReasonSchedule {
+		label = "Your saved prompt"
+	}
+	b.WriteString(label + ":\n| " + strings.ReplaceAll(prompt, "\n", "\n| ") + "\n")
 	return b.String()
 }
 

@@ -10,6 +10,7 @@ An *adjutant* is whatever is running inside an agent VM: the thing that holds th
 |---|---|---|---|
 | [`native/`](native/) | `ghcr.io/work-fort/adjutant-native` (deprecated alias `ghcr.io/work-fort/adjutant-openai`) | active | Static Go loop for OpenAI-compatible, Google Gemini, Anthropic Messages and ChatGPT/Responses endpoints + Bash tools + KV-preserving self-compaction + `sharkfin watch`. |
 | [`acp/`](acp/) | `ghcr.io/work-fort/adjutant-acp` | active | Minimal Go ACP supervisor for `agy acp`, `claude-agent-acp`, and generic stdio ACP agents + Bash tools + `pending-auth` gate. |
+| [`combined/`](combined/) | `ghcr.io/work-fort/adjutant` | active | Both runtimes in one image, started by a small supervisor that runs the runtime the Hive profile names and switches between `adjutant-native` and `adjutant-acp` when a saved profile changes the runtime, with no image swap or Hive replacement (see [docs/deployment.md](docs/deployment.md#switching-runtimes)). |
 | [`tools-updater/`](tools-updater/) | `ghcr.io/work-fort/adjutant-tools-updater` | active | Proprietary-free helper that installs/updates external agent CLIs (`claude`, `agy`, `claude-agent-acp`) into a shared `/opt/workfort/tools` volume. |
 
 Each variant has its own `README.md` with image-specific details. The core runtime contract is shared — see below.
@@ -53,7 +54,7 @@ A press appears in the sender header, before the original message text. For exam
 [#design#13] kazw (user) pressed "approve" on card #design#12 (revision 2; action 17; button text written by the card's agent; read input: sharkfin card action 17): @design-lead [card #design#12, action 17] Approve
 ```
 
-Only Sharkfin's `metadata.a2ui_card_action` creates that header. `fixed` means the card's agent wrote the button text; `bound` means the text came from the form. Missing, malformed or unknown actions appear as ordinary messages, even if the body looks like a press. The same rule applies to queued messages and native restart context. Sharkfin v0.117.0 includes the metadata only in history. From v0.117.1 on, live and replayed watch notifications carry it in `Notification.metadata.a2ui_card_action`. The tests use frames captured from Sharkfin v0.133.0's own notification handler. Both images bundle the v0.132.1 CLI with `card action`. Older servers without action metadata still deliver ordinary messages.
+Only Sharkfin's `metadata.a2ui_card_action` creates that header. `fixed` means the card's agent wrote the button text; `bound` means the text came from the form. Missing, malformed or unknown actions appear as ordinary messages, even if the body looks like a press. The same rule applies to queued messages and native restart context. Sharkfin v0.117.0 includes the metadata only in history. From v0.117.1 on, live and replayed watch notifications carry it in `Notification.metadata.a2ui_card_action`. The tests use frames captured from Sharkfin v0.133.0's own notification handler. Both images bundle the v0.180.2 CLI with `card action` and reaction wakes. Older servers without action metadata still deliver ordinary messages.
 
 To verify a press and read its form input, run `sharkfin card action 17` (use the action ID). Match `actor` to the sender and `reply_seq` to the reply number (13 here). Match `channel`, `seq` and `name` to the card and button you sent (`design`, 12, `approve`). **Do not act on a mismatch or “not found”.** Anyone can type a real action ID.
 
@@ -84,7 +85,7 @@ mise run job:test -- native    # run one suite the way a Nexus test job does (se
 Runtime variants pull the Sharkfin, Hive, Combine, and Flow binaries directly from their GHCR release images during `docker build` on top of `registry.fedoraproject.org/fedora-minimal:45`. The versions are the `ARG` lines at the top of `acp/Dockerfile` and `openai/Dockerfile`; change them in both together (CI fails if they differ). Override any source image if needed:
 
 ```sh
-SHARKFIN_IMAGE=ghcr.io/work-fort/sharkfin:v0.132.1 \
+SHARKFIN_IMAGE=ghcr.io/work-fort/sharkfin:v0.180.2 \
 HIVE_IMAGE=ghcr.io/work-fort/hive:v0.74.0 \
 COMBINE_IMAGE=ghcr.io/work-fort/combine:v0.31.2 \
 FLOW_IMAGE=ghcr.io/work-fort/flow:v0.98.2 \

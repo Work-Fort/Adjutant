@@ -339,7 +339,7 @@ func TestSelectPermissionOutcomeHoldsCommand(t *testing.T) {
 }
 
 // The agent inherits the phone variables the runner sets at startup
-// (internal/device), also when other variables are dropped.
+// (internal/device), also when other variables are dropped, but not the ADB key.
 func TestStartPassesDeviceEnv(t *testing.T) {
 	t.Setenv("NEXUS_DEVICE_ADB", "10.0.0.1:5555")
 	t.Setenv("ANDROID_SERIAL", "10.0.0.1:5555")
@@ -360,7 +360,7 @@ func TestStartPassesDeviceEnv(t *testing.T) {
 	for {
 		data, err := os.ReadFile(out)
 		if err == nil {
-			if got, want := strings.TrimSpace(string(data)), "10.0.0.1:5555|10.0.0.1:5555|/run/workfort-adb/adbkey"; got != want {
+			if got, want := strings.TrimSpace(string(data)), "10.0.0.1:5555|10.0.0.1:5555|"; got != want {
 				t.Fatalf("agent env %q, want %q", got, want)
 			}
 			return

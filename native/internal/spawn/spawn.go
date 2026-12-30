@@ -57,6 +57,10 @@ const (
 // read once; tests replace it with SetPrivileged.
 var privileged atomic.Pointer[bool]
 
+// Split reports whether the UID split is active: the runner can start tools as
+// the tool user.
+func Split() bool { return isPrivileged() }
+
 func isPrivileged() bool {
 	if p := privileged.Load(); p != nil {
 		return *p
@@ -110,17 +114,19 @@ var (
 		"GOCACHE", "GOPATH", "GOFLAGS", "GOMODCACHE", "GOPROXY", "GOPRIVATE", "GONOSUMDB", "GONOPROXY", "GOMEMLIMIT", "GOTOOLCHAIN",
 		"XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
 		"COREPACK_HOME", "COREPACK_ENABLE_AUTO_PIN", "EDITOR", "VISUAL", "CHROME_BIN",
-		"NEXUS_DEVICE_ADB", "ANDROID_SERIAL", "ADB_VENDOR_KEYS",
+		"NEXUS_DEVICE_ADB", "ANDROID_SERIAL", "NEXUS_DEVICE_SERIAL", "NEXUS_DEVICE_BROWSER",
 		"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "no_proxy", "all_proxy",
 		"SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE", "ADJUTANT_TOOLS_DIR")
 	toolPrefixes = []string{"MISE_", "LC_", "SHARKFIN_", "FLOW_", "COMBINE_", "HIVE_", "NEXUS_",
 		"GIT_SSL_", "GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_", "GIT_AUTHOR_", "GIT_COMMITTER_"}
 
-	runnerKeys     = set("ADB_VENDOR_KEYS", "LANG", "TZ", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR")
+	runnerKeys     = set("LANG", "TZ", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR")
 	runnerPrefixes = []string{"LC_", "SHARKFIN_", "FLOW_"}
 
-	// denied never reaches any child, not even as an explicit value.
-	denied = set("DBUS_SESSION_BUS_ADDRESS", "ADJUTANT_WORKER_TRACE_JSON", "XDG_RUNTIME_DIR")
+	// denied never reaches any child, not even as an explicit value. The
+	// handoff writer proof stays runner-side (the save_handoff tool), so it
+	// is denied even under the allowed HIVE_ prefix.
+	denied = set("DBUS_SESSION_BUS_ADDRESS", "ADJUTANT_WORKER_TRACE_JSON", "XDG_RUNTIME_DIR", "HIVE_HANDOFF_CONTEXT_REF")
 )
 
 // testPrefixes are extra inherited prefixes for both kinds, set only by tests

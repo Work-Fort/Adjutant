@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Test the combined image's runtime supervisor"
+set -euo pipefail
+
+cd "$(dirname "$0")/../../.."
+bash combined/supervise_test.sh

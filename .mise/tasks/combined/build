@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Build the combined image with both runtimes (adjutant:local)"
+set -euo pipefail
+
+cd "$(dirname "$0")/../../.."
+
+build_args=(--build-arg "ADJUTANT_VERSION=${ADJUTANT_VERSION:-$(git describe --tags --always --dirty 2>/dev/null || true)}")
+for arg in SHARKFIN_IMAGE HIVE_IMAGE COMBINE_IMAGE FLOW_IMAGE; do
+  if [ -n "${!arg:-}" ]; then
+    build_args+=(--build-arg "${arg}=${!arg}")
+  fi
+done
+
+docker build "${build_args[@]}" -f combined/Dockerfile -t adjutant:local .
+echo "Built adjutant:local"

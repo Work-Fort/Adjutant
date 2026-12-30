@@ -115,6 +115,10 @@ type Config struct {
 	// ADJUTANT_DISPATCH_PROFILE_JSON: the runtime of its Hive agent record then
 	// does not matter, and Hive's profile is never applied.
 	Dispatched bool
+	// SingleRun reports that the agent's transcript folders were proven to be
+	// of this Flow worker run alone when the runner started. The runner sets
+	// it once, never from the environment alone.
+	SingleRun bool
 	// AuthShareDir holds one credential folder per Hive credential_ref.
 	AuthShareDir string
 	// SecretsDir (ADJUTANT_SECRETS_DIR) holds one secret file per Hive

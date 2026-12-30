@@ -20,16 +20,21 @@ import (
 
 // fakeSharkfin delivers each file dropped into $FAKE_SPOOL once, like the real
 // cursor does. A *.hold message is printed and then held in the burst window
-// until SIGTERM.
+// until SIGTERM. Each message gets the next global ID, saved in the state file
+// before it is printed. A replay without a state file has nothing to return.
 const fakeSharkfin = `#!/usr/bin/env bash
 if [ "$1" = handle ]; then echo "$2 $3" >> "$FAKE_HANDLE_LOG"; echo '{}'; exit 0; fi
 if [ "$1" = set-state ]; then shift; echo "$*" >> "$FAKE_STATE_LOG"; exit 0; fi
 if [ "$1" = metadata ]; then echo "$4" >> "$FAKE_STATE_LOG.metadata"; [ ! -e "$FAKE_STATE_LOG.fail" ]; exit; fi
 trap 'exit 0' TERM
+case "$*" in *--no-state*) exit 0 ;; esac
+state="$*"; state=${state#*--state-file }; state=${state%% --*}
 while :; do
   for f in "$FAKE_SPOOL"/*.msg "$FAKE_SPOOL"/*.hold; do
     [ -f "$f" ] || continue
-    cat "$f"; rm "$f"
+    id=$(head -n 1 "$state" 2>/dev/null); id=$((${id:-0} + 1))
+    echo "$id" > "$state"
+    sed -E '1s/"id": *"[0-9]+"/"id":"'"$id"'"/' "$f"; rm "$f"
     case "$f" in *.msg) exit 0 ;; esac
     touch "$FAKE_SPOOL/held"
   done
@@ -39,7 +44,11 @@ done
 
 // fakeDaemonACP logs prompts and answers them at once, or only when
 // $FAKE_DIR/hold disappears. session/cancel is answered and logged. A handoff
-// prompt saves $FAKE_DIR/agent-note to Hive and answers $FAKE_DIR/final-text;
+// prompt records the agent's environment in $FAKE_DIR/agent-env and that of an
+// unrelated command it runs in $FAKE_DIR/child-env, tries to save
+// $FAKE_DIR/agent-note (JSON content) with the hive CLI's proof variable, as
+// `hive handoff set` would (the runner never gives it one, so the fake Hive
+// refuses it), and replies with $FAKE_DIR/agent-note, else $FAKE_DIR/final-text;
 // with $FAKE_DIR/fail every prompt fails, with the error in it if there is one
 // (so does session/new with $FAKE_DIR/broken). Files dropped as $FAKE_DIR/*.emit are
 // printed at any time; a cancel ends the self-started turn in
@@ -72,8 +81,13 @@ while IFS= read -r line; do
       printf '%s\n' "$line" >> "$FAKE_DIR/prompts"
       if $failing; then printf '{"jsonrpc":"2.0","id":%s,"error":%s}\n' "$id" "${err:-$failed}"; continue; fi
       case "$line" in *HANDOFF-PLEASE*)
-        [ ! -e "$FAKE_DIR/agent-note" ] || curl -sf -o /dev/null -X PUT --data-binary "@$FAKE_DIR/agent-note" "$HIVE_URL/v1/agents/me/handoff"
-        [ ! -e "$FAKE_DIR/final-text" ] || printf '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":%s}}}}\n' "$(cat "$FAKE_DIR/final-text")" ;;
+        env >> "$FAKE_DIR/agent-env"; sh -c env >> "$FAKE_DIR/child-env"
+        reply="$FAKE_DIR/final-text"
+        if [ -e "$FAKE_DIR/agent-note" ]; then
+          reply="$FAKE_DIR/agent-note"
+          printf '{"content":%s,"context_ref":"%s"}' "$(cat "$FAKE_DIR/agent-note")" "${HIVE_HANDOFF_CONTEXT_REF:-}" | curl -s -o /dev/null -X PUT --data-binary @- "$HIVE_URL/v1/agents/me/handoff"
+        fi
+        [ ! -e "$reply" ] || printf '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":%s}}}}\n' "$(cat "$reply")" ;;
       esac
       (while [ -e "$FAKE_DIR/hold" ]; do sleep 0.02; done
        stop=end_turn; [ ! -e "$FAKE_DIR/stop-reason" ] || stop=$(cat "$FAKE_DIR/stop-reason")

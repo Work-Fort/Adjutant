@@ -262,6 +262,8 @@ var leadVM = []struct {
 	// Nexus CLI.
 	{"NEXUS_URL", true}, {"NEXUS_CA_CERT", true}, {"NEXUS_CLIENT_CERT", true},
 	{"NEXUS_CLIENT_KEY", true}, {"NEXUS_VM_ID", true}, {"NEXUS_DEVICE_ADB", true},
+	{"NEXUS_DEVICE_SERIAL", true}, {"NEXUS_DEVICE_BROWSER", true},
+	{"ANDROID_SERIAL", true},
 	// Tool caches and settings.
 	{"GOCACHE", true}, {"GOPATH", true}, {"GOFLAGS", true}, {"GOMODCACHE", true},
 	{"GOPROXY", true}, {"GOPRIVATE", true}, {"GONOSUMDB", true}, {"GOMEMLIMIT", true},
@@ -275,6 +277,7 @@ var leadVM = []struct {
 	{"CLAUDE_CONFIG_DIR", true}, {"HTTPS_PROXY", true}, {"SSL_CERT_FILE", true},
 	{"NODE_EXTRA_CA_CERTS", true}, {"GH_TOKEN", true},
 	// Runner-only: never reaches the agent.
+	{"ADB_VENDOR_KEYS", false},
 	{"ADJUTANT_WORKER_TRACE_JSON", false}, {"ADJUTANT_TLS_KEY", false},
 	{"ADJUTANT_TLS_CERT", false}, {"ADJUTANT_STATE_DIR", false},
 	{"DBUS_SESSION_BUS_ADDRESS", false}, {"XDG_RUNTIME_DIR", false},
@@ -328,5 +331,28 @@ func TestToolEnvBaseRemoves(t *testing.T) {
 	}
 	if v, _ := get(env, "GIT_SSL_CERT"); v != "/c" {
 		t.Errorf("GIT_SSL_CERT=%q", v)
+	}
+}
+
+// The handoff writer proof reaches no child: not inherited (HIVE_* is
+// allowlisted otherwise), not as an explicit value, not in a whole or base
+// environment, and not in a runner helper.
+func TestHandoffProofReachesNoChild(t *testing.T) {
+	const sentinel = HandoffProofEnv + "=SENTINEL-PROOF"
+	parent := []string{"PATH=/bin", "HOME=/root", "HIVE_URL=http://hive", sentinel}
+	envs := map[string][]string{
+		"inherited": ToolEnv(parent, Options{}),
+		"explicit":  ToolEnv(parent, Options{Env: []string{sentinel}}),
+		"base":      ToolEnv(parent, Options{Base: parent}),
+		"whole":     ToolEnv(parent, Options{Environ: parent}),
+		"runner":    RunnerEnv(parent, Options{Env: []string{sentinel}}),
+	}
+	for name, env := range envs {
+		if strings.Contains(strings.Join(env, "\n"), "SENTINEL-PROOF") {
+			t.Errorf("%s: the proof reached the child: %q", name, env)
+		}
+	}
+	if !slices.Contains(envs["inherited"], "HIVE_URL=http://hive") {
+		t.Fatal("other HIVE_* variables must still reach tools")
 	}
 }

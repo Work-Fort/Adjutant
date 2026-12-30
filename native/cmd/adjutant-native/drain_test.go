@@ -24,7 +24,8 @@ import (
 
 // fakeSharkfin delivers each file dropped into $FAKE_SPOOL once, like the real
 // cursor does. A *.hold message is printed and then held in the burst window
-// until SIGTERM.
+// until SIGTERM. Each message gets the next global ID, saved in the state file
+// before it is printed. A replay without a state file has nothing to return.
 const fakeSharkfin = `#!/usr/bin/env bash
 case "$1 $2" in
   "watch list" | "handle list") cat "$FAKE_RECENT/$1-list.json" 2>/dev/null || echo '[]'; exit 0 ;;
@@ -35,10 +36,14 @@ if [ "$1" = send ]; then echo "$2: $(cat)" >> "$FAKE_STATE_LOG.sent"; exit 0; fi
 if [ "$1" = set-state ]; then shift; echo "$*" >> "$FAKE_STATE_LOG"; exit 0; fi
 if [ "$1" = metadata ]; then echo "$4" >> "$FAKE_STATE_LOG.metadata"; [ ! -e "$FAKE_STATE_LOG.fail" ]; exit; fi
 trap 'exit 0' TERM
+case "$*" in *--no-state*) exit 0 ;; esac
+state="$*"; state=${state#*--state-file }; state=${state%% --*}
 while :; do
   for f in "$FAKE_SPOOL"/*.msg "$FAKE_SPOOL"/*.hold; do
     [ -f "$f" ] || continue
-    cat "$f"; rm "$f"
+    id=$(head -n 1 "$state" 2>/dev/null); id=$((${id:-0} + 1))
+    echo "$id" > "$state"
+    sed -E '1s/"id": *"[0-9]+"/"id":"'"$id"'"/' "$f"; rm "$f"
     case "$f" in *.msg) exit 0 ;; esac
     touch "$FAKE_SPOOL/held"
   done
@@ -60,6 +65,7 @@ type daemonHarness struct {
 	systems   []string // system prompt of each request
 	convs     []string // all messages of each request
 	gate      chan struct{}
+	gated     int    // requests that reached a gate set by hold
 	agentNote string // saved to Hive when asked for a handoff note
 	summary   string // answer to summary requests
 	fail      bool   // every request fails
@@ -173,14 +179,18 @@ func (h *daemonHarness) complete(w http.ResponseWriter, r *http.Request) {
 	}
 	h.mu.Lock()
 	last := req.Messages[len(req.Messages)-1].Content
-	h.seen = append(h.seen, last)
-	h.models = append(h.models, req.Model)
-	h.systems = append(h.systems, req.Messages[0].Content)
-	var conv strings.Builder
-	for _, m := range req.Messages {
-		conv.WriteString(m.Content + "\n")
+	// The request answering a save_handoff tool call continues the handoff
+	// turn's prompt: it is not counted as a prompt of its own.
+	if last != "handoff note saved" {
+		h.seen = append(h.seen, last)
+		h.models = append(h.models, req.Model)
+		h.systems = append(h.systems, req.Messages[0].Content)
+		var conv strings.Builder
+		for _, m := range req.Messages {
+			conv.WriteString(m.Content + "\n")
+		}
+		h.convs = append(h.convs, conv.String())
 	}
-	h.convs = append(h.convs, conv.String())
 	if h.failTool && strings.HasPrefix(last, "exit_code:") {
 		h.mu.Unlock()
 		http.Error(w, "failed", http.StatusTooManyRequests)
@@ -200,13 +210,18 @@ func (h *daemonHarness) complete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if agentNote != "" && strings.Contains(last, handoffMarker) {
-		body, _ := json.Marshal(map[string]string{"content": agentNote})
-		put, _ := http.NewRequest(http.MethodPut, os.Getenv("HIVE_URL")+"/v1/agents/me/handoff", bytes.NewReader(body))
-		if resp, err := http.DefaultClient.Do(put); err == nil {
-			resp.Body.Close()
-		}
+		// The agent saves its note with the runner's save_handoff tool.
+		args, _ := json.Marshal(map[string]string{"content": agentNote})
+		call, _ := json.Marshal(string(args))
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set(answeredHeader, "1")
+		_, _ = fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"h1","type":"function","function":{"name":"save_handoff","arguments":%s}}]}}]}`, call)
+		return
 	}
 	if gate != nil {
+		h.mu.Lock()
+		h.gated++
+		h.mu.Unlock()
 		select {
 		case <-gate:
 		case <-r.Context().Done():
@@ -245,6 +260,13 @@ func (h *daemonHarness) release() {
 		close(h.gate)
 		h.gate = nil
 	}
+}
+
+// heldRequests counts the requests that reached a gate set by hold.
+func (h *daemonHarness) heldRequests() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.gated
 }
 
 func (h *daemonHarness) prompts() []string {

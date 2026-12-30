@@ -128,6 +128,16 @@ type Instance struct {
 	IntegrationConfigs []Integration `json:"integration_configs"`
 }
 
+// Attachment is one file attached to a work item. It has no field for Flow's
+// signed links, so they cannot reach a prompt, a log or a report.
+type Attachment struct {
+	ID          string
+	WorkItemID  string
+	Filename    string
+	ContentType string
+	SizeBytes   int64
+}
+
 // Context is everything the worker knows about its assignment.
 type Context struct {
 	Item     WorkItem
@@ -135,6 +145,13 @@ type Context struct {
 	Instance *Instance
 	// Template is the Flow template of the item. FetchContext leaves it empty.
 	Template Template
+	// Attachments are the files attached to the item, without signed links.
+	// FetchContext leaves them empty; the runner reads them with its Flow
+	// client (flowclient.ItemAttachmentsFromEnv).
+	Attachments []Attachment
+	// AttachmentsUnavailable tells that the attachment list could not be read.
+	// The prompt then says so, and the worker goes ahead (fail open).
+	AttachmentsUnavailable bool
 }
 
 // ErrInvalidResponse marks flow output that could not be decoded.
@@ -329,6 +346,8 @@ func FormatPrompt(c Context) string {
 		b.WriteString(strings.TrimSpace(it.Description))
 		b.WriteString("\n")
 	}
+
+	b.WriteString(formatAttachments(c))
 
 	if len(c.History) > 0 {
 		hist := c.History

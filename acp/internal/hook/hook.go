@@ -60,6 +60,7 @@ var managedEnvKeys = map[string]struct{}{
 	"ADJUTANT_HOOK_EVENT":             {},
 	"ADJUTANT_AGENT_NAME":             {},
 	"ADJUTANT_AGENT_DISPLAY_NAME":     {},
+	"ADJUTANT_AGENT_ID":               {},
 	"ADJUTANT_RUNTIME":                {},
 	"ADJUTANT_ACP_MODE":               {},
 	"ADJUTANT_STATE_DIR":              {},
@@ -76,6 +77,10 @@ var managedEnvKeys = map[string]struct{}{
 	"ADJUTANT_TURN_PROMPT_TOKENS":     {},
 	"ADJUTANT_TURN_COMPLETION_TOKENS": {},
 	"ADJUTANT_TURN_TOTAL_TOKENS":      {},
+	// Only Meta.SingleRun sets the first. The second is Flow's proof to the
+	// runner, which the hook must not take for the runner's own check.
+	"ALLOT_SINGLE_RUN":               {},
+	"FLOW_ISOLATED_TRANSCRIPT_STATE": {},
 }
 
 // Config controls whether and how the prompt_done hook runs.
@@ -105,13 +110,16 @@ type Meta struct {
 	// (ADJUTANT_AGENT_DISPLAY_NAME).
 	AgentName        string
 	AgentDisplayName string
-	Runtime          string
-	ACPMode          string
-	StateDir         string
-	Workspace        string
-	ClaudeConfigDir  string
-	GeminiDir        string
-	CopilotHome      string
+	// AgentID is Hive's stable agent ID (ADJUTANT_AGENT_ID); empty when Hive
+	// provided none, never a name in its place.
+	AgentID         string
+	Runtime         string
+	ACPMode         string
+	StateDir        string
+	Workspace       string
+	ClaudeConfigDir string
+	GeminiDir       string
+	CopilotHome     string
 	// Account, Provider and Model are the effective profile's (a worker's
 	// dispatch profile, else Hive's or the env config's).
 	Account  string
@@ -123,9 +131,12 @@ type Meta struct {
 	// copies; when empty, inherited values pass through unchanged.
 	AllotAccount  string
 	AllotProvider string
-	Status        string
-	Duration      time.Duration
-	Usage         *Usage
+	// SingleRun reports that every transcript in the agent's folders is from
+	// this worker run (ALLOT_SINGLE_RUN=1); left out when false.
+	SingleRun bool
+	Status    string
+	Duration  time.Duration
+	Usage     *Usage
 }
 
 // Result reports what happened; callers may ignore it (the hook is fail-open).
@@ -145,6 +156,7 @@ func Env(meta Meta) []string {
 	}
 	add("ADJUTANT_AGENT_NAME", meta.AgentName)
 	add("ADJUTANT_AGENT_DISPLAY_NAME", meta.AgentDisplayName)
+	add("ADJUTANT_AGENT_ID", meta.AgentID)
 	add("ADJUTANT_RUNTIME", meta.Runtime)
 	add("ADJUTANT_ACP_MODE", meta.ACPMode)
 	add("ADJUTANT_STATE_DIR", meta.StateDir)
@@ -157,6 +169,9 @@ func Env(meta Meta) []string {
 	add("ADJUTANT_MODEL", meta.Model)
 	add("ALLOT_ACCOUNT", meta.AllotAccount)
 	add("ALLOT_PROVIDER", meta.AllotProvider)
+	if meta.SingleRun {
+		add("ALLOT_SINGLE_RUN", "1")
+	}
 	status := meta.Status
 	if status == "" {
 		status = StatusOK

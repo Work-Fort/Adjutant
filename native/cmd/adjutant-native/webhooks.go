@@ -33,6 +33,10 @@ var webhooks *webhook.Emitter
 // webhookAgent is the agent name reported in agent.state_changed events.
 var webhookAgent atomic.Pointer[string]
 
+// webhookAgentID is Hive's stable agent ID reported in both events; empty when
+// Hive provided none. A name never takes its place.
+var webhookAgentID atomic.Pointer[string]
+
 // turnSession is the session reported in turn.finished events.
 var turnSession atomic.Pointer[sessionInfo]
 
@@ -58,7 +62,7 @@ func startWebhooks(cfg config.Config, logf func(string, ...any)) *webhook.Emitte
 	return webhook.New(webhook.Options{
 		Config: cfg.Webhook,
 		Client: client,
-		Labels: webhook.DefaultLabels(os.Getenv("ADJUTANT_AGENT_NAME"), cfg.Workspace, strings.TrimSpace(os.Getenv("FLOW_WORK_ITEM_ID")), cfg.FlowInstanceID),
+		Labels: webhook.DefaultLabels(os.Getenv("ADJUTANT_AGENT_NAME"), cfg.Workspace, strings.TrimSpace(os.Getenv("FLOW_WORK_ITEM_ID")), cfg.FlowInstanceID, webhook.FlowAttributionFromEnv(os.Getenv)),
 		Logf:   logf,
 		Redact: profileboot.Sanitize,
 	})
@@ -115,6 +119,7 @@ func agentState(ch drain.Change, state string) webhook.State {
 		state = runnerState(ch.State, ch.Boot.Ready)
 	}
 	s := webhook.State{
+		AgentID:         currentWebhookAgentID(),
 		Runtime:         webhookRuntime,
 		PreviousState:   runnerState(ch.Previous, ch.PreviousReady),
 		State:           state,
@@ -149,18 +154,21 @@ func onStateChange(ch drain.Change) {
 
 // emitTurnFinished sends turn.finished for a turn that just ended. usage is
 // the turn's accumulated token usage, with the semantics of usage/*.jsonl.
-func emitTurnFinished(cfg config.Config, agentName, model string, usage llm.Usage, dur time.Duration, status string, turnErr error) {
+// turnID is the turn_id of the turn's lines there; empty sends a new one.
+func emitTurnFinished(cfg config.Config, agentName, model, turnID string, usage llm.Usage, dur time.Duration, status string, turnErr error) {
 	if !webhooks.Wants(webhook.EventTurnFinished) {
 		return
 	}
 	finished := time.Now()
 	t := webhook.Turn{
+		AgentID:         currentWebhookAgentID(),
 		AgentName:       agentName,
 		Runtime:         webhookRuntime,
 		Harness:         cfg.Harness,
 		Provider:        cfg.Provider,
 		Account:         cfg.Account,
 		Model:           model,
+		TurnID:          turnID,
 		Status:          status,
 		Started:         finished.Add(-dur),
 		Finished:        finished,
@@ -203,6 +211,19 @@ func turnErrorDetail(cfg config.Config, status string, err error) string {
 }
 
 func setWebhookAgent(name string) { webhookAgent.Store(&name) }
+
+// setWebhookAgentID records the agent ID of a provisioning response.
+func setWebhookAgentID(id string) {
+	id = strings.TrimSpace(id)
+	webhookAgentID.Store(&id)
+}
+
+func currentWebhookAgentID() string {
+	if id := webhookAgentID.Load(); id != nil {
+		return *id
+	}
+	return ""
+}
 
 // runningJobs lists the running background jobs for the drain status. It is not
 // known before the job manager exists. Names only, never commands.

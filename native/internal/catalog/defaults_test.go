@@ -9,11 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-
-	sdk "github.com/anthropics/anthropic-sdk-go"
-	"github.com/anthropics/anthropic-sdk-go/option"
-
-	"github.com/Work-Fort/Adjutant/native/internal/config"
 )
 
 // listOne serves one model entry with the given extra fields next to a plain
@@ -67,52 +62,5 @@ func TestListOpenAIDefaults(t *testing.T) {
 				t.Fatalf("\n got %s\nwant %s", got, tc.want)
 			}
 		})
-	}
-}
-
-func TestListAnthropicMaxOutputTokens(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"data":[
-			{"type":"model","id":"ok","max_input_tokens":1000000,"max_tokens":128000},
-			{"type":"model","id":"missing"},
-			{"type":"model","id":"null","max_tokens":null},
-			{"type":"model","id":"zero","max_tokens":0},
-			{"type":"model","id":"string","max_tokens":"4096"}
-		],"has_more":false}`)
-	}))
-	defer srv.Close()
-	api := sdk.NewClient(option.WithBaseURL(srv.URL), option.WithAPIKey("k"), option.WithMaxRetries(0))
-	models, err := ListAnthropic(context.Background(), &api)
-	if err != nil || len(models) != 5 {
-		t.Fatalf("models=%+v err=%v", models, err)
-	}
-	if s := models[0].DefaultSettings; s == nil || s.MaxOutputTokens != 128000 || models[0].ContextWindow != 1000000 {
-		t.Fatalf("ok: %+v", models[0])
-	}
-	for _, m := range models[1:] {
-		if m.DefaultSettings != nil {
-			t.Errorf("%s: unexpected defaults %+v", m.ID, m.DefaultSettings)
-		}
-	}
-}
-
-func TestPushDefaultSettings(t *testing.T) {
-	var raw []byte
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		raw, _ = io.ReadAll(r.Body)
-	}))
-	defer srv.Close()
-	temp := 1.0
-	models, _ := Normalize([]Model{{ID: "b"}, {
-		ID: "a", ContextWindow: 200000, Features: []string{"reasoning", "tools"},
-		DefaultSettings: &DefaultSettings{MaxOutputTokens: 65536, Temperature: &temp, ExtraBody: map[string]json.RawMessage{"top_k": json.RawMessage("20")}},
-	}}, 0)
-	if err := Push(context.Background(), srv.URL, "", config.TLSConfig{}, "novita", models); err != nil {
-		t.Fatal(err)
-	}
-	want := `{"models":[{"id":"a","context_window":200000,"default_settings":{"extra_body":{"top_k":20},"max_output_tokens":65536,"temperature":1},"features":["reasoning","tools"]},{"id":"b"}]}`
-	if string(raw) != want {
-		t.Fatalf("push body:\n got %s\nwant %s", raw, want)
 	}
 }

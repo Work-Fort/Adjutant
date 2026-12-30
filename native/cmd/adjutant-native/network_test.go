@@ -109,13 +109,13 @@ func companyProxy(t *testing.T, version uint16) {
 		// Hive never goes through the proxy, whether or not it is on loopback.
 		hiveTLS := config.TLSConfig{CAFile: workfort.File}
 		_, _ = hive.FetchProvisioning(ctx, service.URL, "token", hiveTLS, 1, time.Millisecond, "")
-		if err := catalog.Push(ctx, service.URL, "token", hiveTLS, "acct", []catalog.Model{{ID: "m"}}); err != nil {
+		if err := hive.PushModels(ctx, service.URL, "token", hiveTLS, "acct", []catalog.Model{{ID: "m"}}, false); err != nil {
 			t.Error(err)
 		}
 		if got := service.Requests(); len(got) != 2 {
 			t.Errorf("Hive requests %q", got)
 		}
-		if err := catalog.Push(ctx, "https://hive.invalid", "token", hiveTLS, "acct", []catalog.Model{{ID: "m"}}); err == nil {
+		if err := hive.PushModels(ctx, "https://hive.invalid", "token", hiveTLS, "acct", []catalog.Model{{ID: "m"}}, false); err == nil {
 			t.Error("no error for a Hive that does not exist")
 		}
 		if got := proxy.Requests(); len(got) != 0 {

@@ -94,3 +94,56 @@ func TestPlanLimitLog(t *testing.T) {
 		}
 	}
 }
+
+// Golden lines of both logs: a turn with two responses and a plan limit, a
+// call outside a turn, and a new agent ID, which only later lines carry.
+func TestAttribution(t *testing.T) {
+	env := map[string]string{
+		"FLOW_TEAM_ID": " team_1 ", "FLOW_PROJECT_ID": "proj_1", "FLOW_INSTANCE_ID": "ins_1",
+		"FLOW_WORK_ITEM_ID": "wi_1", "FLOW_WORKER_RUN_ID": "run_1",
+	}
+	const (
+		base = `{"time":"2027-01-01T00:00:00Z","session_id":"s","provider":"p","account":"acct","model":"m"`
+		flow = `,"runtime":"adjutant-native","flow_team_id":"team_1","flow_project_id":"proj_1","flow_instance_id":"ins_1","flow_work_item_id":"wi_1","flow_worker_run_id":"run_1"`
+	)
+	state := t.TempDir()
+	l := New(state, "p", "acct", "m", t.Errorf)
+	l.base.SessionID = "s"
+	l.now = func() time.Time { return time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC) }
+	l.SetAttribution(AttributionFromEnv("adjutant-native", func(k string) string { return env[k] }))
+	limit := llm.ChatResponse{PlanLimit: &llm.PlanLimit{ErrorCode: "limit"}}
+
+	l.SetAgentID("agent-1")
+	l.SetTurnID("turn-1")
+	l.Append(llm.ChatResponse{})
+	l.Append(llm.ChatResponse{})
+	l.Append(limit)
+	l.SetTurnID("")
+	l.Append(llm.ChatResponse{})
+	l.SetTurnID("turn-2")
+	l.SetAgentID(" agent-2 ")
+	l.Append(llm.ChatResponse{})
+	l.Append(limit)
+	l.SetAgentID("")
+	l.Append(llm.ChatResponse{})
+
+	turn1 := base + `,"agent_id":"agent-1"` + flow + `,"turn_id":"turn-1"`
+	turn2 := base + `,"agent_id":"agent-2"` + flow + `,"turn_id":"turn-2"`
+	for dir, want := range map[string][]string{
+		Dir:      {turn1, turn1, base + `,"agent_id":"agent-1"` + flow, turn2, base + flow + `,"turn_id":"turn-2"`},
+		"limits": {turn1 + `,"error_code":"limit"`, turn2 + `,"error_code":"limit"`},
+	} {
+		got, err := os.ReadFile(filepath.Join(state, dir, "2027-01.jsonl"))
+		if w := strings.Join(want, "}\n") + "}\n"; err != nil || string(got) != w {
+			t.Errorf("%s (%v):\n%s\nwant\n%s", dir, err, got, w)
+		}
+	}
+}
+
+// Standalone, only the runtime is known.
+func TestAttributionStandalone(t *testing.T) {
+	want := Attribution{Runtime: "adjutant-native"}
+	if got := AttributionFromEnv("adjutant-native", func(string) string { return " " }); got != want {
+		t.Errorf("attribution %+v, want %+v", got, want)
+	}
+}

@@ -30,7 +30,7 @@ func TestMain(m *testing.M) {
 	}
 	_ = os.Unsetenv("FLOW_WORK_ITEM_ID")
 	// What the worker running these tests has: the tests set their own.
-	for _, k := range []string{"ALLOT_ACCOUNT", "ALLOT_PROVIDER", "ADJUTANT_DISPATCH_PROFILE_JSON", "CLAUDE_CODE_AUTO_COMPACT_WINDOW", "SHARKFIN_SENDER_METADATA_FILE", "FLOW_HOLD_TARGET"} {
+	for _, k := range []string{"ALLOT_ACCOUNT", "ALLOT_PROVIDER", "ADJUTANT_DISPATCH_PROFILE_JSON", "CLAUDE_CODE_AUTO_COMPACT_WINDOW", "SHARKFIN_SENDER_METADATA_FILE", "FLOW_HOLD_TARGET", "ADJUTANT_RUNTIME_SWITCH_FILE", "ADJUTANT_ACP_MODE"} {
 		_ = os.Unsetenv(k)
 	}
 	_ = os.Setenv("ADJUTANT_SHARKFIN_BIN", "true")

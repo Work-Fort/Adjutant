@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -21,7 +22,7 @@ import (
 
 // fakeProfileACP is an agent with a model option. It logs its arguments,
 // environment and the requested models to $FAKE_DIR/<name>.*, and refuses
-// bad-model like Claude Code does.
+// bad-model like Claude Code does (any model while $FAKE_DIR/refuse exists).
 const fakeProfileACP = `#!/usr/bin/env bash
 log="$FAKE_DIR/$(basename "$0")"
 echo "$*" >> "$log.args"
@@ -37,13 +38,17 @@ while IFS= read -r line; do
       echo "$value" >> "$log.models"
       if [ -e "$FAKE_DIR/empty-ack" ]; then
         printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
-      elif [ "$value" = bad-model ] || rm "$FAKE_DIR/refuse-once" 2>/dev/null; then
+      elif [ "$value" = bad-model ] || [ -e "$FAKE_DIR/refuse" ] || rm "$FAKE_DIR/refuse-once" 2>/dev/null; then
         printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32603,"message":"Internal error","data":{"details":"Model not found, key sk-ant-api-LEAK"}}}\n' "$id"
       else
         printf '{"jsonrpc":"2.0","id":%s,"result":{"configOptions":[{"id":"model","currentValue":"%s"}]}}\n' "$id" "$value"
       fi ;;
     *'"method":"session/prompt"'*)
       printf '%s\n' "$line" >> "$FAKE_DIR/prompts"
+      if rm "$FAKE_DIR/fail-prompt-once" 2>/dev/null; then
+        printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32603,"message":"Internal error"}}\n' "$id"
+        continue
+      fi
       [ ! -e "$FAKE_DIR/update" ] || cat "$FAKE_DIR/update"
       printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id" ;;
   esac
@@ -54,8 +59,13 @@ done
 type profileHive struct {
 	mu      sync.Mutex
 	profile string // JSON
+	runtime string // of the agent record; empty: acp
 	fetches int
 	reports []string // applied-profile reports: "<revision> <harness> <model>"
+	status  int      // non-zero: provisioning answers with this HTTP status; <0 drops the connection
+	memory  string   // agent memory content, if any
+	handoff string   // non-empty: provisioning sends a writer proof and this handoff note
+	writes  []string // PUT and DELETE requests of /v1/agents/me/handoff, in order
 }
 
 func (p *profileHive) set(profile string) {
@@ -123,12 +133,34 @@ func newProfileDaemon(t *testing.T, profile string, env map[string]string) *prof
 			fmt.Fprintf(w, `{"agent_id":"widget-dev","applied_profile_revision":%d,"in_sync":true}`, in.Revision)
 			return
 		}
+		if r.URL.Path == "/v1/agents/me/handoff" && r.Method != http.MethodGet {
+			p.writes = append(p.writes, r.Method)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		if r.URL.Path != "/v1/agents/me/provisioning" {
 			http.NotFound(w, r)
 			return
 		}
 		p.fetches++
-		fmt.Fprintf(w, `{"agent":{"id":"widget-dev","name":"Widget Dev","runtime":"acp"},"profile":%s}`, p.profile)
+		if p.status < 0 { // unreachable: the connection drops without an answer
+			if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+				_ = conn.Close()
+			}
+			return
+		}
+		if p.status != 0 {
+			http.Error(w, "refused", p.status)
+			return
+		}
+		memory := ""
+		if p.memory != "" {
+			memory = fmt.Sprintf(`,"memory":[{"ID":"doc_1","Kind":"agent","Title":"Notes","Content":%q}]`, p.memory)
+		}
+		if p.handoff != "" {
+			memory += fmt.Sprintf(`,"handoff_context_ref":"proof-of-this-session","shutdown_handoff_prompt":"HANDOFF-PLEASE","handoff":{"agent_id":"widget-dev","content":%q,"updated_at":"2026-12-15T06:00:01Z","note_version":"nv-1"}`, p.handoff)
+		}
+		fmt.Fprintf(w, `{"agent":{"id":"widget-dev","name":"Widget Dev","runtime":%q},"profile":%s%s}`, cmp.Or(p.runtime, "acp"), p.profile, memory)
 	}))
 	t.Cleanup(srv.Close)
 

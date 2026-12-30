@@ -18,10 +18,22 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Adjutant/native/internal/config"
+	"github.com/Work-Fort/Adjutant/native/internal/network"
 )
 
 // ErrContextOverflow indicates the inference endpoint rejected the prompt for exceeding context length.
 var ErrContextOverflow = errors.New("context window exceeded")
+
+// ErrServerCompactionUnsupported means the provider rejected server-side
+// compaction for the model (an explicit HTTP 400). The request was not resent:
+// the caller rebuilds it without ServerCompactTrigger.
+var ErrServerCompactionUnsupported = errors.New("server-side compaction not supported")
+
+// ErrCapabilityDowngrade means the provider rejected a request control (such
+// as a thinking type or effort) on a request that may compact the history on
+// the server. The client remembered the limit but did not resend the request:
+// the caller refreshes authorization and rebuilds it first.
+var ErrCapabilityDowngrade = errors.New("provider rejected a request control; rebuild and resend")
 
 // ErrRateLimited indicates the provider kept rejecting the request with a
 // rate-limit / quota / overload error (HTTP 429 or 503, RESOURCE_EXHAUSTED,
@@ -119,10 +131,19 @@ type ChatRequest struct {
 	TopP                  *float64       `json:"top_p,omitempty"`
 	// MaxOutputTokens limits generated tokens (0 = provider default). Each
 	// client sends it in the field its endpoint supports.
-	MaxOutputTokens     int `json:"-"`
-	MaxTokens           int `json:"max_tokens,omitempty"`
-	MaxCompletionTokens int `json:"max_completion_tokens,omitempty"`
+	MaxOutputTokens int `json:"-"`
+	// ServerCompactTrigger asks a provider with server-side compaction to
+	// summarize the history once the input reaches this many tokens (0 = off).
+	// Only clients that report ServerCompaction honour it.
+	ServerCompactTrigger int `json:"-"`
+	MaxTokens            int `json:"max_tokens,omitempty"`
+	MaxCompletionTokens  int `json:"max_completion_tokens,omitempty"`
 }
+
+// MinServerCompactTrigger is the smallest ServerCompactTrigger a provider
+// accepts (Anthropic compact_20260112: 50000 input tokens). Below it the loop
+// compacts the history itself.
+const MinServerCompactTrigger = 50000
 
 // ChatResponse holds the reassembled assistant message, finish reason, and
 // usage. With an error, only ID and Usage may be set: some failed responses
@@ -133,11 +154,26 @@ type ChatResponse struct {
 	FinishReason string
 	Usage        Usage
 	PlanLimit    *PlanLimit
+	// Compacted says that the provider compacted the history server-side for
+	// this response: Message carries the compaction, and the history before it
+	// is no longer needed.
+	Compacted bool
+	// ContextPromptTokens is the size of the context the reply was generated
+	// from, when it differs from Usage.PromptTokens (which, for billing, also
+	// counts a server-side compaction step). 0 = Usage.PromptTokens.
+	ContextPromptTokens int
+	// ContextCompletionTokens is the output of the reply itself, when it
+	// differs from Usage.CompletionTokens (which also counts a server-side
+	// compaction step). 0 = Usage.CompletionTokens.
+	ContextCompletionTokens int
 }
 
 // Client talks to an OpenAI-compatible /chat/completions endpoint.
 type Client struct {
-	baseURL    string
+	baseURL string
+	// vsock marks a vsock:// client: no extra_body and no provider-specific
+	// opaque data (extra_content) go over the isolated transport.
+	vsock      bool
 	cred       credential
 	provider   string
 	httpClient *http.Client
@@ -179,12 +215,16 @@ func (c *Client) SetSampling(temperature, topP *float64) {
 
 // NewClient constructs a Client for baseURL (e.g., https://host/v1).
 func NewClient(baseURL, apiKey string, tlsCfg config.TLSConfig) (*Client, error) {
-	httpClient, err := newHTTPClient(tlsCfg)
+	httpClient, endpoint, err := newHTTPClient(baseURL, tlsCfg)
 	if err != nil {
 		return nil, err
 	}
+	if network.IsVsockURL(baseURL) && apiKey != "" {
+		return nil, errVsockKeyed
+	}
 	c := &Client{
-		baseURL:      strings.TrimRight(baseURL, "/"),
+		baseURL:      endpoint,
+		vsock:        network.IsVsockURL(baseURL),
 		cred:         credential{key: apiKey},
 		httpClient:   httpClient,
 		provider:     ProviderOpenAICompatible,
@@ -195,13 +235,30 @@ func NewClient(baseURL, apiKey string, tlsCfg config.TLSConfig) (*Client, error)
 	return c, nil
 }
 
-func newHTTPClient(tlsCfg config.TLSConfig) (*http.Client, error) {
+// newHTTPClient returns the HTTP client for baseURL and the base URL to send
+// requests to. A vsock:// base URL gets the isolated vsock transport
+// (network.VsockClient) and network.VsockBaseURL; it never uses TLS or a proxy.
+func newHTTPClient(baseURL string, tlsCfg config.TLSConfig) (*http.Client, string, error) {
+	if network.IsVsockURL(baseURL) {
+		port, err := network.ParseVsockURL(baseURL)
+		if err != nil {
+			return nil, "", err
+		}
+		return newVsockClient(port, RequestTimeout), network.VsockBaseURL, nil
+	}
 	transport, err := config.ProviderTransport(tlsCfg)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	return &http.Client{Transport: transport, Timeout: RequestTimeout}, nil
+	return &http.Client{Transport: transport, Timeout: RequestTimeout}, strings.TrimRight(baseURL, "/"), nil
 }
+
+// newVsockClient builds the vsock HTTP client; tests replace it.
+var newVsockClient = network.VsockClient
+
+// errVsockKeyed refuses a credential with a vsock:// base URL: the host side
+// holds the credentials, never the guest.
+var errVsockKeyed = errors.New("a vsock:// base URL is keyless: the credentials stay on the host")
 
 // RequestTimeout bounds one HTTP request to the provider, with its response.
 const RequestTimeout = 10 * time.Minute
@@ -257,6 +314,10 @@ func (c *Client) Complete(ctx context.Context, req ChatRequest) (ChatResponse, e
 	c.setReasoning(&req)
 	c.setOutputLimit(&req)
 	extraBody := c.requestExtraBody()
+	if c.vsock {
+		extraBody = nil
+		req.Messages = stripExtraContent(req.Messages)
+	}
 	payload, err := MergeExtraBody(req, extraBody)
 	if err != nil {
 		return ChatResponse{}, fmt.Errorf("marshal chat request: %w", err)
@@ -600,4 +661,23 @@ type sseChunk struct {
 			ExtraContent     json.RawMessage `json:"extra_content"`
 		} `json:"delta"`
 	} `json:"choices"`
+}
+
+// stripExtraContent returns msgs without the provider-specific opaque
+// extra_content of messages and tool calls. msgs itself is not changed.
+func stripExtraContent(msgs []Message) []Message {
+	out := make([]Message, len(msgs))
+	for i, m := range msgs {
+		m.ExtraContent = nil
+		if len(m.ToolCalls) > 0 {
+			calls := make([]ToolCall, len(m.ToolCalls))
+			for j, tc := range m.ToolCalls {
+				tc.ExtraContent = nil
+				calls[j] = tc
+			}
+			m.ToolCalls = calls
+		}
+		out[i] = m
+	}
+	return out
 }

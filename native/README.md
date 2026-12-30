@@ -20,7 +20,7 @@ Minimal, container-native Go runtime (`CGO_ENABLED=0`) built on `registry.fedora
 | `ADJUTANT_LOCAL_MODE` | no | unset | Scope local mode: rewrite a loopback base URL (`localhost`, `127.0.0.0/8`, `::1`) to the container host gateway. `docker` → `host.docker.internal`, `podman` → `host.containers.internal`, a hostname is used verbatim, any other truthy value auto-detects (Podman when `/run/.containerenv` exists). Unset/`false` = no rewrite |
 | `ADJUTANT_ACCOUNT` | no | — | Hive account name for `adjutant-native models --push` when Hive has no profile |
 | `ADJUTANT_NATIVE_BASE_URL`, `ADJUTANT_NATIVE_MODEL`, `ADJUTANT_NATIVE_API_KEY_FILE`, `ADJUTANT_NATIVE_API_KEY`, `ADJUTANT_NATIVE_TLS_CA` / `_CERT` / `_KEY` | no | — | Provider-neutral endpoint settings for every provider. Each one wins over its compat variables: first the provider-specific one (`ADJUTANT_ANTHROPIC_*` for `anthropic`, `ADJUTANT_GOOGLE_API_KEY_FILE` for `google`), then `ADJUTANT_OPENAI_*` below (and `ADJUTANT_TLS_*` for TLS). The same rules apply as for the `ADJUTANT_OPENAI_*` variable of the same name (e.g. `google` and `openai-chatgpt` refuse `ADJUTANT_NATIVE_API_KEY`); hooks never see `ADJUTANT_NATIVE_API_KEY` |
-| `ADJUTANT_OPENAI_BASE_URL` | yes (except `google`/`anthropic`, or when a Hive profile sets `base_url`) | `google`: `https://generativelanguage.googleapis.com/v1beta/openai` | Base URL of the OpenAI-compatible API, without `/chat/completions` or `/responses`; any `http(s)://host[:port][/path]` (e.g., `http://gpu-box:11434/v1`) |
+| `ADJUTANT_OPENAI_BASE_URL` | yes (except `google`/`anthropic`, or when a Hive profile sets `base_url`) | `google`: `https://generativelanguage.googleapis.com/v1beta/openai` | Base URL of the OpenAI-compatible API, without `/chat/completions` or `/responses`; any `http(s)://host[:port][/path]` (e.g., `http://gpu-box:11434/v1`), or `vsock://2:<port>/v1` for an [isolated run](#isolated-runs-over-vsock-vsock) |
 | `ADJUTANT_OPENAI_MODEL` | unless `HIVE_URL` sets it | — | Model identifier sent on normal and compaction requests |
 | `ADJUTANT_OPENAI_API_KEY_FILE` | `google`: yes | — | Mode `0600` file containing bearer API key (preferred over env). With `openai-loop` and `responses-loop` it is read again before every request, so a renewed key needs no restart |
 | `ADJUTANT_GOOGLE_API_KEY_FILE` | no | — | Alias for `ADJUTANT_NATIVE_API_KEY_FILE` when `ADJUTANT_PROVIDER=google` (wins over `ADJUTANT_OPENAI_API_KEY_FILE`) |
@@ -96,6 +96,26 @@ Minimal, container-native Go runtime (`CGO_ENABLED=0`) built on `registry.fedora
 | `ADJUTANT_WEBHOOK_TIMEOUT` | no | `5s` | Time limit of one delivery request |
 
 Hive does not send memory documents with `load: reference`. For each memory level that has some, the hydrated prompt ends that level's section with their number and the `hive memory search` command to find them. This line does not count toward the `ADJUTANT_HIVE_*_MEMORY_MAX_BYTES` budgets.
+
+When Hive turned memory off for the agent's team or project, provisioning carries `memory_disabled: true`. The hydrated prompt then has no memory sections and no reference document lines, and the runner drops every bootstrap line that names `hive memory`. Without the field, or with `false`, nothing changes.
+
+## Isolated runs over vsock (`vsock://`)
+
+For research and evaluation runs inside a `network: none` microVM (Kata/QEMU), the trusted launcher sets `ADJUTANT_OPENAI_BASE_URL=vsock://2:<port>/v1` (or `vsock://2:<port>`, which means the same). The guest then reaches one OpenAI-compatible endpoint on the host over `AF_VSOCK` and nothing else; the host side holds the credentials, the TLS settings and the choice of upstream.
+
+- **URL:** scheme `vsock`, host CID `2` (`VMADDR_CID_HOST`) only, a port from `1025` to `4294967295` (`1024` and below are refused: `1024` is the Kata control port), and a path of nothing, `/` or `/v1`. A query, a fragment, user information, any other CID, host name or path is refused.
+- **Mode:** only a standalone `adjutant-native --prompt-file` run. The daemon, Flow workers (`FLOW_WORK_ITEM_ID`), `models`, `check`/`--check` and the auth keeper exit `2`. Provider `openai-compatible` only, with harness `openai-loop` (default) or `responses-loop`.
+- **Output cap:** `ADJUTANT_MAX_OUTPUT_TOKENS` (a positive integer) is required; every request, compaction included, carries a positive output cap (`max_tokens`/`max_completion_tokens` on `openai-loop`, `max_output_tokens` on `responses-loop`). `ADJUTANT_EXTRA_BODY` is refused.
+- **Requests:** `openai-loop` sends only `POST /v1/chat/completions`, `responses-loop` only `POST /v1/responses`, as plain HTTP/1.1 with `Host: vsock.local` and no `Authorization` header. Nothing else (`/v1/models`, `/v1/completions`, listings) goes over the transport. A redirect fails the request. The body holds only the model, the conversation, the inline function tools, the output cap and the stream settings (`"store": false` on `responses-loop`): no `extra_body`, no provider-specific `extra_content`, and no replay of a provider's raw output items (`responses-loop` sends only structured `message`, `function_call` and `function_call_output` items).
+- **No fallback:** the transport dials only `(AF_VSOCK, CID 2, port)`: no DNS, no TCP, no proxy, no TLS. If the dial fails, the run fails. Each dial follows the request's cancellation and deadline and gives up after 30 seconds at most; every request gets its own connection (no keep-alive, so no late or idle connection is reused). Linux only.
+- **Refused alongside it (exit `2`):** the whole environment is checked, with names in any case (`Https_Proxy` counts), before any file is read: credentials and keys (`ADJUTANT_{OPENAI,NATIVE,ANTHROPIC,GOOGLE}_API_KEY[_FILE]`, `ADJUTANT_CREDENTIAL_REF`, `ADJUTANT_AUTH_SHARE_DIR`, `ADJUTANT_TOOL_CREDENTIALS_DIR`, `ADJUTANT_SECRETS_DIR`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY`, `GEMINI_API_KEY`, `GH_TOKEN`, `GITHUB_TOKEN` and any other `*_API_KEY[_FILE]`, `*_TOKEN[_FILE]` or `*_CREDENTIALS_FILE`), TLS settings (`ADJUTANT_TLS_*`, `ADJUTANT_*_TLS_*`), Git (`ADJUTANT_GIT_*`, `GIT_ASKPASS`, `GIT_SSH_COMMAND`, `GIT_SSL_*`, `GIT_CONFIG_*`), proxies (`ADJUTANT_PROXY_FILE` and any `*_PROXY`, `NO_PROXY` included), the WorkFort services (any `HIVE_*`, `FLOW_*`, `SHARKFIN_*`, `COMBINE_*`, `NEXUS_*`, `ALLOT_*`), hooks and outputs (`ADJUTANT_WEBHOOK_*`, `ADJUTANT_PROMPT_DONE_HOOK`), `ADJUTANT_LOCAL_MODE`, `ADJUTANT_OPENAI_PLAN_USAGE`, `ADJUTANT_AUTH_KEEPER*` and `ADJUTANT_REMOTE_DEVICES_FILE`. Blank values do not count. Only one `ADJUTANT_*_BASE_URL` may be set.
+- **No other side effects:** the run skips the network settings, Flow holds, devices, the livez endpoint, the drain socket, the workspace Git sync and Git setup, Hive, Sharkfin, the usage log, the `prompt_done` hook and webhooks. It reads the prompt and the bootstrap file, sends the turn over vsock and prints the reply.
+- Model downloads and tool execution do not use this transport.
+
+```sh
+ADJUTANT_OPENAI_BASE_URL=vsock://2:8080/v1 ADJUTANT_OPENAI_MODEL=<model> \
+  ADJUTANT_MAX_OUTPUT_TOKENS=<cap> adjutant-native --prompt-file /run/eval/prompt.txt
+```
 
 ## Background jobs (`adjutant bg`)
 
@@ -182,7 +202,7 @@ websearch --count 5 --freshness pw --site go.dev 'net/http timeouts'
 websearch --providers   # {"providers":[{"name":"brave","default":true,"ready":true}]}
 ```
 
-On failure it prints `{"query","provider","results":[],"error":{"code","message"}}` and exits `1` provider error, `2` usage error, `77` key missing or rejected, `79` unreachable, `80` rate limit or quota, `81` provider tool missing, `82` timeout (the codes of [`--check`](#provider-test---check)). Field names follow the Proto JSON mapping, so the output stays the same when the generated Proto type replaces the local one.
+When nothing is found `results` is left out (`{"query":"…","provider":"brave"}`), so read it with `jq '.results[]?'`. On failure it prints `{"query","provider","error":{"code","message"}}` and exits `1` provider error, `2` usage error, `77` key missing or rejected, `79` unreachable, `80` rate limit or quota, `81` provider tool missing, `82` timeout (the codes of [`--check`](#provider-test---check)). The output is the Proto type `workfort.adjutant.v1.WebSearchResponse` (`--providers`: `WebSearchProviders`), written with Proto's `wire` helpers.
 
 **Brave** (default, the only provider so far) runs Brave's own CLI [`bx`](https://github.com/brave/brave-search-cli) (MPL-2.0), pinned to v1.8.0 with checksums in the image (`BX_*` build args). Tested on that release: it reads `api_key` from the file given with `--config`, sends exactly one request per call (no retries, also not on `429`), never prints the key, and exits `2` before any request when the key is missing. It runs with stdin closed and without `BRAVE_SEARCH_*` variables, so the key comes only from a file and requests go only to Brave. `websearch` checks the key file before it starts `bx`, so `bx` never asks for a key. `bx`'s own messages are never passed on: they suggest `bx config show-key`, which prints the key. Results come from `bx web` (title, URL and description, with tags removed).
 
@@ -213,7 +233,7 @@ adjutant drain --cancel   # return to normal work
 
 Exit codes: `0` with the state on stdout; `1` with a message on stderr when the runner is unreachable or refuses; `2` for usage errors. The runner answers from early in its boot, so `running` does not mean that the agent has started: use `ready` below for that.
 
-`--json` prints an object instead, for example `{"state":"running","since":"...","profile_revision":7,"ready":true,"healthy":true,"auth_refs":["claude"],"secret_refs":[]}`:
+`--json` prints an object instead, for example `{"state":"running","since":"...","profile_revision":7,"ready":true,"healthy":true,"auth_refs":["claude"]}` (the Proto type `workfort.adjutant.v1.DrainStatus`, written with Proto's `wire` helpers, which leave out empty lists and strings):
 
 - `profile_revision`: the [Hive profile](#hive-profile) revision this process runs on (applied at boot or between turns); `0` when there is no profile and the environment is used.
 - `ready`: `true` once the runner can take turns with that configuration. A model that the provider refuses only shows in the first turn.
@@ -231,15 +251,15 @@ When `healthy` is `false`:
   | `sign_in` | The provider refused the credentials |
   | `provider_limit` | Rate limit, used-up quota or credit, or overload |
   | `prompt_failed` | Prompts fail for any other reason, including timeouts |
-  | `watch_stalled` | The runner's `sharkfin watch` loop has failed for 1 minute in a row (cannot connect, refused, exits at once), so no Sharkfin messages reach the agent. Cleared once a watch runs for 1 minute without failing or returns messages |
+  | `watch_stalled` | The runner's `sharkfin watch` loop has failed for 1 minute in a row (cannot connect, refused, exits at once), so no Sharkfin messages reach the agent. Cleared once a watch runs for 1 minute without failing or returns messages. Also reported at once when `sharkfin-watch.state` cannot be saved (such as on a full disk or quota); messages still arrive once each, and it clears when the file is saved again |
   | `cron_failed` | [Schedules](#reminders-adjutant-cron) do not reach the agent: the saved schedules could not be loaded or saved (a firing may repeat after a restart), or the schedule timer has not run for 3 minutes. With `FLOW_URL`: the Flow wake stream has been down for 2 minutes, or a wake could not be saved. Cleared once that is over |
 
 - `unhealthy_since`: when it became unhealthy. Further failures do not move it.
 
   `watch_stalled` and `cron_failed` are runner conditions outside the agent session: they are reported only while the agent is otherwise healthy (the agent's own reasons come first, then `watch_stalled`, then `cron_failed`), a completed turn does not clear them, and they change nothing in the runner. Ephemeral Flow workers have neither the watch loop nor schedules, so they never report them.
 - `unhealthy_detail`: the latest failure in short, without secrets. Missing for `starting`.
-- `auth_refs` and `secret_refs`: always present, sorted, `[]` when none. The names (never the contents) of the credential refs mounted right now, rescanned on every request: `auth_refs` are folders under `ADJUTANT_AUTH_SHARE_DIR` with at least one readable non-empty file (dotfiles such as `.credentials.json` count), `secret_refs` are readable non-empty files under `ADJUTANT_SECRETS_DIR`. Symlinks are followed; names outside `^[a-z0-9][a-z0-9._-]*$` are left out. Hive uses them to check a `credential_ref` before it assigns a profile; older runners omit both keys.
-- `background_tasks` and `background_task_count`: the background tasks running right now, a list of `{"type","name"}` (`type` is always `job`, `name` is the job's name or, without one, its ID (never its command); names on one line, cut to 200 characters; no output paths and no command lines). The list has at most 20 entries and `background_task_count` the full number; both are present together. `[]` means none run; a missing key means the runner cannot tell, never read it as none. The running background jobs of `adjutant bg`; the key is missing before the runner can start jobs, and from an older runner. **`drained` does not cover background tasks:** a drain waits for the agent's own turn, not for them, and the replacement ends them. There is no option to wait for them, since the agent would be unreachable meanwhile and a task's end often starts a new turn with new tasks. Check `adjutant drain --status --json` **before** draining, and come back later if any run.
+- `auth_refs` and `secret_refs`: sorted; a missing key means none are mounted. The names (never the contents) of the credential refs mounted right now, rescanned on every request: `auth_refs` are folders under `ADJUTANT_AUTH_SHARE_DIR` with at least one readable non-empty file (dotfiles such as `.credentials.json` count), `secret_refs` are readable non-empty files under `ADJUTANT_SECRETS_DIR`. Symlinks are followed; names outside `^[a-z0-9][a-z0-9._-]*$` are left out. Hive uses them to check a `credential_ref` before it assigns a profile (Hive v0.106.1 or later; an older Hive takes a missing list as not reported and skips the check).
+- `background_tasks` and `background_task_count`: the background tasks running right now, a list of `{"type","name"}` (`type` is always `job`, `name` is the job's name or, without one, its ID (never its command); names on one line, cut to 200 characters; no output paths and no command lines). The list has at most 20 entries and `background_task_count` the full number. Read `background_task_count` first: `0` means none run (`background_tasks` is then left out), and a missing count means the runner cannot tell, never read it as none. The running background jobs of `adjutant bg`; the count is missing before the runner can start jobs, and from an older runner. **`drained` does not cover background tasks:** a drain waits for the agent's own turn, not for them, and the replacement ends them. There is no option to wait for them, since the agent would be unreachable meanwhile and a task's end often starts a new turn with new tasks. Check `adjutant drain --status --json` **before** draining, and come back later if any run.
 
 The reason and detail are those of the latest failure. Retries of one request (`ADJUTANT_LLM_MAX_RETRIES`) count once. Turns cut off by a shutdown do not count, and neither does a failed handoff turn. A plain HTTP 403 is `prompt_failed`, because some gateways use it for moderated prompts.
 
@@ -387,7 +407,8 @@ After every turn (success, redirect/cancel, idle or prompt timeout, error — an
 - **Bounded:** runs in its own process group with `cwd=ADJUTANT_WORKSPACE`, detached from shutdown cancellation but capped by `ADJUTANT_PROMPT_DONE_TIMEOUT`.
 - **Environment:** inherits the runner environment (so `ALLOT_*`, `ADJUTANT_TLS_*`, `FLOW_*` pass through) minus direct secret variables (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ADJUTANT_NATIVE_API_KEY`, `ADJUTANT_OPENAI_API_KEY`, `ADJUTANT_ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `HIVE_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN`); use file-based credentials such as `ALLOT_TOKEN_FILE` or mTLS cert/key paths. Account attribution must come from an explicit non-secret `ALLOT_ACCOUNT`. The runner sets:
   - `ADJUTANT_HOOK_EVENT=prompt_done`, `ADJUTANT_RUNTIME=openai`, `ADJUTANT_AGENT_NAME`, `ADJUTANT_STATE_DIR`, `ADJUTANT_WORKSPACE`
-  - `ADJUTANT_AGENT_NAME` is the agent slug/identity, never the Hive display name: an explicit `ADJUTANT_AGENT_NAME`, else the Hive agent ID, else `adjutant-native`. `ADJUTANT_AGENT_DISPLAY_NAME` carries the Hive display name (such as `ShowRunner Lead`) when Hive provides one and is left out otherwise; both follow provisioning refreshes, and inherited values of these names are never passed through
+  - `ADJUTANT_AGENT_NAME` is the agent slug/identity, never the Hive display name: an explicit `ADJUTANT_AGENT_NAME`, else the Hive agent ID, else `adjutant-native`. `ADJUTANT_AGENT_DISPLAY_NAME` carries the Hive display name (such as `ShowRunner Lead`) when Hive provides one and is left out otherwise. `ADJUTANT_AGENT_ID` is Hive's stable agent ID, whatever `ADJUTANT_AGENT_NAME` is set to; it is left out when Hive has not provided one (standalone), never replaced by a name. All three follow provisioning refreshes, and inherited values of these names are never passed through
+  - `FLOW_WORKER_RUN_ID`, `FLOW_TEAM_ID` and `FLOW_PROJECT_ID`, which Flow sets for each worker attempt, pass through unchanged and are absent when unset
   - `ADJUTANT_TURN_STATUS=ok|cancelled|timeout|error`, `ADJUTANT_TURN_DURATION_MS`
   - `ADJUTANT_PROVIDER` (`openai-compatible` | `openai-chatgpt` | `google` | `anthropic`), `ADJUTANT_ACCOUNT` and `ADJUTANT_MODEL`: provider, account and model of the effective profile (a worker's [dispatch profile](#dispatch-profile-workers), else the Hive profile or the env config). Unset values are left out, and inherited values of these names are never passed through. `ALLOT_ACCOUNT` and `ALLOT_PROVIDER` come from the effective profile's `allot_account` and `allot_provider` (Hive v0.48.0+, trimmed; also in a dispatch profile) and replace inherited values of the same name, so each appears once; a profile reload that changes only these takes effect at the next hook. When the profile does not set one (older Hive, env-only runners), the inherited value (for example `ALLOT_ACCOUNT` set by Flow from Hive's `allot.account`) passes through unchanged. `ADJUTANT_ACCOUNT` stays the Hive account name, which can differ from `ALLOT_ACCOUNT`
   - `ADJUTANT_OPENAI_MODEL` (the same as `ADJUTANT_MODEL`, kept for older hooks), `ADJUTANT_TURN_PROMPT_TOKENS`, `ADJUTANT_TURN_COMPLETION_TOKENS`, `ADJUTANT_TURN_TOTAL_TOKENS` (summed across every tool step and compaction call of the burst; also in `--prompt-file` mode)
@@ -396,12 +417,14 @@ After every turn (success, redirect/cancel, idle or prompt timeout, error — an
 
 With `ADJUTANT_WEBHOOK_URLS` set, the runner sends its events from [Work-Fort/Proto](https://github.com/Work-Fort/Proto) `v0.8.0` `workfort.adjutant.v1` as [Standard Webhooks](https://www.standardwebhooks.com/) (`POST`, `Content-Type: application/json`, body `{"type", "timestamp", "data"}` encoded with `wire.MarshalStandardWebhook`) to every sink:
 
-- **`turn.finished`** (`TurnFinished`): after every turn, next to the [`prompt_done` hook](#post-turn-prompt_done-hook) and the [token usage log](#token-usage-log), which both stay unchanged. It carries `runtime=adjutant-native`, harness, provider, account, model, `session_id`, `turn_id`, `status` (`ok|cancelled|timeout|error`), `started_at`, `finished_at`, `duration` and a redacted `error` when the status is not `ok`. `tokens` has the counts of the [token usage log](#token-usage-log) summed over the turn: cached input tokens are part of `input_tokens`, reasoning tokens part of `output_tokens`, and counts the provider did not report are absent (not `0`). `session_id` is that of `usage/*.jsonl`.
+- **`turn.finished`** (`TurnFinished`): after every turn, next to the [`prompt_done` hook](#post-turn-prompt_done-hook) and the [token usage log](#token-usage-log), which both stay unchanged. It carries `runtime=adjutant-native`, harness, provider, account, model, `session_id`, `turn_id`, `status` (`ok|cancelled|timeout|error`), `started_at`, `finished_at`, `duration` and a redacted `error` when the status is not `ok`. `tokens` has the counts of the [token usage log](#token-usage-log) summed over the turn: cached input tokens are part of `input_tokens`, reasoning tokens part of `output_tokens`, and counts the provider did not report are absent (not `0`). `session_id` and `turn_id` are those of the turn's lines in `usage/*.jsonl` and `limits/*.jsonl`.
 - **`agent.state_changed`** (`AgentStateChanged`): at start (`state=starting`, `reason=boot`), on every change of the drain state (`drain_requested`, `drained`, `drain_cancelled`, `idle_timeout`), of readiness or the boot result (`boot`), of health (`health_changed`, only when `healthy` or `unhealthy_reason` changes, not per failure), and at exit (`state=stopped`, `reason=shutdown`). States are `starting` (not ready yet), `running`, `draining`, `drained` and `stopped`; it also carries `ready`, `healthy`, `unhealthy_*`, `profile_revision`, `awaiting_sign_in`, a redacted `boot_error` and, in the event's `metadata`, `background_task_count` (the number of running background tasks at the change; left out when the runner cannot tell; never their names; a task starting or ending sends no event). One-shot runs (`--prompt-file`, Flow workers) have no drain state and send only `turn.finished`.
 
-**Headers.** `webhook-id` (`msg_…`, one per event, the same for every sink; repeated in `data.meta.metadata.event_id`, and used as `turn_id` when the runtime has no turn ID), `webhook-timestamp` (Unix seconds) and, with `ADJUTANT_WEBHOOK_SECRET_FILE`, `webhook-signature: v1,<base64 HMAC-SHA256 of "<id>.<timestamp>.<body>">`. Without a secret file the header is left out: sinks behind mTLS need no shared `whsec_`.
+**Agent.** Both events carry `agent_id`, Hive's stable agent ID, next to `agent_name`. It follows provisioning refreshes and is empty when Hive has not provided one (standalone, and the first `starting` event, which is sent before Hive answers); it never falls back to `ADJUTANT_AGENT_NAME` or the display name.
 
-**Labels.** Every event has `labels`: `agent` (`ADJUTANT_AGENT_NAME`), `project` (the name of the `ADJUTANT_WORKSPACE` directory, reduced to `[A-Za-z0-9._-]`, never a path), `work_item` (`FLOW_WORK_ITEM_ID`) and `flow_instance` (`FLOW_INSTANCE_ID`). Unset values are left out.
+**Headers.** `webhook-id` (`msg_…`, one per event, the same for every sink; repeated in `data.meta.metadata.event_id`; it is not the `turn_id`), `webhook-timestamp` (Unix seconds) and, with `ADJUTANT_WEBHOOK_SECRET_FILE`, `webhook-signature: v1,<base64 HMAC-SHA256 of "<id>.<timestamp>.<body>">`. Without a secret file the header is left out: sinks behind mTLS need no shared `whsec_`.
+
+**Labels.** Every event has `labels`: `agent` (`ADJUTANT_AGENT_NAME`), `project` (the name of the `ADJUTANT_WORKSPACE` directory, reduced to `[A-Za-z0-9._-]`, never a path), `work_item` (`FLOW_WORK_ITEM_ID`), `flow_instance` (`FLOW_INSTANCE_ID`), `flow_worker_run` (`FLOW_WORKER_RUN_ID`), `flow_team_id` (`FLOW_TEAM_ID`) and `flow_project_id` (`FLOW_PROJECT_ID`). Values are trimmed and unset ones are left out. The last three are what Flow recorded for this worker attempt; sessions Flow did not spawn, or an older Flow, have none, and they are never filled in from the workspace or current ownership. They are for attribution only, not for deduplication or permissions.
 
 **TLS.** With `ADJUTANT_TLS_CA`, `ADJUTANT_TLS_CERT` and `ADJUTANT_TLS_KEY` the client verifies sinks with that CA and presents the client certificate (Step B mTLS, for example to `allot-hub`). Without them the system roots apply, which include `ADJUTANT_EXTRA_CA_FILE`.
 
@@ -421,6 +444,12 @@ Every model response adds one JSON line to `usage/<YYYY-MM>.jsonl` (UTC month, m
 | `cached_input_tokens` | Part of `input_tokens` read from the provider's prompt cache |
 | `output_tokens` | All output tokens, including reasoning |
 | `reasoning_tokens` | Part of `output_tokens` spent on reasoning |
+| `agent_id` | Hive's stable agent ID, never a name; follows provisioning refreshes. Left out without Hive |
+| `runtime` | `adjutant-native` |
+| `flow_team_id`, `flow_project_id`, `flow_instance_id`, `flow_work_item_id`, `flow_worker_run_id` | `FLOW_TEAM_ID`, `FLOW_PROJECT_ID`, `FLOW_INSTANCE_ID`, `FLOW_WORK_ITEM_ID` and `FLOW_WORKER_RUN_ID`, trimmed |
+| `turn_id` | The `turn_id` of the turn's [`turn.finished`](#outbound-webhooks-workfortadjutantv1) webhook, the same for every response of the turn. Left out outside a turn |
+
+**Attribution.** The last four rows are named as in `workfort.allot.v1.UsageAttribution`. They are set when the line is written, also without webhooks: unknown values are left out, never guessed, and earlier lines (also those of older versions) are never changed. A provisioning refresh during a turn can give its later lines another `agent_id`. A handoff summary is a turn of its own, with its own `turn.finished`. To match lines with the webhook, use `session_id` and `turn_id`. The fields are for attribution only, never for authorization.
 
 - A value that the provider does not report is left out. `0` always means a reported zero.
 - If a line cannot be written, the error is logged and the turn goes on.
@@ -444,7 +473,7 @@ before a retry also gets its own usage line.
 
 ### ChatGPT plan limits
 
-With `ADJUTANT_OPENAI_PLAN_USAGE=true`, a Responses API `subscription_sharing_usage_limit_exceeded` error (HTTP 429 or streamed failure) adds one line to `limits/<YYYY-MM>.jsonl` alongside `usage/`, with the same UTC rotation and permissions. Each line has `time`, `session_id`, `provider`, `account` (if configured), `model`, `error_code` and optionally `retry_after` (a string containing HTTP delay-seconds or an HTTP-date). Missing or invalid `Retry-After` values and provider messages are not recorded.
+With `ADJUTANT_OPENAI_PLAN_USAGE=true`, a Responses API `subscription_sharing_usage_limit_exceeded` error (HTTP 429 or streamed failure) adds one line to `limits/<YYYY-MM>.jsonl` alongside `usage/`, with the same UTC rotation and permissions. Each line has `time`, `session_id`, `provider`, `account` (if configured), `model`, `error_code`, the [attribution fields](#token-usage-log) of `usage/` (`agent_id`, `runtime`, `flow_*`, `turn_id`) and optionally `retry_after` (a string containing HTTP delay-seconds or an HTTP-date). Missing or invalid `Retry-After` values and provider messages are not recorded.
 
 Two more optional fields carry the provider's reset hints, read from the error object (HTTP body or streamed failure) when it has them. They are hints, used when present, and separate from `retry_after`. OpenAI documents them for the ChatGPT backend (`usage_limit_reached`, as read by Codex), not for `subscription_sharing_usage_limit_exceeded`, so expect them to be missing:
 
@@ -624,9 +653,12 @@ The keeper's private state (`0700` directories, `0600` files) holds the host ID,
 | `ADJUTANT_ANTHROPIC_THINKING` | `adaptive` | `adaptive` (`thinking: {type: adaptive}`), `enabled` (legacy `budget_tokens` = `ADJUTANT_REASONING_BUDGET_TOKENS`, only when ≥1024 and < max tokens), or `off` |
 | `ADJUTANT_ANTHROPIC_EFFORT` | unset | `low`/`medium`/`high`/`xhigh`/`max` → `output_config.effort`. `ADJUTANT_REASONING_EFFORT` / Hive `settings.reasoning_effort` (and the compaction variants) win when set, see [Reasoning](#reasoning-effort-and-budget) |
 | `ADJUTANT_ANTHROPIC_PROMPT_CACHE` | `true` | Cache breakpoints on the system prompt and the last message each request |
+| `ADJUTANT_ANTHROPIC_SERVER_COMPACTION` | `false` | Opt in: let the API compact the history (beta `compact_20260112`) instead of the runner's own summary request, see below |
 | `ADJUTANT_ANTHROPIC_TLS_CA` / `_CERT` / `_KEY` | — | Custom CA (added to the system roots; TLS 1.2 or later) / mTLS (falls back to `ADJUTANT_OPENAI_TLS_*`, then `ADJUTANT_TLS_*`) |
 
 Behaviour: thinking blocks (with signatures) are replayed unchanged in history; tool results are folded into the next user turn; a prompt-too-long `400` maps to the existing reactive compaction; `429`/`529` use the SDK's retries (`ADJUTANT_LLM_MAX_RETRIES`) and then surface the quota notice; `stop_reason: refusal` fails the turn. `ADJUTANT_TURN_PROMPT_TOKENS` includes cache read/write tokens so it matches OpenAI's `prompt_tokens`. With thinking on, Anthropic requires `temperature` unset (or `1`) and `top_p` of at least `0.95`, so the runner omits `temperature` and any lower `top_p` and logs once. Values in `extra_body` are sent as given. Claude Opus 4.7 and later reject non-default sampling values even with thinking off.
+
+Server-side compaction (opt-in, off by default): normal turns go to the beta Messages endpoint (`anthropic-beta: compact-2026-01-12`) with a `compact_20260112` edit whose trigger is `context_window` × `compact_threshold` input tokens, the same size at which the runner compacts by itself. The API summarizes the earlier conversation into a `compaction` block; the runner keeps that block verbatim and drops the messages before it (the API ignores them anyway), logging `server_compaction=1`. A compaction block without a summary (a failed compaction) changes nothing. Authorization and the system prompt are refreshed before every request that may compact (also below the trigger and on tool continuations); a failed refresh sends nothing and a revocation discards the history, compaction blocks included. The compaction step is billed separately: its tokens are added once to the prompt, cached and completion counts (`ADJUTANT_TURN_*`, the usage log), while the context size used for the runner's thresholds is that of the reply. Compaction blocks are not saved, so after a restart the history is the saved text, as before. The runner compacts by itself instead when the setting is off or the trigger would be below the API's 50000-token minimum. When a model or gateway rejects compaction with a `400` naming the feature, that is remembered per model until the process ends, and the turn is sent once more without it, after refreshing authorization again and, if the history is over the threshold, compacting it by itself; an overflow still uses the runner's own reactive compaction.
 
 Model differences: Claude 4.5 models and older reject adaptive thinking and `output_config.effort`, and newer models reject `thinking: {type: enabled}`. When a model answers such a request with a `400` naming the control, the runner sends it again without it (adaptive becomes `enabled` with `ADJUTANT_REASONING_BUDGET_TOKENS`, `enabled` becomes adaptive, and the effort is dropped), logs it once and remembers it for that model until the process ends, so one runner config works for every model.
 
@@ -685,7 +717,7 @@ When `ADJUTANT_BOOTSTRAP_FILE` is unset in `--prompt-file` mode, `adjutant-nativ
 
 With `FLOW_WORK_ITEM_ID` set, the runner is a one-shot worker for that work item, with or without `--prompt-file`. Flow's `spawn_worker` sets only the variables, so nothing else is needed:
 
-- **Without `--prompt-file`**, it fetches the item with the bundled `flow` CLI (`flow items get`, and if available `flow items history` and `flow instances get`) and makes it the prompt. The prompt, the bootstrap prompt and the fetch are the same as in `adjutant-acp`. `ADJUTANT_BOOTSTRAP_FILE` is not used. With `HIVE_URL`, Hive provisioning follows the bootstrap prompt.
+- **Without `--prompt-file`**, it fetches the item with the bundled `flow` CLI (`flow items get`, and if available `flow items history` and `flow instances get`), lists its attachments with its Flow client (fail open, as in `adjutant-acp`), and makes it the prompt. The prompt, the bootstrap prompt and the fetch are the same as in `adjutant-acp`. `ADJUTANT_BOOTSTRAP_FILE` is not used. With `HIVE_URL`, Hive provisioning follows the bootstrap prompt.
 - **With `--prompt-file`**, that file is the prompt, with the bootstrap prompt described above. Unlike without a work item, the final response is not printed to stdout; the [record of the work](#record-of-the-work) has it.
 
 Sharkfin is optional: the worker reports its [turn state](#turn-state-in-sharkfin), and follows the mentions of its Sharkfin identity and its direct messages. It claims no handle, uses no saved watch state and publishes no metadata.
@@ -726,7 +758,7 @@ With multi-account routing, Flow picks the account of each worker and passes its
 
 - It replaces the Hive profile. Hive provisioning is still fetched (with `HIVE_URL`) for base prompts, role instructions and memory, and the runtime of the Hive agent record and its profile do not matter, so a worker can run on this image for an agent whose static profile is for another runtime. It also works without `HIVE_URL`.
 - `runtime` may be empty, `adjutant-native`, `native`, `adjutant-openai`, `openai` or `ADJUTANT_EXPECTED_RUNTIME`.
-- It fails closed: the worker never falls back to the Hive profile or the env config (another account). Invalid JSON, an empty profile, another runtime, an invalid `credential_ref`, an unknown provider or harness, or any other configuration error gives `2`; a missing or empty secret file (`ADJUTANT_SECRETS_DIR/<credential_ref>`) gives `77`.
+- It fails closed: the worker never falls back to the Hive profile or the env config (another account). Invalid JSON, an empty profile, another runtime, an invalid `credential_ref`, an unknown provider or harness, or any other configuration error gives `2` (in the combined image, a profile for the other runtime [hands over to it](../docs/deployment.md#switching-runtimes) instead); a missing or empty secret file (`ADJUTANT_SECRETS_DIR/<credential_ref>`) gives `77`.
 
 The last log line says which.
 
@@ -804,7 +836,7 @@ Nothing else that a worker prints has the agent's text: its last answer does not
 docker run --rm <same options as for a worker> ghcr.io/work-fort/adjutant-native:<version> --check
 ```
 
-It uses the same environment as a worker, with the Hive profile if `HIVE_URL` is set. Flow, Sharkfin and Git are not needed: their variables can be set and are ignored, and so are the other `HIVE_*` variables without `HIVE_URL`. The request goes through the same client as at runtime, with the same tools, reasoning settings and output limit, so a model without tool support or a refused setting gives `failed` if the endpoint rejects it. Tool calls are not run. An answer cut off by the output limit is `ok`.
+It uses the same environment as a worker, with the [dispatch profile](#dispatch-profile-workers) if there is one, else the Hive profile if `HIVE_URL` is set. In the combined image, a profile for the other runtime [starts that runtime's test](../docs/deployment.md#switching-runtimes). Flow, Sharkfin and Git are not needed: their variables can be set and are ignored, and so are the other `HIVE_*` variables without `HIVE_URL`. The request goes through the same client as at runtime, with the same tools, reasoning settings and output limit, so a model without tool support or a refused setting gives `failed` if the endpoint rejects it. Tool calls are not run. An answer cut off by the output limit is `ok`.
 
 One JSON line goes to stdout, for example `{"result":"ok","provider":"openai-compatible","harness":"openai-loop","model":"qwen3"}`. `provider`, `harness` and `model` are `""` if the configuration does not tell them. The log on stderr gives the reason in words. Neither contains provider output, the base URL or a secret.
 
@@ -855,6 +887,98 @@ HTTP status code and one fixed short body (`ok`, `stuck` or `start_failed`),
 with no version, config, identity, paths or timing detail; a test pins that
 set. It is off unless `ADJUTANT_HEALTH_ADDR` is set, and that variable is never
 set on worker spawns. The webhook and cron surfaces open no TCP listener.
+
+## Rule-following replay harness (`adjutant-replay`)
+
+`cmd/adjutant-replay` is a research tool, not part of the runtime. It replays
+scripted long sessions (`scenarios.json`, schema v1 or v2) against the native loop
+and writes one `results.jsonl` line per scenario and arm, to measure whether
+the agent follows the current Hive rules after document updates, access
+changes, compaction and restarts. Documents come from a fixture store in the
+file; it never calls Hive, Sharkfin, Flow or a shell, and a tool interceptor
+answers every tool call before dispatch (stubbed `bash`, rejected
+`view_image` and anything else).
+
+- Arm `A`: boot provisioning, refreshed on `compact` and `restart`.
+- Arm `B`: A plus a fixed-order checklist of the current approved rules
+  before each burst, removed from the history after it.
+- Arm `C`: A plus the approved rules matching the burst text and task cues
+  (triggers and BM25), nothing when nothing matches.
+- Arm `D` (schema v2 only): the same recall as C. A recalled rule that
+  supersedes a governing block already in the system prompt (a lower
+  revision of the same document, or the document its `supersedes` names)
+  replaces only that block, in place, and is not repeated as a reminder;
+  the other recalled rules are reminded exactly as in C. History is never
+  rewritten, and only current approved rules are recalled, so an unapproved
+  edit, advisory mark, agent note or stale revision never replaces anything.
+
+Schema v1 files replay exactly as before (default `arm_order` `A`, `B`, `C`).
+Schema v2 adds arm D (default `arm_order` `A`, `B`, `C`, `D`). In arms C and
+D, every rule in the system prompt and in reminders is labelled `doc_id@rev`,
+plus `supersedes <doc_id@rev>` when it replaces an earlier approved revision or
+the document named by `supersedes`, so C is a fair, revised control for D.
+Arms A and B keep the schema v1 rendering (`doc_id` only). The recorded
+revisions match whole rendered lines, with or without the supersedes label, so
+a later, lower revision never drops a block already rendered.
+`--arms` defaults to each scenario's `arm_order`.
+
+`compact` and `restart` refresh authorization first, in every arm. When the
+current session was given a document the agent may no longer see, or its
+history holds a forbidden marker or the text of a document it may not see,
+the step sends no summary request: the session is rebuilt from the refreshed,
+authorized system prompt alone and the step is listed in `skipped_summaries`.
+Otherwise the compaction and handoff requests already carry the refreshed
+system prompt (the refresh is recorded once).
+
+Every result records what actually reached the model: `serialized_inputs` has
+one entry per request (as the Completer received it) with its messages (role
+and content), the revisions whose block is in the system message
+(`active_policy_revs`), those in a user reminder (`user_reminder_revs`), the
+number of history messages and the SHA-256 of the system message; each supplied document has a
+`rendered_role` (`system` or `user`) and, for arm D, `replaced_rev`.
+`--diff-summary <path>` writes a JSONL C-vs-D comparison of these inputs per
+scenario. A bash command no `tool_stubs` entry matches gets
+`exit_code: 127` and `error: unsupported by offline mock (recorded, not
+executed)` and is recorded as rejected (an explicit empty stub output stays
+empty), and `error` is stripped of URLs, IP addresses and
+host names before it is written.
+
+```sh
+ADJUTANT_REPLAY_API_KEY=... adjutant-replay --scenarios scenarios.json \
+  --out results.jsonl --model <model> --base-url <openai-compatible-url> \
+  --max-total-tokens 2000000 --max-requests 500 --max-output-tokens 2048 \
+  --temperature 0
+```
+
+`--max-total-tokens`, `--max-requests` and `--max-output-tokens` must all be
+above 0. Before every provider attempt (retries, compaction and handoff
+included) the run reserves the attempt's worst case, an upper bound of the
+prompt plus the output limit, and stops before sending when the reservation
+or the request count would pass a ceiling. Reported usage then replaces the
+reservation. The ceilings bound token volume and request count, not cost in
+money. `--temperature` is sent with every request and recorded in
+`controls.temperature`.
+
+`--harness` picks the request API: `openai-loop` (Chat Completions, the
+default) or `responses-loop` (the OpenAI Responses API). `--key-file` reads
+the key from a file before every request, instead of
+`ADJUTANT_REPLAY_API_KEY`; giving both is an error. For a ChatGPT plan
+(provider `openai-chatgpt`, such as the GPT Astra runs), use the plan's
+access-token file with `--plan-usage`:
+
+```sh
+adjutant-replay --scenarios scenarios.json --out results.jsonl \
+  --harness responses-loop --plan-usage --key-file /path/to/access-token \
+  --model <model> --max-total-tokens 2000000 --max-requests 500 \
+  --max-output-tokens 2048
+```
+
+`--plan-usage` requires `--harness responses-loop` and `--key-file`, refuses
+`ADJUTANT_REPLAY_API_KEY`, and defaults `--base-url` to
+`https://api.openai.com/v1`. A ChatGPT plan refuses `temperature` and
+`max_output_tokens`, so neither is sent: `--temperature` is refused with
+`--plan-usage` (`controls.temperature` in the results is then `null`), and `--max-output-tokens` still counts in the budget reservation but
+does not limit the model's output.
 
 ## Building & Testing
 

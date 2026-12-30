@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/Work-Fort/Adjutant/acp/internal/config"
 	"github.com/Work-Fort/Adjutant/acp/internal/hive"
 	"github.com/Work-Fort/Adjutant/acp/internal/profileboot"
+	"github.com/Work-Fort/Adjutant/acp/internal/runtimeswitch"
 )
 
 // profileCheckTimeout bounds the Hive request before a turn.
@@ -34,18 +36,34 @@ type profileReloader struct {
 	// refused a revision (nil: nobody is told). It is called once per skipped
 	// revision and must not block.
 	Skipped func(ctx context.Context)
-	Timeout time.Duration
-	Logf    func(string, ...any)
+	// Switch hands the agent to the runtime a profile names when this
+	// runner does not serve it (handOff; nil: never). It returns true when
+	// it handed over; Switched then reports true and the runner returns
+	// runtimeswitch.ExitCode from run.
+	Switch func(runtime string) bool
+	// Rejected is called when Fetch returns Hive rejecting the agent's
+	// authorization (HTTP 401 or 403, hive.AuthorizationRejected), unlike an
+	// outage, which the poll tolerates (nil: nothing).
+	Rejected func()
+	Timeout  time.Duration
+	Logf     func(string, ...any)
 
 	skipped  int64  // revision that cannot be applied in place
+	switched bool   // Switch handed the agent to the other runtime
 	fetchErr string // last logged fetch failure
+}
+
+// Switched reports whether Check handed the agent to the other runtime; the
+// runner then returns runtimeswitch.ExitCode from run.
+func (r *profileReloader) Switched() bool {
+	return r != nil && r.switched
 }
 
 // Check applies a new profile_revision, if Hive has one. It fails open: a
 // Hive that cannot be reached never delays a turn by more than Timeout. It
 // reports whether the runner switched to another profile.
 func (r *profileReloader) Check(ctx context.Context) bool {
-	if r == nil {
+	if r == nil || r.switched {
 		return false
 	}
 	timeout := r.Timeout
@@ -59,6 +77,9 @@ func (r *profileReloader) Check(ctx context.Context) bool {
 		if ctx.Err() != nil {
 			return false
 		}
+		if hive.AuthorizationRejected(err) && r.Rejected != nil {
+			r.Rejected()
+		}
 		if msg := profileboot.Sanitize(err); msg != r.fetchErr {
 			r.fetchErr = msg
 			r.Logf("checking Hive for a new profile failed; keeping profile_revision %d: %s", r.Applied(), msg)
@@ -71,6 +92,10 @@ func (r *profileReloader) Check(ctx context.Context) bool {
 	}
 	revision, applied := p.ProfileRevision, r.Applied()
 	if revision == applied || revision == r.skipped {
+		return false
+	}
+	if r.Switch != nil && r.Switch(p.Runtime) {
+		r.switched = true
 		return false
 	}
 	if err := r.Apply(ctx, p); err != nil {
@@ -91,6 +116,7 @@ func appliedProfile(cfg config.Config) hive.AppliedProfile {
 	return hive.AppliedProfile{
 		AppliedProfileRevision: cfg.ProfileRevision,
 		Runtime:                config.RuntimeName,
+		Runtimes:               runtimeswitch.Served(os.Getenv, config.RuntimeName),
 		Harness:                cfg.ACPMode,
 		Model:                  cfg.Model,
 	}

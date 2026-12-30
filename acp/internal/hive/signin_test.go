@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-package signin
+package hive
 
 import (
 	"context"
@@ -12,9 +12,10 @@ import (
 	"testing"
 
 	"github.com/Work-Fort/Adjutant/acp/internal/config"
+	"github.com/Work-Fort/Adjutant/acp/internal/signin"
 )
 
-func TestClientRoutesAndErrors(t *testing.T) {
+func TestSignInClientRoutesAndErrors(t *testing.T) {
 	var got []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
@@ -30,7 +31,7 @@ func TestClientRoutesAndErrors(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	c, err := NewClient(srv.URL+"/", "tok", config.TLSConfig{})
+	c, err := NewSignInClient(srv.URL+"/", "tok", config.TLSConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,8 +43,8 @@ func TestClientRoutesAndErrors(t *testing.T) {
 	if _, found, err := c.GetSealed(ctx, "a"); err != nil || found {
 		t.Fatalf("%v %v", found, err)
 	}
-	err = c.PutState(ctx, "a", State{State: StateFailed, StartID: "s1"})
-	var se *StatusError
+	err = c.PutState(ctx, "a", signin.State{State: signin.StateFailed, StartID: "s1"})
+	var se *signin.StatusError
 	if !errors.As(err, &se) || se.Status != 409 || strings.Contains(err.Error(), "BODY-SECRET") {
 		t.Fatalf("%v", err)
 	}
@@ -52,9 +53,9 @@ func TestClientRoutesAndErrors(t *testing.T) {
 	}
 }
 
-func TestMalformedListIsAnError(t *testing.T) {
+func TestMalformedSignInListIsAnError(t *testing.T) {
 	for _, body := range []string{``, `{}`, `[{"account":"a"}]`, `[{"account":"a","kind":"k"},{"account":"a","kind":"k"}]`, `"x"`} {
-		if _, err := parseAccounts([]byte(body)); err == nil {
+		if _, err := parseSignIns([]byte(body)); err == nil {
 			t.Fatalf("accepted %q", body)
 		}
 	}
@@ -69,8 +70,8 @@ func TestSignInsOldAndNewFormat(t *testing.T) {
 		// A field that does not decode is left out, the entry kept.
 		`{"sign_ins":[{"account":"a","kind":"claude-acp","credential_ref":"a","state":"connected","connected":true,"start_requested_at":"soon","later":1}]}`,
 	} {
-		list, err := parseAccounts([]byte(body))
-		want := Account{Account: "a", Kind: "claude-acp", CredentialRef: "a", State: "connected", Connected: true}
+		list, err := parseSignIns([]byte(body))
+		want := signin.Account{Account: "a", Kind: "claude-acp", CredentialRef: "a", State: "connected", Connected: true}
 		if err != nil || len(list) != 1 || list[0] != want {
 			t.Fatalf("%s: %+v %v", body, list, err)
 		}

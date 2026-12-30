@@ -43,11 +43,13 @@ import (
 	"github.com/Work-Fort/Adjutant/native/internal/privdrop"
 	"github.com/Work-Fort/Adjutant/native/internal/profileboot"
 	"github.com/Work-Fort/Adjutant/native/internal/retry"
+	"github.com/Work-Fort/Adjutant/native/internal/runtimeswitch"
 	"github.com/Work-Fort/Adjutant/native/internal/shell"
 	"github.com/Work-Fort/Adjutant/native/internal/skills"
 	"github.com/Work-Fort/Adjutant/native/internal/spawn"
 	"github.com/Work-Fort/Adjutant/native/internal/usagelog"
 	"github.com/Work-Fort/Adjutant/native/internal/watch"
+	"github.com/Work-Fort/Adjutant/native/internal/webhook"
 	"github.com/Work-Fort/Adjutant/native/internal/websearch"
 	"github.com/Work-Fort/Adjutant/native/internal/workspace"
 	"github.com/Work-Fort/Adjutant/native/internal/wrapup"
@@ -69,6 +71,10 @@ const credentialPoll = 5 * time.Second
 
 // The time limit of a worker, replaced by tests.
 var startLimits = wrapup.StartLimits
+
+// newResponsesClient builds the responses-loop client; tests replace it, because
+// ChatGPT plan usage only accepts an api.openai.com base URL.
+var newResponsesClient = llm.NewResponsesClient
 
 const defaultBootstrapPrompt = `You are a WorkFort agent running inside a container environment.
 Use your bash tool and installed CLI utilities (such as sharkfin, git, mise, jq, and curl) to inspect context and carry out tasks.
@@ -110,6 +116,11 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == cron.Action {
 		os.Exit(cron.RunCLI(os.Args[2:], os.Getenv, os.Stdout, os.Stderr))
 	}
+	// `drain` is a pure socket client: it must never drop privileges or migrate
+	// state, also when exec'd as root (it finds the runner's socket by itself).
+	if len(os.Args) > 1 && os.Args[1] == "drain" {
+		os.Exit(drain.RunCLI(os.Args[2:], os.Getenv, os.Stdout, os.Stderr))
+	}
 	setupIsolation()
 	if len(os.Args) > 1 && os.Args[1] == check.Command {
 		os.Exit(run(append([]string{"--" + check.Command}, os.Args[2:]...), os.Stdin, os.Stdout))
@@ -128,6 +139,10 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		return 1
 	}
 	holdTarget = readHoldTarget(os.Getenv)
+	// The handoff writer proof comes from provisioning and stays runner-side:
+	// one inherited from the environment is dropped, so that no child (nor
+	// any library reading the environment) sees it.
+	_ = os.Unsetenv(hive.HandoffContextEnv)
 
 	if len(args) > 0 && args[0] == "models" {
 		return runModels(args[1:], stdout)
@@ -153,6 +168,16 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 	if fs.NArg() > 0 {
 		log.Printf("adjutant-native: unexpected positional arguments: %v", fs.Args())
 		return usageError()
+	}
+	// A vsock:// base URL is only for a standalone isolated --prompt-file
+	// run: refuse every other mode before anything reaches the network.
+	// It reads only the environment, before any file, device or network.
+	if err := config.CheckVsockRun(os.Environ(), *promptFile != "" && !*checkFlag && !*authKeeperFlag); err != nil {
+		log.Printf("adjutant-native: config error: %v", err)
+		return usageError()
+	}
+	if config.UsesVsock(os.Environ()) {
+		return runVsockPrompt(*promptFile, stdin, stdout)
 	}
 	if *checkFlag {
 		if *checkTimeout <= 0 {
@@ -216,9 +241,11 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 	if !oneShot {
 		defer livez.Serve(strings.TrimSpace(os.Getenv(livez.AddrEnv)), &live, logf).Close()
 	}
-	// A phone Nexus forwards into the VM: connect adb before the agent starts;
-	// the bash tool then inherits ADB_VENDOR_KEYS and ANDROID_SERIAL.
-	device.Connect(ctx, device.Options{Logf: logf})
+	// Phones Nexus lends to the VM: connect adb before the agent starts;
+	// the bash tool then inherits NEXUS_DEVICE_ADB, ANDROID_SERIAL,
+	// NEXUS_DEVICE_SERIAL and NEXUS_DEVICE_BROWSER.
+	// Phones lent or taken back later are followed in the background.
+	device.Start(ctx, device.Options{Logf: logf})
 
 	var (
 		cfg  config.Config
@@ -285,6 +312,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		if code == 0 {
 			webhooks = startWebhooks(cfg, logf)
 			setWebhookAgent(cfg.AgentName)
+			setWebhookAgentID(prov.Agent.ID)
 		}
 		if code == 0 && flowWorker {
 			reportState()
@@ -295,6 +323,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		}
 		webhooks = startWebhooks(cfg, logf)
 		setWebhookAgent(cfg.AgentName)
+		setWebhookAgentID("") // until Hive provides it
 		ctl = drain.NewController(drain.Options{
 			IdleTimeout:  cfg.DrainIdleTimeout,
 			AuthShareDir: cfg.AuthShareDir,
@@ -318,13 +347,18 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		endBoot = ctl.HoldBoot(ctx)
 		defer func() {
 			// A drained runner does not exit on its own, also if a boot step fails.
-			if booting && code != 0 && !ctl.WaitRunning(ctx) {
+			// A hand-over is no failure: the supervisor must see its exit code.
+			if booting && code != 0 && code != runtimeswitch.ExitCode && !ctl.WaitRunning(ctx) {
 				log.Printf("adjutant-native: shutting down")
 				code = 0
 			}
 		}()
 		base = cfg
 		prov, code = bootstrapFromHive(ctx, cfg)
+		setWebhookAgentID(prov.Agent.ID)
+		if code == 0 && handOff(provisionedRuntime(prov)) {
+			return runtimeswitch.ExitCode
+		}
 		if code == 0 {
 			reportState() // idle, also while a profile cannot be used
 			metadata = &watch.MetadataPublisher{SharkfinBin: cfg.SharkfinBin, Logf: logf}
@@ -373,6 +407,8 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 			} else {
 				again.Profile = prov.Profile // the dispatch profile, if any, stays
 				prov = again
+				setWebhookAgentID(prov.Agent.ID)
+				hookAgent = resolvePromptDoneAgent(cfg, prov)
 			}
 		}
 		logMemory("startup", cfg, sent, prov)
@@ -399,6 +435,13 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 	var bindings toolBindings
 	bindings.Set(prov.ToolBindings)
 	bashEnv = append(bashEnv, bindings.Environ(cfg)...)
+	// The session's handoff writer proof stays runner-side: no shell, job,
+	// worker or one-shot ever gets it. Only the save_handoff tool of an
+	// authorized handoff turn uses it (handoffTurn), through the Keeper. It stays the one of this boot also when
+	// provisioning is read again, so that Hive refuses notes derived from
+	// history built with permissions the agent has lost since, and it is
+	// dropped for good on a revocation (Keeper.Revoke turns writes off in the
+	// Keeper and its HandoffClient for the rest of the boot).
 	var author gitauthor.Author       // of a worker
 	var reporter *handinreport.Sender // posts a worker's hand-in report
 	if flowWorker {
@@ -420,11 +463,11 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 	headlessDefault := *promptFile != "" && !cfg.BootstrapFileSet
 	var note *handoff.Keeper // nil (does nothing) without Hive and for one-shot runs
 	if cfg.HiveURL != "" && !oneShot {
-		store, err := hive.NewHandoffClient(cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, cfg.HiveRetryInterval)
+		store, err := hive.NewHandoffClient(cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, cfg.HiveRetryInterval, prov.HandoffContextRef)
 		if err != nil {
 			log.Printf("adjutant-native: handoff notes unavailable: %v", err)
 		} else {
-			note = handoff.Open(ctx, store, prov.Handoff, cfg.StateDir, logf)
+			note = handoff.Open(ctx, store, prov.Handoff, cfg.StateDir, prov.HandoffContextRef != "", logf)
 		}
 	}
 	promptName, promptProv := agentName, prov
@@ -450,44 +493,111 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 	runner := loop.NewRunner(llmClient, model, systemPrompt(), cfg, bashEnv, nil)
 	usage := usagelog.New(cfg.StateDir, cfg.Provider, cfg.Account, model, logf)
 	turnSession.Store(&sessionInfo{id: usage.SessionID()})
+	attribution := usagelog.AttributionFromEnv(webhookRuntime, os.Getenv)
+	attribution.AgentID = currentWebhookAgentID()
+	usage.SetAttribution(attribution)
 	runner.SetResponseFunc(usage.Append)
+	// inTurn runs fn as one turn and returns the turn ID that its usage and
+	// limit lines share with its turn.finished webhook.
+	inTurn := func(fn func()) string {
+		turnID := webhook.NewEventID()
+		usage.SetTurnID(turnID)
+		defer usage.SetTurnID("")
+		fn()
+		return turnID
+	}
 	if flowWorker {
 		runner.SetWorkerLog(logf)
 	}
 	if cfg.HiveURL != "" {
-		runner.SetSystemPromptRefresher(func(refreshCtx context.Context) (string, error) {
+		// Before each compaction and handoff summary the runner refreshes the
+		// agent's authorization, so that no request built from the history
+		// carries a stale system prompt. Anything loaded earlier that Hive no
+		// longer provides (a document, memory, the agent's access) makes the
+		// runner discard the history instead of summarizing it. A refresh that
+		// fails otherwise is an error: the runner then sends nothing built
+		// from the history rather than the last known, unverified prompt.
+		loaded := newLoadedContext(prov)
+		// dropHandoffProof turns the save_handoff tool off once permissions
+		// were revoked (also mid handoff turn); note.Revoke has turned
+		// handoff writes off for the rest of the boot, so no note derived
+		// from the revoked history is written, also after access returns.
+		dropHandoffProof := func() {
+			runner.SetHandoffSaver(nil)
+		}
+		runner.SetAuthorizationRefresher(func(refreshCtx context.Context) (loop.Authorization, error) {
 			q := memoryQuery(cfg, model)
 			refreshed, refErr := fetchProvisioning(refreshCtx, cfg, 2, q)
 			if refErr != nil {
-				// Rebuild from the last known state, which drops a used handoff note.
-				log.Printf("adjutant-native: provisioning refresh failed during compaction: %v", refErr)
-				return systemPrompt(), nil
+				if !authorizationRejected(refErr) {
+					log.Printf("adjutant-native: provisioning refresh failed; nothing is sent from the conversation until authorization is verified: %v", refErr)
+					return loop.Authorization{}, refErr
+				}
+				log.Printf("adjutant-native: Hive rejected the agent; discarding the conversation and all Hive context: %v", refErr)
+				note.Revoke(refreshCtx)
+				dropHandoffProof()
+				promptProv = withoutHiveContext(promptProv)
+				loaded = newLoadedContext(promptProv)
+				return loop.Authorization{SystemPrompt: systemPrompt(), Revoked: true}, nil
 			}
 			logMemory("refresh", cfg, q, refreshed)
+			revoked := loaded.revokedBy(refreshed)
+			if revoked {
+				log.Printf("adjutant-native: context loaded earlier was revoked; discarding the conversation")
+				// The pending handoff note came from the revoked context: no
+				// rebuild of the prompt may carry it again.
+				note.Revoke(refreshCtx)
+				dropHandoffProof()
+				loaded = newLoadedContext(refreshed)
+			} else {
+				loaded.add(refreshed)
+			}
 			promptName, promptProv = cfg.AgentName, refreshed
 			if refreshed.Agent.Name != "" {
 				promptName = refreshed.Agent.Name
 			}
+			setWebhookAgentID(refreshed.Agent.ID)
+			usage.SetAgentID(refreshed.Agent.ID)
 			hookAgent = resolvePromptDoneAgent(cfg, refreshed)
-			return systemPrompt(), nil
+			return loop.Authorization{SystemPrompt: systemPrompt(), Revoked: revoked}, nil
 		})
 	}
-
+	// authorizedForHandoff refreshes the agent's authorization before a
+	// handoff note is derived from the conversation. It is false when that
+	// cannot be verified or context loaded earlier was revoked: no note may
+	// then be written from it.
+	authorizedForHandoff := func(ctx context.Context) bool {
+		revoked, err := runner.RefreshAuthorization(ctx)
+		switch {
+		case err != nil:
+			log.Printf("adjutant-native: skipping the handoff turn: %v", err)
+			return false
+		case revoked:
+			log.Printf("adjutant-native: skipping the handoff turn: context loaded earlier was revoked")
+			return false
+		}
+		return true
+	}
+	errHandoffSkipped := errors.New("handoff skipped: authorization was revoked or could not be verified")
+	skippedHandoff := func(context.Context) (string, error) { return "", errHandoffSkipped }
 	if oneShot {
 		log.Printf("adjutant-native: running one-shot prompt as %s (provider=%s, harness=%s, model=%s, workspace=%s, bytes=%d)", agentName, cfg.Provider, cfg.Harness, model, cfg.Workspace, len(oneShotPrompt))
 		turn := func(turnCtx context.Context, prompt string) (string, error) {
 			started := time.Now()
 			var reply string
-			err := holdTurn(turnCtx, "worker turn", func(turnCtx context.Context) (err error) {
-				state.Begin()
-				defer state.End()
-				reply, err = runner.HandleBurst(turnCtx, prompt)
-				return err
+			var err error
+			turnID := inTurn(func() {
+				err = holdTurn(turnCtx, "worker turn", func(turnCtx context.Context) (err error) {
+					state.Begin()
+					defer state.End()
+					reply, err = runner.HandleBurst(turnCtx, prompt)
+					return err
+				})
 			})
 			if err != nil && ctx.Err() == nil && turnCtx.Err() != nil && !errors.Is(err, turnCtx.Err()) {
 				err = fmt.Errorf("%w: %v", turnCtx.Err(), err) // reported as a timeout
 			}
-			runPromptDone(ctx, cfg, agentName, hookAgent, model, runner.LastTurnUsage(), time.Since(started), err)
+			runPromptDone(ctx, cfg, agentName, hookAgent, model, turnID, runner.LastTurnUsage(), time.Since(started), err)
 			return reply, err
 		}
 		if flowWorker {
@@ -575,13 +685,32 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 	handoffTurn := func(ctx context.Context, prompt string) func(context.Context) (string, error) {
 		turnCtx, cancel := context.WithTimeout(ctx, cfg.HandoffTimeout)
 		defer cancel()
+		if !authorizedForHandoff(turnCtx) {
+			return skippedHandoff
+		}
 		publishMetadata()
 		started := time.Now()
 		state.Begin()
-		_, err := runner.HandleBurst(turnCtx, prompt+background.HandoffNotice())
+		var err error
+		if note.CanSave() {
+			// The agent saves its note with the save_handoff tool, which
+			// Puts it runner-side: the proof never reaches a tool process,
+			// and the Put receipt names the note as this drain's. A
+			// revocation during the turn turns it off (dropHandoffProof).
+			runner.SetHandoffSaver(note.SaveFromTurn)
+			defer runner.SetHandoffSaver(nil)
+		}
+		turnID := inTurn(func() { _, err = runner.HandleBurstAbortingOnRevocation(turnCtx, prompt+background.HandoffNotice()) })
 		live.Progress()
 		state.End()
-		runPromptDone(ctx, cfg, agentName, hookAgent, model, runner.LastTurnUsage(), time.Since(started), err)
+		runPromptDone(ctx, cfg, agentName, hookAgent, model, turnID, runner.LastTurnUsage(), time.Since(started), err)
+		if errors.Is(err, loop.ErrAuthorizationRevoked) {
+			// A compaction during the turn found a revocation: the turn
+			// stopped before another request, and no note may be written
+			// from the conversation it had.
+			log.Printf("adjutant-native: handoff turn aborted: %v", err)
+			return skippedHandoff
+		}
 		if err != nil {
 			log.Printf("adjutant-native: handoff turn failed: %v", err)
 		} else {
@@ -592,10 +721,12 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 			defer cancel()
 			started := time.Now()
 			state.Begin()
-			summary, err := runner.SummarizeForHandoff(sumCtx, hive.MaxHandoffBytes)
+			var summary string
+			var err error
+			turnID := inTurn(func() { summary, err = runner.SummarizeForHandoff(sumCtx, hive.MaxHandoffBytes) })
 			live.Progress()
 			state.End()
-			runPromptDone(ctx, cfg, agentName, hookAgent, model, runner.LastTurnUsage(), time.Since(started), err)
+			runPromptDone(ctx, cfg, agentName, hookAgent, model, turnID, runner.LastTurnUsage(), time.Since(started), err)
 			return summary, err
 		}
 	}
@@ -682,6 +813,35 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 	applied := hive.NewAppliedReporter(cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, logf)
 	applied.Report(ctx, appliedProfile(cfg, model))
 	reloader := newProfileReloader(ctx, base, &cfg, &model, &bashEnv, &bindings, runner, usage, ctl, publishMetadata, applied, logf)
+	if reloader != nil {
+		// Before a runtime switch, hand the conversation over as a handoff
+		// note, which the other runtime resumes from: written by the agent, or
+		// during a provider-limit backoff, when no model call can succeed, as
+		// a transcript the runner writes itself.
+		reloader.Switch = func(runtime string) bool {
+			if runtimeswitch.Target(os.Getenv, config.RuntimeName, runtime) == "" {
+				return false
+			}
+			turn := handoffTurn
+			if kept.Blocked() || cfg.HandoffTimeout <= 0 {
+				turn = func(ctx context.Context, _ string) func(context.Context) (string, error) {
+					if !authorizedForHandoff(ctx) {
+						return skippedHandoff
+					}
+					return func(context.Context) (string, error) {
+						return runner.TranscriptForHandoff(hive.MaxHandoffBytes), nil
+					}
+				}
+			}
+			if !holdGate.Closed() {
+				note.Save(ctx, answered, func(ctx context.Context) (string, error) {
+					p, err := fetchProvisioning(ctx, cfg, 2, hive.ProvisioningQuery{Model: model})
+					return p.ShutdownHandoffPrompt, err
+				}, turn)
+			}
+			return handOff(runtime)
+		}
+	}
 
 	var turnMu sync.Mutex
 	var turnActive bool
@@ -852,13 +1012,22 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		}
 
 		// A profile saved in Hive with apply_immediately: false applies here.
-		reloader.Check(ctx)
+		if reloader.Check(ctx); reloader.Switched() {
+			return runtimeswitch.ExitCode
+		}
 
 		turnMu.Lock()
 		turnActive = true
 		turnMu.Unlock()
 
 		turnText := notice + burst
+		// rawFresh is the only part of turnText supplied as fresh input. A
+		// resume or retry turn has none that can be told apart from its
+		// scaffolding: a revocation during it ends the turn (not retried).
+		rawFresh := ""
+		if !resumeOnly && !retrying {
+			rawFresh = burst
+		}
 		if retrying {
 			turnText = notice + kept.Prompt(burst)
 		}
@@ -884,15 +1053,24 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		publishMetadata()
 		started := time.Now()
 		state.Begin()
-		err := holdTurn(ctx, "turn", func(ctx context.Context) error {
-			return turnBudget(cfg, runner.SetNoticeFunc).Run(ctx, turnText, func(ctx context.Context, text string) error {
-				_, err := runner.HandleBurst(ctx, text)
-				return err
+		var err error
+		turnID := inTurn(func() { // the last turn after a used-up budget is part of it
+			err = holdTurn(ctx, "turn", func(ctx context.Context) error {
+				return turnBudget(cfg, runner.SetNoticeFunc).Run(ctx, turnText, func(ctx context.Context, text string) error {
+					// After a revocation only rawFresh survives, never the
+					// recent context, notices or resume instructions around it.
+					raw := text
+					if text == turnText {
+						raw = rawFresh
+					}
+					_, err := runner.HandleBurstWithRawInput(ctx, text, raw)
+					return err
+				})
 			})
 		})
 		live.Progress()
 		state.End()
-		runPromptDone(ctx, cfg, agentName, hookAgent, model, runner.LastTurnUsage(), time.Since(started), err)
+		runPromptDone(ctx, cfg, agentName, hookAgent, model, turnID, runner.LastTurnUsage(), time.Since(started), err)
 
 		turnMu.Lock()
 		turnActive = false
@@ -956,7 +1134,8 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 // exit status (2 = configuration error, do not restart-loop); exitCode gives
 // the one of a configuration error. A worker's dispatch profile
 // (ADJUTANT_DISPATCH_PROFILE_JSON) replaces the Hive profile; if it cannot be
-// used, the code is 2, or worker.ExitSignIn for a missing secret.
+// used, the code is 2, or worker.ExitSignIn for a missing secret. The code is
+// runtimeswitch.ExitCode after a hand-over to the other runtime.
 func resolveConfig(ctx context.Context, exitCode func(error) int, worker bool) (config.Config, hive.ProvisioningResponse, int) {
 	return resolveConfigOpts(ctx, exitCode, worker, false)
 }
@@ -966,6 +1145,12 @@ func resolveConfig(ctx context.Context, exitCode func(error) int, worker bool) (
 // env config instead of failing.
 func resolveConfigOpts(ctx context.Context, exitCode func(error) int, worker, allowNonAgent bool) (config.Config, hive.ProvisioningResponse, int) {
 	var prov hive.ProvisioningResponse
+	// The dispatch profile decides the runtime of a worker, not the Hive
+	// profile. The env config may be for the other runtime only, so this comes
+	// before it is read.
+	if worker && handOff(config.DispatchRuntime(os.Getenv(config.DispatchProfileEnv))) {
+		return config.Config{}, prov, runtimeswitch.ExitCode
+	}
 	base, code := loadConfig(exitCode)
 	if code != 0 {
 		return base, prov, code
@@ -986,6 +1171,9 @@ func resolveConfigOpts(ctx context.Context, exitCode func(error) int, worker, al
 	if dispatch != nil {
 		prov.Profile = dispatch
 		log.Printf("adjutant-native: worker: using the dispatch profile (account=%s, provider=%s, model=%s) instead of the Hive profile", dispatch.Account, dispatch.Provider, dispatch.Model)
+	}
+	if dispatch == nil && handOff(provisionedRuntime(prov)) {
+		return base, prov, runtimeswitch.ExitCode
 	}
 	cfg, err := applyConfig(base, prov.Profile)
 	if err != nil {
@@ -1027,6 +1215,9 @@ func bootstrapFromHiveOpts(ctx context.Context, cfg config.Config, allowNonAgent
 		if allowNonAgent && hive.IsNotAgentError(err) && !errors.Is(err, hive.ErrRuntimeMismatch) {
 			log.Printf("adjutant-native: this Hive identity is not a registered agent (%v); using the env config without a Hive profile", err)
 			return hive.ProvisioningResponse{}, 0
+		}
+		if errors.Is(err, hive.ErrRuntimeMismatch) && !cfg.Dispatched && handOff(provisionedRuntime(prov)) {
+			return prov, runtimeswitch.ExitCode
 		}
 		log.Printf("adjutant-native: hive bootstrap failed: %v", err)
 		if errors.Is(err, hive.ErrRuntimeMismatch) {
@@ -1072,19 +1263,20 @@ func applyConfig(base config.Config, profile *config.Profile) (config.Config, er
 func newCompleter(cfg config.Config) (loop.Completer, error) {
 	if cfg.Harness == config.HarnessAnthropicLoop {
 		return anthropic.NewClient(anthropic.Options{
-			BaseURL:     cfg.OpenAIBaseURL,
-			APIKey:      cfg.OpenAIAPIKey,
-			AuthScheme:  cfg.AnthropicAuthScheme,
-			KeyFile:     cfg.OpenAIAPIKeyFile,
-			TLS:         cfg.OpenAITLS,
-			MaxTokens:   cfg.AnthropicMaxTokens,
-			Thinking:    cfg.AnthropicThinking,
-			Effort:      cfg.AnthropicEffort,
-			PromptCache: cfg.AnthropicPromptCache,
-			MaxRetries:  cfg.LLMMaxRetries,
-			Temperature: cfg.Temperature,
-			TopP:        cfg.TopP,
-			ExtraBody:   cfg.ExtraBody,
+			BaseURL:          cfg.OpenAIBaseURL,
+			APIKey:           cfg.OpenAIAPIKey,
+			AuthScheme:       cfg.AnthropicAuthScheme,
+			KeyFile:          cfg.OpenAIAPIKeyFile,
+			TLS:              cfg.OpenAITLS,
+			MaxTokens:        cfg.AnthropicMaxTokens,
+			Thinking:         cfg.AnthropicThinking,
+			Effort:           cfg.AnthropicEffort,
+			PromptCache:      cfg.AnthropicPromptCache,
+			ServerCompaction: cfg.AnthropicServerCompaction,
+			MaxRetries:       cfg.LLMMaxRetries,
+			Temperature:      cfg.Temperature,
+			TopP:             cfg.TopP,
+			ExtraBody:        cfg.ExtraBody,
 		})
 	}
 	retry := llm.DefaultRetryPolicy()
@@ -1093,7 +1285,7 @@ func newCompleter(cfg config.Config) (loop.Completer, error) {
 		retry.MaxDelay = cfg.LLMRetryMaxDelay
 	}
 	if cfg.Harness == config.HarnessResponsesLoop {
-		return llm.NewResponsesClient(llm.ResponsesOptions{
+		return newResponsesClient(llm.ResponsesOptions{
 			BaseURL:     cfg.OpenAIBaseURL,
 			APIKey:      cfg.OpenAIAPIKey,
 			KeyFile:     cfg.OpenAIAPIKeyFile,
@@ -1227,15 +1419,18 @@ type promptDoneAgent struct {
 	// DisplayName is ADJUTANT_AGENT_DISPLAY_NAME: Hive's agent display name
 	// ("" standalone or when Hive has none).
 	DisplayName string
+	// ID is ADJUTANT_AGENT_ID: Hive's stable agent ID ("" standalone or when
+	// Hive has none; never a name).
+	ID string
 }
 
 // resolvePromptDoneAgent picks the prompt_done hook's agent slug: an explicit
 // ADJUTANT_AGENT_NAME, else Hive's agent ID, else cfg.AgentName (the default);
-// Hive's display name goes in DisplayName.
+// Hive's display name goes in DisplayName and its agent ID in ID.
 func resolvePromptDoneAgent(cfg config.Config, prov hive.ProvisioningResponse) promptDoneAgent {
-	a := promptDoneAgent{Slug: cfg.AgentName, DisplayName: strings.TrimSpace(prov.Agent.Name)}
-	if id := strings.TrimSpace(prov.Agent.ID); !cfg.AgentNameSet && id != "" {
-		a.Slug = id
+	a := promptDoneAgent{Slug: cfg.AgentName, DisplayName: strings.TrimSpace(prov.Agent.Name), ID: strings.TrimSpace(prov.Agent.ID)}
+	if !cfg.AgentNameSet && a.ID != "" {
+		a.Slug = a.ID
 	}
 	return a
 }
@@ -1244,10 +1439,11 @@ func resolvePromptDoneAgent(cfg config.Config, prov hive.ProvisioningResponse) p
 // ADJUTANT_PROMPT_DONE_HOOK resolves to "").
 //
 // It also emits the turn.finished webhook (fail-open, never blocks).
-// agentName is the name reported in the webhook; agent is the hook's slug and
-// display name (see resolvePromptDoneAgent).
-func runPromptDone(ctx context.Context, cfg config.Config, agentName string, agent promptDoneAgent, model string, usage llm.Usage, dur time.Duration, turnErr error) hook.Result {
-	emitTurnFinished(cfg, agentName, model, usage, dur, turnStatus(ctx, turnErr), turnErr)
+// agentName is the name reported in the webhook; agent is the hook's slug,
+// display name and ID (see resolvePromptDoneAgent). turnID is the webhook's
+// turn_id.
+func runPromptDone(ctx context.Context, cfg config.Config, agentName string, agent promptDoneAgent, model, turnID string, usage llm.Usage, dur time.Duration, turnErr error) hook.Result {
+	emitTurnFinished(cfg, agentName, model, turnID, usage, dur, turnStatus(ctx, turnErr), turnErr)
 	return hook.RunPromptDone(ctx, hook.Config{
 		Hook:      cfg.PromptDoneHook,
 		Args:      cfg.PromptDoneArgs,
@@ -1256,6 +1452,7 @@ func runPromptDone(ctx context.Context, cfg config.Config, agentName string, age
 	}, hook.Meta{
 		AgentName:        agent.Slug,
 		AgentDisplayName: agent.DisplayName,
+		AgentID:          agent.ID,
 		Runtime:          "openai",
 		Account:          cfg.Account,
 		Provider:         cfg.Provider,
@@ -1305,6 +1502,9 @@ func readPromptInput(path string, stdin io.Reader) (string, error) {
 
 func composeSystemPrompt(path string, headlessDefault bool, agentName string, prov hive.ProvisioningResponse, budget hive.MemoryBudget) string {
 	base := loadBootstrapPrompt(path, headlessDefault, agentName)
+	if prov.MemoryDisabled {
+		base = hive.StripMemoryGuidance(base)
+	}
 	formatted := hive.FormatProvisioning(prov, budget)
 	if formatted == "" {
 		return base

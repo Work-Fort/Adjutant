@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/Work-Fort/Adjutant/acp/internal/config"
+	"github.com/Work-Fort/Adjutant/acp/internal/hive"
 )
 
 func (p *profileHive) reported() string {
@@ -263,5 +264,34 @@ func TestTurnBoundaryHarnessCleanup(t *testing.T) {
 	d.waitReady(8)
 	if d.file(token) != "" || d.file(tokenMarker) != "" || d.file(credentials) == "" {
 		t.Fatal("wrong sign-ins after switch to Claude")
+	}
+}
+
+// Check calls Rejected on HTTP 401 and 403 only: an outage of the optional
+// profile poll is tolerated.
+func TestProfileReloaderRejected(t *testing.T) {
+	var fetchErr error
+	rejected := 0
+	r := &profileReloader{
+		Fetch:    func(context.Context) (*config.Profile, error) { return nil, fetchErr },
+		Applied:  func() int64 { return 3 },
+		Apply:    func(context.Context, *config.Profile) error { return nil },
+		Rejected: func() { rejected++ },
+		Logf:     func(string, ...any) {},
+	}
+	ctx := context.Background()
+	for _, err := range []error{&hive.HTTPError{Status: 503}, errors.New("connection refused")} {
+		fetchErr = err
+		r.Check(ctx)
+	}
+	if rejected != 0 {
+		t.Fatalf("an outage called Rejected %d times", rejected)
+	}
+	for _, status := range []int{401, 403} {
+		fetchErr = fmt.Errorf("fetch: %w", &hive.HTTPError{Status: status})
+		r.Check(ctx)
+	}
+	if rejected != 2 {
+		t.Fatalf("Rejected called %d times, want 2", rejected)
 	}
 }

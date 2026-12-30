@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package hold
+
+import (
+	"context"
+
+	adjutantv1 "github.com/Work-Fort/Proto/gen/go/workfort/adjutant/v1"
+	commonv1 "github.com/Work-Fort/Proto/gen/go/workfort/common/v1"
+	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
+	"google.golang.org/protobuf/proto"
+
+	"github.com/Work-Fort/Adjutant/native/internal/holdclient"
+)
+
+// The Gate knows only the plain types of hold.go; this file translates them
+// from and to the wire types of the hold client and the state file.
+
+// InterruptFromProto is in as the Gate's type, nil for nil.
+func InterruptFromProto(in *adjutantv1.RunnerInterrupt) *Interrupt {
+	if in == nil {
+		return nil
+	}
+	return &Interrupt{
+		HoldID: in.GetHoldId(), Generation: in.GetGeneration(),
+		Attempt: attemptFromProto(in.GetAttempt()), Reason: in.GetReason(),
+	}
+}
+
+func releaseFromProto(rel *adjutantv1.RunnerRelease) *Release {
+	if rel == nil {
+		return nil
+	}
+	return &Release{HoldID: rel.GetHoldId(), Generation: rel.GetGeneration()}
+}
+
+func attemptFromProto(a *commonv1.AgentAttempt) Attempt {
+	if w := a.GetWorker(); w != nil {
+		return Attempt{Kind: AttemptWorker, SpawnAttemptID: w.GetSpawnAttemptId(), VMID: w.GetVmId()}
+	}
+	if r := a.GetAgent(); r != nil {
+		return Attempt{Kind: AttemptAgent, IncarnationID: r.GetIncarnationId()}
+	}
+	return Attempt{}
+}
+
+// proto is a as its wire type, nil when it names no attempt.
+func (a Attempt) proto() *commonv1.AgentAttempt {
+	switch a.Kind {
+	case AttemptWorker:
+		return holdclient.WorkerAttempt(a.SpawnAttemptID, a.VMID)
+	case AttemptAgent:
+		return holdclient.AgentAttempt(a.IncarnationID)
+	}
+	return nil
+}
+
+// heldProto is in as the hold that the hold client resumes, nil for nil.
+func heldProto(in *Interrupt) *flowv1.Hold {
+	if in == nil {
+		return nil
+	}
+	return &flowv1.Hold{HoldId: in.HoldID, Generation: in.Generation, Attempt: in.Attempt.proto()}
+}
+
+// Handler returns the hold client's delivery callback. A hold whose attempt
+// is own latches the gate, and so does one that the gate already holds by its
+// hold_id (stored before a restart, for the old incarnation) or that names the
+// hold of a corrupt state file; holds for other attempts are logged and left
+// alone. A release reopens the gate only when its hold_id and generation
+// match (Release). onLatch, if set, receives the report.
+func (g *Gate) Handler(own *commonv1.AgentAttempt, onLatch func(*Interrupt, Report)) func(context.Context, holdclient.Event) {
+	return func(ctx context.Context, ev holdclient.Event) {
+		switch {
+		case ev.Kind == holdclient.KindRelease && ev.Release != nil:
+			g.Release(releaseFromProto(ev.Release))
+			return
+		case ev.Kind != holdclient.KindHold || ev.Interrupt == nil:
+			return
+		}
+		if !proto.Equal(ev.Interrupt.GetAttempt(), own) && !g.holding(ev.Interrupt.GetHoldId()) {
+			g.logf("hold: ignored hold %s: not for this attempt", ev.Interrupt.GetHoldId())
+			return
+		}
+		in := InterruptFromProto(ev.Interrupt)
+		rep := g.Latch(ctx, in)
+		if rep.Latched && onLatch != nil {
+			onLatch(in, rep)
+		}
+	}
+}

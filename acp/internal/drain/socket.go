@@ -73,6 +73,25 @@ func SocketPath(getenv func(string) string) string {
 	return filepath.Join(stateDir, "run", "adjutant-drain.sock")
 }
 
+// IsolatedSocketPath is where a runner that dropped privileges itself listens:
+// run/adjutant-drain.sock under its own state dir, /var/lib/adjutant/state. A
+// variable so tests can point it elsewhere.
+var IsolatedSocketPath = "/var/lib/adjutant/state/run/adjutant-drain.sock"
+
+// ClientSocketPaths returns the sockets a control client tries, in order. An
+// explicit ADJUTANT_DRAIN_SOCKET is the only one. Otherwise the client cannot
+// tell whether the runner dropped privileges itself (it listens on
+// IsolatedSocketPath) or was started unprivileged (SocketPath), so it tries the
+// isolated socket first and SocketPath second. Clients never run the isolation
+// setup themselves: a control call must not migrate state or write files.
+func ClientSocketPaths(getenv func(string) string) []string {
+	fallback := SocketPath(getenv)
+	if strings.TrimSpace(getenv("ADJUTANT_DRAIN_SOCKET")) != "" || filepath.Clean(fallback) == filepath.Clean(IsolatedSocketPath) {
+		return []string{fallback}
+	}
+	return []string{IsolatedSocketPath, fallback}
+}
+
 // Server answers drain control requests on a unix socket.
 type Server struct {
 	ln net.Listener
@@ -193,9 +212,11 @@ func Call(path, action string, payload, result any) error {
 	return json.Unmarshal(resp.Result, result)
 }
 
-// call sends a drain action to the runner listening on path.
-func call(path, action string) (response, error) {
-	resp, err := exchange(path, request{Action: action})
+// call sends a drain action to the first of paths that accepts a connection
+// (see ClientSocketPaths). A socket that is absent, stale or not accessible
+// (dial fails) moves on to the next; a runner that answers is final.
+func call(paths []string, action string) (response, error) {
+	resp, err := exchangeFirst(paths, request{Action: action})
 	if err != nil {
 		return response{}, err
 	}
@@ -208,7 +229,19 @@ func call(path, action string) (response, error) {
 
 // exchange performs one control exchange with the runner listening on path.
 func exchange(path string, req request) (response, error) {
-	conn, err := net.DialTimeout("unix", path, ioTimeout)
+	return exchangeFirst([]string{path}, req)
+}
+
+// exchangeFirst performs one control exchange with the runner on the first of
+// paths it can connect to. If none accepts, the error is the last path's.
+func exchangeFirst(paths []string, req request) (response, error) {
+	var conn net.Conn
+	err := errors.New("no control socket")
+	for _, path := range paths {
+		if conn, err = net.DialTimeout("unix", path, ioTimeout); err == nil {
+			break
+		}
+	}
 	if err != nil {
 		return response{}, fmt.Errorf("runner unreachable (not running, or still starting): %w", err)
 	}

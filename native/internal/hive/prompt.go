@@ -25,6 +25,8 @@ type MemoryBudget struct {
 // guardrails take precedence. Each memory level also says how many reference
 // documents Hive left out. It returns an empty string when the payload has no
 // base prompts, assignment, role documents, memory, or reference documents.
+// When Hive disabled memory (MemoryDisabled), it renders no memory sections and
+// no reference document hints at all.
 func FormatProvisioning(resp ProvisioningResponse, budget MemoryBudget) string {
 	var sections []string
 
@@ -37,6 +39,9 @@ func FormatProvisioning(resp ProvisioningResponse, budget MemoryBudget) string {
 	}
 	if section := formatRoles(resp.Roles); section != "" {
 		sections = append(sections, section)
+	}
+	if resp.MemoryDisabled {
+		return strings.Join(sections, "\n\n")
 	}
 	if section := formatMemory("Organization Memory", resp.OrgMemory, budget.Org, "--level org", resp.ReferenceCounts.Org); section != "" {
 		sections = append(sections, section)
@@ -62,6 +67,21 @@ func FormatProvisioning(resp ProvisioningResponse, budget MemoryBudget) string {
 	}
 
 	return strings.Join(sections, "\n\n")
+}
+
+// StripMemoryGuidance removes the lines of a bootstrap prompt that tell the
+// agent to use Hive memory (any line naming `hive memory`). Runners apply it when
+// Hive disabled memory for the agent (ProvisioningResponse.MemoryDisabled).
+func StripMemoryGuidance(text string) string {
+	lines := strings.Split(text, "\n")
+	kept := lines[:0]
+	for _, line := range lines {
+		if strings.Contains(strings.ToLower(line), "hive memory") {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	return strings.Join(kept, "\n")
 }
 
 func formatBasePrompts(prompts []ProvisioningBasePrompt) string {

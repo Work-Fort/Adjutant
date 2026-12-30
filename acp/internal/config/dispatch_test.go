@@ -35,3 +35,18 @@ func TestParseDispatchProfile(t *testing.T) {
 		}
 	}
 }
+
+func TestDispatchRuntime(t *testing.T) {
+	for raw, want := range map[string]string{
+		"":                "",
+		`{"account":`:     "",
+		`"adjutant-acp"`:  "",
+		`{"account":"a"}`: "",
+		`{"account":"a","runtime":" adjutant-acp "}`: "adjutant-acp",
+		`{"runtime":"native"}`:                       "native",
+	} {
+		if got := DispatchRuntime(raw); got != want {
+			t.Errorf("DispatchRuntime(%q) = %q, want %q", raw, got, want)
+		}
+	}
+}

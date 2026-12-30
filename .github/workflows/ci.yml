@@ -51,12 +51,17 @@ jobs:
             tools-updater/test_tools_updater.sh \
             .mise/tasks/native/* \
             .mise/tasks/acp/* \
+            .mise/tasks/combined/* \
             .mise/tasks/tools-updater/* \
             .mise/tasks/check/* \
             .mise/tasks/job/* \
             scripts/*.sh \
             acp/start.sh \
-            native/start.sh
+            native/start.sh \
+            combined/*.sh
+
+      - name: Test the runtime supervisor
+        run: bash combined/supervise_test.sh
 
       - name: Check that all images bundle the same tools
         run: bash .mise/tasks/check/bundled-tools
@@ -132,6 +137,18 @@ jobs:
             runner: ubuntu-24.04-arm
             context: ./acp
             file: ./acp/Dockerfile
+          # One image with both runtimes and the runtime supervisor
+          # (wi_740014f0); built from the repository root.
+          - variant: combined
+            platform: linux/amd64
+            runner: ubuntu-latest
+            context: .
+            file: ./combined/Dockerfile
+          - variant: combined
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+            context: .
+            file: ./combined/Dockerfile
           - variant: tools-updater
             platform: linux/amd64
             runner: ubuntu-latest

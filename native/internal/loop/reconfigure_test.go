@@ -49,3 +49,26 @@ func TestReconfigureKeepsHistory(t *testing.T) {
 		t.Fatalf("history not kept: %+v", seen)
 	}
 }
+
+func TestSetBashEnvReplacesTheEnvironment(t *testing.T) {
+	cfg := testConfig()
+	cfg.Workspace = t.TempDir()
+	r := NewRunner(fakeCompleter{}, "m", "system", cfg, []string{"HIVE_EXAMPLE_VALUE=value"}, nil)
+	if out := r.runBash(context.Background(), `{"command":"echo ref=$HIVE_EXAMPLE_VALUE"}`); !strings.Contains(out, "ref=value") {
+		t.Fatalf("bash env missing the variable: %q", out)
+	}
+	r.SetBashEnv([]string{"OTHER=1"})
+	if out := r.runBash(context.Background(), `{"command":"echo ref=$HIVE_EXAMPLE_VALUE"}`); strings.Contains(out, "ref=value") {
+		t.Fatalf("bash env still has the variable: %q", out)
+	}
+}
+
+// The handoff writer proof never reaches bash, even as an explicit value.
+func TestBashNeverGetsTheHandoffProof(t *testing.T) {
+	cfg := testConfig()
+	cfg.Workspace = t.TempDir()
+	r := NewRunner(fakeCompleter{}, "m", "system", cfg, []string{"HIVE_HANDOFF_CONTEXT_REF=proof"}, nil)
+	if out := r.runBash(context.Background(), `{"command":"echo ref=${HIVE_HANDOFF_CONTEXT_REF-unset}"}`); !strings.Contains(out, "ref=unset") {
+		t.Fatalf("bash saw the proof: %q", out)
+	}
+}

@@ -114,8 +114,24 @@ func TestDecodeProvisioningNativeProfile(t *testing.T) {
 	if pr == nil || pr.ProfileRevision != 3 || pr.RestartRequestedRevision != 2 || pr.ModelContext == nil {
 		t.Fatalf("profile %+v", pr)
 	}
+	if m := pr.ModelContext; m.ContextWindow != nil || m.MaxContextWindow != nil || m.AutoCompactTokenLimit != nil || m.EffectiveContextWindowPercent != nil {
+		t.Fatalf("absent limits set: %+v", m)
+	}
 	// A setting of the wrong type is left out; the others still apply.
 	if pr.Settings.ContextWindow != 0 || pr.Settings.Temperature == nil || *pr.Settings.Temperature != 0.5 || string(pr.Settings.MaxOutputTokens) != "8192" {
 		t.Fatalf("settings %+v", pr.Settings)
+	}
+}
+
+func TestDecodeProfileModelContext(t *testing.T) {
+	p, err := decodeProvisioning([]byte(`{"agent":{"name":"lead"},"profile":{"model_context":{"context_window":272000,
+		"max_context_window":"872000","auto_compact_token_limit":null,"effective_context_window_percent":0}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := p.Profile.ModelContext
+	if m == nil || m.ContextWindow == nil || *m.ContextWindow != 272000 || m.MaxContextWindow == nil || *m.MaxContextWindow != 872000 ||
+		m.AutoCompactTokenLimit != nil || m.EffectiveContextWindowPercent == nil || *m.EffectiveContextWindowPercent != 0 {
+		t.Fatalf("model context %+v", m)
 	}
 }

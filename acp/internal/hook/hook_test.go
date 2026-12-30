@@ -413,3 +413,85 @@ func TestEnvAgentDisplayName(t *testing.T) {
 		t.Error("Env must omit an empty ADJUTANT_AGENT_DISPLAY_NAME")
 	}
 }
+
+// ADJUTANT_AGENT_ID is Hive's agent ID; a stale inherited one never reaches
+// the hook, also when Hive has none.
+func TestRunPromptDoneAgentID(t *testing.T) {
+	dir := t.TempDir()
+	dump := filepath.Join(dir, "env.txt")
+	hookPath := writeScript(t, dir, "hook", fmt.Sprintf("env > %q\n", dump))
+	t.Setenv("ADJUTANT_AGENT_ID", "stale-id")
+	cfg := Config{Hook: hookPath, Timeout: 5 * time.Second, Workspace: dir}
+
+	for _, id := range []string{"agent-id-1", ""} {
+		if res := RunPromptDone(context.Background(), cfg, Meta{AgentName: "slug", AgentID: id}, t.Logf); !res.Ran || res.Err != nil {
+			t.Fatalf("unexpected result: %+v", res)
+		}
+		if got, ok := readEnvDump(t, dump)["ADJUTANT_AGENT_ID"]; got != id || ok != (id != "") {
+			t.Errorf("ADJUTANT_AGENT_ID = %q (set: %v), want %q", got, ok, id)
+		}
+	}
+}
+
+// Flow's attribution of the worker attempt passes through unchanged, and
+// nothing takes its place when it is unset.
+func TestRunPromptDoneFlowAttribution(t *testing.T) {
+	dir := t.TempDir()
+	dump := filepath.Join(dir, "env.txt")
+	hookPath := writeScript(t, dir, "hook", fmt.Sprintf("env > %q\n", dump))
+	cfg := Config{Hook: hookPath, Timeout: 5 * time.Second, Workspace: dir}
+	want := map[string]string{"FLOW_WORKER_RUN_ID": "run_1", "FLOW_TEAM_ID": "team_1", "FLOW_PROJECT_ID": "proj_1"}
+	run := func() map[string]string {
+		t.Helper()
+		if res := RunPromptDone(context.Background(), cfg, Meta{AgentName: "slug", AgentID: "id"}, t.Logf); !res.Ran || res.Err != nil {
+			t.Fatalf("unexpected result: %+v", res)
+		}
+		return readEnvDump(t, dump)
+	}
+
+	for k, v := range want {
+		t.Setenv(k, v)
+	}
+	env := run()
+	for k, v := range want {
+		if env[k] != v {
+			t.Errorf("%s = %q, want %q", k, env[k], v)
+		}
+	}
+
+	for k := range want {
+		if err := os.Unsetenv(k); err != nil { // t.Setenv restores it
+			t.Fatal(err)
+		}
+	}
+	env = run()
+	for k := range want {
+		if v, ok := env[k]; ok {
+			t.Errorf("%s = %q, want it unset", k, v)
+		}
+	}
+}
+
+// Only Meta.SingleRun sets ALLOT_SINGLE_RUN; inherited values of it and of
+// Flow's proof never reach the hook.
+func TestRunPromptDoneSingleRun(t *testing.T) {
+	dir := t.TempDir()
+	dump := filepath.Join(dir, "env.txt")
+	hookPath := writeScript(t, dir, "hook", fmt.Sprintf("env > %q\n", dump))
+	t.Setenv("ALLOT_SINGLE_RUN", "spoofed")
+	t.Setenv("FLOW_ISOLATED_TRANSCRIPT_STATE", "1")
+	cfg := Config{Hook: hookPath, Timeout: 5 * time.Second, Workspace: dir}
+
+	for _, single := range []bool{true, false} {
+		if res := RunPromptDone(context.Background(), cfg, Meta{AgentName: "slug", SingleRun: single}, t.Logf); !res.Ran || res.Err != nil {
+			t.Fatalf("unexpected result: %+v", res)
+		}
+		env := readEnvDump(t, dump)
+		if got, ok := env["ALLOT_SINGLE_RUN"]; ok != single || (ok && got != "1") {
+			t.Errorf("SingleRun %v: ALLOT_SINGLE_RUN = %q (set: %v)", single, got, ok)
+		}
+		if got, ok := env["FLOW_ISOLATED_TRANSCRIPT_STATE"]; ok {
+			t.Errorf("FLOW_ISOLATED_TRANSCRIPT_STATE = %q, want it unset", got)
+		}
+	}
+}

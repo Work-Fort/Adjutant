@@ -16,9 +16,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Work-Fort/Adjutant/native/internal/config"
+	"github.com/Work-Fort/Adjutant/native/internal/network"
 )
 
 // maxResponseEventBytes bounds one event: the last one repeats the whole
@@ -67,16 +69,29 @@ type ResponsesOptions struct {
 type ResponsesClient struct {
 	opts       ResponsesOptions
 	httpClient *http.Client
+	// vsock marks a vsock:// client: no extra_body and no raw output-item
+	// replay go over the isolated transport.
+	vsock bool
+	// metadataKeys logs the shape of the first response.metadata event of a
+	// plan's stream, once per client.
+	metadataKeys sync.Once
 }
 
 // NewResponsesClient constructs a ResponsesClient.
 func NewResponsesClient(o ResponsesOptions) (*ResponsesClient, error) {
-	httpClient, err := newHTTPClient(o.TLS)
+	httpClient, endpoint, err := newHTTPClient(o.BaseURL, o.TLS)
 	if err != nil {
 		return nil, err
 	}
-	o.BaseURL = strings.TrimRight(o.BaseURL, "/")
-	return &ResponsesClient{opts: o, httpClient: httpClient}, nil
+	if network.IsVsockURL(o.BaseURL) && (o.APIKey != "" || o.KeyFile != "" || o.PlanUsage) {
+		return nil, errVsockKeyed
+	}
+	vsock := network.IsVsockURL(o.BaseURL)
+	if vsock {
+		o.ExtraBody = nil
+	}
+	o.BaseURL = endpoint
+	return &ResponsesClient{opts: o, httpClient: httpClient, vsock: vsock}, nil
 }
 
 // responseItems are the output items of one response, in order (Message.Native).
@@ -155,7 +170,9 @@ func (c *ResponsesClient) Complete(ctx context.Context, req ChatRequest) (ChatRe
 }
 
 func (c *ResponsesClient) requestBody(req ChatRequest) (map[string]any, error) {
-	input := responsesInput(req.Messages)
+	// A vsock:// run never replays a provider's raw output items: it sends
+	// only structured message, function_call and function_call_output items.
+	input := responsesInput(req.Messages, !c.vsock)
 	body := map[string]any{
 		"model":  req.Model,
 		"stream": true,
@@ -243,7 +260,7 @@ func (c *ResponsesClient) addExtraBody(body map[string]any, effort string) error
 // responsesInput maps the history onto input items. The system prompt is a
 // developer message, not `instructions`: newer models append those after the
 // input, where they are never cached, and plan usage rejects system messages.
-func responsesInput(msgs []Message) []any {
+func responsesInput(msgs []Message, replayNative bool) []any {
 	input := make([]any, 0, len(msgs))
 	for _, m := range msgs {
 		switch m.Role {
@@ -252,7 +269,7 @@ func responsesInput(msgs []Message) []any {
 		case "tool":
 			input = append(input, responsesFunctionOutput{"function_call_output", m.ToolCallID, responsesOutput(m)})
 		case "assistant":
-			if items, ok := m.Native.(responseItems); ok {
+			if items, ok := m.Native.(responseItems); ok && replayNative {
 				for _, item := range items {
 					input = append(input, item)
 				}
@@ -303,7 +320,11 @@ func (c *ResponsesClient) post(ctx context.Context, payload []byte, limited bool
 	defer resp.Body.Close()
 	answered := time.Now()
 
-	out, err := readResponse(resp, limited)
+	var onMetadata func([]byte)
+	if c.opts.PlanUsage {
+		onMetadata = c.logMetadataKeys
+	}
+	out, err := readResponse(resp, limited, onMetadata)
 	if err != nil {
 		var pe *providerError
 		if errors.As(err, &pe) {
@@ -375,7 +396,9 @@ func planRetryAfter(h http.Header) string {
 	return ""
 }
 
-func readResponse(resp *http.Response, limited bool) (ChatResponse, error) {
+// readResponse maps a response. onMetadata, when set, gets the raw data of
+// every response.metadata event of a stream.
+func readResponse(resp *http.Response, limited bool, onMetadata func([]byte)) (ChatResponse, error) {
 	if resp.StatusCode >= 400 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		return ChatResponse{}, classifyHTTPError(resp.StatusCode, string(body), ParseRetryAfter(resp.Header.Get("Retry-After"), time.Now()))
@@ -387,7 +410,7 @@ func readResponse(resp *http.Response, limited bool) (ChatResponse, error) {
 		}
 		return obj.result(limited)
 	}
-	return readResponseStream(resp.Body, limited)
+	return readResponseStream(resp.Body, limited, onMetadata)
 }
 
 // responseObject is a response as the API returns it.
@@ -488,7 +511,7 @@ type streamedItem struct {
 	arguments strings.Builder
 }
 
-func readResponseStream(r io.Reader, limited bool) (ChatResponse, error) {
+func readResponseStream(r io.Reader, limited bool, onMetadata func([]byte)) (ChatResponse, error) {
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 64*1024), maxResponseEventBytes)
 	items := map[int]*streamedItem{}
@@ -509,6 +532,10 @@ func readResponseStream(r io.Reader, limited bool) (ChatResponse, error) {
 			return ChatResponse{}, fmt.Errorf("decode responses event: %w", err)
 		}
 		switch ev.Type {
+		case "response.metadata":
+			if onMetadata != nil {
+				onMetadata([]byte(data))
+			}
 		case "response.output_item.added":
 			at(ev.OutputIndex).item = ev.Item
 		case "response.output_item.done":
@@ -652,4 +679,90 @@ func messageFromItems(items responseItems) (Message, error) {
 	msg.ReasoningContent = reasoning.String()
 	msg.Native = native
 	return msg, nil
+}
+
+// Bounds of the response.metadata shape log.
+const (
+	maxMetadataKeys   = 64
+	maxMetadataKeyLen = 64
+)
+
+// logMetadataKeys logs the key names of a plan's first response.metadata
+// event, so that a quota signal in it can be found: the top-level keys, and
+// the keys one level down in objects that look like quota fields or that hold
+// the metadata itself. Values are never logged. An event that is no JSON
+// object is ignored and does not use up the log.
+func (c *ResponsesClient) logMetadataKeys(data []byte) {
+	keys, ok := metadataKeyNames(data)
+	if !ok {
+		return
+	}
+	c.metadataKeys.Do(func() {
+		log.Printf("adjutant-native: response.metadata keys: %s", strings.Join(keys, ","))
+	})
+}
+
+// metadataKeyNames gives the sorted, sanitized key names of a JSON object,
+// with "parent.child" names for the objects metadataKeyExpands names, at most
+// maxMetadataKeys of them. ok is false for anything but a non-empty object.
+func metadataKeyNames(data []byte) (names []string, ok bool) {
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(data, &top); err != nil || len(top) == 0 {
+		return nil, false
+	}
+	for _, k := range slices.Sorted(maps.Keys(top)) {
+		parent := sanitizeMetadataKey(k)
+		names = append(names, parent)
+		if !metadataKeyExpands(k) {
+			continue
+		}
+		var sub map[string]json.RawMessage
+		if json.Unmarshal(top[k], &sub) != nil {
+			continue
+		}
+		for _, child := range slices.Sorted(maps.Keys(sub)) {
+			names = append(names, parent+"."+sanitizeMetadataKey(child))
+		}
+	}
+	slices.Sort(names)
+	names = slices.Compact(names)
+	if len(names) > maxMetadataKeys {
+		names = append(names[:maxMetadataKeys], "...")
+	}
+	return names, true
+}
+
+// metadataKeyExpands says whether the keys inside a top-level field are
+// logged too.
+func metadataKeyExpands(key string) bool {
+	k := strings.ToLower(key)
+	if k == "metadata" {
+		return true
+	}
+	for _, s := range []string{"quota", "limit", "usage", "rate", "window"} {
+		if strings.Contains(k, s) {
+			return true
+		}
+	}
+	return false
+}
+
+// sanitizeMetadataKey keeps a key name to maxMetadataKeyLen printable ASCII
+// characters; others become '?', and separators of the log line '_'.
+func sanitizeMetadataKey(k string) string {
+	var b strings.Builder
+	for _, r := range k {
+		if b.Len() >= maxMetadataKeyLen {
+			break
+		}
+		switch {
+		case r == ',' || r == '.' || r == ' ':
+			b.WriteByte('_')
+		case r > 0x20 && r < 0x7f:
+			b.WriteRune(r)
+		default:
+			b.WriteByte('?')
+		}
+	}
+	return b.String()
 }

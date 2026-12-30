@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -357,8 +358,8 @@ func TestChatGPTModelContextIsInformational(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := p.ModelContext
-	if m.GetContextWindow() != 272000 || m.GetMaxContextWindow() != 872000 || m.GetAutoCompactTokenLimit() != 230000 || m.GetEffectiveContextWindowPercent() != 95 {
-		t.Fatalf("metadata: %v", m)
+	if !reflect.DeepEqual(m, &ModelContextMetadata{ContextWindow: new(int64(272000)), MaxContextWindow: new(int64(872000)), AutoCompactTokenLimit: new(int64(230000)), EffectiveContextWindowPercent: new(int32(95))}) {
+		t.Fatalf("metadata: %+v", m)
 	}
 	dir := t.TempDir()
 	writeSecret(t, dir, "chatgpt-plan", fakeJWT(t, map[string]any{"scope": ChatGPTTokenScope}))
@@ -377,7 +378,7 @@ func TestProfileModelContextPresence(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := p.ModelContext
-	if m.GetContextWindow() != 500000 || m.MaxContextWindow != nil || m.AutoCompactTokenLimit != nil || m.EffectiveContextWindowPercent == nil {
+	if m == nil || m.ContextWindow == nil || *m.ContextWindow != 500000 || m.MaxContextWindow != nil || m.AutoCompactTokenLimit != nil || m.EffectiveContextWindowPercent == nil {
 		t.Fatalf("metadata: %v", m)
 	}
 }

@@ -138,6 +138,7 @@ func TestChildSeesOnlyStdio(t *testing.T) {
 func TestRunnerEnv(t *testing.T) {
 	setRunnerSecrets(t)
 	t.Setenv("HOME", "/home/agent-test")
+	t.Setenv("ADB_VENDOR_KEYS", "/run/workfort-adb/adbkey")
 
 	withPrivileged(t, false)
 	env := runEnv(t, Runner(context.Background(), "env", []string{"GIT_DIR=/x", "LD_LIBRARY_PATH=/x", "EXTRA=1"}))
@@ -145,7 +146,7 @@ func TestRunnerEnv(t *testing.T) {
 		t.Errorf("unprivileged runner env PATH=%q HOME=%q EXTRA=%q", env["PATH"], env["HOME"], env["EXTRA"])
 	}
 	for k := range env {
-		if strings.HasPrefix(k, "GIT_") || strings.HasPrefix(k, "LD_") || k == "DBUS_SESSION_BUS_ADDRESS" ||
+		if strings.HasPrefix(k, "GIT_") || strings.HasPrefix(k, "LD_") || k == "ADB_VENDOR_KEYS" || k == "DBUS_SESSION_BUS_ADDRESS" ||
 			k == "ADJUTANT_WORKER_TRACE_JSON" || k == "RUNNER_ONLY_MARKER" || strings.HasPrefix(k, "MISE_") {
 			t.Errorf("runner helper sees %s", k)
 		}
@@ -263,11 +264,14 @@ func TestToolEnvVMRegression(t *testing.T) {
 		// same as the acp list (acp/internal/spawn, wi_6dbcf297)
 		"LANGUAGE", "VISUAL", "GONOPROXY", "GOTOOLCHAIN", "ALL_PROXY", "all_proxy",
 		"NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE",
+		// the selected phone, serial port and browser
+		"NEXUS_DEVICE_ADB", "ANDROID_SERIAL", "NEXUS_DEVICE_SERIAL", "NEXUS_DEVICE_BROWSER",
 	}
 	drop := []string{
 		"XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "ADJUTANT_WORKER_TRACE_JSON",
 		"ADJUTANT_TLS_KEY", "ADJUTANT_NATIVE_API_KEY", "LD_PRELOAD", "LD_LIBRARY_PATH",
 		"GIT_CONFIG_GLOBAL", "GIT_DIR", "GIT_EXEC_PATH", "RUNNER_ONLY_MARKER", "SSH_AUTH_SOCK",
+		"ADB_VENDOR_KEYS",
 		// Allot settings are for the prompt_done hook only (hook.hookOnlyEnv)
 		"ALLOT_ACCOUNT", "ALLOT_PROVIDER", "ALLOT_HUB_URL", "ALLOT_TOKEN_FILE",
 	}
@@ -336,5 +340,33 @@ func TestChildDoesNotSeeInheritedFD(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The handoff writer proof reaches no child, though HIVE_ is inherited: not
+// from the runner's environment, and not as an explicit value either.
+func TestToolEnvDeniesHandoffProof(t *testing.T) {
+	const key = "HIVE_HANDOFF_CONTEXT_REF"
+	environ := []string{"PATH=/bin", "HIVE_URL=http://hive", key + "=inherited-sentinel"}
+	env := envMap(toolEnv(environ, nil))
+	if _, ok := env[key]; ok || env["HIVE_URL"] != "http://hive" {
+		t.Fatalf("inherited proof passed or HIVE_URL dropped: %v", env)
+	}
+	if _, ok := envMap(toolEnv(environ, []string{key + "=explicit"}))[key]; ok {
+		t.Fatal("explicit proof passed to a tool")
+	}
+	if _, ok := envMap(runnerEnv(environ, []string{key + "=explicit"}))[key]; ok {
+		t.Fatal("explicit proof passed to a runner helper")
+	}
+
+	t.Setenv(key, "inherited-sentinel")
+	for _, env := range [][]string{nil, ToolEnv(), ToolEnv(key + "=explicit"), append(ToolEnv(), key+"=explicit")} {
+		out, err := Tool(context.Background(), t.TempDir(), env, "/bin/sh", "-c", `printf %s "${`+key+`-unset}"`).Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(out) != "unset" {
+			t.Fatalf("child saw proof %q, want it unset", out)
+		}
 	}
 }

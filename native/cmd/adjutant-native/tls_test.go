@@ -57,7 +57,7 @@ func TestClientCATrust(t *testing.T) {
 				return err
 			}, false},
 			{"hive catalog push", func(url string) error {
-				return catalog.Push(ctx, url, "token", tlsCfg, "acct", []catalog.Model{{ID: "m"}})
+				return hive.PushModels(ctx, url, "token", tlsCfg, "acct", []catalog.Model{{ID: "m"}}, false)
 			}, false},
 		} {
 			before := private.Hits()

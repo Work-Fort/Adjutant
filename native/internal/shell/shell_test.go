@@ -9,7 +9,7 @@ import (
 )
 
 // The bash tool inherits the phone variables the runner sets at startup
-// (internal/device).
+// (internal/device), but not the ADB key.
 func TestCommandPassesDeviceEnv(t *testing.T) {
 	t.Setenv("NEXUS_DEVICE_ADB", "10.0.0.1:5555")
 	t.Setenv("ANDROID_SERIAL", "10.0.0.1:5555")
@@ -19,7 +19,7 @@ func TestCommandPassesDeviceEnv(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := strings.TrimSpace(string(out)), "10.0.0.1:5555|10.0.0.1:5555|/run/workfort-adb/adbkey|1"; got != want {
+	if got, want := strings.TrimSpace(string(out)), "10.0.0.1:5555|10.0.0.1:5555||1"; got != want {
 		t.Fatalf("bash env %q, want %q", got, want)
 	}
 }

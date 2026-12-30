@@ -3,9 +3,17 @@
 // Package handoff carries an agent's work across a restart: a note is saved to
 // Hive at the end of a drain, and the next boot resumes from it.
 //
-// Hive's DELETE has no version check, so a late one could remove a newer note.
-// All Keeper methods therefore run on the turn loop's goroutine, and Save only
-// lets a note be written after Hive confirmed that the old one is gone.
+// Hive fences notes against permission changes, also across hosts: every write
+// carries the writer proof the session booted with (Hive refuses it once the
+// agent lost permissions since), every committed write gets a new opaque
+// note_version, and a delete names the exact version it removes (If-Match).
+// A note without a version is never resumed or deleted. All Keeper methods run
+// on the turn loop's goroutine.
+//
+// The proof never reaches the agent or its tools. The agent replies with its
+// note and the Keeper saves it (a typed save): only the version in the
+// receipt of that PUT counts as this session's note. A note seen by a GET
+// proves only that a note exists, not who wrote it, so it is never adopted.
 package handoff
 
 import (
@@ -17,6 +25,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/Work-Fort/Adjutant/acp/internal/hive"
@@ -34,22 +43,27 @@ const (
 	// CancelledNotice tells a session that its announced restart is off.
 	CancelledNotice = "[The restart announced earlier was cancelled and your handoff note was removed; carry on as normal.]\n\n"
 
-	defaultPrompt = "You are about to be restarted and will lose this conversation. Save a short Markdown handoff note for your next session by piping it to `hive handoff set --content-file -` (at most 32 KiB). " +
+	defaultPrompt = "You are about to be restarted and will lose this conversation. Write a short Markdown handoff note for your next session (at most 32 KiB). " +
 		"Cover the active task, what is done, key decisions, uncommitted or unpushed work and where it is, anything you are waiting for, and the exact next steps. Do not start new work, and never include secrets."
-	fallbackInstruction = "\n\n[If the note cannot be saved with the hive CLI, reply with the complete note, and nothing else, as your final message.]"
-	truncatedMarker     = "\n\n[... truncated to fit the size limit ...]"
+	// replyInstruction makes the reply the note: the runner saves it, since
+	// only the runner holds the writer proof Hive requires.
+	replyInstruction = "\n\n[Do not save the note with the hive CLI or any other tool. Reply with the complete note, and nothing else, as your final message; it is saved for you.]"
+	truncatedMarker  = "\n\n[... truncated to fit the size limit ...]"
 )
 
-// Store is the part of hive.HandoffClient the Keeper uses.
+// Store is the part of hive.HandoffClient the Keeper uses. Put sends the
+// session's writer proof and returns the receipt; Delete removes only the
+// given note version. After DisableWrites, Put and Delete send nothing and
+// fail with hive.ErrHandoffWritesDisabled.
 type Store interface {
-	Get(ctx context.Context) (hive.HandoffNote, bool, error)
 	Put(ctx context.Context, content string) (hive.HandoffNote, error)
-	Delete(ctx context.Context) error
+	Delete(ctx context.Context, version string) error
+	DisableWrites()
 }
 
 // TurnFunc runs the handoff turn, including prompt_done, and returns a function
-// producing a replacement note for when the agent did not save one.
-type TurnFunc func(ctx context.Context, prompt string) (fallback func(context.Context) (string, error))
+// producing the note: the agent's final message.
+type TurnFunc func(ctx context.Context, prompt string) (reply func(context.Context) (string, error))
 
 // Keeper tracks the note. A nil Keeper does nothing, for runners without Hive.
 type Keeper struct {
@@ -62,31 +76,51 @@ type Keeper struct {
 	state resumeState
 
 	unsupported bool
-	saving      bool   // a handoff turn ran during the current drain
-	savedAt     string // updated_at of the note saved by it, if known
+	writesOff   bool      // Hive rejected the authorization: no writes this boot
+	saving      bool      // a handoff turn ran during the current drain
+	saved       savedNote // the note its PUT receipt names, if any
+	gone        string    // version Hive confirmed deleted in this session
 }
+
+// savedNote names a note this session saved.
+type savedNote struct{ version, updatedAt string }
 
 // resumeState is the content of StateFile and belongs to one version of a note.
 type resumeState struct {
-	UpdatedAt string `json:"updated_at"`
-	Attempts  int    `json:"attempts"`
+	// NoteVersion is Hive's note_version of the note; UpdatedAt is for logs.
+	NoteVersion string `json:"note_version,omitempty"`
+	UpdatedAt   string `json:"updated_at"`
+	Attempts    int    `json:"attempts"`
 	// Done marks a note that must not be resumed even if deleting it failed.
 	Done bool `json:"done,omitempty"`
 }
 
 // Open returns a Keeper for the note found in the boot provisioning, if any.
-func Open(ctx context.Context, store Store, note *hive.HandoffNote, stateDir string, logf func(string, ...any)) *Keeper {
+// fenced tells whether Hive gave the session a writer proof
+// (ProvisioningResponse.HandoffContextRef): without one Hive cannot keep a note
+// written with lost permissions from a later session, so none is saved.
+func Open(ctx context.Context, store Store, note *hive.HandoffNote, stateDir string, fenced bool, logf func(string, ...any)) *Keeper {
 	k := &Keeper{store: store, path: filepath.Join(stateDir, StateFile), logf: logf}
+	if !fenced {
+		k.unsupported = true
+		logf("handoff: this Hive does not bind handoff notes to the agent's permissions; restarting without them")
+	}
+	k.state = k.load()
 	if note == nil || strings.TrimSpace(note.Content) == "" {
 		return k
 	}
-	k.state = k.load()
-	if k.state.UpdatedAt != note.UpdatedAt {
-		k.state = resumeState{UpdatedAt: note.UpdatedAt}
+	if !note.Verified() {
+		// An older Hive sent it: no version, so nothing vouches that it was
+		// written with the agent's current permissions.
+		logf("handoff: not resuming the note of %s: Hive did not verify it (no note version)", note.UpdatedAt)
+		return k
+	}
+	if k.state.NoteVersion != note.Version {
+		k.state = resumeState{NoteVersion: note.Version, UpdatedAt: note.UpdatedAt}
 	}
 	if k.state.Done {
 		logf("handoff: note of %s was already used; removing it", note.UpdatedAt)
-		k.delete(ctx)
+		k.delete(ctx, note.Version)
 		return k
 	}
 	if k.state.Attempts >= MaxAttempts {
@@ -105,6 +139,27 @@ func Open(ctx context.Context, store Store, note *hive.HandoffNote, stateDir str
 
 // Pending reports whether there is a note that no successful turn has used yet.
 func (k *Keeper) Pending() bool { return k != nil && k.note != nil }
+
+// Revoke is called when Hive rejected the agent's authorization. The note to
+// be resumed is dropped, so no later session of this boot is given it, and
+// no handoff note is written or deleted for the rest of the boot, also if the
+// authorization is restored: the writer proof of this boot belongs to the
+// permissions of before. The note stays in Hive, which fences it against the
+// lost permissions.
+func (k *Keeper) Revoke() {
+	if k == nil {
+		return
+	}
+	if !k.writesOff {
+		k.writesOff = true
+		k.store.DisableWrites()
+		k.logf("handoff: Hive rejected the agent's authorization; no handoff note is saved for the rest of this boot")
+	}
+	if k.note != nil {
+		k.logf("handoff: not resuming the note of %s: Hive rejected the agent's authorization", k.note.UpdatedAt)
+		k.note = nil
+	}
+}
 
 // Due reports whether a resume turn should start without waiting for a message.
 func (k *Keeper) Due() bool { return k.Pending() && !k.tried }
@@ -143,7 +198,7 @@ func (k *Keeper) End(ctx context.Context, ok bool) {
 	case ok:
 		k.logf("handoff: resumed from the note of %s", k.note.UpdatedAt)
 		k.note = nil
-		k.retire(ctx, k.state.UpdatedAt)
+		k.retire(ctx, savedNote{k.state.NoteVersion, k.state.UpdatedAt})
 	case k.state.Attempts >= MaxAttempts:
 		k.logf("handoff: giving up on the note of %s after %d attempts (it stays in Hive)", k.note.UpdatedAt, k.state.Attempts)
 		k.note = nil
@@ -164,13 +219,19 @@ func (k *Keeper) Postpone() {
 	}
 }
 
-// Save runs at the end of a drain and gets a note into Hive: preferably written
-// by the agent in one turn, else the turn's fallback. hasContext tells whether
-// the session has anything to hand over. ctx ends when the drain is cancelled.
-// Failures are only logged.
+// Save runs at the end of a drain and gets a note into Hive: the agent writes
+// it as its reply to one turn, and the Keeper saves that reply with the
+// session's writer proof. hasContext tells whether the session has anything
+// to hand over. ctx ends when the drain is cancelled. Failures are only logged.
+// When fetchPrompt fails because Hive rejected the agent's authorization
+// (hive.AuthorizationRejected), the Keeper is revoked and nothing is deleted,
+// run or written; on any other error the built-in prompt is used.
 func (k *Keeper) Save(ctx context.Context, hasContext bool, fetchPrompt func(context.Context) (string, error), turn TurnFunc) {
 	switch {
 	case k == nil || k.unsupported:
+		return
+	case k.writesOff:
+		k.logf("handoff: skipped, Hive rejected the agent's authorization in this boot")
 		return
 	case k.Pending():
 		k.logf("handoff: the last note was not resumed yet; keeping it")
@@ -179,17 +240,14 @@ func (k *Keeper) Save(ctx context.Context, hasContext bool, fetchPrompt func(con
 		k.logf("handoff: nothing to hand over; no note needed")
 		return
 	}
-	if err := k.store.Delete(ctx); err != nil {
-		if errors.Is(err, hive.ErrHandoffUnsupported) {
-			k.unsupported = true
-			k.logf("handoff: this Hive does not support handoff notes; restarting without them")
-			return
-		}
-		k.logf("handoff: skipped, cannot clear the old note: %v", err)
+	// The prompt comes first: it is also the check that Hive still accepts
+	// the agent's authorization before anything is deleted or written.
+	prompt, err := fetchPrompt(ctx)
+	if hive.AuthorizationRejected(err) {
+		k.Revoke()
+		k.logf("handoff: skipped: %v", err)
 		return
 	}
-
-	prompt, err := fetchPrompt(ctx)
 	if err != nil {
 		k.logf("handoff: fetching the handoff prompt failed, using the built-in one: %v", err)
 	}
@@ -199,65 +257,104 @@ func (k *Keeper) Save(ctx context.Context, hasContext bool, fetchPrompt func(con
 	if ctx.Err() != nil {
 		return
 	}
-	k.saving, k.savedAt = true, ""
-	fallback := turn(ctx, strings.TrimSpace(prompt)+fallbackInstruction)
-	if ctx.Err() != nil {
-		return
+	// A note this Keeper observed is removed by that version first. When
+	// Hive answers that another version replaced it, that one is the newer
+	// note, written by another session: this save stops rather than replace
+	// it.
+	if known := k.state.NoteVersion; known != "" && known != k.gone {
+		switch err := k.store.Delete(ctx, known); {
+		case errors.Is(err, hive.ErrHandoffUnsupported):
+			k.unsupported = true
+			k.logf("handoff: this Hive does not support handoff notes; restarting without them")
+			return
+		case errors.Is(err, hive.ErrHandoffChanged):
+			k.logf("handoff: skipped, another session replaced the old note; leaving its note")
+			return
+		case err != nil:
+			k.logf("handoff: skipped, cannot clear the old note: %v", err)
+			return
+		}
+		k.gone = known
 	}
 
-	// The old note is gone, so any note found now was written by this turn.
-	note, found, err := k.store.Get(ctx)
-	if err != nil {
-		k.logf("handoff: cannot check for the note, leaving it as it is: %v", err)
-		return
+	k.saving, k.saved = true, savedNote{}
+	reply := turn(ctx, strings.TrimSpace(prompt)+replyInstruction)
+	if ctx.Err() != nil {
+		return // cut off: nothing was written
 	}
-	if found && strings.TrimSpace(note.Content) != "" {
-		k.savedAt = note.UpdatedAt
-		k.logf("handoff: the agent saved its note (%d bytes)", len(note.Content))
-		return
-	}
-	text, err := fallback(ctx)
+	text, err := reply(ctx)
 	text = clip(strings.TrimSpace(text), hive.MaxHandoffBytes)
 	if err != nil || text == "" {
-		k.logf("handoff: no note saved: the agent wrote none and there is no usable fallback (%v)", err)
+		k.logf("handoff: no note saved: the agent replied with no usable note (%v)", err)
 		return
 	}
-	note, err = k.store.Put(ctx, text)
-	if err != nil {
-		k.logf("handoff: saving the fallback note failed: %v", err)
+	// The PUT runs to its end even if the drain is cancelled meanwhile, so
+	// that its receipt names the note this drain wrote.
+	putCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), putTimeout)
+	defer cancel()
+	note, err := k.store.Put(putCtx, text)
+	switch {
+	case errors.Is(err, hive.ErrHandoffStale):
+		// Final: the text comes from history built with permissions the
+		// agent has lost since. It is never sent again.
+		k.logf("handoff: no note saved: Hive refused it because the agent's permissions changed since this session booted")
+		return
+	case errors.Is(err, hive.ErrHandoffUnsupported):
+		k.unsupported = true
+		k.logf("handoff: this Hive does not support handoff notes; restarting without them")
+		return
+	case err != nil:
+		k.logf("handoff: saving the note failed: %v", err)
 		return
 	}
-	k.savedAt = note.UpdatedAt
-	k.logf("handoff: the agent saved no note; saved a fallback (%d bytes)", len(text))
+	if note.Verified() {
+		k.saved = savedNote{version: note.Version, updatedAt: note.UpdatedAt}
+	}
+	k.logf("handoff: saved the agent's note (%d bytes)", len(text))
 }
 
+// putTimeout bounds the PUT of a note that outlives a cancelled drain.
+const putTimeout = 30 * time.Second
+
 // DrainEnded is called when the runner goes back to work after a drain. The
-// session is still alive, so a note saved by the drain is removed. It reports
-// whether the session had been told about the restart.
+// session is still alive, so a note saved by the drain is removed: only the
+// one its PUT receipt names, by that version. Without a receipt nothing is
+// deleted. It reports whether the session had been told about the restart.
 func (k *Keeper) DrainEnded(ctx context.Context) bool {
 	if k == nil || !k.saving || ctx.Err() != nil {
 		return false
 	}
 	k.saving = false
+	if k.saved.version == "" {
+		return true
+	}
 	k.logf("handoff: the drain ended without a restart; removing the note")
-	k.retire(ctx, k.savedAt)
+	k.retire(ctx, k.saved)
+	k.saved = savedNote{}
 	return true
 }
 
-// retire removes the note of updatedAt ("" if unknown). It is marked first, so
-// that a later boot ignores it even if the delete fails.
-func (k *Keeper) retire(ctx context.Context, updatedAt string) {
-	if updatedAt != "" {
-		k.state = resumeState{UpdatedAt: updatedAt, Done: true}
-		if err := k.save(); err != nil {
-			k.logf("handoff: marking the note as used failed: %v", err)
-		}
+// retire removes note n. It is marked first, so that a later boot ignores it
+// even if the delete fails. Without a version (unknown, or an unverified note)
+// nothing is deleted, and no later session resumes a note without one.
+func (k *Keeper) retire(ctx context.Context, n savedNote) {
+	if n.version == "" {
+		return
 	}
-	k.delete(ctx)
+	k.state = resumeState{NoteVersion: n.version, UpdatedAt: n.updatedAt, Done: true}
+	if err := k.save(); err != nil {
+		k.logf("handoff: marking the note as used failed: %v", err)
+	}
+	k.delete(ctx, n.version)
 }
 
-func (k *Keeper) delete(ctx context.Context) {
-	if err := k.store.Delete(ctx); err != nil {
+func (k *Keeper) delete(ctx context.Context, version string) {
+	switch err := k.store.Delete(ctx, version); {
+	case err == nil:
+		k.gone = version
+	case errors.Is(err, hive.ErrHandoffChanged):
+		k.logf("handoff: the note was replaced since; leaving the new one")
+	case err != nil:
 		k.logf("handoff: removing the note failed: %v", err)
 	}
 }

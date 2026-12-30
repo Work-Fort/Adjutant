@@ -60,6 +60,7 @@ var managedEnvKeys = map[string]struct{}{
 	"ADJUTANT_HOOK_EVENT":             {},
 	"ADJUTANT_AGENT_NAME":             {},
 	"ADJUTANT_AGENT_DISPLAY_NAME":     {},
+	"ADJUTANT_AGENT_ID":               {},
 	"ADJUTANT_RUNTIME":                {},
 	"ADJUTANT_PROVIDER":               {},
 	"ADJUTANT_ACP_MODE":               {},
@@ -76,6 +77,10 @@ var managedEnvKeys = map[string]struct{}{
 	"ADJUTANT_TURN_PROMPT_TOKENS":     {},
 	"ADJUTANT_TURN_COMPLETION_TOKENS": {},
 	"ADJUTANT_TURN_TOTAL_TOKENS":      {},
+	// For adjutant-acp's hooks only: native usage records carry their own
+	// attribution, so this runtime never sets ALLOT_SINGLE_RUN.
+	"ALLOT_SINGLE_RUN":               {},
+	"FLOW_ISOLATED_TRANSCRIPT_STATE": {},
 }
 
 // Config controls whether and how the prompt_done hook runs.
@@ -105,7 +110,10 @@ type Meta struct {
 	// (ADJUTANT_AGENT_DISPLAY_NAME).
 	AgentName        string
 	AgentDisplayName string
-	Runtime          string
+	// AgentID is Hive's stable agent ID (ADJUTANT_AGENT_ID); empty when Hive
+	// provided none, never a name in its place.
+	AgentID string
+	Runtime string
 	// Account, Provider and Model are the effective profile's (a worker's
 	// dispatch profile, else Hive's or the env config's).
 	Account         string
@@ -144,6 +152,7 @@ func Env(meta Meta) []string {
 	}
 	add("ADJUTANT_AGENT_NAME", meta.AgentName)
 	add("ADJUTANT_AGENT_DISPLAY_NAME", meta.AgentDisplayName)
+	add("ADJUTANT_AGENT_ID", meta.AgentID)
 	add("ADJUTANT_RUNTIME", meta.Runtime)
 	add("ADJUTANT_ACCOUNT", meta.Account)
 	add("ADJUTANT_PROVIDER", meta.Provider)

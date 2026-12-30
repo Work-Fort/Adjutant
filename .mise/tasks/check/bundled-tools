@@ -8,7 +8,7 @@ cd "$(dirname "$0")/../../.."
 failed=0
 for tool in SHARKFIN_IMAGE HIVE_IMAGE COMBINE_IMAGE FLOW_IMAGE BX_VERSION BX_SHA256_AMD64 BX_SHA256_ARM64; do
   expected=""
-  for file in acp/Dockerfile native/Dockerfile; do
+  for file in acp/Dockerfile native/Dockerfile combined/Dockerfile; do
     image="$(sed -n "s/^ARG ${tool}=//p" "$file")"
     if [ -z "$image" ]; then
       echo "::error file=${file}::${file} does not set ${tool}" >&2

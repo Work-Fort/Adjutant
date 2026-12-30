@@ -15,7 +15,7 @@ This guide defines the runtime authentication, secret-handling, and container mo
 ### 1. `native/` (`ghcr.io/work-fort/adjutant-native`)
 - **Inbound ports:** None by default. `ADJUTANT_HEALTH_ADDR` opens one for the [liveness endpoint](#liveness-endpoint-livez).
 - **Required env:** `ADJUTANT_NATIVE_BASE_URL`, `ADJUTANT_NATIVE_MODEL` (or the compat `ADJUTANT_OPENAI_BASE_URL`, `ADJUTANT_OPENAI_MODEL`; unless provided by `HIVE_URL`); optionally set `ADJUTANT_AGENT_NAME` when running standalone without Hive and `ADJUTANT_HIVE_MEMORY_MAX_BYTES` (default `16384`) and `ADJUTANT_HIVE_TEAM_MEMORY_MAX_BYTES`, `ADJUTANT_HIVE_ORG_MEMORY_MAX_BYTES` and `ADJUTANT_HIVE_PROJECT_MEMORY_MAX_BYTES` (each default `8192`) to bound inline Hive agent, team, organization and project memory hydration. When `HIVE_URL` is set, `adjutant-native` fetches `/v1/agents/me/provisioning` (falling back to `/v1/agents/me` on HTTP `403`/`404`) and refreshes after context compaction without disturbing the compaction prefix cache.
-- **Lifecycle & guardrails:** Runs under `catatonit` (`PID 1` zombie reaper), bundles `sharkfin:v0.132.1`, claims its Sharkfin role handle once at boot (`ADJUTANT_SHARKFIN_HANDLE` override) and keeps it across routine restarts (no release on `SIGTERM`; Sharkfin's handle listen grace covers the gap), blocks unbounded polling loops (`guard.CheckBashCommand`) before `bash` execution, kills child process groups on timeout, and injects urgent human `@mentions` directly into conversation history between tool steps without cancelling the active turn.
+- **Lifecycle & guardrails:** Runs under `catatonit` (`PID 1` zombie reaper), bundles `sharkfin:v0.180.2`, claims its Sharkfin role handle once at boot (`ADJUTANT_SHARKFIN_HANDLE` override) and keeps it across routine restarts (no release on `SIGTERM`; Sharkfin's handle listen grace covers the gap), blocks unbounded polling loops (`guard.CheckBashCommand`) before `bash` execution, kills child process groups on timeout, and injects urgent human `@mentions` directly into conversation history between tool steps without cancelling the active turn.
 - **Ephemeral Flow workers:** `FLOW_WORK_ITEM_ID` alone (as set by Flow's `spawn_worker`) runs one work item and exits, as in `adjutant-acp` below, with any provider including keyless local models. Sharkfin and Hive are optional. Exit code `0` means handed in or `SIGTERM`, `77` a rejected API key, `2` a configuration error and `1` any other failure. See `native/README.md`.
 - **Mounts:** Writable `/state` (Sharkfin watch cursor and file-backed `git-askpass.sh`) and `/workspace`; read-only `0600` key/cert files.
 - **ChatGPT sign-ins:** Run one `adjutant-native --auth-keeper` VM or container per installation with `ADJUTANT_AUTH_KEEPER_SHARE_DIR` set (see [native/README.md](../native/README.md#chatgpt-plan-keeper---auth-keeper)). It serves every ChatGPT account whose `keeper` in Hive is its identity, including accounts added later. Give it a private, persistent state drive that nothing else mounts, and the share directory writable. Each agent mounts **only the folder of its own account**, read-only, at `/run/workfort-auth/<credential_ref>`, never the whole share, which holds the tokens of all accounts. Mount the folder, not the `access-token` file: the file is replaced atomically on every renewal, so a file mount would keep showing the old token. Set `ADJUTANT_AUTH_KEEPER_OUTPUT_MODE` (such as `0640`) if agents run as another user. When switching from `ADJUTANT_AUTH_KEEPER_ACCOUNT`, keep the state drive: the existing sign-in is taken over.
@@ -26,7 +26,7 @@ This guide defines the runtime authentication, secret-handling, and container mo
 ### 2. `acp/` (`ghcr.io/work-fort/adjutant-acp`)
 - **Inbound ports:** None by default. `ADJUTANT_HEALTH_ADDR` opens one for the [liveness endpoint](#liveness-endpoint-livez).
 - **Binary mount & presets:** Proprietary CLIs are not baked in; mount shared tools read-only at `/opt/workfort/tools:ro` (`$ADJUTANT_TOOLS_DIR/bin/agy` or `$ADJUTANT_TOOLS_DIR/bin/claude-agent-acp` checked automatically based on `ADJUTANT_ACP_MODE`) or set `ADJUTANT_ACP_BIN`. Set `ADJUTANT_AGENT_NAME` when running without Hive. When `HIVE_URL` is set, `adjutant-acp` fetches `/v1/agents/me/provisioning` (falling back to `/v1/agents/me` on HTTP `403`/`404`, bounded by `ADJUTANT_HIVE_MEMORY_MAX_BYTES`, `ADJUTANT_HIVE_TEAM_MEMORY_MAX_BYTES`, `ADJUTANT_HIVE_ORG_MEMORY_MAX_BYTES` and `ADJUTANT_HIVE_PROJECT_MEMORY_MAX_BYTES`) and refreshes on fresh ACP session restarts.
-- **Lifecycle & guardrails:** Runs under `catatonit` (`PID 1` zombie reaper), bundles `sharkfin:v0.132.1`, claims its Sharkfin role handle fail-open at boot and keeps it across routine restarts, merges `BASH_DEFAULT_TIMEOUT_MS` (`120000`), `BASH_MAX_TIMEOUT_MS` (`300000`), and the `adjutant-acp --guard-bash` `PreToolUse` hook into `$CLAUDE_CONFIG_DIR/settings.json` (plus `session/request_permission` command filtering), sends `session/cancel` when ACP stdout stays idle past `ADJUTANT_IDLE_TURN_TIMEOUT` (`5m`), kills subprocess groups on `Close()`, and keeps `sharkfin watch` running concurrently so direct human `@mentions` after `ADJUTANT_PREEMPT_GRACE` (`15s`) trigger a medium redirect (`session/cancel` that keeps the live `sessionId` open when the ACP server settles cleanly within grace, resetting the session only on cancel timeout or subprocess exit).
+- **Lifecycle & guardrails:** Runs under `catatonit` (`PID 1` zombie reaper), bundles `sharkfin:v0.180.2`, claims its Sharkfin role handle fail-open at boot and keeps it across routine restarts, merges `BASH_DEFAULT_TIMEOUT_MS` (`120000`), `BASH_MAX_TIMEOUT_MS` (`300000`), and the `adjutant-acp --guard-bash` `PreToolUse` hook into `$CLAUDE_CONFIG_DIR/settings.json` (plus `session/request_permission` command filtering), sends `session/cancel` when ACP stdout stays idle past `ADJUTANT_IDLE_TURN_TIMEOUT` (`5m`), kills subprocess groups on `Close()`, and keeps `sharkfin watch` running concurrently so direct human `@mentions` after `ADJUTANT_PREEMPT_GRACE` (`15s`) trigger a medium redirect (`session/cancel` that keeps the live `sessionId` open when the ACP server settles cleanly within grace, resetting the session only on cancel timeout or subprocess exit).
 - **Ephemeral Flow workers:** When `FLOW_WORK_ITEM_ID` (or `--work-item`) is set (Flow `v0.13.0` `spawn_worker` sets it together with `FLOW_INSTANCE_ID` and `ADJUTANT_SHARKFIN_HANDLE=""`), the runner uses Sharkfin to report `working` with the work item and to give the agent the [mentions and direct messages](#sharkfin-in-a-flow-worker) of its Sharkfin identity, fetches the work item via the bundled `flow` CLI (inheriting `FLOW_*` mTLS/token file env), prompts the agent until the item has left In Progress (at most 5 reminders, all turns together capped by `ADJUTANT_WORKER_TIMEOUT` (`45m`), with a warning at 80 % and a last turn of `ADJUTANT_WORKER_WRAPUP` (`5m`) to save the work, see [Time Limit of a Flow Worker](#time-limit-of-a-flow-worker)), runs the `prompt_done` hook after every turn, and exits `0` once the item is handed in or on `SIGTERM` teardown, `77` if the provider rejected the sign-in or API key or the sign-in file is still missing after 30 seconds, and `1` on other failures. See `acp/README.md`.
 - **State mount:** One private, writable `/state` drive per instance (`--gemini-dir /state/gemini` for `agy`; `CLAUDE_CONFIG_DIR=/state/claude` for `claude-agent-acp` unless `ANTHROPIC_API_KEY_FILE` is set) so per-VM sessions, locks, and transcripts stay isolated. For single-operator shared-auth clusters, run one dedicated `adjutant-acp --auth-keeper` VM holding private `/state/claude` refresh tokens that refreshes proactively by invoking the unmodified `claude` CLI and publishes `refreshToken`-stripped worker JSON files atomically into a shared `:rw` mount (`ADJUTANT_AUTH_KEEPER_CLAUDE_OUT`). Worker VMs mount that share `:ro` with `ADJUTANT_CLAUDE_CREDENTIALS_FILE` (or `ADJUTANT_GEMINI_TOKEN_FILE` for generic atomic `0600` sync), waiting in `pending-auth`, atomically copying (`0600` temp + `rename`) into private `/state/...`, restarting the ACP session whenever rotated tokens arrive, and re-syncing/retrying once on expiry-boundary errors. Never allow concurrent writers to race on OAuth token refreshes.
 - **Headless keyring bypass:** `DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent` is set unconditionally so `agy` writes file-backed tokens (`0600`). To authenticate interactively via container/VM PTY:
@@ -139,15 +139,27 @@ curl -i http://<vm-address>:17990/livez
 
 See [acp/README.md](../acp/README.md#liveness-endpoint-livez) and [native/README.md](../native/README.md#liveness-endpoint-livez) for the exact rules.
 
-## Leased Phone (`NEXUS_DEVICE_ADB`)
+## Lent Phones (`adb`)
 
-Both images ship `adb` (Fedora `android-tools`). When Nexus forwards a leased phone into the VM or container, it sets `NEXUS_DEVICE_ADB=<gateway>:<port>` (raw ADB TCP transport) and may share a read-only key at `/run/workfort-adb/adbkey`. At startup the runner:
+Both images ship `adb` (Fedora `android-tools`). Nexus can lend a phone to a VM at any time, also while the VM runs, and take it back. The runner follows this by itself; the VM and the agent are not restarted.
 
-- sets `ADB_VENDOR_KEYS=/run/workfort-adb/adbkey` if that file exists and the variable is not already set, so the phone is approved only once;
-- runs `adb connect $NEXUS_DEVICE_ADB` (10 seconds per attempt, at most 3 attempts) and logs the result;
-- after a successful connect, sets `ANDROID_SERIAL=$NEXUS_DEVICE_ADB` unless it is already set.
+**Snapshot file:** Nexus keeps the phones lent to the VM in `/run/nexus/remote-devices/endpoints.json` (Proto `workfort.nexus.v1.RemoteDeviceEndpointSnapshot`). The runner reads it at startup, every 2 seconds, and when a lease expires. It then:
 
-The agent inherits all three variables, so plain `adb` commands reach the phone. A failed connect is not fatal: the agent starts without the phone. Leasing, the tunnel and authorization belong to Nexus, Scope and Hive.
+- runs `adb connect` for each lent phone, and tries again later (at most a minute apart) if that fails;
+- runs `adb disconnect` when a phone is no longer lent. It never disconnects an address that you connected yourself;
+- sets `NEXUS_DEVICE_ADB` and `ANDROID_SERIAL` when exactly one phone is lent and connected, and removes them otherwise. An `ANDROID_SERIAL` you set yourself is kept.
+
+A missing or invalid snapshot means that no phone is lent. One bad `adb` entry makes the whole snapshot invalid; entries of other kinds and unknown fields are ignored, so a newer Nexus can add fields. `ADJUTANT_REMOTE_DEVICES_FILE` changes the path, for tests.
+
+**VMs without the snapshot file:** the runner connects once at startup to the phone in `NEXUS_DEVICE_ADB=<gateway>:<port>` (10 seconds per attempt, at most 3 attempts). As soon as a snapshot file appears, only the snapshot counts.
+
+**Key:** Nexus shares the agent's persistent ADB key pair read-only as `/run/workfort-adb/adbkey` and `/run/workfort-adb/adbkey.pub`, so a phone is approved only once per agent. It is the only key the runner's `adb` uses: the runner links it as the default key in a private `HOME` (`/var/lib/adjutant` with the UID split) and ignores `ADB_VENDOR_KEYS`, which tools do not get either. If one of the files is missing, empty or unreadable, the runner logs `deferring managed attach`, does not run `adb`, and attaches the phones as soon as both can be read.
+
+**Server:** while a phone is lent, the `adb` server must be one the runner started with this key. The runner restarts it and connects every lent phone again when the server is gone, was started by someone else (also before the first phone was lent), lost a connected phone, or loaded another key. A restart also drops connections you made yourself. A phone that waits for approval (`unauthorized`) does not cause a restart.
+
+**Running processes:** a program gets the variables when it starts. `adjutant-native` starts each command with the current values. In `adjutant-acp` the coding agent keeps the values from its own start until its next restart, but the `adb` server is shared, so `adb devices` always shows the current phones.
+
+The `adb` server listens on the VM's loopback address only. A failed connect is not fatal. Leasing, the tunnel and authorization belong to Nexus, Scope and Hive.
 
 ## Rolling Updates (`adjutant drain`)
 
@@ -176,8 +188,8 @@ For each VM:
 - **First update to a version with `drain`:** the old image does not have the command, so do that update while the agent is idle.
 - **Emergency stop:** a plain stop (`SIGTERM`) still ends the runner immediately and cuts off the active turn. Messages waiting for a turn are saved.
 - **Ephemeral Flow workers:** never drained; the command returns an error. They finish on the old image and new ones start on the new image.
-- **Health alerting:** a monitor that polls `adjutant drain --status --json` (or consumes `agent.state_changed` with `reason=health_changed`) should know every `unhealthy_reason`: `starting`, `start_failed`, `sign_in`, `provider_limit`, `prompt_failed`, `watch_stalled` (the runner's Sharkfin watch loop has failed for 1 minute) and `cron_failed` (schedules or Flow wakes do not reach the agent). The last two are runner conditions, reported only while the agent is otherwise healthy; see [acp/README.md](../acp/README.md#graceful-drain-adjutant-drain) and [native/README.md](../native/README.md#graceful-drain-adjutant-drain). There is no `/metrics` endpoint.
-- **Before a rollout:** `adjutant drain --status --json` lists the running background tasks (`background_tasks`, `background_task_count`; a missing key means the runner cannot tell). `drained` does not cover them and the replacement ends them: check first, and come back later if any run. `agent.state_changed` carries only `metadata.background_task_count`.
+- **Health alerting:** a monitor that polls `adjutant drain --status --json` (or consumes `agent.state_changed` with `reason=health_changed`) should know every `unhealthy_reason`: `starting`, `start_failed`, `sign_in`, `provider_limit`, `prompt_failed`, `watch_stalled` (the runner's Sharkfin watch loop has failed for 1 minute, or its state file cannot be saved, such as on a full `/state`) and `cron_failed` (schedules or Flow wakes do not reach the agent). The last two are runner conditions, reported only while the agent is otherwise healthy; see [acp/README.md](../acp/README.md#graceful-drain-adjutant-drain) and [native/README.md](../native/README.md#graceful-drain-adjutant-drain). There is no `/metrics` endpoint.
+- **Before a rollout:** `adjutant drain --status --json` lists the running background tasks (`background_tasks`, `background_task_count`; a count of `0` means none, a missing count means the runner cannot tell). `drained` does not cover them and the replacement ends them: check first, and come back later if any run. `agent.state_changed` carries only `metadata.background_task_count`.
 
 ## Runtime Users (`adjutant` 999, `agent` 1000)
 
@@ -233,3 +245,45 @@ VMs created from pre-`1000:1000` images need a one-time fix before switching ima
 1. Update `nexus vm env` so it no longer sets `HOME=/root` or puts `/root/.local/share/mise/shims` on `PATH`. Drop those overrides (the image defaults apply) or set `HOME=/home/agent` and `/home/agent/.local/share/mise/shims`.
 2. Run a one-time `chown -R 1000:1000` on existing `root:root` subtrees inside the VM's `-state` and `-workspace` drives (for example `/state/claude`, `/state/gemini`, cloned repositories under `/workspace`). Run it as root from the host or a one-off `USER 0` exec, because the new runtime user cannot take ownership of root-owned files.
 3. Move or re-run anything that wrote under `/root` (such as `mise` installs in `/root/.local/share/mise`) into `/home/agent`, or reinstall it under the new `HOME`.
+
+## Switching runtimes
+
+Every applied-profile report to Hive lists `runtimes`, the runtimes the runner serves without a new image, in
+Hive's names: `["adjutant-acp"]` or `["adjutant-native"]` from a per-runtime image, both under the combined
+image's supervisor. Hive decides from it whether a profile may switch the agent's runtime.
+
+`ghcr.io/work-fort/adjutant` (built from `combined/Dockerfile`, `mise run combined:build`) holds both
+`adjutant-native` and `adjutant-acp`. Its entrypoint, `/usr/libexec/adjutant/supervise`, starts the
+runtime in `ADJUTANT_RUNTIME` (default `adjutant-acp` if `ADJUTANT_ACP_MODE` is set, else `adjutant-native`).
+When the Hive profile names the other runtime, the
+runner hands over to it, on Docker and Nexus alike, without an image swap or a Hive replacement:
+
+- **At boot:** a runner that finds a profile (or agent record) for the other runtime writes it to
+  `ADJUTANT_RUNTIME_SWITCH_FILE`, shuts down as on any stop and exits 75; the supervisor starts the other
+  runner, which boots from the same profile and reports its `applied_profile_revision`. Unless it is set, the
+  supervisor keeps that file in `/var/lib/adjutant/tmp`, else in `$ADJUTANT_STATE_DIR/run` (`/state/run`), never
+  in `/tmp` while either is writable.
+- **While a persistent agent waits at boot for a usable profile** (for example a missing sign-in or key): as soon
+  as Hive names the other runtime, in the same way.
+- **Dispatched workers:** the runtime of the [dispatch profile](../native/README.md#dispatch-profile-workers)
+  decides, not the Hive profile's. A worker on the other runtime hands over before it reads Hive.
+- **Provider test (`--check`):** a runner whose dispatch or Hive profile names the other runtime hands over
+  without printing a report, so stdout has only the report of the runtime that ran the test. `adjutant-native`
+  also hands over when `ADJUTANT_ACP_MODE` is set, there is no `HIVE_URL` and no provider is configured for it.
+- **Saved with `apply_immediately: false`:** at the next turn boundary, also before a retry during a
+  provider-limit (402/429) backoff, and while an `adjutant-acp` session cannot start. Before handing over, the runner saves a handoff note in Hive, which the
+  other runtime resumes from: written by the agent, or, by `adjutant-native` during a backoff, a transcript of
+  the latest messages it writes without a model call. `adjutant-acp` cannot write a note during a backoff (the
+  conversation lives in the agent) and switches without one.
+- **Saved with `apply_immediately: true`:** Hive replaces or restarts the agent as before; the new runner
+  boots on the new runtime.
+
+After a switch the supervisor drops `ADJUTANT_EXPECTED_RUNTIME` (a pin from the per-runtime image), sets
+`ADJUTANT_ACTIVE_RUNTIME` for the `adjutant` and `websearch` commands (commands run with `docker exec` or
+Nexus exec, which do not inherit it, fall back to the default above), and points `ADJUTANT_BOOTSTRAP_FILE` at
+that runtime's bootstrap unless it is set. It gives up after `ADJUTANT_RUNTIME_SWITCH_MAX` (5) switches in a row
+that each lasted under 30 seconds.
+
+`ghcr.io/work-fort/adjutant-native` and `ghcr.io/work-fort/adjutant-acp` are still published unchanged. They
+cannot switch: they refuse a profile for the other runtime, as before. Move an agent to
+`ghcr.io/work-fort/adjutant` (with `ADJUTANT_RUNTIME` set to its current runtime) to make it switchable.

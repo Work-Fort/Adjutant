@@ -8,16 +8,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/Work-Fort/Adjutant/native/internal/spawn"
 )
-
-// watchStateFile is the file under ADJUTANT_STATE_DIR with the cursor of the
-// watch loop: the ID of the last message it delivered.
-const watchStateFile = "sharkfin-watch.state"
 
 // watchStopGrace bounds how long a cancelled watch may take to exit after SIGTERM.
 const watchStopGrace = 2 * time.Second
@@ -29,6 +26,14 @@ const watchStopGrace = 2 * time.Second
 // again, so the output is returned even alongside an error, and cancellation
 // sends SIGTERM (a clean exit) rather than killing it mid-message.
 func WaitOnce(ctx context.Context, sharkfinBin string, burst time.Duration, stateDir string) (string, error) {
+	d, err := waitOnce(ctx, sharkfinBin, burst, stateDir, 0, nil)
+	return d.text, err
+}
+
+// waitOnce is WaitOnce without the messages and reactions already in seen (nil =
+// return all), which it moves on. since > 0 replaces the message ID in the state
+// file; sharkfin still reads the reaction ID from the file and saves both there.
+func waitOnce(ctx context.Context, sharkfinBin string, burst time.Duration, stateDir string, since int64, seen *watchCursor) (delivery, error) {
 	if sharkfinBin == "" {
 		sharkfinBin = "sharkfin"
 	}
@@ -39,11 +44,14 @@ func WaitOnce(ctx context.Context, sharkfinBin string, burst time.Duration, stat
 	args := []string{"watch", "--once", "--burst", burst.String()}
 	if stateDir != "" {
 		if err := os.MkdirAll(stateDir, 0o700); err != nil {
-			return "", fmt.Errorf("create watch state dir: %w", err)
+			return delivery{}, fmt.Errorf("create watch state dir: %w", err)
 		}
 		args = append(args, "--state-file", filepath.Join(stateDir, watchStateFile))
 	}
 
+	if since > 0 {
+		args = append(args, "--since", strconv.FormatInt(since, 10))
+	}
 	args = append(args, "--format", "json")
 	cmd := spawn.Runner(ctx, sharkfinBin, nil, args...)
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
@@ -52,7 +60,7 @@ func WaitOnce(ctx context.Context, sharkfinBin string, burst time.Duration, stat
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	err := cmd.Run()
-	out := formatBurst(strings.TrimSpace(stdout.String()))
+	out := formatNew(strings.TrimSpace(stdout.String()), seen)
 	if err != nil {
 		if ctx.Err() != nil {
 			return out, ctx.Err()

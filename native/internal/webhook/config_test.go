@@ -112,8 +112,10 @@ func TestProjectNameNeverAPath(t *testing.T) {
 }
 
 func TestDefaultLabels(t *testing.T) {
-	got := DefaultLabels("adjutant-dev", "/home/agent/workspace/adjutant", "wi_1", "ins_2")
-	want := map[string]string{"agent": "adjutant-dev", "project": "adjutant", "work_item": "wi_1", "flow_instance": "ins_2"}
+	got := DefaultLabels("adjutant-dev", "/home/agent/workspace/adjutant", "wi_1", "ins_2",
+		FlowAttribution{WorkerRunID: " run_3 ", TeamID: "team_4\n", ProjectID: "proj_5"})
+	want := map[string]string{"agent": "adjutant-dev", "project": "adjutant", "work_item": "wi_1", "flow_instance": "ins_2",
+		"flow_worker_run": "run_3", "flow_team_id": "team_4", "flow_project_id": "proj_5"}
 	if len(got) != len(want) {
 		t.Fatalf("labels = %v", got)
 	}
@@ -122,7 +124,22 @@ func TestDefaultLabels(t *testing.T) {
 			t.Errorf("labels[%s] = %q, want %q", k, got[k], v)
 		}
 	}
-	if got := DefaultLabels("", "/", "", ""); len(got) != 0 {
+	if got := DefaultLabels("", "/", "", "", FlowAttribution{WorkerRunID: " "}); len(got) != 0 {
 		t.Errorf("labels = %v", got)
+	}
+}
+
+func TestFlowAttributionFromEnv(t *testing.T) {
+	env := map[string]string{"FLOW_WORKER_RUN_ID": "run_1", "FLOW_TEAM_ID": "team_1", "FLOW_PROJECT_ID": "proj_1"}
+	getenv := func(k string) string { return env[k] }
+	if got, want := FlowAttributionFromEnv(getenv), (FlowAttribution{"run_1", "team_1", "proj_1"}); got != want {
+		t.Errorf("attribution %+v, want %+v", got, want)
+	}
+
+	// Each label is left out on its own (older Flow), never backfilled.
+	delete(env, "FLOW_TEAM_ID")
+	got := DefaultLabels("a", "/w/adjutant", "wi_1", "ins_1", FlowAttributionFromEnv(getenv))
+	if v, ok := got[LabelFlowTeamID]; ok || got[LabelFlowWorkerRun] != "run_1" || got[LabelFlowProjectID] != "proj_1" {
+		t.Errorf("labels %v (flow_team_id %q)", got, v)
 	}
 }

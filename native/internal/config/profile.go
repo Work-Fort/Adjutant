@@ -16,13 +16,21 @@ import (
 	"strings"
 
 	"github.com/Work-Fort/Adjutant/native/internal/drain"
-	hivev1 "github.com/Work-Fort/Proto/gen/go/workfort/hive/v1"
 )
 
 // ErrProfile marks a Hive profile this runtime cannot serve (wrong runtime,
 // unknown provider/harness, invalid base_url or credential_ref); the runner
 // exits 2 (configuration error).
 var ErrProfile = errors.New("invalid hive profile")
+
+// ModelContextMetadata are the context limits in Hive's model catalog, nil
+// where Hive reports none.
+type ModelContextMetadata struct {
+	ContextWindow                 *int64 `json:"context_window,omitempty"`
+	MaxContextWindow              *int64 `json:"max_context_window,omitempty"`
+	AutoCompactTokenLimit         *int64 `json:"auto_compact_token_limit,omitempty"`
+	EffectiveContextWindowPercent *int32 `json:"effective_context_window_percent,omitempty"`
+}
 
 // Profile is the resolved effective profile from Hive provisioning
 // (`profile` object, frozen contract in Flow wi_f750ab27).
@@ -42,10 +50,10 @@ type Profile struct {
 	CredentialRef string `json:"credential_ref,omitempty"`
 	// ModelContext is informational. Hive resolves the selected window in settings;
 	// never forward catalog metadata as inference parameters.
-	ModelContext             *hivev1.ModelContextMetadata `json:"model_context,omitempty"`
-	Settings                 ProfileSettings              `json:"settings,omitempty"`
-	ProfileRevision          int64                        `json:"profile_revision,omitempty"`
-	RestartRequestedRevision int64                        `json:"restart_requested_revision,omitempty"`
+	ModelContext             *ModelContextMetadata `json:"model_context,omitempty"`
+	Settings                 ProfileSettings       `json:"settings,omitempty"`
+	ProfileRevision          int64                 `json:"profile_revision,omitempty"`
+	RestartRequestedRevision int64                 `json:"restart_requested_revision,omitempty"`
 }
 
 // ProfileSettings are the merged per-model settings; unset knobs are omitted.
