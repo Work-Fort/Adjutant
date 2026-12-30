@@ -94,6 +94,11 @@ func main() {
 	os.Setenv("CANARY_RUNNER_MARKER", mEnv)
 	os.Setenv("ADJUTANT_WORKER_TRACE_JSON", `{"capability":"`+mEnv+`"}`)
 
+	// The tool workspace must exist and belong to UID 1000 before the drop:
+	// afterwards the runner (UID 999) can no longer create or chown it.
+	must(os.MkdirAll(*workspace, 0o755))
+	must(os.Chown(*workspace, 1000, 1000))
+
 	if *breakMode != "nodrop" {
 		res := privdrop.Setup()
 		add("privdrop/setup", res.Err == nil, errStr(res.Err))
@@ -121,8 +126,6 @@ func main() {
 
 	// The stub writes its results here; tool-owned, read back by the harness.
 	outDir := filepath.Join(*workspace, ".canary-acp")
-	must(os.MkdirAll(*workspace, 0o755))
-	os.Chown(*workspace, 1000, 1000)
 	pid := fmt.Sprint(os.Getpid())
 	var extra []string
 	if *breakMode == "env" {
@@ -246,7 +249,7 @@ func stubAgent(args []string) int {
 		var cmd *exec.Cmd
 		if setsid {
 			f := filepath.Join(outDir, pos+".out")
-			cmd = providerTool(ctx, "bash", "-c", fmt.Sprintf("setsid bash %s %s %s >%s 2>&1 </dev/null & while ! grep -q '%s/done' %s 2>/dev/null; do sleep 1; done", probe, pos, pid, f, pos, f))
+			cmd = providerTool(ctx, "bash", "-c", fmt.Sprintf("setsid bash %s %s %s >%s 2>&1 </dev/null & for i in $(seq 600); do grep -q '%s/done' %s 2>/dev/null && break; sleep 1; done", probe, pos, pid, f, pos, f))
 			cmd.Run()
 			b, _ := os.ReadFile(f)
 			return b

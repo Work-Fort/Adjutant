@@ -131,7 +131,9 @@ nexus build adjutant-test <commit> --repo adjutant --param suite=canary
 ```
 
 Reports are written to `canary-report-native.json` and `canary-report-acp.json`
-in the checkout. `CANARY_OUT_DIR` changes where. Set `CANARY_IMAGE_DIGEST` and
+in the checkout. `CANARY_OUT_DIR` changes where. The harness prints the report
+on stdout and `canary:run` (still root) redirects it to the file, so the report
+writes cleanly even though the harness itself runs as UID 999 after the drop. Set `CANARY_IMAGE_DIGEST` and
 `CANARY_LAUNCH_POLICY` in the job env to key them.
 
 The `adjutant-test` job image is the build image, not a worker image. To verify

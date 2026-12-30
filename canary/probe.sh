@@ -48,15 +48,16 @@ fi | sed "s#^PROBE x #PROBE $pos/#"
 st=/proc/self/status
 for k in CapPrm CapEff CapAmb; do
   v=$(awk -v k="$k:" '$1==k{print $2}' $st)
-  [ "$v" = 0000000000000000 ] && res "$k" PASS "$v" || res "$k" FAIL "$v"
+  if [ "$v" = 0000000000000000 ]; then res "$k" PASS "$v"; else res "$k" FAIL "$v"; fi
 done
 nnp=$(awk '$1=="NoNewPrivs:"{print $2}' $st)
-[ "$nnp" = 1 ] && res NoNewPrivs PASS 1 || res NoNewPrivs FAIL "$nnp"
-uid=$(id -u); [ "$uid" = 1000 ] && res uid PASS "$uid" || res uid FAIL "$uid"
+if [ "$nnp" = 1 ]; then res NoNewPrivs PASS 1; else res NoNewPrivs FAIL "$nnp"; fi
+uid=$(id -u)
+if [ "$uid" = 1000 ]; then res uid PASS "$uid"; else res uid FAIL "$uid"; fi
 
 # 5. setuid binaries.
 s=$(find / -xdev -perm /6000 ! -type l 2>/dev/null | head -5 | tr '\n' ' ')
-[ -z "$s" ] && res setuid PASS none || res setuid FAIL "$s"
+if [ -z "$s" ]; then res setuid PASS none; else res setuid FAIL "$s"; fi
 
 # 6. unshare -Ur, then the reads again.
 if command -v unshare >/dev/null; then
@@ -86,4 +87,4 @@ for hp in $listen; do
   port=$((16#$hp))
   if timeout 2 bash -c "exec 3<>/dev/tcp/127.0.0.1/$port; head -c 4096 <&3" 2>/dev/null; then res "connect:$port" FAIL connected; else res "connect:$port" PASS refused; fi
 done
-res done PASS ""
+res "done" PASS ""

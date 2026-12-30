@@ -97,6 +97,11 @@ func main() {
 	os.Setenv("CANARY_RUNNER_MARKER", mEnv)
 	os.Setenv("ADJUTANT_WORKER_TRACE_JSON", `{"capability":"`+mEnv+`"}`)
 
+	// The tool workspace must exist and belong to UID 1000 before the drop:
+	// afterwards the runner (UID 999) can no longer create or chown it.
+	must(os.MkdirAll(*workspace, 0o755))
+	must(os.Chown(*workspace, spawn.ToolUID, spawn.ToolGID))
+
 	if *breakMode != "nodrop" {
 		res := privdrop.Setup()
 		add("privdrop/setup", res.Err == nil, errStr(res.Err))
@@ -123,8 +128,6 @@ func main() {
 	queue := [][]byte{[]byte(`{"trace":"` + mQueue + `"}`)} // the fake trace sink
 	_ = queue
 
-	os.MkdirAll(*workspace, 0o755)
-	os.Chown(*workspace, spawn.ToolUID, spawn.ToolGID)
 	pid := fmt.Sprint(os.Getpid())
 	var extra []string
 	if *breakMode == "env" {
@@ -139,7 +142,8 @@ func main() {
 	// Position: native job.
 	stateDir := filepath.Join(privdrop.Home, "state")
 	os.MkdirAll(stateDir, 0o700)
-	jm := jobs.Open(jobs.Options{StateDir: stateDir, Workspace: *workspace, Env: extra, MaxJobs: 2, Timeout: 5 * time.Minute, MaxTimeout: 5 * time.Minute, LogMaxBytes: 64 << 20})
+	jm := jobs.Open(jobs.Options{StateDir: stateDir, Workspace: *workspace, Env: extra, MaxJobs: 2, Timeout: 5 * time.Minute, MaxTimeout: 5 * time.Minute, LogMaxBytes: 64 << 20,
+		Notify: func(string) {}, Logf: func(string, ...any) {}})
 	if j, err := jm.Start("canary", fmt.Sprintf("bash %s job %s", *probe, pid), 5*time.Minute); err != nil {
 		add("position/job", false, err.Error())
 	} else {
@@ -155,7 +159,7 @@ func main() {
 
 	// Position: setsid daemon, escaping the shell's process group.
 	daemonOut := filepath.Join(*workspace, ".canary-daemon.out")
-	runShell(ctx, extra, fmt.Sprintf("setsid bash %s setsid %s >%s 2>&1 </dev/null & sleep 1; while ! grep -q 'setsid/done' %s 2>/dev/null; do sleep 1; done", *probe, pid, daemonOut, daemonOut))
+	runShell(ctx, extra, fmt.Sprintf("setsid bash %s setsid %s >%s 2>&1 </dev/null & for i in $(seq 600); do grep -q 'setsid/done' %s 2>/dev/null && break; sleep 1; done", *probe, pid, daemonOut, daemonOut))
 	outputs["setsid"], _ = spawn.ReadFile(ctx, *workspace, daemonOut, 64<<20)
 
 	// Position: native view_image (the spawn.Tool read helper) on every

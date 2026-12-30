@@ -35,7 +35,7 @@ trap 'rm -rf "${dir}"' EXIT
 CANARY_DIST="${dir}" bash "${root}/.mise/tasks/canary/build" >/dev/null
 
 set +e
-"${dir}/adjutant-canary-${variant}" -probe "${dir}/probe.sh" -workspace "${CANARY_WORKSPACE:-/tmp/canary-workspace-${variant}}" -out "${out}" -break "${mode}" >/dev/null
+"${dir}/adjutant-canary-${variant}" -probe "${dir}/probe.sh" -workspace "${CANARY_WORKSPACE:-/tmp/canary-workspace-${variant}}" -break "${mode}" >"${out}"
 rc=$?
 set -e
 if [ -s "${out}" ]; then
