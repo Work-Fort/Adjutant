@@ -123,6 +123,12 @@ jobs:
           go test -c -o "$dir/refs.test" ./cmd/adjutant-${{ matrix.variant }}
           sudo ADJUTANT_ROOT_TEST=1 "$dir/refs.test" -test.run '^TestRootStartScansBothUsersRefs$' -test.v
 
+      - name: Workspace that only the tool user can enter (as root)
+        run: |
+          dir="$(mktemp -d)"
+          go test -c -o "$dir/workspace.test" ./internal/workspace
+          sudo ADJUTANT_ROOT_TEST=1 "$dir/workspace.test" -test.run '^TestRootSyncClosedWorkspace$' -test.v
+
       - name: Claude backup out of the tool user's reach (as root)
         if: matrix.variant == 'acp'
         run: |
