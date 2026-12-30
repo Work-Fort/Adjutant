@@ -873,7 +873,14 @@ it does any work, on every thread (libcap `cap` + `psx`):
    locks securebits `NOROOT|NOROOT_LOCKED|NO_SETUID_FIXUP_LOCKED|KEEP_CAPS_LOCKED`,
    and sets `NO_NEW_PRIVS=1` and `DUMPABLE=0`.
 4. A self-check reads every `/proc/self/task/*/status`. If any thread differs,
-   no program is started, not even to report it: the runner logs `isolation_setup_failed` and exits with code 1.
+   no program is started, not even to report it: the runner logs
+   `isolation_setup_failed` and exits with code 1.
+
+The runner's own helpers (`sharkfin`, `flow`, `adb`) are then looked up only in
+`/usr/local/bin:/usr/bin:/bin`, not in the image's `PATH`. The program, every
+folder on the way to it and every symlink must belong to root and be writable by
+nobody else. The same goes for an absolute path in a setting such as
+`ADJUTANT_FLOW_BIN`. Tools keep the image's `PATH`.
 
 Runner state then lives in `/var/lib/adjutant/state` (the runner's `HOME` is
 `/var/lib/adjutant` and `TMPDIR` is `/var/lib/adjutant/tmp`; tools keep
