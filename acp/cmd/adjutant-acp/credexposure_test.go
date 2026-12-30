@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -37,12 +38,41 @@ import (
 // sentinels in GH_TOKEN and GITHUB_TOKEN check that nothing unrelated leaks
 // into the probe output either.
 //
+// The test body runs in a re-executed helper process with an explicit minimal
+// synthetic environment (fixed system PATH, temporary HOME and TMPDIR; TestMain
+// adds its empty temp folders, and the helper sets the ambient sentinels): the runner's environment is the helper's, so nothing
+// from the developer's or CI's environment (other providers' settings,
+// authenticated proxies) reaches the provider CLI. The parent sets an
+// allowlisted synthetic sentinel (HTTPS_PROXY, OPENAI_API_KEY) and the helper
+// checks it is absent from its own environment and from the provider CLI's.
+// Production spawn code is unchanged.
+//
 // This is what a fake provider observes, not what a real provider CLI does:
 // claude, agy and copilot are not run (that needs live accounts), so a change
 // in a real CLI does not fail this test. It documents a known limitation:
 // when a mitigation lands, change the expected row here and in the design doc
 // together.
 func TestACPProviderCredentialExposure(t *testing.T) {
+	if os.Getenv(credExposureHelperEnv) != "1" {
+		runCredExposureHelper(t)
+		return
+	}
+	tmp := os.Getenv("TMPDIR")
+	for _, kv := range os.Environ() {
+		name, value, _ := strings.Cut(kv, "=")
+		if strings.Contains(kv, credExposureParentSentinel) {
+			t.Fatalf("helper environment holds the parent sentinel (in %s)", name)
+		}
+		switch {
+		case slices.Contains(credExposureHelperNames, name):
+		case slices.Contains(credExposureTestMainDirs, name) && tmp != "" && strings.HasPrefix(value, tmp+string(filepath.Separator)):
+		default:
+			t.Fatalf("helper environment has %s, which neither the parent nor TestMain set", name)
+		}
+	}
+	// TestMain unsets GH_TOKEN and GITHUB_TOKEN: set the ambient sentinels here.
+	t.Setenv("GH_TOKEN", credExposureAmbient)
+	t.Setenv("GITHUB_TOKEN", credExposureAmbient)
 	const (
 		claudeAccess  = "DUMMY-sk-ant-oat01-not-a-real-access-token"
 		claudeRefresh = "DUMMY-sk-ant-ort01-not-a-real-refresh-token"
@@ -50,9 +80,7 @@ func TestACPProviderCredentialExposure(t *testing.T) {
 		agyToken      = "DUMMY-ya29-not-a-real-antigravity-token"
 		copilotToken  = "DUMMY-gho_not-a-real-copilot-token"
 	)
-	const ambient = "DUMMY-UNRELATED-AMBIENT-SENTINEL"
-	t.Setenv("GH_TOKEN", ambient)
-	t.Setenv("GITHUB_TOKEN", ambient)
+	const ambient = credExposureAmbient
 	type exposure struct{ inheritedEnv, parentEnviron, file bool }
 	cases := []struct {
 		name   string
@@ -134,7 +162,7 @@ func TestACPProviderCredentialExposure(t *testing.T) {
 				t.Fatal(err)
 			}
 			fake := filepath.Join(root, "fake-provider")
-			writeFakeProvider(t, fake, out, tc.file(cfg), tc.secret)
+			writeFakeProvider(t, fake, out, tc.file(cfg), tc.secret, credExposureParentSentinel)
 			dropEnv := append(cfg.AccountEnv(), cfg.ModelEnv()...)
 			c, err := acpclient.StartForCheck(fake, nil, work, env, dropEnv...)
 			if err != nil {
@@ -149,7 +177,10 @@ func TestACPProviderCredentialExposure(t *testing.T) {
 				parentEnviron: res["parent_environ"],
 				file:          res["file"],
 			}
-			assertNoRawBytes(t, out, claudeAccess, claudeRefresh, apiKey, agyToken, copilotToken, ambient)
+			if res["parent_sentinel"] {
+				t.Errorf("the provider CLI's environment holds the parent sentinel: the helper is not isolated")
+			}
+			assertNoRawBytes(t, out, claudeAccess, claudeRefresh, apiKey, agyToken, copilotToken, ambient, credExposureParentSentinel)
 			t.Logf("%s: inherited env %v, /proc/$PPID/environ %v, credential file %v", tc.name, got.inheritedEnv, got.parentEnviron, got.file)
 			if got != tc.want {
 				t.Errorf("exposure of %s = %+v, want %+v (update docs/2026-12-30-acp-provider-credential-exposure.md with the expectation)", tc.name, got, tc.want)
@@ -162,11 +193,13 @@ func TestACPProviderCredentialExposure(t *testing.T) {
 // inheriting its environment and two with a cleared environment. Each matches
 // marker in memory (passed as an argument, never in the environment) and
 // writes only key=0|1 to out/result.
-func writeFakeProvider(t *testing.T, path, out, credFile, marker string) {
+func writeFakeProvider(t *testing.T, path, out, credFile, marker, sentinel string) {
 	t.Helper()
 	script := `#!/bin/sh
 r=` + out + `/result
 m='` + marker + `'
+s='` + sentinel + `'
+if env | grep -qF -- "$s"; then echo parent_sentinel=1; else echo parent_sentinel=0; fi >> "$r"
 if sh -c 'env | grep -qF -- "$1"' probe "$m"; then echo inherited_env=1; else echo inherited_env=0; fi >> "$r"
 if env -i /bin/sh -c 'tr "\000" "\n" < /proc/$PPID/environ 2>/dev/null | grep -qF -- "$1"' probe "$m"; then echo parent_environ=1; else echo parent_environ=0; fi >> "$r"
 if env -i /bin/sh -c 'grep -qF -- "$1" "$2" 2>/dev/null' probe "$m" '` + credFile + `'; then echo file=1; else echo file=0; fi >> "$r"
@@ -186,14 +219,15 @@ func readProbe(t *testing.T, path string) map[string]bool {
 		t.Fatal(err)
 	}
 	res := map[string]bool{}
-	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+	for i, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
 		k, v, ok := strings.Cut(line, "=")
 		if !ok || (v != "0" && v != "1") {
-			t.Fatalf("probe result line %q is not key=0|1", line)
+			// The line is not printed: a broken probe could have written raw input.
+			t.Fatalf("probe result line %d is not key=0|1", i+1)
 		}
 		res[k] = v == "1"
 	}
-	for _, k := range []string{"inherited_env", "parent_environ", "file"} {
+	for _, k := range []string{"parent_sentinel", "inherited_env", "parent_environ", "file"} {
 		if _, ok := res[k]; !ok {
 			t.Fatalf("probe result has no %s", k)
 		}
@@ -243,4 +277,54 @@ func waitFile(t *testing.T, path string) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatalf("the fake provider did not finish (%s)", path)
+}
+
+const (
+	credExposureHelperEnv      = "ADJUTANT_CREDEXPOSURE_HELPER"
+	credExposureAmbient        = "DUMMY-UNRELATED-AMBIENT-SENTINEL"
+	credExposureParentSentinel = "DUMMY-PARENT-ENV-SENTINEL-MUST-NOT-REACH-HELPER"
+)
+
+// credExposureHelperNames is the environment the parent gives the helper.
+var credExposureHelperNames = []string{"PATH", "HOME", "TMPDIR", credExposureHelperEnv}
+
+// credExposureTestMainDirs are the empty temp folders TestMain sets, under
+// the helper's TMPDIR.
+var credExposureTestMainDirs = []string{"ADJUTANT_AUTH_SHARE_DIR", "ADJUTANT_SECRETS_DIR", "ADJUTANT_STATE_DIR"}
+
+// runCredExposureHelper re-executes this test in a helper process whose
+// environment is exactly credExposureHelperNames (plus TestMain's temp
+// folders), with allowlisted synthetic
+// sentinels set in the parent only.
+func runCredExposureHelper(t *testing.T) {
+	t.Setenv("HTTPS_PROXY", "http://user:"+credExposureParentSentinel+"@proxy.invalid:3128")
+	t.Setenv("OPENAI_API_KEY", credExposureParentSentinel)
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	tmp := filepath.Join(root, "tmp")
+	for _, d := range []string{home, tmp} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestACPProviderCredentialExposure$", "-test.v", "-test.count=1")
+	cmd.Env = []string{
+		"PATH=/usr/bin:/bin",
+		"HOME=" + home,
+		"TMPDIR=" + tmp,
+		credExposureHelperEnv + "=1",
+	}
+	out, err := cmd.CombinedOutput()
+	if bytes.Contains(out, []byte(credExposureParentSentinel)) {
+		t.Errorf("helper output holds the parent sentinel (output not shown)")
+	} else {
+		t.Logf("helper output:\n%s", out)
+	}
+	if err != nil {
+		t.Fatalf("helper: %v", err)
+	}
+	if !bytes.Contains(out, []byte("--- PASS: TestACPProviderCredentialExposure")) {
+		t.Fatalf("the helper did not run the test")
+	}
+	assertNoRawBytes(t, root, credExposureParentSentinel)
 }

@@ -45,7 +45,9 @@ This section keeps two things apart: what a **fake** provider CLI showed in a te
 
 ### Observed: fake provider CLI, unprivileged test
 
-`TestACPProviderCredentialExposure` (`acp/cmd/adjutant-acp/credexposure_test.go`) uses **dummy credentials only**. It runs the session-start steps (`syncWorkerCredentials`, `prepareAgent`, `agentSecretEnv`, then `acpclient.StartForCheck` with the profile's account and model drops, `cfg.AccountEnv()` and `cfg.ModelEnv()`, as `main.go` does). It differs from a real session start in that every case is a profile config, no tool bindings are added (`bindings.Environ`), the runner environment is the test's own (filtered by the `spawn.Tool` allowlist) and no agent log is recorded.
+`TestACPProviderCredentialExposure` (`acp/cmd/adjutant-acp/credexposure_test.go`) uses **dummy credentials only**. It runs the session-start steps (`syncWorkerCredentials`, `prepareAgent`, `agentSecretEnv`, then `acpclient.StartForCheck` with the profile's account and model drops, `cfg.AccountEnv()` and `cfg.ModelEnv()`, as `main.go` does). It differs from a real session start in that every case is a profile config, no tool bindings are added (`bindings.Environ`), the runner environment is a synthetic one (below, filtered by the `spawn.Tool` allowlist) and no agent log is recorded.
+
+The test body runs in a re-executed helper process with an explicit minimal environment: a fixed system `PATH`, a temporary `HOME` and `TMPDIR`, and the empty temp folders the package's `TestMain` sets. Nothing from the developer's or CI's environment (other providers' settings, authenticated proxies) reaches the runner or the provider CLI. The parent sets allowlisted synthetic sentinels (`HTTPS_PROXY`, `OPENAI_API_KEY`); the helper fails if its environment holds a name it was not given or the sentinel, and the fake provider records whether its environment holds the sentinel. Production spawn code is unchanged.
 
 A fake provider CLI then starts tool subprocesses the way a provider's Bash tool might:
 
@@ -53,7 +55,7 @@ A fake provider CLI then starts tool subprocesses the way a provider's Bash tool
 - one with a cleared environment (`env -i`) reads `/proc/$PPID/environ`;
 - one with a cleared environment reads the credential file.
 
-Each probe matches the dummy marker in memory and writes only a `0`/`1` result. No environment, `/proc` content or file content is written to disk. The test also sets unrelated ambient sentinels in `GH_TOKEN` and `GITHUB_TOKEN` and fails if any dummy secret or sentinel appears anywhere in the probe output.
+Each probe matches the dummy marker in memory and writes only a `0`/`1` result. No environment, `/proc` content or file content is written to disk. The test also sets unrelated ambient sentinels in `GH_TOKEN` and `GITHUB_TOKEN` and fails if any dummy secret or sentinel appears anywhere in the probe output. A malformed probe line fails the test by line number only, never by content.
 
 Results at `master` `e1cb3c4` (2026-12-30), fake provider only:
 
