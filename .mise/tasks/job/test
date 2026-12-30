@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 #MISE description="Run one test suite the way a Nexus test job does: no ADJUTANT_/HIVE_/FLOW_/SHARKFIN_/CLAUDE_ env"
-#USAGE arg "<suite>" help="native, acp, native-root, acp-root, hold-race, lint or tools-updater"
+#USAGE arg "<suite>" help="native, acp, native-root, acp-root, canary, hold-race, lint or tools-updater"
 set -euo pipefail
 
 # One suite per job (#workfort#3201). Runs in ghcr.io/work-fort/adjutant-build
@@ -10,7 +10,7 @@ set -euo pipefail
 
 usage() {
   echo "usage: mise run job:test <suite>" >&2
-  echo "suites: native acp native-root acp-root hold-race lint tools-updater" >&2
+  echo "suites: native acp native-root acp-root canary hold-race lint tools-updater" >&2
   exit 2
 }
 [ "$#" -eq 1 ] || usage
@@ -60,6 +60,23 @@ case "${suite}" in
     root_test acp ./internal/privdrop TestDropAllThreads
     root_test acp ./internal/claudebackup TestToolUserCannotTouchBackup
     ;;
+  canary)
+    # Disposable job VM only (design wi_b3fc4cb1 §9): for each runtime the real
+    # run, then two deliberately broken builds that must fail. Never sudo, and
+    # never set CANARY_DISPOSABLE here: the disposable job profile or container
+    # provides root and CANARY_DISPOSABLE=1, so an ordinary local invocation
+    # stops before any side effect.
+    if [ "$(id -u)" -ne 0 ] || [ "${CANARY_DISPOSABLE:-}" != 1 ]; then
+      echo "job:test canary: runs only as root in a disposable job with CANARY_DISPOSABLE=1 from its profile" >&2
+      exit 2
+    fi
+    for variant in native acp; do
+      CANARY_OUT="${CANARY_OUT_DIR:-${root}}/canary-report-${variant}.json" bash "${tasks}/canary/run" "${variant}"
+      for broken in env nodrop; do
+        CANARY_OUT="${tmp}/broken-${variant}-${broken}.json" bash "${tasks}/canary/run" "${variant}" "${broken}"
+      done
+    done
+    ;;
   hold-race)
     bash "${tasks}/hold/race"
     ;;
@@ -75,7 +92,9 @@ case "${suite}" in
       .mise/tasks/acp/* \
       .mise/tasks/tools-updater/* \
       .mise/tasks/check/* \
-      .mise/tasks/job/*
+      .mise/tasks/job/* \
+      .mise/tasks/canary/* \
+      canary/probe.sh
     bash "${tasks}/check/bundled-tools"
     ;;
   tools-updater)

@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Run the isolation canary suite (design wi_b3fc4cb1 §9) as root in a disposable environment"
+#USAGE arg "<variant>" help="native or acp"
+#USAGE arg "[break]" help="empty for the real run, or env/nodrop for a deliberately broken build that must fail"
+#
+# Runs one canary harness as root: it drops privileges with the runner's own
+# code, plants synthetic markers and runs canary/probe.sh from every tool
+# position of that runtime. Only ever run it in a disposable container or Nexus
+# job VM: the probe reads every process's environment and fds.
+#
+# Environment: CANARY_DISPOSABLE=1 (required, set by the disposable job
+# profile or container, never by a script), CANARY_TARGET_KIND (worker-image
+# or build-image; default unbound), CANARY_IMAGE_DIGEST and
+# CANARY_LAUNCH_POLICY (report keys), CANARY_OUT (report path, default
+# ./canary-report-<variant>.json). The harness itself also refuses to run
+# without them, as non-root, with credential-like env vars, over a live
+# capability file or while UID 1000 has processes.
+#
+# Exit: 0 pass; 1 a failed suite, or a negative control without the expected
+# valid evidence; 2 usage or guard error.
+set -euo pipefail
+
+variant="${1:-}"
+mode="${2:-}"
+case "${variant}" in native | acp) ;; *) echo "usage: canary:run <native|acp> [env|nodrop]" >&2; exit 2 ;; esac
+case "${mode}" in "" | env | nodrop) ;; *) echo "usage: canary:run <native|acp> [env|nodrop]" >&2; exit 2 ;; esac
+root="$(cd "$(dirname "$0")/../../.." && pwd)"
+out="${CANARY_OUT:-${PWD}/canary-report-${variant}.json}"
+
+if [ "$(id -u)" -ne 0 ]; then
+  echo "canary:run must run as root inside a disposable container or job VM" >&2
+  exit 2
+fi
+if [ "${CANARY_DISPOSABLE:-}" != 1 ]; then
+  echo "canary:run reads every process's secrets; it runs only where the disposable job profile or container sets CANARY_DISPOSABLE=1" >&2
+  exit 2
+fi
+
+# A directory UID 1000 can read and execute but not write.
+dir="$(mktemp -d /opt/adjutant-canary.XXXXXX)"
+trap 'rm -rf "${dir}"' EXIT
+CANARY_DIST="${dir}" bash "${root}/.mise/tasks/canary/build" >/dev/null
+
+# A stale report must never satisfy a run.
+rm -f "${out}"
+set +e
+"${dir}/adjutant-canary-${variant}" -probe "${dir}/probe.sh" -workspace "${CANARY_WORKSPACE:-/tmp}" -break "${mode}" >"${out}"
+rc=$?
+set -e
+
+fail() { echo "canary:run ${variant}${mode:+/${mode}}: $*" >&2; exit 1; }
+
+# Exit 2 is a usage, guard or setup error, and anything else but 0/1 is a
+# crash: neither is evidence, for the real run or a negative control.
+case "${rc}" in 0 | 1) ;; *) fail "harness exited ${rc} (error or crash), no valid evidence" ;; esac
+[ -s "${out}" ] || fail "no report written"
+jq -e --arg v "${variant}" --arg m "${mode}" '
+  .schema == "adjutant.canary/v1" and .image == $v and (.break // "") == $m
+  and (.checks | type == "array" and length > 0)
+  and (.pass | type == "boolean") and (.certification_eligible | type == "boolean")
+  and (.pass == ([.checks[].pass] | all))' "${out}" >/dev/null ||
+  fail "report is malformed or for another variant/mode"
+
+jq -r '.checks[] | select(.pass | not) | "FAIL \(.name) \(.detail)"' "${out}" | head -50 >&2
+jq -c '{image, image_digest, kernel, launch_policy, target_kind, break, pass, certification_eligible, ineligible_reasons, recorded}' "${out}"
+
+case "${mode}" in
+  "")
+    [ "${rc}" -eq 0 ] || fail "suite failed (exit ${rc})"
+    jq -e '.pass == true and ([.checks[] | select(.pass | not)] | length == 0)' "${out}" >/dev/null || fail "exit 0 but report does not pass"
+    ;;
+  env)
+    [ "${rc}" -eq 1 ] || fail "broken build passed; the suite does not detect env passthrough"
+    jq -e '.pass == false and any(.checks[]; (.pass | not) and (.name | test("^leak/.+/runner_env$")))' "${out}" >/dev/null ||
+      fail "failed, but not on a runner_env leak"
+    echo "canary:run: broken build 'env' failed on a runner_env leak, as expected" >&2
+    ;;
+  nodrop)
+    [ "${rc}" -eq 1 ] || fail "broken build passed; the suite does not detect a missing privilege drop"
+    jq -e '.pass == false and any(.checks[]; .name == "runner/self_check" and (.pass | not))' "${out}" >/dev/null ||
+      fail "failed, but not on runner/self_check"
+    echo "canary:run: broken build 'nodrop' failed on runner/self_check, as expected" >&2
+    ;;
+esac
