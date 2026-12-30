@@ -58,6 +58,14 @@ func TestRootStartKeepsProviderFolders(t *testing.T) {
 	if err := os.Chown(cred, spawn.ToolUID, spawn.ToolGID); err != nil {
 		t.Fatal(err)
 	}
+	// Runner state from before the split.
+	watched := filepath.Join(state, "sharkfin-watch.state")
+	if err := os.WriteFile(watched, []byte("4711\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chown(watched, spawn.ToolUID, spawn.ToolGID); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Chmod(state, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -88,6 +96,9 @@ func rootStartChild(t *testing.T) {
 	}
 	if cfg.ClaudeConfigDir != filepath.Join(state, "claude") || cfg.StateDir != filepath.Join(privdrop.Home, "state") {
 		t.Fatalf("claude %s, state %s", cfg.ClaudeConfigDir, cfg.StateDir)
+	}
+	if got, err := os.ReadFile(filepath.Join(cfg.StateDir, "sharkfin-watch.state")); err != nil || string(got) != "4711\n" {
+		t.Errorf("migrated state: %q %v", got, err)
 	}
 	if _, err := os.ReadDir(cfg.ClaudeConfigDir); !os.IsPermission(err) {
 		t.Errorf("the runner itself can read the provider folder: %v", err)
