@@ -17,7 +17,27 @@ The provider has to authenticate, so its credential is in that process tree too.
 
 Moving the whole tree into a container or microVM protects the host. It does not separate the provider's login from the provider's tools.
 
-`adjutant-native` does not have this limitation. The provider credential stays in the runner (UID `999`, `PR_SET_DUMPABLE=0`), and `spawn.Tool` children (UID `1000`) never get it.
+`adjutant-native` is *designed* not to have this limitation: the provider credential stays in the runner (UID `999`, `PR_SET_DUMPABLE=0`), and `spawn.Tool` children (UID `1000`) never get it. Two qualifications (`#adjutant#2346`):
+
+- **Not rolled out yet.** The shipped images still use the interim start step (`native/start.sh`, `wi_67154c95`): a root start runs the runner itself as `1000:1000`, because the runner's own drop to `999` (`wi_b3fc4cb1` build item 2) is not switched on. Until it is, runner and tools share UID `1000` in `adjutant-native` too, and the credential is exposed in the same way as in ACP.
+- **A UID split alone does not prove isolation.** Every model-directed file operation must also run with tool privileges. One read by the runner on the model's behalf, or one credential file descriptor that a tool inherits, defeats the split. At `e1cb3c4` the code paths look right (`bash` runs through `spawn.Tool`, `view_image` reads through the `spawn.ReadFile` helper as the tool user, and the only runner-side tool interceptor is replay). But "verified" is kept for a **pinned build** where these paths, the absence of inherited descriptors and the behaviour after a token refresh and a runner restart were checked on a canary worker with the split active. Until then, `adjutant-native` isolation is *designed*, not *verified*.
+
+## Threat model (`#adjutant#2344`, `#adjutant#2351`)
+
+The threat model assumes hostile prompts, hostile repository content and tool output, and arbitrary code execution in the tool guest. It protects the access token **and** the refresh token: at login, at refresh, in errors and diagnostics, and across restarts. Each harness is judged against two tiers that ask for different things:
+
+- **Tier 1: safe against hostile tools.** Code the model runs cannot read, reuse or exfiltrate the provider credential. The signed-in provider CLI is trusted. It must then never load configuration, hooks or plugins that the guest controls, and it must never read files for the model with its own privileges.
+- **Tier 2: safe against a compromised CLI.** Even a provider CLI that a prompt or a dependency has taken over cannot get the token. Only external authentication gives this: a broker outside the CLI holds the credential, picks the upstream and the account itself, refuses redirects and arbitrary forwarding, and never returns the credential in a response or a diagnostic. The guest still keeps a scoped ability to *make calls* through the broker while the session runs.
+
+Either tier needs **three** isolation domains, not two:
+
+| Domain | Holds | Must not get |
+|---|---|---|
+| Runner (UID `999`) | runner state, control-plane credentials (Flow, Sharkfin, Hive, trace capability), and, in Tier 2, the provider credential or its broker | nothing from the other two domains is trusted |
+| Signed-in provider CLI | its own provider credential (Tier 1 only) and a narrow tool channel to the runner | the runner's UID, privileges, state or control-plane credentials |
+| Tool guest | the workspace and tool-owned credentials (`GH_TOKEN`, `GITHUB_TOKEN`) | the provider credential, the CLI's process, configuration or memory, and any runner state |
+
+Today `adjutant-acp` has two domains, and the CLI and the tool guest are the same one (UID `1000`). So **no ACP harness meets Tier 1 today**. A gateway (below) can enforce only the calls that actually cross it: a tool path that stays inside the CLI's domain is not checked.
 
 ## Exposure matrix (verified)
 
@@ -54,12 +74,29 @@ Notes:
 | **B. ACP `fs`/`terminal` delegation.** Advertise the capabilities so that tool execution comes back to the runner, which runs it as a third UID (not `999`, not the provider's). | All modes in principle. | **Not recommended now.** It covers only tools the provider routes through ACP. Built-in tools, MCP servers and hooks still run inside the provider's tree. It also brings back the runner-reads-files-for-the-agent surface that `wi_b3fc4cb1 §4` removed, and it needs a new UID, new spawn rules and per-provider proof that every exec path is delegated. |
 | **C. Provider-side sandboxing** (for example Claude Code's sandbox or `permissions.deny` on the credential path). | Claude modes. | **Defense in depth only.** It is set in a config file that the same UID can rewrite (see Integrity), and it does not cover the env path or `/proc`. |
 | **D. Smaller credentials.** Keep refresh tokens out of the agent's copy (already the case with `--auth-keeper` for Claude), use per-agent credentials, and prefer short-lived and narrowly scoped tokens. | All modes. | **Recommended as baseline.** It does not close the gap, but it bounds what a leak is worth: an access token that expires, one agent's seat. |
-| **E. Use `adjutant-native`** where a provider credential must be kept from tools. | API key and ChatGPT-plan workloads. | **Recommended** where this isolation is a requirement. The runner holds the credential (UID `999`, non-dumpable) and tools never see it. |
+| **E. Use `adjutant-native`** where a provider credential must be kept from tools. | API key and ChatGPT-plan workloads. | **Recommended target** where this isolation is a requirement, once the UID split is active and verified on a pinned build (see Limitation). The runner holds the credential (UID `999`, non-dumpable) and tools never see it. |
+
+## Gateway feasibility per harness (`#adjutant#2347`)
+
+The question in `#adjutant#2347`: give Claude or Antigravity *our* functions, so that every Bash call and every other call the agent makes goes through an Adjutant gateway that can check it. That is the split-tools design (Tier 1) with option B as the transport. It works only if the provider CLI **cannot** run anything except through those functions, so that disabling its built-in tools, MCP servers, hooks and plugins is enforced, not just configured. The second column asks whether the provider *supports* authentication through a broker. A CLI that merely accepts a custom base URL does not count (`#adjutant#2346`).
+
+"No guarantee" means support is unknown or unverified at a pinned CLI version. It is never a reason to fall back to a shared credential.
+
+| Harness | Force all tool execution through our gateway (Tier 1) | Supported external auth broker (Tier 2) | Tier 1 today | Tier 2 today |
+|---|---|---|---|---|
+| Claude ACP, OAuth | **No guarantee.** `claude-agent-acp` can use ACP `fs`/`terminal` and MCP tools, but whether built-in tools, hooks and plugins can all be turned off, and stay off when the guest can write settings, is unverified. | **No.** A custom base URL exists, but a proxy in front of an Anthropic OAuth session is ruled out (`tos-compliance.md` guardrail 1). | No | No |
+| Claude ACP, API key | Same as Claude OAuth: **no guarantee**. | **Possible.** `ANTHROPIC_BASE_URL` is a documented gateway setting for Console API keys (option A). The broker must pin the upstream and paths and never echo the key. Not built. | No | No |
+| Antigravity ACP (`agy`), OAuth | **No guarantee.** No verified way to route all of its tool execution through the client or to turn off its built-in tools and `hooks.json`. | **No.** No supported broker is known, and a proxy in front of a Google OAuth session is ruled out (guardrail 1). | No | No |
+| GitHub Copilot ACP | **No guarantee.** Same unknowns, plus the hooks in `COPILOT_HOME` that the same UID can write. | **No guarantee.** No known override for its token exchange, and no reviewed ToS entry. | No | No |
+| `adjutant-native` | **Yes by design.** There is no provider CLI: the runner *is* the gateway, and every tool is an Adjutant function run through `spawn.Tool`. | Not applicable. The runner holds the credential itself, and a compromised runner is outside this model. | No on shipped images (interim start step). **Designed** once the split is active, **verified** only on a pinned, canary-checked build | Not applicable |
+
+So the gateway idea is sound, but within ACP it gives a guarantee only for a harness where we can prove that every exec path crosses the gateway, and today we can prove that for none of them. It also needs the three domains above: if the CLI keeps UID `1000` next to the tools, the gateway checks only the calls the CLI chooses to send it. `adjutant-native` is that design already, which is why it is the recommended route.
 
 ## Recommendation
 
 1. Document the limitation for operators: with ACP, assume that any model-run tool can read and reuse the provider sign-in, in all four modes.
-2. Point workloads that need provider-credential-vs-tool isolation (untrusted repos, untrusted prompts, multi-user pools) at `adjutant-native` (option E).
-3. For Claude OAuth on ACP, distribute only through `--auth-keeper` (refresh token stripped, option D). Flag a full `.credentials.json` that reaches a worker as weaker.
-4. If the Claude API key mode on ACP has to stay for isolated workloads, design option A as a separate item: a Unix-socket proxy owned by the runner, with paths pinned to `/v1/messages`. It needs security design approval.
-5. Keep `TestACPProviderCredentialExposure` as the current record of the matrix. A change in a provider, spawn or auth path that alters a row fails the test, and the test and this document then change together.
+2. Point workloads that need provider-credential-vs-tool isolation (untrusted repos, untrusted prompts, multi-user pools) at `adjutant-native` (option E). Until the runner's drop to UID `999` is active and verified on a pinned build after a canary run (including token refresh and restart), say "designed", not "isolated", and treat such a workload as having no guarantee.
+3. Any ACP gateway work (`#adjutant#2347`) starts with a per-harness proof that every exec path crosses the gateway, and with a separate UID for the provider CLI that does not share the runner's privileges or the tools' UID. A harness without that proof stays "no guarantee".
+4. For Claude OAuth on ACP, distribute only through `--auth-keeper` (refresh token stripped, option D). Flag a full `.credentials.json` that reaches a worker as weaker.
+5. If the Claude API key mode on ACP has to stay for isolated workloads, design option A as a separate item: a Unix-socket proxy owned by the runner, with paths pinned to `/v1/messages`. It needs security design approval.
+6. Keep `TestACPProviderCredentialExposure` as the current record of the matrix. A change in a provider, spawn or auth path that alters a row fails the test, and the test and this document then change together.
