@@ -42,6 +42,7 @@ var toolStateDir string
 const defaultToolStateDir = "/state"
 
 // agentStateDir is the state directory that holds the provider CLIs' folders.
+// The prompt_done hook, which runs as the tool user, gets it, too.
 func agentStateDir(cfg config.Config) string {
 	if toolStateDir != "" {
 		return toolStateDir

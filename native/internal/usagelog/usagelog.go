@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Package usagelog records token counts and plan limits separately under
-// ADJUTANT_STATE_DIR.
+// Package usagelog records token counts and plan limits separately under the
+// state directory of the tool user, where the prompt_done hook reads them: the
+// ADJUTANT_STATE_DIR the runner was started with (/state). After a root start
+// the runner has a private state directory of its own, and a helper running as
+// the tool user writes the logs (UseHelper).
 package usagelog
 
 import (
@@ -16,8 +19,12 @@ import (
 	"github.com/Work-Fort/Adjutant/native/internal/llm"
 )
 
-// Dir is the directory of the log files below the state directory.
-const Dir = "usage"
+// Dir and LimitsDir are the directories of the token and plan limit files below
+// the state directory.
+const (
+	Dir       = "usage"
+	LimitsDir = "limits"
+)
 
 // Entry is one line of the log. Cached tokens are part of the input tokens,
 // reasoning tokens part of the output tokens. Counts that the provider did not
@@ -68,6 +75,7 @@ func AttributionFromEnv(runtime string, getenv func(string) string) Attribution 
 // Log appends to one file per UTC month.
 type Log struct {
 	stateDir string
+	start    Starter // nil: this process writes the files itself
 	base     Entry
 	logf     func(format string, args ...any)
 	now      func() time.Time
@@ -114,7 +122,7 @@ func (l *Log) Append(resp llm.ChatResponse) {
 			Entry
 			llm.PlanLimit
 		}{e, *resp.PlanLimit}
-		if err := write(filepath.Join(l.stateDir, "limits"), e.Time, event); err != nil {
+		if err := l.write(LimitsDir, e.Time, event); err != nil {
 			l.logf("plan limit not recorded: %v", err)
 		}
 		if !resp.Usage.Reported {
@@ -126,23 +134,29 @@ func (l *Log) Append(resp llm.ChatResponse) {
 		e.InputTokens, e.OutputTokens = &u.PromptTokens, &u.CompletionTokens
 		e.CachedTokens, e.ReasoningTokens = u.CachedTokens, u.ReasoningTokens
 	}
-	if err := write(filepath.Join(l.stateDir, Dir), e.Time, e); err != nil {
+	if err := l.write(Dir, e.Time, e); err != nil {
 		l.logf("token usage not recorded: %v", err)
 	}
 }
 
-func write(dir string, at time.Time, e any) error {
+func (l *Log) write(sub string, at time.Time, e any) error {
 	line, err := json.Marshal(e)
 	if err != nil {
 		return err
 	}
+	line = append(line, '\n')
+	name := at.Format("2006-01") + ".jsonl"
+	if l.start != nil {
+		return writeThroughHelper(l.start, l.stateDir, sub, name, line)
+	}
+	dir := filepath.Join(l.stateDir, sub)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	f, err := os.OpenFile(filepath.Join(dir, at.Format("2006-01")+".jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	f, err := os.OpenFile(filepath.Join(dir, name), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
-	_, err = f.Write(append(line, '\n')) // one write, so that lines of two runners never mix
+	_, err = f.Write(line) // one write, so that lines of two runners never mix
 	return errors.Join(err, f.Close())
 }

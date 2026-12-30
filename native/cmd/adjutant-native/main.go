@@ -102,6 +102,7 @@ func main() {
 	spawn.RunHelper(os.Args)    // a spawn.Tool helper (view_image reads) exits here
 	privdrop.RunHelper(os.Args) // so do the teardown reaper and the old-state reader
 	drain.RunHelper(os.Args)    // and the lister of the tool user's credential refs
+	usagelog.RunHelper(os.Args) // and the writer of the usage and limit logs
 	if code, ok := runtimeswitch.RunTake(os.Args, os.Stdout, os.Stderr); ok {
 		os.Exit(code)
 	}
@@ -507,7 +508,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 	}
 
 	runner := loop.NewRunner(llmClient, model, systemPrompt(), cfg, bashEnv, nil)
-	usage := usagelog.New(cfg.StateDir, cfg.Provider, cfg.Account, model, logf)
+	usage := newUsageLog(cfg, model, logf)
 	turnSession.Store(&sessionInfo{id: usage.SessionID()})
 	attribution := usagelog.AttributionFromEnv(webhookRuntime, os.Getenv)
 	attribution.AgentID = currentWebhookAgentID()
@@ -1475,7 +1476,7 @@ func runPromptDone(ctx context.Context, cfg config.Config, agentName string, age
 		Model:            model,
 		AllotAccount:     cfg.AllotAccount,
 		AllotProvider:    cfg.AllotProvider,
-		StateDir:         cfg.StateDir,
+		StateDir:         agentStateDir(cfg),
 		Workspace:        cfg.Workspace,
 		Status:           turnStatus(ctx, turnErr),
 		Duration:         dur,

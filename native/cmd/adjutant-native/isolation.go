@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 
 	"github.com/Work-Fort/Adjutant/native/internal/config"
 	"github.com/Work-Fort/Adjutant/native/internal/drain"
@@ -16,6 +17,7 @@ import (
 	"github.com/Work-Fort/Adjutant/native/internal/privdrop"
 	"github.com/Work-Fort/Adjutant/native/internal/spawn"
 	"github.com/Work-Fort/Adjutant/native/internal/toolsock"
+	"github.com/Work-Fort/Adjutant/native/internal/usagelog"
 )
 
 // isolation is the result of the startup privilege drop (design wi_b3fc4cb1
@@ -25,6 +27,43 @@ var isolation privdrop.Result
 // selfExe is the runner binary, resolved before the drop: after it the runner
 // is not dumpable, so a tool child cannot exec /proc/self/exe.
 var selfExe string
+
+// toolStateDir is the state directory of the tool user after the drop: it holds
+// the usage and limit logs, and the prompt_done hook gets it. "" without a
+// drop, when runner and tools share one.
+var toolStateDir string
+
+// defaultToolStateDir is the tool user's state directory in the images.
+const defaultToolStateDir = "/state"
+
+// agentStateDir is the state directory that the tool user can use.
+func agentStateDir(cfg config.Config) string {
+	if toolStateDir != "" {
+		return toolStateDir
+	}
+	return cfg.StateDir
+}
+
+// toolStateDirFrom returns the tool user's state directory, given the one the
+// runner was started with.
+func toolStateDirFrom(oldState string) string {
+	state := filepath.Clean(oldState)
+	if state == privdrop.Home || strings.HasPrefix(state, privdrop.Home+"/") {
+		return defaultToolStateDir // only runner state is mounted there
+	}
+	return state
+}
+
+// newUsageLog returns the token usage and plan limit log in the tool user's
+// state directory, where the prompt_done hook reads it. After the drop a helper
+// writes it as the tool user.
+func newUsageLog(cfg config.Config, model string, logf func(string, ...any)) *usagelog.Log {
+	l := usagelog.New(agentStateDir(cfg), cfg.Provider, cfg.Account, model, logf)
+	if isolation.Dropped {
+		l.UseHelper(toolStarter)
+	}
+	return l
+}
 
 // setupIsolation runs once at the start of the runner, before it starts
 // goroutines that do work. As root it drops to the runner identity, moves
@@ -51,6 +90,7 @@ func setupIsolation() {
 	}
 	oldState := config.StateDirFromEnv(os.Getenv)
 	newState := filepath.Join(privdrop.Home, "state")
+	toolStateDir = toolStateDirFrom(oldState)
 	if toolDirReady {
 		network.UseToolDir(toolsock.DefaultDir) // tools need the company CA bundle, too
 	}

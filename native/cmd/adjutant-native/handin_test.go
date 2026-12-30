@@ -19,6 +19,7 @@ import (
 	"github.com/Work-Fort/Adjutant/native/internal/drain"
 	"github.com/Work-Fort/Adjutant/native/internal/privdrop"
 	"github.com/Work-Fort/Adjutant/native/internal/spawn"
+	"github.com/Work-Fort/Adjutant/native/internal/usagelog"
 )
 
 // TestMain keeps the tests independent of a Flow worker they may run in, and
@@ -27,6 +28,7 @@ func TestMain(m *testing.M) {
 	spawn.RunHelper(os.Args)
 	privdrop.RunHelper(os.Args) // after a real drop (refs_root_test.go)
 	drain.RunHelper(os.Args)
+	usagelog.RunHelper(os.Args)
 	// The fake flow and sharkfin CLIs read FAKE_* variables.
 	spawn.AllowEnvPrefixForTest("FAKE_")
 	if os.Getenv(runMainEnv) != "" { // see runAsAdjutant

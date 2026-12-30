@@ -57,6 +57,7 @@ case "${suite}" in
     root_test native ./internal/privdrop TestDropAllThreads
     root_test native ./internal/device TestRootADBKeyIsolation
     root_test native ./cmd/adjutant-native TestRootStartScansBothUsersRefs
+    root_test native ./cmd/adjutant-native TestRootPromptDoneHookState
     root_test native ./internal/workspace TestRootSyncClosedWorkspace
     ;;
   acp-root)
@@ -65,6 +66,7 @@ case "${suite}" in
     root_test acp ./cmd/adjutant-acp TestRootStartKeepsProviderFolders
     root_test acp ./cmd/adjutant-acp TestRootStartIdentity
     root_test acp ./cmd/adjutant-acp TestRootStartScansBothUsersRefs
+    root_test acp ./cmd/adjutant-acp TestRootPromptDoneHookState
     root_test acp ./internal/claudebackup TestToolUserCannotTouchBackup
     root_test acp ./internal/device TestRootADBKeyIsolation
     root_test acp ./internal/workspace TestRootSyncClosedWorkspace
