@@ -157,6 +157,8 @@ A missing or invalid snapshot means that no phone is lent. One bad `adb` entry m
 
 **Server:** while a phone is lent, the `adb` server must be one the runner started with this key. The runner restarts it and connects every lent phone again when the server is gone, was started by someone else (also before the first phone was lent), lost a connected phone, or loaded another key. A restart also drops connections you made yourself. A phone that waits for approval (`unauthorized`) does not cause a restart.
 
+**Tools and the key:** with the UID split, tools (UID 1000) can use the server and the lent phones, but not read the key: the share must be `999:999` with mode `0500` for the folder and `0400` for both files. `TestRootADBKeyIsolation` (job suites `native-root` and `acp-root`) checks this with a synthetic key. Because tools may talk to the server, they can also stop it or take its port. The runner replaces a server that a tool started. It does not kill a program that holds port 5037 and ignores `adb kill-server`: no phone is connected or selected until that program is gone, and the key stays unreadable.
+
 **Running processes:** a program gets the variables when it starts. `adjutant-native` starts each command with the current values. In `adjutant-acp` the coding agent keeps the values from its own start until its next restart, but the `adb` server is shared, so `adb devices` always shows the current phones.
 
 The `adb` server listens on the VM's loopback address only. A failed connect is not fatal. Leasing, the tunnel and authorization belong to Nexus, Scope and Hive.

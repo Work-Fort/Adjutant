@@ -104,8 +104,8 @@ public `ghcr.io/work-fort/` images. Adjutant's is `ghcr.io/work-fort/adjutant-bu
   `GOTOOLCHAIN=local` and cgo on for `-race`;
 - the module cache of `native/go.mod` and `acp/go.mod`, warmed in `/opt/go/pkg/mod`;
 - mise, `shellcheck`, bash, git, gcc, jq, curl, node/npm, python3 and the other tools the test suites call;
-- a non-root user `builder` (UID 1001) with passwordless sudo, for the two root tests (`TestDropAllThreads`,
-  `TestToolUserCannotTouchBackup`). Run as root instead and the suites call them directly, without sudo.
+- a non-root user `builder` (UID 1001) with passwordless sudo, for the root tests, such as `TestDropAllThreads`
+  and `TestRootADBKeyIsolation`. Run as root instead and the suites call them directly, without sudo.
 
 It holds no secrets and no Adjutant code: the job checks the repository out. `.github/workflows/build-image.yml` builds
 it for amd64 and arm64 on a change to `mise.toml`, a `go.mod`/`go.sum`, `build/` or `.mise/tasks/job/`
@@ -118,7 +118,7 @@ A job runs one suite with `mise run job:test <suite>`, which first unsets every 
 | Suite | Runs |
 | --- | --- |
 | `native`, `acp` | `go vet` and `go test -race` of the runtime |
-| `native-root`, `acp-root` | the root tests (privilege drop; for acp also the Claude backup) |
+| `native-root`, `acp-root` | the root tests (privilege drop, persistent ADB key; for acp also the Claude backup) |
 | `hold-race` | the synthetic hold race suite (`mise run hold:race`) |
 | `lint` | `bash -n`, `shellcheck` and `check:bundled-tools` |
 | `tools-updater` | tools-updater's offline tests |

@@ -11,8 +11,10 @@
 FROM registry.fedoraproject.org/fedora-minimal:45
 
 # gcc and glibc-devel: `go test -race` needs cgo. nodejs/npm, python3, file,
-# tar, xz, jq: tools-updater's offline tests. sudo: the two root tests.
+# tar, xz, jq: tools-updater's offline tests. sudo: the root tests.
+# android-tools: the real adb for the device tests.
 RUN microdnf install -y --nodocs --setopt=install_weak_deps=0 \
+      android-tools \
       bash \
       ca-certificates \
       coreutils \
