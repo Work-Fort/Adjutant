@@ -151,6 +151,12 @@ while IFS= read -r line; do
             printf '{"jsonrpc":"2.0","id":%s,"error":%s}\n' "$id" "$refused"
           elif [ "$COPILOT_GITHUB_TOKEN" = renewed ]; then hand_in; end_turn
           else exit 1; fi ;;
+        rotate)
+          # Refuses every sign-in but "fresh".
+          token=$(cat "$FAKE_SIGN_IN_COPY" 2>/dev/null || printf %s "${COPILOT_GITHUB_TOKEN:-}")
+          echo "$token" >> "$FAKE_PROMPT_LOG.tokens"
+          if [ "$token" = fresh ]; then hand_in; end_turn; continue; fi
+          printf '{"jsonrpc":"2.0","id":%s,"error":%s}\n' "$id" "$refused" ;;
         signout)
           rm -f "$FAKE_SIGN_IN"
           printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32603,"message":"Internal error","data":{"details":"Not logged in · Please run /login"}}}\n' "$id" ;;
@@ -275,6 +281,7 @@ func newWorkerHarness(t *testing.T, mode string, extraEnv map[string]string) wor
 		"ADJUTANT_FLOW_RETRY_ATTEMPTS":     "1",
 		"ADJUTANT_FLOW_RETRY_INTERVAL":     "10ms",
 		"ADJUTANT_WORKER_TASK_WAIT":        "20s",
+		"ADJUTANT_WORKER_AUTH_RETRY_WAIT":  "0",
 		"ADJUTANT_PROMPT_DONE_HOOK":        hookBin,
 		"ADJUTANT_IDLE_TURN_TIMEOUT":       "10s",
 		"ADJUTANT_WORKER_TIMEOUT":          "30s",

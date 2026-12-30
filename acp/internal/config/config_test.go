@@ -607,3 +607,16 @@ func TestSessionStartTimeout(t *testing.T) {
 		t.Fatalf("DefaultSessionStartTimeout = %s, want 1m30s", DefaultSessionStartTimeout)
 	}
 }
+
+func TestWorkerAuthRetryWait(t *testing.T) {
+	for value, want := range map[string]time.Duration{"": 30 * time.Second, "0": 0, "-1s": 0, "1m": time.Minute, "soon": 30 * time.Second} {
+		env := map[string]string{"ADJUTANT_WORKER_AUTH_RETRY_WAIT": value}
+		cfg, err := LoadFromEnv(func(k string) string { return env[k] })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.WorkerAuthRetryWait != want {
+			t.Errorf("ADJUTANT_WORKER_AUTH_RETRY_WAIT=%q: got %s, want %s", value, cfg.WorkerAuthRetryWait, want)
+		}
+	}
+}

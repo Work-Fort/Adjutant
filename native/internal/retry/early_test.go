@@ -3,6 +3,7 @@
 package retry
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -66,7 +67,33 @@ func TestFileWatch(t *testing.T) {
 	if !w.Changed() || w.Changed() {
 		t.Fatal("change not reported exactly once")
 	}
+	os.WriteFile(p, nil, 0o600)
+	if w.Changed() {
+		t.Fatal("an emptied file is no new credential")
+	}
 	if NewFileWatch("").Changed() {
 		t.Fatal("empty path changed")
+	}
+}
+
+func TestFileWatchAwait(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "token")
+	os.WriteFile(p, []byte("a"), 0o600)
+	w := NewFileWatch(p)
+	if w.Await(context.Background(), 20*time.Millisecond, time.Millisecond, nil) {
+		t.Fatal("an unchanged file changed")
+	}
+	timer := time.AfterFunc(20*time.Millisecond, func() { os.WriteFile(p, []byte("bb"), 0o600) })
+	defer timer.Stop()
+	if !w.Await(context.Background(), time.Minute, time.Millisecond, nil) {
+		t.Fatal("missed the change")
+	}
+	if !w.Await(context.Background(), time.Minute, time.Millisecond, func() bool { return true }) {
+		t.Fatal("missed the other check")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if w.Await(ctx, time.Minute, time.Millisecond, func() bool { return true }) {
+		t.Fatal("went on after the end of the context")
 	}
 }
