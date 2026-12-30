@@ -886,9 +886,7 @@ The time limit is 60 seconds in total, changed with `--check-timeout <duration>`
 
 ## Privilege drop at startup
 
-The images start as root and the start step hands root to the runner
-(`/usr/libexec/adjutant/start`, wi_65ffa00d; `adjutant-acp` and the combined
-image keep the interim 1000:1000 start for now). When the runner starts as root (design wi_b3fc4cb1, path A), it drops before
+The images start the runner as root (wi_65ffa00d, wi_fb723ad1). When the runner starts as root (design wi_b3fc4cb1, path A), it drops before
 it does any work, on every thread (libcap `cap` + `psx`):
 
 1. It reads `/run/nexus/secrets/flow-trace-capability` only if it is a regular
@@ -904,7 +902,14 @@ it does any work, on every thread (libcap `cap` + `psx`):
    locks securebits `NOROOT|NOROOT_LOCKED|NO_SETUID_FIXUP_LOCKED|KEEP_CAPS_LOCKED`,
    and sets `NO_NEW_PRIVS=1` and `DUMPABLE=0`.
 4. A self-check reads every `/proc/self/task/*/status`. If any thread differs,
-   no tool is started and the work item gets an `isolation_setup_failed` note.
+   no program is started, not even to report it: the runner logs
+   `isolation_setup_failed` and exits with code 1.
+
+The runner's own helpers (`sharkfin`, `flow`, `adb`) are then looked up only in
+`/usr/local/bin:/usr/bin:/bin`, not in the image's `PATH`. The program, every
+folder on the way to it and every symlink must belong to root and be writable by
+nobody else. The same goes for an absolute path in a setting such as
+`ADJUTANT_FLOW_BIN`. Tools keep the image's `PATH`.
 
 Runner state then lives in `/var/lib/adjutant/state` (the runner's `HOME` is
 `/var/lib/adjutant` and `TMPDIR` is `/var/lib/adjutant/tmp`; tools keep

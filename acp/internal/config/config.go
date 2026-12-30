@@ -20,6 +20,7 @@ import (
 	"github.com/Work-Fort/Adjutant/acp/internal/drain"
 	"github.com/Work-Fort/Adjutant/acp/internal/hook"
 	"github.com/Work-Fort/Adjutant/acp/internal/livez"
+	"github.com/Work-Fort/Adjutant/acp/internal/toolfs"
 	"github.com/Work-Fort/Adjutant/acp/internal/webhook"
 	"github.com/Work-Fort/Adjutant/acp/internal/worker"
 	"github.com/Work-Fort/Adjutant/acp/internal/workrecord"
@@ -373,7 +374,7 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 	stateDir := envString(getenv, "ADJUTANT_STATE_DIR", defaultStateDir)
 	toolsDir := envString(getenv, "ADJUTANT_TOOLS_DIR", "/opt/workfort/tools")
 	acpMode := envString(getenv, "ADJUTANT_ACP_MODE", "agy")
-	authKeeper := envBool(getenv, "ADJUTANT_AUTH_KEEPER")
+	authKeeper := AuthKeeperFromEnv(getenv)
 	agentName := envString(getenv, "ADJUTANT_AGENT_NAME", "adjutant-acp")
 	geminiDir := envString(getenv, "ADJUTANT_GEMINI_DIR", filepath.Join(stateDir, "gemini"))
 	geminiTokenFile := strings.TrimSpace(getenv("ADJUTANT_GEMINI_TOKEN_FILE"))
@@ -653,7 +654,7 @@ func (c Config) CopilotToken() (string, error) {
 		return token, nil
 	}
 	if c.CopilotGitHubTokenFile != "" {
-		token, err := ReadSecretFile(c.CopilotGitHubTokenFile)
+		token, err := readToolSecretFile(c.CopilotGitHubTokenFile)
 		if err != nil {
 			return "", keyError{fmt.Errorf("copilot github token: %w", err)}
 		}
@@ -687,6 +688,25 @@ func ReadSecretFile(path string) (string, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return "", fmt.Errorf("read %s: %w", path, err)
+	}
+	val := strings.TrimSpace(string(data))
+	if val == "" {
+		return "", fmt.Errorf("secret file %s is empty", path)
+	}
+	return val, nil
+}
+
+// readToolSecretFile is ReadSecretFile for a sign-in that goes to the agent:
+// after the privilege drop it is read as the tool user. A shared sign-in can be
+// in a folder that tools can write, where a symlink must not make the runner
+// hand out a file of its own.
+func readToolSecretFile(path string) (string, error) {
+	if !toolfs.Split() {
+		return ReadSecretFile(path)
+	}
+	data, err := toolfs.ReadFile(path)
+	if err != nil {
+		return "", err
 	}
 	val := strings.TrimSpace(string(data))
 	if val == "" {
@@ -872,6 +892,11 @@ func envDuration(getenv func(string) string, key string, def time.Duration) time
 		return def
 	}
 	return d
+}
+
+// AuthKeeperFromEnv reports whether ADJUTANT_AUTH_KEEPER asks for keeper mode.
+func AuthKeeperFromEnv(getenv func(string) string) bool {
+	return envBool(getenv, "ADJUTANT_AUTH_KEEPER")
 }
 
 func envBool(getenv func(string) string, key string) bool {

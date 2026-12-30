@@ -3,16 +3,21 @@
 package auth
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
+
+	"github.com/Work-Fort/Adjutant/acp/internal/toolfs"
 )
 
 // ErrNoCredentials means that a credential file to copy is missing or empty.
 var ErrNoCredentials = errors.New("no credentials")
+
+var _ = toolfs.RegisterError("no_credentials", ErrNoCredentials)
 
 // WriteFileAtomic creates parent directories (0700), writes data to a temporary
 // file in the destination directory with perm mode, fsyncs, and atomically renames
@@ -113,6 +118,10 @@ func (t *SyncTracker) Sync(src, dst string, perm os.FileMode) (bool, error) {
 
 // SyncMarked binds a private marker to the source bytes installed at dst.
 // A nil tracker compares against dst on every call, like SyncFileAtomic.
+//
+// src and dst belong to the tool user, so the copy is a toolfs operation: after
+// the privilege drop, the runner never opens either file and only keeps the
+// hash of what was copied.
 func (t *SyncTracker) SyncMarked(src, dst string, perm os.FileMode, marker string) (bool, error) {
 	if t == nil {
 		t = NewSyncTracker()
@@ -123,46 +132,79 @@ func (t *SyncTracker) SyncMarked(src, dst string, perm os.FileMode, marker strin
 		return false, nil
 	}
 
-	srcData, err := os.ReadFile(cleanSrc)
-	if errors.Is(err, os.ErrNotExist) {
-		return false, fmt.Errorf("%w: %w", ErrNoCredentials, err)
-	}
-	if err != nil {
-		return false, fmt.Errorf("read %s: %w", cleanSrc, err)
-	}
-	if len(srcData) == 0 {
-		return false, fmt.Errorf("%w: credential file is empty: %s", ErrNoCredentials, cleanSrc)
-	}
-	srcHash := sha256.Sum256(srcData)
-
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	info, statErr := os.Lstat(cleanDst)
+	req := syncRequest{Src: cleanSrc, Dst: cleanDst, Marker: marker, Perm: perm}
+	if prev, ok := t.synced[cleanDst]; ok && prev.src == cleanSrc {
+		req.Prev = prev.hash[:]
+	}
+	res, err := syncOp.Do(req)
+	if err != nil {
+		if res.MarkerFailed {
+			delete(t.synced, cleanDst)
+		}
+		return res.Wrote, err
+	}
+	if len(res.Hash) != sha256.Size {
+		return false, fmt.Errorf("copy %s: unusable answer", cleanSrc)
+	}
+	t.synced[cleanDst] = syncedSource{src: cleanSrc, hash: [sha256.Size]byte(res.Hash)}
+	return res.Wrote, nil
+}
+
+type syncRequest struct {
+	Src, Dst, Marker string
+	Perm             os.FileMode
+	Prev             []byte // hash of what was copied to Dst before, if from Src
+}
+
+type syncResult struct {
+	Wrote        bool
+	Hash         []byte
+	MarkerFailed bool
+}
+
+var syncOp = toolfs.NewOp("auth.sync", syncOnce)
+
+// syncOnce is one SyncMarked, without the memory of the tracker.
+func syncOnce(r syncRequest) (syncResult, error) {
+	srcData, err := os.ReadFile(r.Src)
+	if errors.Is(err, os.ErrNotExist) {
+		return syncResult{}, fmt.Errorf("%w: %w", ErrNoCredentials, err)
+	}
+	if err != nil {
+		return syncResult{}, fmt.Errorf("read %s: %w", r.Src, err)
+	}
+	if len(srcData) == 0 {
+		return syncResult{}, fmt.Errorf("%w: credential file is empty: %s", ErrNoCredentials, r.Src)
+	}
+	srcHash := sha256.Sum256(srcData)
+	res := syncResult{Hash: srcHash[:]}
+
+	info, statErr := os.Lstat(r.Dst)
 	dstUsable := statErr == nil && info.Mode().IsRegular() && info.Size() > 0
-	if prev, ok := t.synced[cleanDst]; ok && prev.src == cleanSrc && prev.hash == srcHash && dstUsable {
-		if info.Mode().Perm() != perm {
-			if err := os.Chmod(cleanDst, perm); err != nil {
-				return false, fmt.Errorf("chmod %s: %w", cleanDst, err)
+	if bytes.Equal(r.Prev, srcHash[:]) && dstUsable {
+		if info.Mode().Perm() != r.Perm {
+			if err := os.Chmod(r.Dst, r.Perm); err != nil {
+				return syncResult{}, fmt.Errorf("chmod %s: %w", r.Dst, err)
 			}
 		}
-		return false, nil
+		return res, nil
 	}
 
-	wrote, err := writeIfChanged(cleanDst, srcData, perm)
-	if err != nil {
-		return false, err
+	if res.Wrote, err = writeIfChanged(r.Dst, srcData, r.Perm); err != nil {
+		return syncResult{}, err
 	}
-	if marker != "" {
+	if r.Marker != "" {
 		// Commit tracking only after the marker succeeds. Retry even when
 		// the previous attempt already installed these bytes at dst.
-		if err := WriteFileAtomic(marker, srcHash[:], 0o600); err != nil {
-			delete(t.synced, cleanDst)
-			return wrote, err
+		if err := WriteFileAtomic(r.Marker, srcHash[:], 0o600); err != nil {
+			res.MarkerFailed = true
+			return res, err
 		}
 	}
-	t.synced[cleanDst] = syncedSource{src: cleanSrc, hash: srcHash}
-	return wrote, nil
+	return res, nil
 }
 
 // Forget drops what was synced to dst, so that the next Sync to it copies the

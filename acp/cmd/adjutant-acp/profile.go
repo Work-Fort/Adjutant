@@ -19,6 +19,7 @@ import (
 	"github.com/Work-Fort/Adjutant/acp/internal/drain"
 	"github.com/Work-Fort/Adjutant/acp/internal/hive"
 	"github.com/Work-Fort/Adjutant/acp/internal/profileboot"
+	"github.com/Work-Fort/Adjutant/acp/internal/toolfs"
 	"github.com/Work-Fort/Adjutant/acp/internal/watch"
 	"github.com/Work-Fort/Adjutant/acp/internal/workrecord"
 )
@@ -108,11 +109,14 @@ func profileConfig(base config.Config, profile *config.Profile, creds *auth.Sync
 		creds.Forget(cfg.AgyTokenPath())
 		// Even a legacy marker or a refreshed token is suspect for login,
 		// though neither alone is sufficient evidence for deletion.
-		_, markerErr := os.Lstat(filepath.Join(filepath.Dir(cfg.AgyTokenPath()), agyMarker))
-		if !errors.Is(markerErr, os.ErrNotExist) || inspectCopy(cfg.AgyTokenPath(), agyMarker, base.GeminiTokenFile, base.AuthShareDir) != noEvidence {
+		login, err := agyLoginOp.Do(copyRequest{Dst: cfg.AgyTokenPath(), Marker: agyMarker, EnvShared: base.GeminiTokenFile, ShareDir: base.AuthShareDir})
+		if err != nil {
+			return cfg, fmt.Errorf("%w: agy's login cannot be checked: %w", drain.ErrNoSignIn, err)
+		}
+		if login.Shared {
 			return cfg, fmt.Errorf("%w: the profile has no credential_ref and agy has no login of its own; replace the shared token with a personal login and clear %s", drain.ErrNoSignIn, agyMarker)
 		}
-		if info, err := os.Stat(cfg.AgyTokenPath()); err != nil || info.Size() == 0 {
+		if !login.Present {
 			return cfg, fmt.Errorf("%w: the profile has no credential_ref and agy has no login of its own in %s (run: %s acp --login --gemini-dir %s)", drain.ErrNoSignIn, cfg.GeminiDir, cfg.ACPBin, cfg.GeminiDir)
 		}
 	}
@@ -124,8 +128,11 @@ func profileConfig(base config.Config, profile *config.Profile, creds *auth.Sync
 // Code use another account than the profile's.
 func checkClaudeSettingsAccount(cfg config.Config) error {
 	path := filepath.Join(cfg.ClaudeConfigDir, "settings.json")
-	raw, err := os.ReadFile(path)
+	raw, err := toolfs.ReadFile(path)
 	if err != nil {
+		if toolfs.Split() && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("%s cannot be checked for another account: %w", path, err)
+		}
 		return nil // usually not there yet
 	}
 	var settings struct {
@@ -157,6 +164,37 @@ const (
 	noEvidence    copyEvidence = iota
 	ambiguousCopy              // refuse for personal login, but never delete
 	verifiedCopy
+)
+
+// copyRequest names a local copy of a shared sign-in and where it can be from.
+type copyRequest struct{ Dst, Marker, EnvShared, ShareDir string }
+
+type agyLogin struct {
+	Shared  bool // perhaps a copy of a shared token
+	Present bool
+}
+
+// The copies are the tool user's, and so are their sources: see toolfs.
+var (
+	agyLoginOp = toolfs.NewOp("login.agy", func(r copyRequest) (agyLogin, error) {
+		_, markerErr := os.Lstat(filepath.Join(filepath.Dir(r.Dst), r.Marker))
+		info, err := os.Stat(r.Dst)
+		return agyLogin{
+			Shared:  !errors.Is(markerErr, os.ErrNotExist) || inspectCopy(r.Dst, r.Marker, r.EnvShared, r.ShareDir) != noEvidence,
+			Present: err == nil && info.Size() > 0,
+		}, nil
+	})
+	dropCopyOp = toolfs.NewOp("login.drop-copy", func(r copyRequest) (bool, error) {
+		if inspectCopy(r.Dst, r.Marker, r.EnvShared, r.ShareDir) != verifiedCopy {
+			return false, nil
+		}
+		for _, path := range []string{r.Dst, filepath.Join(filepath.Dir(r.Dst), r.Marker)} {
+			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return false, err
+			}
+		}
+		return true, nil
+	})
 )
 
 // inspectCopy checks every possible source before allowing deletion. A
@@ -221,14 +259,8 @@ func inspectCopy(dst, marker, envShared, shareDir string) copyEvidence {
 // Cleanup failures must not roll back a running session.
 func dropInactiveCopies(cfg, base config.Config) {
 	drop := func(dst, marker, envShared string) {
-		if inspectCopy(dst, marker, envShared, base.AuthShareDir) != verifiedCopy {
-			return
-		}
-		for _, path := range []string{dst, filepath.Join(filepath.Dir(dst), marker)} {
-			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-				log.Printf("adjutant-acp: remove inactive shared credential copy: %v", err)
-				return
-			}
+		if _, err := dropCopyOp.Do(copyRequest{Dst: dst, Marker: marker, EnvShared: envShared, ShareDir: base.AuthShareDir}); err != nil {
+			log.Printf("adjutant-acp: remove inactive shared credential copy: %v", err)
 		}
 	}
 	if cfg.Harness() != config.HarnessAgy {

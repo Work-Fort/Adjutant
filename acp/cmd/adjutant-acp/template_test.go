@@ -8,7 +8,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Work-Fort/Adjutant/acp/internal/claudebackup"
+	"github.com/Work-Fort/Adjutant/acp/internal/privdrop"
 	"github.com/Work-Fort/Adjutant/acp/internal/spawn"
+	"github.com/Work-Fort/Adjutant/acp/internal/toolfs"
 )
 
 // TestMain lets the tests run the Bash guard hook the runner configures, which
@@ -20,6 +23,9 @@ func TestMain(m *testing.M) {
 	if os.Getenv(runMainEnv) != "" { // see runAsAdjutant
 		main()
 	}
+	toolfs.RunHelper(os.Args)       // see useFileHelper
+	privdrop.RunHelper(os.Args)     // the old-state reader and the reaper,
+	claudebackup.RunHelper(os.Args) // and the backup's reader, after a real drop (rootstart_test.go)
 	if len(os.Args) == 2 && os.Args[1] == "--guard-bash" {
 		os.Exit(run())
 	}

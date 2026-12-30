@@ -21,13 +21,13 @@ package spawn
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 )
 
@@ -191,9 +191,22 @@ func AllowPrefixForTesting(prefixes ...string) (restore func()) {
 	return func() { testPrefixes = old }
 }
 
+// serviceSettings are the WorkFort services' variables among toolAllowPrefix.
+var serviceSettings = []string{"SHARKFIN_", "FLOW_", "COMBINE_", "HIVE_", "NEXUS_"}
+
+var withholdServices atomic.Bool
+
+// WithholdServices keeps the settings and credentials of the WorkFort services
+// (such as HIVE_TOKEN) from every later child that would inherit them. The
+// sign-in keeper calls it: its children are provider CLIs, not an agent's tools.
+func WithholdServices() { withholdServices.Store(true) }
+
 // ToolAllowed reports whether an inherited variable reaches a tool.
 func ToolAllowed(name string) bool {
 	if slices.Contains(toolDeny, name) || slices.Contains(toolNoInherit, name) {
+		return false
+	}
+	if withholdServices.Load() && slices.ContainsFunc(serviceSettings, func(p string) bool { return strings.HasPrefix(name, p) }) {
 		return false
 	}
 	if slices.Contains(toolAllow, name) {
@@ -327,10 +340,13 @@ func RunnerEnv(parent []string, opts Options) []string {
 }
 
 // Runner returns a command for a runner helper. name is resolved to an
-// absolute path with the runner's own PATH; with the UID split the binary must
-// be owned by root and not writable by group or others, and the working
-// directory defaults to the runner's HOME (never the workspace).
+// absolute path; with the UID split only through RunnerPath and folders that
+// nobody but root can change (resolveTrusted), and the working directory defaults
+// to the runner's HOME (never the workspace). After Block it returns an error.
 func Runner(ctx context.Context, name string, args []string, opts Options) (*exec.Cmd, error) {
+	if err := Blocked(); err != nil {
+		return nil, err
+	}
 	bin, err := resolve(name)
 	if err != nil {
 		return nil, err
@@ -346,35 +362,17 @@ func Runner(ctx context.Context, name string, args []string, opts Options) (*exe
 }
 
 func resolve(name string) (string, error) {
-	bin := name
-	if !filepath.IsAbs(bin) {
-		p, err := exec.LookPath(name)
-		if err != nil {
-			return "", err
-		}
-		if bin, err = filepath.Abs(p); err != nil {
-			return "", err
-		}
-	}
 	if canSwitch() {
-		if err := checkOwner(bin); err != nil {
-			return "", err
-		}
+		return resolveTrusted(name, RunnerPath)
 	}
-	return bin, nil
-}
-
-// checkOwner refuses a runner binary that a tool could have replaced.
-func checkOwner(bin string) error {
-	fi, err := os.Stat(bin)
+	if filepath.IsAbs(name) {
+		return name, nil
+	}
+	p, err := exec.LookPath(name)
 	if err != nil {
-		return err
+		return "", err
 	}
-	st, ok := fi.Sys().(*syscall.Stat_t)
-	if !ok || st.Uid != 0 || fi.Mode().Perm()&0o022 != 0 {
-		return fmt.Errorf("spawn: runner binary %s must be owned by root and not writable by others", bin)
-	}
-	return nil
+	return filepath.Abs(p)
 }
 
 func lookup(env []string, name string) string {

@@ -45,6 +45,15 @@ var systemCAFiles = []string{
 	"/etc/ssl/cert.pem",
 }
 
+// toolDir is set by UseToolDir.
+var toolDir string
+
+// UseToolDir makes Setup and SetupTemporary put the certificate bundles in dir,
+// readable by dir's group. After the runner dropped to its own user, tools cannot
+// read its state and temporary directories, but every program it starts gets the
+// bundles' paths. dir must be the runner's, with the tool group and setgid.
+func UseToolDir(dir string) { toolDir = dir }
+
 // Setup reads the files named by ADJUTANT_PROXY_FILE and ADJUTANT_EXTRA_CA_FILE
 // and changes the environment of this process, which every program it starts
 // inherits. Call it before any use of the network: Go reads the proxy variables
@@ -52,6 +61,9 @@ var systemCAFiles = []string{
 // nothing. After an error the runner must not continue. Errors never contain
 // what is in the proxy file, and from then on the log does not either.
 func Setup() error {
+	if toolDir != "" {
+		return setup(toolDir)
+	}
 	return setup(filepath.Join(cmp.Or(strings.TrimSpace(os.Getenv("ADJUTANT_STATE_DIR")), "/state"), "network"))
 }
 
@@ -60,6 +72,9 @@ func Setup() error {
 func SetupTemporary() (cleanup func(), err error) {
 	if strings.TrimSpace(os.Getenv(ExtraCAFileEnv)) == "" {
 		return func() {}, setup("")
+	}
+	if toolDir != "" {
+		return func() {}, setup(toolDir) // shared with a runner in this container
 	}
 	dir, err := os.MkdirTemp("", "adjutant-network-*")
 	if err != nil {
@@ -346,6 +361,9 @@ func writeCerts(dir, name string, certs [][]byte) (string, error) {
 		}
 	}
 	_, err = tmp.Write(out.Bytes())
+	if toolDir != "" {
+		err = errors.Join(err, tmp.Chmod(0o640))
+	}
 	if err := errors.Join(err, tmp.Close()); err != nil {
 		return "", err
 	}

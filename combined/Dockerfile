@@ -160,7 +160,6 @@ RUN set -eu; \
 # Each runtime has its own bootstrap; the supervisor points the runner at it.
 COPY native/bootstrap.md /etc/adjutant/bootstrap-adjutant-native.md
 COPY acp/bootstrap.md /etc/adjutant/bootstrap-adjutant-acp.md
-COPY --chmod=0755 acp/start.sh /usr/libexec/adjutant/start
 RUN chmod 0644 /etc/adjutant/bootstrap-adjutant-native.md /etc/adjutant/bootstrap-adjutant-acp.md
 
 # No way back to root for tools: remove sudo, su and newuidmap/newgidmap,
@@ -182,4 +181,4 @@ WORKDIR /workspace
 # ADJUTANT_RUNTIME picks the first runner (default adjutant-acp with
 # ADJUTANT_ACP_MODE, else adjutant-native); a runner
 # that sees a profile naming the other runtime hands over at once.
-ENTRYPOINT ["/usr/local/bin/catatonit", "--", "/usr/libexec/adjutant/start", "/usr/libexec/adjutant/supervise"]
+ENTRYPOINT ["/usr/local/bin/catatonit", "--", "/usr/libexec/adjutant/supervise"]

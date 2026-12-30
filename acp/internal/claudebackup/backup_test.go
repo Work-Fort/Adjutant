@@ -235,6 +235,89 @@ func TestBackupModes(t *testing.T) {
 	check(filepath.Join(f.dst, IndexFile), 0o600)
 }
 
+// The tool user can replace the parent of the backup folder at any time. A pass
+// goes on in the folder that was opened and touches nothing at the old path.
+func TestBackupStaysInTheOpenFolder(t *testing.T) {
+	base := t.TempDir()
+	src, parent := filepath.Join(base, "claude"), filepath.Join(base, "backup")
+	dst := filepath.Join(parent, "claude")
+	victim := filepath.Join(base, "victim")
+	if err := os.MkdirAll(dst, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	b := NewIn(root, dirSource(src), t.Logf)
+	s := filepath.Join(src, filepath.FromSlash(session))
+	write(t, s, "one\n")
+	run(t, b)
+
+	// What a pass would read, change and overwrite at the old path.
+	write(t, filepath.Join(victim, "claude", IndexFile), "not the index")
+	write(t, filepath.Join(victim, "claude", FilesDir, filepath.FromSlash(session)), "victim")
+	for _, d := range []string{"claude", "claude/" + FilesDir} {
+		if err := os.Chmod(filepath.Join(victim, filepath.FromSlash(d)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	moved := parent + ".moved"
+	if err := os.Rename(parent, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(victim, parent); err != nil {
+		t.Fatal(err)
+	}
+	write(t, s, "one\ntwo\n")
+	bump(t, s, time.Second)
+	if st := run(t, b); st.Copied != 1 || st.Kept != 0 || st.Failed != 0 {
+		t.Fatalf("pass after the move: %+v (the index was not found?)", st)
+	}
+	if got := read(t, filepath.Join(moved, "claude", FilesDir, filepath.FromSlash(session))); got != "one\ntwo\n" {
+		t.Errorf("copy = %q", got)
+	}
+	if got := read(t, filepath.Join(victim, "claude", IndexFile)); got != "not the index" {
+		t.Errorf("index at the old path changed: %q", got)
+	}
+	if got := read(t, filepath.Join(victim, "claude", FilesDir, filepath.FromSlash(session))); got != "victim" {
+		t.Errorf("file at the old path changed: %q", got)
+	}
+	for _, d := range []string{"claude", "claude/" + FilesDir} {
+		if info, err := os.Stat(filepath.Join(victim, filepath.FromSlash(d))); err != nil || info.Mode().Perm() != 0o755 {
+			t.Errorf("mode of %s at the old path changed: %v %v", d, info.Mode(), err)
+		}
+	}
+}
+
+// Symlinks inside the folder lead nowhere outside it.
+func TestBackupFollowsNoLinkOut(t *testing.T) {
+	f := newFixture(t, dirSource)
+	s := filepath.Join(f.src, filepath.FromSlash(session))
+	write(t, s, "one\n")
+	run(t, f.b)
+	outside := filepath.Join(t.TempDir(), "outside")
+	write(t, filepath.Join(outside, "index"), "{}")
+	projects, index := filepath.Join(f.dst, FilesDir, "projects"), filepath.Join(f.dst, IndexFile)
+	for link, target := range map[string]string{projects: outside, index: filepath.Join(outside, "index")} {
+		if err := os.RemoveAll(link); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(t, s, "one\ntwo\n")
+	bump(t, s, time.Second)
+	if st := run(t, f.b); st.Failed != 1 || st.Copied != 0 {
+		t.Errorf("pass: %+v, want one failed file", st)
+	}
+	if left, _ := os.ReadDir(outside); len(left) != 1 || read(t, filepath.Join(outside, "index")) != "{}" {
+		t.Errorf("changed outside the folder: %v", left)
+	}
+}
+
 func TestIncluded(t *testing.T) {
 	for p, want := range map[string]bool{
 		"projects":                          true,

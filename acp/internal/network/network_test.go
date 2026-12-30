@@ -228,6 +228,53 @@ func TestSetupCertificates(t *testing.T) {
 	})
 }
 
+// After the runner dropped to its own user, tools get the bundle through a shared
+// folder: its group can read the file, others cannot, and the state folder that
+// tools cannot enter has no part in it.
+func TestToolDirCertificates(t *testing.T) {
+	networktest.InChild(t, func() {
+		clearServices(t)
+		extra, system := networktest.NewCA(t, "extra"), networktest.NewCA(t, "system")
+		state, tools := t.TempDir(), t.TempDir()
+		t.Setenv("ADJUTANT_STATE_DIR", state)
+		t.Setenv(ProxyFileEnv, "")
+		t.Setenv(ExtraCAFileEnv, extra.File)
+		t.Setenv("SSL_CERT_FILE", system.File)
+		for _, name := range []string{"REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS"} {
+			t.Setenv(name, "")
+		}
+		t.Setenv("GIT_CONFIG_COUNT", "0")
+		UseToolDir(tools)
+		defer UseToolDir("")
+		check := func() {
+			t.Helper()
+			bundle := os.Getenv("SSL_CERT_FILE")
+			if filepath.Dir(bundle) != tools {
+				t.Fatalf("bundle is %s, not in the tools' folder", bundle)
+			}
+			if info, err := os.Stat(bundle); err != nil || info.Mode().Perm() != 0o640 {
+				t.Errorf("bundle: %v %v, want mode 0640", info, err)
+			}
+			if got := bundleNames(t, bundle, map[string]*networktest.CA{"extra": extra, "system": system}); got != "extra system" {
+				t.Errorf("bundle has %q", got)
+			}
+		}
+		if err := Setup(); err != nil {
+			t.Fatal(err)
+		}
+		check()
+		cleanup, err := SetupTemporary()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cleanup() // must not take the bundle from a runner that shares the folder
+		check()
+		if left, err := os.ReadDir(state); err != nil || len(left) != 0 {
+			t.Errorf("state folder: %v %v, want it empty", left, err)
+		}
+	})
+}
+
 // The programs that agents use reach a vendor only through the proxy, and the
 // WorkFort services directly with their own CA.
 func TestProgramsUseTheProxy(t *testing.T) {

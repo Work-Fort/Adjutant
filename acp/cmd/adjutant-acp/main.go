@@ -47,6 +47,7 @@ import (
 	"github.com/Work-Fort/Adjutant/acp/internal/runtimeswitch"
 	"github.com/Work-Fort/Adjutant/acp/internal/skills"
 	"github.com/Work-Fort/Adjutant/acp/internal/spawn"
+	"github.com/Work-Fort/Adjutant/acp/internal/toolfs"
 	"github.com/Work-Fort/Adjutant/acp/internal/toolsock"
 	"github.com/Work-Fort/Adjutant/acp/internal/watch"
 	"github.com/Work-Fort/Adjutant/acp/internal/websearch"
@@ -103,7 +104,12 @@ func main() {
 		fmt.Fprintf(os.Stderr, "adjutant-acp: %s uses vsock://, which only a standalone adjutant-native --prompt-file run may use\n", name)
 		os.Exit(2)
 	}
+	if isHelper(os.Args) && os.Geteuid() == 0 {
+		fmt.Fprintln(os.Stderr, "adjutant-acp: helpers do not run as root")
+		os.Exit(2)
+	}
 	privdrop.RunHelper(os.Args)     // the teardown reaper and the old-state reader exit here
+	toolfs.RunHelper(os.Args)       // operations on the tool user's files exit here
 	claudebackup.RunHelper(os.Args) // the reader of Claude's conversations for the backup exits here
 	if code, ok := websearch.Dispatch(os.Args, websearchCommand, os.Stdout, os.Stderr); ok {
 		os.Exit(code)
@@ -119,6 +125,7 @@ func main() {
 		os.Exit(cron.RunCLI(os.Args[2:], os.Getenv, os.Stdout, os.Stderr))
 	}
 	if len(os.Args) > 1 && os.Args[1] == "models" {
+		startAsToolUser() // it only runs provider CLIs
 		os.Exit(runModels(os.Args[2:], os.Stdout))
 	}
 	// `drain` is a pure socket client: it must never drop privileges or migrate
@@ -126,7 +133,11 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "drain" {
 		os.Exit(drain.RunCLI(os.Args[2:], os.Getenv, os.Stdout, os.Stderr))
 	}
-	setupIsolation()
+	if keeperRequested(os.Args[1:], os.Getenv) {
+		startAsToolUser()
+	} else {
+		setupIsolation()
+	}
 	if len(os.Args) > 1 && os.Args[1] == check.Command {
 		os.Args = append([]string{os.Args[0], "--" + check.Command}, os.Args[2:]...)
 		os.Exit(run())
@@ -186,6 +197,16 @@ func (g *turnGuard) takePreempted() bool {
 	return g.preempted.Swap(false)
 }
 
+// startAsToolUser is becomeToolUser for main. The provider CLIs it then runs get
+// none of the keeper's access to the WorkFort services.
+func startAsToolUser() {
+	if err := becomeToolUser(); err != nil {
+		log.Printf("adjutant-acp: %v", err)
+		os.Exit(1)
+	}
+	spawn.WithholdServices()
+}
+
 func run() (exitCode int) {
 	log.SetFlags(log.LstdFlags | log.LUTC)
 	if isolationFailed() {
@@ -196,13 +217,7 @@ func run() (exitCode int) {
 	// whatever started it reaches no child (spawn denies it as well).
 	_ = os.Unsetenv(spawn.HandoffProofEnv)
 
-	fs := flag.NewFlagSet("adjutant-acp", flag.ContinueOnError)
-	authKeeperFlag := fs.Bool("auth-keeper", false, "run single-writer OAuth credential keeper instead of ACP worker")
-	guardBashFlag := fs.Bool("guard-bash", false, "run the Bash guardrail hook (Claude Code PreToolUse, Copilot CLI preToolUse or agy PreToolUse) on stdin and exit")
-	workItemFlag := fs.String("work-item", "", "run one-shot ephemeral worker for this Flow work item id (overrides FLOW_WORK_ITEM_ID)")
-	flowInstanceFlag := fs.String("flow-instance", "", "Flow instance id for --work-item (overrides FLOW_INSTANCE_ID)")
-	checkFlag := fs.Bool(check.Command, false, "test the agent and its provider with one tiny prompt, print the result as JSON and exit")
-	checkTimeout := fs.Duration("check-timeout", check.DefaultTimeout, "time limit for --check in total")
+	fs, flags := newRunnerFlags()
 	if err := fs.Parse(os.Args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -213,15 +228,15 @@ func run() (exitCode int) {
 		}
 		return 2
 	}
-	if *checkFlag {
-		if fs.NArg() > 0 || *checkTimeout <= 0 {
+	if *flags.check {
+		if fs.NArg() > 0 || *flags.checkTimeout <= 0 {
 			log.Printf("adjutant-acp: --check takes no arguments, and --check-timeout must be positive")
 			check.Report{Result: check.Failed}.Write(os.Stdout)
 			return 2
 		}
-		return runCheck(*checkTimeout, os.Stdout)
+		return runCheck(*flags.checkTimeout, os.Stdout)
 	}
-	if *guardBashFlag {
+	if *flags.guardBash {
 		return runGuardBash(os.Stdin, os.Stdout, os.Stderr, os.Getenv)
 	}
 	if err := network.Setup(); err != nil {
@@ -234,10 +249,14 @@ func run() (exitCode int) {
 		log.Printf("adjutant-acp: config error: %v", err)
 		return 1
 	}
-	if *authKeeperFlag {
+	if *flags.authKeeper {
 		cfg.AuthKeeper = true
 	}
-	cfg.ApplyWorkerOverrides(*workItemFlag, *flowInstanceFlag)
+	if err := checkStartMode(cfg.AuthKeeper); err != nil {
+		log.Printf("adjutant-acp: %s: %v", privdrop.FailureNote, err)
+		return 1
+	}
+	cfg.ApplyWorkerOverrides(*flags.workItem, *flags.flowInstance)
 	// The dispatch profile decides the runtime of a worker, not the Hive profile.
 	if cfg.WorkerMode() && !cfg.AuthKeeper && handOff(config.DispatchRuntime(os.Getenv(config.DispatchProfileEnv))) {
 		return runtimeswitch.ExitCode
@@ -438,7 +457,7 @@ func run() (exitCode int) {
 	// Sharkfin does not copy presence into a message's account.
 	var senderMetadata *watch.MetadataFile // nil (does nothing) without a state directory
 	if path := senderMetadataPath(cfg); path != "" {
-		senderMetadata = &watch.MetadataFile{Path: path, Logf: logf}
+		senderMetadata = &watch.MetadataFile{Path: path, Mode: toolFileMode(), Logf: logf}
 	}
 	// handIn holds a worker's hand-in while Sharkfin messages wait for it.
 	var handIn atomic.Pointer[watch.HandInGate]
@@ -468,12 +487,12 @@ func run() (exitCode int) {
 			log.Printf("adjutant-acp: shutting down")
 			return 0, false
 		}
-		if err := workspace.Sync(ctx, cfg.Workspace, cfg.GitRepo, cfg.GitBranch, cfg.StateDir, cfg.GitSSHKeyFile, cfg.GitTokenFile); err != nil {
+		if err := workspace.Sync(ctx, cfg.Workspace, cfg.GitRepo, cfg.GitBranch, toolHelperDir(cfg.StateDir), cfg.GitSSHKeyFile, cfg.GitTokenFile); err != nil {
 			log.Printf("adjutant-acp: workspace sync failed: %v", err)
 			return 1, false
 		}
 
-		gitEnv, err := workspace.GitEnv(cfg.StateDir, cfg.GitSSHKeyFile, cfg.GitTokenFile)
+		gitEnv, err := workspace.GitEnv(toolHelperDir(cfg.StateDir), cfg.GitSSHKeyFile, cfg.GitTokenFile)
 		if err != nil {
 			log.Printf("adjutant-acp: git env setup failed: %v", err)
 			return 1, false
@@ -1684,7 +1703,7 @@ func prepareAgent(cfg config.Config) ([]string, error) {
 	if cfg.Harness() != config.HarnessClaude {
 		return nil, nil
 	}
-	if err := os.MkdirAll(cfg.ClaudeConfigDir, 0o700); err != nil {
+	if err := toolfs.MkdirAll(cfg.ClaudeConfigDir); err != nil {
 		return nil, fmt.Errorf("claude config dir error: %w", err)
 	}
 	if cfg.ClaudeSettingsOverlayErr != nil {
@@ -1713,7 +1732,7 @@ func prepareAgent(cfg config.Config) ([]string, error) {
 // prepareCopilot writes the guard hook of the Copilot CLI and returns its
 // environment, without the token (see agentSecretEnv).
 func prepareCopilot(cfg config.Config) ([]string, error) {
-	if err := os.MkdirAll(cfg.CopilotConfigDir, 0o700); err != nil {
+	if err := toolfs.MkdirAll(cfg.CopilotConfigDir); err != nil {
 		return nil, fmt.Errorf("copilot config dir error: %w", err)
 	}
 	if err := ensureCopilotHooks(cfg.CopilotConfigDir, ""); err != nil {
@@ -1875,9 +1894,17 @@ type workerSession struct {
 }
 
 // handInSocket is the unix socket the Bash guard hook asks the worker's
-// HandInGate on.
+// HandInGate on. The hook is a tool, so the socket is in toolHelperDir.
 func handInSocket(cfg config.Config) string {
-	return filepath.Join(cfg.StateDir, watch.HandInSocketFile)
+	return filepath.Join(toolHelperDir(cfg.StateDir), watch.HandInSocketFile)
+}
+
+// handInPeer is who may ask there: the tool user in a split-UID run.
+func handInPeer() watch.HandInPeer {
+	if splitToolDir() {
+		return watch.ToolHandInPeer(spawn.ToolUID)
+	}
+	return watch.OwnHandInPeer()
 }
 
 // runWorker executes the single assigned Flow work item and returns the
@@ -1944,7 +1971,7 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 		s.handIn.Store(gate)
 	}
 	if gate != nil {
-		stop, err := watch.ServeHandInGate(ctx, handInSocket(cfg), gate)
+		stop, err := watch.ServeHandInGate(ctx, handInSocket(cfg), gate, handInPeer())
 		if err != nil {
 			log.Printf("adjutant-acp: worker: cannot serve the hand-in socket, so the Bash hook cannot hold the hand-in for Sharkfin messages: %v", err)
 		} else {
@@ -2388,7 +2415,7 @@ func senderMetadataPath(cfg config.Config) string {
 	if cfg.StateDir == "" {
 		return ""
 	}
-	return filepath.Join(cfg.StateDir, watch.SenderMetadataFile)
+	return filepath.Join(toolHelperDir(cfg.StateDir), watch.SenderMetadataFile)
 }
 
 // profileIdentity is the account and profile revision of one session,

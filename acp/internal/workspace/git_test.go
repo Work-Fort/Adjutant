@@ -56,4 +56,8 @@ func TestSyncCloneAndAskpassHelper(t *testing.T) {
 	if strings.Contains(string(scriptBytes), "secret-git-token") {
 		t.Fatal("git-askpass.sh must not embed token literal")
 	}
+	// The tool user runs it from a runner:tool-group directory in a split-UID run.
+	if info, err := os.Stat(filepath.Join(state, "git-askpass.sh")); err != nil || info.Mode().Perm() != 0o750 {
+		t.Fatalf("askpass helper mode: %v %v", info, err)
+	}
 }

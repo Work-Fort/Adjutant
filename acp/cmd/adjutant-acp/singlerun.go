@@ -13,6 +13,7 @@ import (
 	"syscall"
 
 	"github.com/Work-Fort/Adjutant/acp/internal/config"
+	"github.com/Work-Fort/Adjutant/acp/internal/toolfs"
 )
 
 // isolatedTranscriptEnv is Flow's statement that the runner's transcript state
@@ -43,13 +44,24 @@ func singleRun(cfg config.Config, getenv func(string) string, logf func(string, 
 		{cfg.ClaudeConfigDir, []string{"projects"}},
 		{cfg.GeminiDir, []string{"antigravity-cli", "brain"}},
 	} {
-		if err := checkFreshRoot(cfg, r.root, r.sub...); err != nil {
+		if _, err := freshRootOp.Do(freshRootRequest{StateDir: agentStateDir(cfg), AuthShareDir: cfg.AuthShareDir, Root: r.root, Sub: r.sub}); err != nil {
 			logf("adjutant-acp: transcripts are not marked as of this run only: %v", err)
 			return false
 		}
 	}
 	return true
 }
+
+type freshRootRequest struct {
+	StateDir, AuthShareDir, Root string
+	Sub                          []string
+}
+
+// freshRootOp looks into the agent's folders, so it runs as the tool user.
+var freshRootOp = toolfs.NewOp("transcripts.fresh", func(r freshRootRequest) (bool, error) {
+	err := checkFreshRoot(config.Config{StateDir: r.StateDir, AuthShareDir: r.AuthShareDir}, r.Root, r.Sub...)
+	return err == nil, err
+})
 
 // checkFreshRoot returns an error unless root/sub... is missing or an empty
 // folder, reached without symlinks, outside the shared credentials and without

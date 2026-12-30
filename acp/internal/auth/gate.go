@@ -4,8 +4,12 @@ package auth
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"os"
 	"time"
+
+	"github.com/Work-Fort/Adjutant/acp/internal/toolfs"
 )
 
 // WaitForReady blocks until sentinelPath exists as a non-empty regular file (or
@@ -40,9 +44,14 @@ func WaitForReady(ctx context.Context, sentinelPath string, pollInterval time.Du
 	}
 }
 
-// Ready reports whether path is a non-empty regular file.
+// Ready reports whether path is a non-empty regular file. After the privilege
+// drop, a path the runner may not look at is checked as the tool user.
 func Ready(path string) bool {
 	info, err := os.Stat(path)
+	if errors.Is(err, fs.ErrPermission) && toolfs.Split() {
+		st, err := toolfs.Stat(path)
+		return err == nil && st.Regular && st.Size > 0
+	}
 	if err != nil {
 		return false
 	}

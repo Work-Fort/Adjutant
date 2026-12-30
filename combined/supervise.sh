@@ -18,10 +18,19 @@
 # ADJUTANT_ACTIVE_RUNTIME (read by the adjutant and websearch commands) and,
 # unless ADJUTANT_BOOTSTRAP_FILE is set, its runtime's bootstrap. One-shot subcommands (adjutant
 # skills, jobs, ...) are run by the runtime binaries directly, not by this.
+#
+# In the image this starts as root and stays root; the runners it starts drop to
+# their own user themselves (wi_fb723ad1).
 set -eu
 
-bindir=${ADJUTANT_BIN_DIR:-/usr/local/bin}
+# The image's PATH starts with folders that tools can write. The supervisor uses
+# system programs only; the runner gets the image's PATH for its tools.
+tool_path=${PATH:-/usr/bin:/bin}
+PATH=/usr/bin:/bin
+
+bindir=/usr/local/bin
 bootstrap_dir=/etc/adjutant
+runner_home=/var/lib/adjutant
 max_quick=${ADJUTANT_RUNTIME_SWITCH_MAX:-5} # back-to-back switches before giving up
 quick_secs=30
 
@@ -47,27 +56,57 @@ if ! runtime=$(canonical "$runtime"); then
   exit 2
 fi
 
-# The switch file stays out of world-writable /tmp (wi_b3fc4cb1): the runner's
-# own directory, else the state directory, else (unit tests) TMPDIR.
-switch_dir() {
-  # $1: directory to create with mode 0700 when its parent is writable.
-  parent=$(dirname "$1")
-  [ -d "$parent" ] && [ -w "$parent" ] || return 1
-  (umask 077 && mkdir -p "$1") 2>/dev/null || return 1
-  [ -w "$1" ]
-}
-if [ -z "${ADJUTANT_RUNTIME_SWITCH_FILE:-}" ]; then
-  state_dir=${ADJUTANT_STATE_DIR:-/state}
-  if switch_dir /var/lib/adjutant/tmp; then
-    ADJUTANT_RUNTIME_SWITCH_FILE=/var/lib/adjutant/tmp/runtime-switch.$$
-  elif switch_dir "$state_dir/run"; then
-    ADJUTANT_RUNTIME_SWITCH_FILE=$state_dir/run/runtime-switch.$$
-  else
-    ADJUTANT_RUNTIME_SWITCH_FILE=${TMPDIR:-/tmp}/adjutant-runtime-switch.$$
+# The switch file is in a private directory of the runner, never in a
+# world-writable one such as /tmp (wi_b3fc4cb1). as_runner runs a command that
+# works in there.
+if [ "$(/usr/bin/id -u)" = 0 ]; then
+  # Root start (the image): always the runner user's own directory, whatever the
+  # environment says. That user can write it, so root never works in it: all of
+  # it runs as the runner user without capabilities. Root only fixes the owner
+  # of the directory above, whose parent only root can write.
+  as_runner() {
+    /usr/bin/setpriv --reuid=999 --regid=999 --clear-groups \
+      --inh-caps=-all --ambient-caps=-all --bounding-set=-all --no-new-privs -- "$@"
+  }
+  if [ -L "$runner_home" ]; then
+    echo "adjutant-supervise: $runner_home is a symlink; exiting" >&2
+    exit 1
+  fi
+  [ -d "$runner_home" ] || mkdir -m 0700 "$runner_home"
+  chown -h 999:999 "$runner_home"
+  chmod 0700 "$runner_home"
+  # shellcheck disable=SC2016 # expanded by the inner shell
+  if ! as_runner /bin/sh -c '
+    [ ! -L "$1" ] || exit 1
+    [ -d "$1" ] || mkdir -m 0700 "$1" || exit 1
+    chmod 0700 "$1" && [ -w "$1" ]' sh "$runner_home/tmp"; then
+    echo "adjutant-supervise: $runner_home/tmp is not a directory of the runner; exiting" >&2
+    exit 1
+  fi
+  ADJUTANT_RUNTIME_SWITCH_FILE=$runner_home/tmp/runtime-switch
+else
+  # Started as an ordinary user (docker run --user): the runner is this user.
+  as_runner() { "$@"; }
+  switch_dir() {
+    # $1: directory to create with mode 0700 when its parent is writable.
+    parent=$(dirname "$1")
+    [ -d "$parent" ] && [ -w "$parent" ] || return 1
+    (umask 077 && mkdir -p "$1") 2>/dev/null || return 1
+    [ -w "$1" ]
+  }
+  if [ -z "${ADJUTANT_RUNTIME_SWITCH_FILE:-}" ]; then
+    state_dir=${ADJUTANT_STATE_DIR:-/state}
+    if switch_dir "$runner_home/tmp"; then
+      ADJUTANT_RUNTIME_SWITCH_FILE=$runner_home/tmp/runtime-switch.$$
+    elif switch_dir "$state_dir/run"; then
+      ADJUTANT_RUNTIME_SWITCH_FILE=$state_dir/run/runtime-switch.$$
+    else
+      ADJUTANT_RUNTIME_SWITCH_FILE=${TMPDIR:-/tmp}/adjutant-runtime-switch.$$
+    fi
   fi
 fi
 export ADJUTANT_RUNTIME_SWITCH_FILE
-rm -f "$ADJUTANT_RUNTIME_SWITCH_FILE"
+as_runner rm -f "$ADJUTANT_RUNTIME_SWITCH_FILE"
 
 # Forward stop signals to the runner, which drains and hands off as usual.
 child=
@@ -87,7 +126,7 @@ while :; do
   if [ -z "$bootstrap" ] && [ -f "$bootstrap_dir/bootstrap-$runtime.md" ]; then
     bootstrap="$bootstrap_dir/bootstrap-$runtime.md"
   fi
-  ADJUTANT_ACTIVE_RUNTIME=$runtime ADJUTANT_BOOTSTRAP_FILE=${bootstrap:-/etc/adjutant/bootstrap.md} \
+  PATH=$tool_path ADJUTANT_ACTIVE_RUNTIME=$runtime ADJUTANT_BOOTSTRAP_FILE=${bootstrap:-/etc/adjutant/bootstrap.md} \
     "$bindir/$runtime" "$@" &
   child=$!
   code=0
@@ -101,12 +140,20 @@ while :; do
     break
   done
   child=
-  if [ "$code" != 75 ] || [ ! -s "$ADJUTANT_RUNTIME_SWITCH_FILE" ]; then
-    rm -f "$ADJUTANT_RUNTIME_SWITCH_FILE"
+  # Read by adjutant-native (runtimeswitch.Take), which accepts only a plain file
+  # with exactly one runtime name, and deletes it.
+  next=
+  if [ "$code" = 75 ]; then
+    if ! next=$(as_runner "$bindir/adjutant-native" __adjutant-take-switch "$ADJUTANT_RUNTIME_SWITCH_FILE"); then
+      echo "adjutant-supervise: $runtime left an unusable switch request; exiting" >&2
+      exit 1
+    fi
+  else
+    as_runner rm -f "$ADJUTANT_RUNTIME_SWITCH_FILE" || true
+  fi
+  if [ -z "$next" ]; then
     exit "$code"
   fi
-  next=$(head -n 1 "$ADJUTANT_RUNTIME_SWITCH_FILE")
-  rm -f "$ADJUTANT_RUNTIME_SWITCH_FILE"
   if ! next=$(canonical "$next"); then
     echo "adjutant-supervise: $runtime asked for an unknown runtime; exiting" >&2
     exit 1
