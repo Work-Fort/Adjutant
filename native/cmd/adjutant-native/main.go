@@ -101,6 +101,9 @@ Never print or deliver secret keys, credentials, or internal deployment hostname
 func main() {
 	spawn.RunHelper(os.Args)    // a spawn.Tool helper (view_image reads) exits here
 	privdrop.RunHelper(os.Args) // so do the teardown reaper and the old-state reader
+	if code, ok := runtimeswitch.RunTake(os.Args, os.Stdout, os.Stderr); ok {
+		os.Exit(code)
+	}
 	if code, ok := websearch.Dispatch(os.Args, websearchCommand, os.Stdout, os.Stderr); ok {
 		os.Exit(code)
 	}
