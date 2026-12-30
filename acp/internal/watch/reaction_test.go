@@ -87,7 +87,7 @@ func TestFollowerIgnoresReactionFrames(t *testing.T) {
 // only: reaction IDs, larger or smaller, never move it, and a message after
 // a reaction still moves it.
 func TestFollowerLastIDOnlyFromMessages(t *testing.T) {
-	f := &Follower{opts: FollowerOptions{Identity: "dev"}}
+	f := &Follower{opts: FollowerOptions{Identity: "dev", Logf: func(string, ...any) {}}}
 	// Sharkfin v0.180.2 --format json reaction frames have no top-level id.
 	big := `{"type":"reaction","reaction_id":99999,"target_id":99999,"target_seq":4,"emoji":"👍","from":"kaz","from_type":"user","channel":"c"}`
 	small := `{"type":"reaction","reaction_id":1,"target_id":1,"target_seq":1,"emoji":"🎉","from":"kaz","from_type":"user","channel":"c"}`
