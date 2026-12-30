@@ -1262,19 +1262,20 @@ func applyConfig(base config.Config, profile *config.Profile) (config.Config, er
 func newCompleter(cfg config.Config) (loop.Completer, error) {
 	if cfg.Harness == config.HarnessAnthropicLoop {
 		return anthropic.NewClient(anthropic.Options{
-			BaseURL:     cfg.OpenAIBaseURL,
-			APIKey:      cfg.OpenAIAPIKey,
-			AuthScheme:  cfg.AnthropicAuthScheme,
-			KeyFile:     cfg.OpenAIAPIKeyFile,
-			TLS:         cfg.OpenAITLS,
-			MaxTokens:   cfg.AnthropicMaxTokens,
-			Thinking:    cfg.AnthropicThinking,
-			Effort:      cfg.AnthropicEffort,
-			PromptCache: cfg.AnthropicPromptCache,
-			MaxRetries:  cfg.LLMMaxRetries,
-			Temperature: cfg.Temperature,
-			TopP:        cfg.TopP,
-			ExtraBody:   cfg.ExtraBody,
+			BaseURL:          cfg.OpenAIBaseURL,
+			APIKey:           cfg.OpenAIAPIKey,
+			AuthScheme:       cfg.AnthropicAuthScheme,
+			KeyFile:          cfg.OpenAIAPIKeyFile,
+			TLS:              cfg.OpenAITLS,
+			MaxTokens:        cfg.AnthropicMaxTokens,
+			Thinking:         cfg.AnthropicThinking,
+			Effort:           cfg.AnthropicEffort,
+			PromptCache:      cfg.AnthropicPromptCache,
+			ServerCompaction: cfg.AnthropicServerCompaction,
+			MaxRetries:       cfg.LLMMaxRetries,
+			Temperature:      cfg.Temperature,
+			TopP:             cfg.TopP,
+			ExtraBody:        cfg.ExtraBody,
 		})
 	}
 	retry := llm.DefaultRetryPolicy()

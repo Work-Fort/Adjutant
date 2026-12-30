@@ -24,6 +24,17 @@ import (
 // ErrContextOverflow indicates the inference endpoint rejected the prompt for exceeding context length.
 var ErrContextOverflow = errors.New("context window exceeded")
 
+// ErrServerCompactionUnsupported means the provider rejected server-side
+// compaction for the model (an explicit HTTP 400). The request was not resent:
+// the caller rebuilds it without ServerCompactTrigger.
+var ErrServerCompactionUnsupported = errors.New("server-side compaction not supported")
+
+// ErrCapabilityDowngrade means the provider rejected a request control (such
+// as a thinking type or effort) on a request that may compact the history on
+// the server. The client remembered the limit but did not resend the request:
+// the caller refreshes authorization and rebuilds it first.
+var ErrCapabilityDowngrade = errors.New("provider rejected a request control; rebuild and resend")
+
 // ErrRateLimited indicates the provider kept rejecting the request with a
 // rate-limit / quota / overload error (HTTP 429 or 503, RESOURCE_EXHAUSTED,
 // UNAVAILABLE) after the bounded retry budget was exhausted.
@@ -120,10 +131,19 @@ type ChatRequest struct {
 	TopP                  *float64       `json:"top_p,omitempty"`
 	// MaxOutputTokens limits generated tokens (0 = provider default). Each
 	// client sends it in the field its endpoint supports.
-	MaxOutputTokens     int `json:"-"`
-	MaxTokens           int `json:"max_tokens,omitempty"`
-	MaxCompletionTokens int `json:"max_completion_tokens,omitempty"`
+	MaxOutputTokens int `json:"-"`
+	// ServerCompactTrigger asks a provider with server-side compaction to
+	// summarize the history once the input reaches this many tokens (0 = off).
+	// Only clients that report ServerCompaction honour it.
+	ServerCompactTrigger int `json:"-"`
+	MaxTokens            int `json:"max_tokens,omitempty"`
+	MaxCompletionTokens  int `json:"max_completion_tokens,omitempty"`
 }
+
+// MinServerCompactTrigger is the smallest ServerCompactTrigger a provider
+// accepts (Anthropic compact_20260112: 50000 input tokens). Below it the loop
+// compacts the history itself.
+const MinServerCompactTrigger = 50000
 
 // ChatResponse holds the reassembled assistant message, finish reason, and
 // usage. With an error, only ID and Usage may be set: some failed responses
@@ -134,6 +154,18 @@ type ChatResponse struct {
 	FinishReason string
 	Usage        Usage
 	PlanLimit    *PlanLimit
+	// Compacted says that the provider compacted the history server-side for
+	// this response: Message carries the compaction, and the history before it
+	// is no longer needed.
+	Compacted bool
+	// ContextPromptTokens is the size of the context the reply was generated
+	// from, when it differs from Usage.PromptTokens (which, for billing, also
+	// counts a server-side compaction step). 0 = Usage.PromptTokens.
+	ContextPromptTokens int
+	// ContextCompletionTokens is the output of the reply itself, when it
+	// differs from Usage.CompletionTokens (which also counts a server-side
+	// compaction step). 0 = Usage.CompletionTokens.
+	ContextCompletionTokens int
 }
 
 // Client talks to an OpenAI-compatible /chat/completions endpoint.

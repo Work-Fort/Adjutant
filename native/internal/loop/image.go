@@ -75,10 +75,29 @@ func readImage(workspace, path string) (llm.Image, error) {
 // complete sends req. If the provider rejects it and it has images,
 // it is sent once more without them. If that works, the images were the reason,
 // and they leave the history too: each later request would fail the same way.
-func (r *Runner) complete(ctx context.Context, summary bool, req llm.ChatRequest) (llm.ChatResponse, error) {
+//
+// A request that may compact the history on the server is never resent as
+// built: rebuild (required for such a request) refreshes authorization and
+// builds it again from the history first; its error sends nothing more.
+func (r *Runner) complete(ctx context.Context, summary bool, rebuild func() (llm.ChatRequest, error), req llm.ChatRequest) (llm.ChatResponse, error) {
 	resp, err := r.completeOnce(ctx, summary, req)
 	if !errors.Is(err, llm.ErrRequestRejected) || !llm.HasImages(req.Messages) {
 		return resp, err
+	}
+	if req.ServerCompactTrigger > 0 {
+		if rebuild == nil {
+			return resp, err
+		}
+		fresh, rebuildErr := rebuild()
+		if rebuildErr != nil {
+			return llm.ChatResponse{}, rebuildErr
+		}
+		if !llm.HasImages(fresh.Messages) {
+			// A revocation discarded the images with the history: resend
+			// nothing here, the caller sends the next request itself.
+			return resp, err
+		}
+		req = fresh
 	}
 	reason := truncateHeadTail(err.Error(), maxImageErrorBytes, " [...] ")
 	note := fmt.Sprintf(imageRejectedNote, reason)
