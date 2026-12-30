@@ -5,6 +5,7 @@ package watch
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -111,7 +112,7 @@ func TestHandInGateSocket(t *testing.T) {
 	f := queuedFollower("worker-1", testMessage(5, "@worker-1 status?"))
 	g := NewHandInGate(f, nil)
 	path := filepath.Join(t.TempDir(), HandInSocketFile)
-	stop, err := ServeHandInGate(context.Background(), path, g)
+	stop, err := ServeHandInGate(context.Background(), path, g, OwnHandInPeer())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,5 +181,33 @@ func TestHandInGateLatchedRefusesEveryHandIn(t *testing.T) {
 		if reports != opened {
 			t.Errorf("the hand-in report went out %d times while latched", reports-opened)
 		}
+	}
+}
+
+func TestHandInSocketPeer(t *testing.T) {
+	g := NewLatchedHandInGate(nil, func() string { return "held" }, nil, nil)
+	for _, c := range []struct {
+		name   string
+		peer   HandInPeer
+		mode   os.FileMode
+		answer bool
+	}{
+		{"own user", OwnHandInPeer(), 0o600, true},
+		{"tool user", ToolHandInPeer(os.Geteuid()), 0o660, true},
+		{"another user", ToolHandInPeer(os.Geteuid() + 1), 0o660, false},
+	} {
+		path := filepath.Join(t.TempDir(), "s")
+		stop, err := ServeHandInGate(context.Background(), path, g, c.peer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info, err := os.Stat(path); err != nil || info.Mode().Perm() != c.mode {
+			t.Errorf("%s: mode %v, %v", c.name, info.Mode(), err)
+		}
+		why, _ := AskHandInGate(path)
+		if (why != "") != c.answer {
+			t.Errorf("%s: answer %q", c.name, why)
+		}
+		stop()
 	}
 }
