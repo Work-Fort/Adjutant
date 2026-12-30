@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Work-Fort/Adjutant/acp/internal/toolsock"
 )
 
 // MaxHandInHolds is how often a worker's hand-in is held for Sharkfin
@@ -25,7 +27,8 @@ const MaxHandInHolds = 3
 // guard that runs in a process of its own (the PreToolUse hook of Claude Code).
 const HandInSocketEnv = "ADJUTANT_HANDIN_SOCKET"
 
-// HandInSocketFile is the file name of the socket under the state directory.
+// HandInSocketFile is the file name of the socket under the state directory, or
+// the tool directory in a split-UID run.
 const HandInSocketFile = "handin.sock"
 
 // Timeouts of a question to the socket of a HandInGate.
@@ -175,10 +178,22 @@ func HandInRefusal(identity, workItemID string, msgs []Message, dropped int) str
 		"\nAnswer each in its channel with sharkfin send, then run the hand-in command again."
 }
 
+// HandInPeer is who may ask on the hand-in socket.
+type HandInPeer struct {
+	UID  int         // the only user that is answered
+	Mode os.FileMode // of the socket
+}
+
+// OwnHandInPeer lets only this user ask (runner and tools share a user).
+func OwnHandInPeer() HandInPeer { return HandInPeer{UID: os.Geteuid(), Mode: 0o600} }
+
+// ToolHandInPeer lets only the tool user uid ask. The socket's folder must give
+// it the tool group (setgid), so that the group can connect.
+func ToolHandInPeer(uid int) HandInPeer { return HandInPeer{UID: uid, Mode: 0o660} }
+
 // ServeHandInGate answers the questions of AskHandInGate on the unix socket
-// path, which only this user can use, until ctx ends or the returned stop is
-// called.
-func ServeHandInGate(ctx context.Context, path string, g *HandInGate) (stop func(), err error) {
+// path, which only peer can use, until ctx ends or the returned stop is called.
+func ServeHandInGate(ctx context.Context, path string, g *HandInGate, peer HandInPeer) (stop func(), err error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
@@ -187,7 +202,7 @@ func ServeHandInGate(ctx context.Context, path string, g *HandInGate) (stop func
 	if err != nil {
 		return nil, err
 	}
-	if err := os.Chmod(path, 0o600); err != nil {
+	if err := os.Chmod(path, peer.Mode); err != nil {
 		_ = ln.Close()
 		return nil, err
 	}
@@ -203,6 +218,14 @@ func ServeHandInGate(ctx context.Context, path string, g *HandInGate) (stop func
 			conn, err := ln.Accept()
 			if err != nil {
 				return
+			}
+			// Checked before a byte is read.
+			if uid, err := toolsock.PeerUID(conn); err != nil || uid != peer.UID {
+				if g != nil && g.logf != nil {
+					g.logf("refused a hand-in question from uid %d", uid)
+				}
+				_ = conn.Close()
+				continue
 			}
 			answerHandIn(conn, g)
 		}

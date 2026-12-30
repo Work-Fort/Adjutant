@@ -17,6 +17,7 @@ import (
 	"github.com/Work-Fort/Adjutant/acp/internal/auth"
 	"github.com/Work-Fort/Adjutant/acp/internal/config"
 	"github.com/Work-Fort/Adjutant/acp/internal/guard"
+	"github.com/Work-Fort/Adjutant/acp/internal/toolfs"
 	"github.com/Work-Fort/Adjutant/acp/internal/watch"
 	"github.com/Work-Fort/Adjutant/acp/internal/worker"
 )
@@ -153,12 +154,40 @@ func agyHooksPath(geminiDir string) string {
 // --guard-bash` into <geminiDir>/config/hooks.json. Only our own entry is
 // written; the others stay. A file that is not a JSON object is left alone.
 func ensureAgyHooks(geminiDir, selfBin string) error {
+	_, err := agyHooksOp.Do(hooksRequest{Dir: geminiDir, SelfBin: selfBin})
+	return err
+}
+
+// The settings and guard hooks are in folders of the provider CLI, which runs
+// as the tool user, so they are written by toolfs operations.
+type hooksRequest struct{ Dir, SelfBin string }
+
+type claudeSettingsRequest struct {
+	Dir, SelfBin                   string
+	DefaultTimeoutMS, MaxTimeoutMS int
+	Overlay                        map[string]any
+	ContextWindow                  int
+}
+
+var (
+	agyHooksOp = toolfs.NewOp("hooks.agy", func(r hooksRequest) (bool, error) {
+		return true, writeAgyHooks(r.Dir, r.SelfBin)
+	})
+	copilotHooksOp = toolfs.NewOp("hooks.copilot", func(r hooksRequest) (bool, error) {
+		return true, writeCopilotHooks(r.Dir, r.SelfBin)
+	})
+	claudeSettingsOp = toolfs.NewOp("settings.claude", func(r claudeSettingsRequest) (bool, error) {
+		return true, writeClaudeSettings(r)
+	})
+)
+
+func writeAgyHooks(geminiDir, selfBin string) error {
 	if strings.TrimSpace(geminiDir) == "" {
 		return nil
 	}
 	path := agyHooksPath(geminiDir)
 	dir := filepath.Dir(path)
-	existingRaw, readErr := os.ReadFile(path)
+	existingRaw, readErr := toolfs.ReadOwn(path)
 	root := make(map[string]any)
 	if readErr == nil {
 		if trimmed := bytes.TrimSpace(existingRaw); len(trimmed) > 0 {
@@ -243,6 +272,11 @@ const copilotHookFile = "adjutant-guard.json"
 // the CLI can run tools without asking for a permission. Other entries of the
 // file stay.
 func ensureCopilotHooks(copilotConfigDir, selfBin string) error {
+	_, err := copilotHooksOp.Do(hooksRequest{Dir: copilotConfigDir, SelfBin: selfBin})
+	return err
+}
+
+func writeCopilotHooks(copilotConfigDir, selfBin string) error {
 	if strings.TrimSpace(copilotConfigDir) == "" {
 		return nil
 	}
@@ -252,7 +286,7 @@ func ensureCopilotHooks(copilotConfigDir, selfBin string) error {
 		return err
 	}
 	path := filepath.Join(dir, copilotHookFile)
-	existingRaw, readErr := os.ReadFile(path)
+	existingRaw, readErr := toolfs.ReadOwn(path)
 	root := make(map[string]any)
 	if readErr == nil {
 		if trimmed := bytes.TrimSpace(existingRaw); len(trimmed) > 0 {
@@ -316,13 +350,24 @@ const claudeCleanupPeriodDays = 100000
 // --guard-bash` PreToolUse hook. The file is only written when
 // it changes.
 func ensureClaudeSettings(claudeConfigDir, selfBin string, defaultTimeoutMS, maxTimeoutMS int, overlay map[string]any, contextWindow int) error {
+	_, err := claudeSettingsOp.Do(claudeSettingsRequest{
+		Dir: claudeConfigDir, SelfBin: selfBin,
+		DefaultTimeoutMS: defaultTimeoutMS, MaxTimeoutMS: maxTimeoutMS,
+		Overlay: overlay, ContextWindow: contextWindow,
+	})
+	return err
+}
+
+func writeClaudeSettings(r claudeSettingsRequest) error {
+	claudeConfigDir, selfBin, overlay := r.Dir, r.SelfBin, r.Overlay
+	defaultTimeoutMS, maxTimeoutMS, contextWindow := r.DefaultTimeoutMS, r.MaxTimeoutMS, r.ContextWindow
 	if strings.TrimSpace(claudeConfigDir) == "" {
 		return nil
 	}
 	selfBin = guardSelfBin(selfBin)
 
 	settingsPath := filepath.Join(claudeConfigDir, "settings.json")
-	existingRaw, readErr := os.ReadFile(settingsPath)
+	existingRaw, readErr := toolfs.ReadOwn(settingsPath)
 	root := make(map[string]any)
 	if readErr == nil {
 		if trimmed := bytes.TrimSpace(existingRaw); len(trimmed) > 0 {

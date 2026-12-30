@@ -4,12 +4,16 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/Work-Fort/Adjutant/acp/internal/claudebackup"
 	"github.com/Work-Fort/Adjutant/acp/internal/config"
@@ -20,31 +24,97 @@ import (
 // moved runner state); "" without a drop.
 var claudeBackupState string
 
-// prepareClaudeBackupDir runs as root before the drop: it creates
-// <state>/.adjutant-backup/claude as 999:999, 0700, so that the tool user
-// cannot read or change it. A symlink or other non-folder is left alone and
-// the backup stays off.
+// prepareClaudeBackupDir runs as root before the drop: it makes
+// <state>/.adjutant-backup/claude a folder of the runner (999:999, 0700), so that
+// the tool user cannot read or change it.
+//
+// The tool user owns <state> and can rename or replace anything in it, so root
+// works only on open folders, reached one name at a time without following a
+// symlink, and never on a path. A folder that is not the runner's or root's (a
+// tool made it, or a runner from before the split) is not taken over: it is
+// renamed to <name>.old-<time> and a new one is made. After an error the backup
+// stays off.
 func prepareClaudeBackupDir(state string) {
-	parent := filepath.Join(state, filepath.Dir(claudeBackupDir))
-	for _, d := range []string{parent, filepath.Join(state, claudeBackupDir)} {
-		if err := os.Mkdir(d, 0o700); err != nil && !os.IsExist(err) {
-			log.Printf("adjutant-acp: claude backup: create %s: %v", d, err)
-			return
+	if err := makeRunnerDir(state, claudeBackupDir, privdrop.RunnerUID, privdrop.RunnerGID); err != nil {
+		log.Printf("adjutant-acp: claude backup: %v", err)
+	}
+}
+
+const openDirFlags = unix.O_RDONLY | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC
+
+// makeRunnerDir makes each folder of rel below base a private folder of uid:gid.
+func makeRunnerDir(base, rel string, uid, gid int) error {
+	if !filepath.IsAbs(base) {
+		return fmt.Errorf("%s is not an absolute path", base)
+	}
+	dir, err := unix.Open("/", openDirFlags, 0)
+	if err != nil {
+		return err
+	}
+	defer func() { unix.Close(dir) }()
+	enter := func(name string) error {
+		next, err := unix.Openat(dir, name, openDirFlags, 0)
+		if err != nil {
+			return fmt.Errorf("%s in %s: %w", name, base, err)
 		}
-		info, err := os.Lstat(d)
-		if err != nil || !info.IsDir() {
-			log.Printf("adjutant-acp: claude backup: %s is not a folder", d)
-			return
-		}
-		if err := os.Lchown(d, privdrop.RunnerUID, privdrop.RunnerGID); err != nil {
-			log.Printf("adjutant-acp: claude backup: chown %s: %v", d, err)
-			return
-		}
-		if err := os.Chmod(d, 0o700); err != nil {
-			log.Printf("adjutant-acp: claude backup: chmod %s: %v", d, err)
-			return
+		unix.Close(dir)
+		dir = next
+		return nil
+	}
+	for _, name := range strings.FieldsFunc(filepath.Clean(base), func(r rune) bool { return r == '/' }) {
+		if err := enter(name); err != nil {
+			return err
 		}
 	}
+	for _, name := range strings.Split(rel, "/") {
+		if err := setAside(dir, name, uid); err != nil {
+			return err
+		}
+		if err := unix.Mkdirat(dir, name, 0o700); err != nil && !errors.Is(err, unix.EEXIST) {
+			return fmt.Errorf("create %s: %w", name, err)
+		}
+		if err := enter(name); err != nil {
+			return err
+		}
+		// Again on what is open: it may have been swapped since.
+		if own, err := ownedBy(dir, uid); err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		} else if !own {
+			return fmt.Errorf("%s is not the runner's folder", name)
+		}
+		if err := errors.Join(unix.Fchown(dir, uid, gid), unix.Fchmod(dir, 0o700)); err != nil {
+			return fmt.Errorf("own %s: %w", name, err)
+		}
+	}
+	return nil
+}
+
+// setAside renames name in dir if it is a folder of another user than uid or
+// root. A symlink or file is left for the open to refuse.
+func setAside(dir int, name string, uid int) error {
+	fd, err := unix.Openat(dir, name, openDirFlags, 0)
+	if errors.Is(err, unix.ENOENT) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("%s: %w", name, err)
+	}
+	defer unix.Close(fd)
+	own, err := ownedBy(fd, uid)
+	if err != nil || own {
+		return err
+	}
+	old := fmt.Sprintf("%s.old-%d", name, time.Now().UnixNano())
+	log.Printf("adjutant-acp: claude backup: %s is not the runner's folder; it is kept as %s", name, old)
+	return unix.Renameat2(dir, name, dir, old, unix.RENAME_NOREPLACE)
+}
+
+func ownedBy(fd, uid int) (bool, error) {
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return false, err
+	}
+	return st.Uid == 0 || int(st.Uid) == uid, nil
 }
 
 // ownedPrivate reports whether dir and its parent are folders of this user

@@ -356,3 +356,15 @@ func TestHandoffProofReachesNoChild(t *testing.T) {
 		t.Fatal("other HIVE_* variables must still reach tools")
 	}
 }
+
+func TestWithholdServices(t *testing.T) {
+	parent := []string{"HIVE_TOKEN=x", "FLOW_TOKEN=x", "SHARKFIN_CLIENT_KEY=x", "NEXUS_CLIENT_KEY=x", "COMBINE_TOKEN=x", "PATH=/bin"}
+	if got := ToolInherited(parent); len(got) != len(parent) {
+		t.Fatalf("a tool lost settings: %v", got)
+	}
+	t.Cleanup(func() { withholdServices.Store(false) })
+	WithholdServices()
+	if got := ToolInherited(parent); len(got) != 1 || got[0] != "PATH=/bin" {
+		t.Fatalf("a keeper's child got %v", got)
+	}
+}

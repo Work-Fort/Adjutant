@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Adjutant/acp/internal/drain"
+	"github.com/Work-Fort/Adjutant/acp/internal/toolfs"
 )
 
 // ErrProfile marks a Hive profile this runner cannot use as it is.
@@ -326,16 +327,16 @@ func (c *Config) sharedCredential(ref, name string) (string, error) {
 		return "", fmt.Errorf("%w: credential_ref %q must match %s", ErrProfile, ref, credentialRefPattern)
 	}
 	dir := filepath.Join(c.AuthShareDir, ref)
-	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+	if st, err := toolfs.Stat(dir); err != nil || !st.Dir {
 		return "", fmt.Errorf("credential_ref %q: folder %s is not mounted", ref, dir)
 	}
 	path := filepath.Join(dir, name)
-	f, err := os.Open(path)
-	if err != nil {
+	// As the tool user, who gets the copy: the share is not the runner's.
+	tail, err := toolfs.ReadTail(path, 1)
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrPermission) {
 		return "", fmt.Errorf("credential_ref %q: %w: %w", ref, drain.ErrNoSignIn, err)
 	}
-	defer f.Close()
-	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+	if err != nil || len(tail.Data) == 0 {
 		return "", fmt.Errorf("credential_ref %q: %w: %s is empty or not a file", ref, drain.ErrNoSignIn, path)
 	}
 	return path, nil
@@ -345,15 +346,21 @@ func (c *Config) sharedCredential(ref, name string) (string, error) {
 // An empty or unreadable account file must not select a different sign-in.
 func (c Config) copilotCredential() (path, kind, token string, err error) {
 	path, kind = filepath.Join(c.AuthShareDir, c.copilotRef, "github-token"), "account folder"
-	info, err := os.Stat(path)
+	info, err := toolfs.Stat(path)
+	readFile := readToolSecretFile
 	if errors.Is(err, os.ErrNotExist) {
+		// The secrets folder is the runner's own.
 		path, kind = filepath.Join(c.SecretsDir, c.copilotRef), "secret file"
-		info, err = os.Stat(path)
+		readFile = ReadSecretFile
+		var own os.FileInfo
+		if own, err = os.Stat(path); err == nil {
+			info = toolfs.FileState{Regular: own.Mode().IsRegular()}
+		}
 	}
-	if err != nil || !info.Mode().IsRegular() {
+	if err != nil || !info.Regular {
 		return "", "", "", fmt.Errorf("copilot %s: %w", kind, drain.ErrNoSignIn)
 	}
-	token, err = ReadSecretFile(path)
+	token, err = readFile(path)
 	if err != nil || strings.ContainsAny(token, "\r\n") {
 		return "", "", "", fmt.Errorf("copilot %s: %w: expected one non-empty line", kind, drain.ErrNoSignIn)
 	}

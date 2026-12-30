@@ -25,6 +25,7 @@ import (
 	"github.com/Work-Fort/Adjutant/acp/internal/hive"
 	"github.com/Work-Fort/Adjutant/acp/internal/network"
 	"github.com/Work-Fort/Adjutant/acp/internal/runtimeswitch"
+	"github.com/Work-Fort/Adjutant/acp/internal/spawn"
 )
 
 const (
@@ -219,10 +220,19 @@ func askAgent(ctx context.Context, cfg config.Config, closeTime time.Duration) (
 	}
 	dir := cfg.Workspace
 	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
-		if dir, err = os.MkdirTemp("", "adjutant-check-*"); err != nil {
+		parent := ""
+		if spawn.Split() {
+			parent = "/tmp" // the agent cannot enter the runner's own TMPDIR
+		}
+		if dir, err = os.MkdirTemp(parent, "adjutant-check-*"); err != nil {
 			return "", &localError{err}
 		}
 		defer os.RemoveAll(dir)
+		if spawn.Split() {
+			if err := os.Chmod(dir, 0o755); err != nil {
+				return "", &localError{err}
+			}
+		}
 	}
 
 	// No tools for the Copilot CLI, which may run one without asking for the

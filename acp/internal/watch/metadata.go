@@ -22,7 +22,7 @@ import (
 // SenderMetadataEnv on each send and puts its metadata on that message.
 const (
 	SenderMetadataEnv  = "SHARKFIN_SENDER_METADATA_FILE"
-	SenderMetadataFile = "sharkfin-sender-metadata.json" // in the state directory
+	SenderMetadataFile = "sharkfin-sender-metadata.json" // in the state directory, or the tool directory in a split-UID run
 )
 
 // Sharkfin's limits for agent metadata.
@@ -263,6 +263,9 @@ func (p *MetadataPublisher) Publish(ctx context.Context, m Metadata) {
 // concurrent use.
 type MetadataFile struct {
 	Path string
+	// Mode is the file's permission bits; 0 means 0o600. A split-UID runner
+	// sets 0o640 so the tool group can read the file but not change it.
+	Mode os.FileMode
 	Logf func(string, ...any)
 
 	written string // what the file has; "" = unknown
@@ -280,7 +283,7 @@ func (f *MetadataFile) Write(m Metadata) {
 	if data == f.written {
 		return
 	}
-	err := writeFileAtomic(f.Path, []byte(data+"\n"))
+	err := writeFileAtomic(f.Path, []byte(data+"\n"), f.mode())
 	if err == nil {
 		if f.failing {
 			f.logf("sharkfin: writing the sender metadata works again")
@@ -307,6 +310,13 @@ func (f *MetadataFile) Remove() {
 	}
 }
 
+func (f *MetadataFile) mode() os.FileMode {
+	if f.Mode == 0 {
+		return 0o600
+	}
+	return f.Mode
+}
+
 func (f *MetadataFile) logf(format string, args ...any) {
 	if f.Logf != nil {
 		f.Logf(format, args...)
@@ -315,7 +325,7 @@ func (f *MetadataFile) logf(format string, args ...any) {
 
 // writeFileAtomic replaces path with data, so that readers see either the old
 // or the new content.
-func writeFileAtomic(path string, data []byte) error {
+func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -330,7 +340,7 @@ func writeFileAtomic(path string, data []byte) error {
 		err = cerr
 	}
 	if err == nil {
-		err = os.Chmod(name, 0o600)
+		err = os.Chmod(name, mode)
 	}
 	if err == nil {
 		err = os.Rename(name, path)

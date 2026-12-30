@@ -38,8 +38,13 @@ func GitEnv(stateDir, sshKeyFile, tokenFile string) ([]string, error) {
 		}
 		helperPath := filepath.Join(helperDir, "git-askpass.sh")
 		script := fmt.Sprintf("#!/bin/sh\ncase \"$1\" in\n  *Username*) printf '%%s\\n' 'x-access-token' ;;\n  *) tr -d '\\r\\n' < %s ;;\nesac\n", shellQuote(tokenFile))
-		if err := os.WriteFile(helperPath, []byte(script), 0o700); err != nil {
+		// 0750: in a split-UID run the directory is runner:tool-group and git
+		// runs as the tool user, which only needs to read and run it.
+		if err := os.WriteFile(helperPath, []byte(script), 0o750); err != nil {
 			return nil, fmt.Errorf("write git askpass helper: %w", err)
+		}
+		if err := os.Chmod(helperPath, 0o750); err != nil {
+			return nil, fmt.Errorf("chmod git askpass helper: %w", err)
 		}
 		env = append(env, "GIT_ASKPASS="+helperPath)
 	}

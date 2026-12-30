@@ -28,6 +28,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 )
 
@@ -191,9 +192,22 @@ func AllowPrefixForTesting(prefixes ...string) (restore func()) {
 	return func() { testPrefixes = old }
 }
 
+// serviceSettings are the WorkFort services' variables among toolAllowPrefix.
+var serviceSettings = []string{"SHARKFIN_", "FLOW_", "COMBINE_", "HIVE_", "NEXUS_"}
+
+var withholdServices atomic.Bool
+
+// WithholdServices keeps the settings and credentials of the WorkFort services
+// (such as HIVE_TOKEN) from every later child that would inherit them. The
+// sign-in keeper calls it: its children are provider CLIs, not an agent's tools.
+func WithholdServices() { withholdServices.Store(true) }
+
 // ToolAllowed reports whether an inherited variable reaches a tool.
 func ToolAllowed(name string) bool {
 	if slices.Contains(toolDeny, name) || slices.Contains(toolNoInherit, name) {
+		return false
+	}
+	if withholdServices.Load() && slices.ContainsFunc(serviceSettings, func(p string) bool { return strings.HasPrefix(name, p) }) {
 		return false
 	}
 	if slices.Contains(toolAllow, name) {
