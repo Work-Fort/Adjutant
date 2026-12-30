@@ -5,6 +5,7 @@ package anthropic
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -12,19 +13,33 @@ import (
 	"github.com/Work-Fort/Adjutant/native/internal/llm"
 )
 
-func compactionStream() string {
+// compactionStream is a response that compacted the history: a compaction
+// block (content: summary, or null for a failed compaction), then text.
+func compactionStream(summary string, iterations string) string {
+	content := `"content_block":{"type":"compaction","content":null,"encrypted_content":"","signature":null}`
+	delta := `{"type":"content_block_delta","index":0,"delta":{"type":"compaction_delta","content":null,"encrypted_content":"enc-1"}}`
+	if summary != "" {
+		content = `"content_block":{"type":"compaction","content":"","encrypted_content":"","signature":null}`
+		delta = `{"type":"content_block_delta","index":0,"delta":{"type":"compaction_delta","content":"` + summary + `","encrypted_content":"enc-1"}}`
+	}
+	usage := `{"output_tokens":7}`
+	if iterations != "" {
+		usage = `{"output_tokens":7,"iterations":` + iterations + `}`
+	}
 	return sse(
 		`{"type":"message_start","message":{"id":"msg_c","type":"message","role":"assistant","model":"claude-test","content":[],"stop_reason":null,"usage":{"input_tokens":30,"output_tokens":1}}}`,
-		`{"type":"content_block_start","index":0,"content_block":{"type":"compaction","content":"","encrypted_content":"","signature":null}}`,
-		`{"type":"content_block_delta","index":0,"delta":{"type":"compaction_delta","content":"summary of earlier turns","encrypted_content":"enc-1"}}`,
+		`{"type":"content_block_start","index":0,`+content+`}`,
+		delta,
 		`{"type":"content_block_stop","index":0}`,
 		`{"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}`,
 		`{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"continuing"}}`,
 		`{"type":"content_block_stop","index":1}`,
-		`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":7,"iterations":[{"type":"compaction","input_tokens":180000,"output_tokens":900,"cache_read_input_tokens":0,"cache_creation_input_tokens":0},{"type":"message","input_tokens":30,"output_tokens":7,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}]}}`,
+		`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":`+usage+`}`,
 		`{"type":"message_stop"}`,
 	)
 }
+
+const mixedIterations = `[{"type":"compaction","input_tokens":180000,"output_tokens":900,"cache_read_input_tokens":500,"cache_creation_input_tokens":0},{"type":"message","input_tokens":30,"output_tokens":7,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}]`
 
 func compactingRequest(trigger int) llm.ChatRequest {
 	return llm.ChatRequest{
@@ -39,7 +54,7 @@ func compactingRequest(trigger int) llm.ChatRequest {
 
 func TestServerCompactionRequestAndResponse(t *testing.T) {
 	cap := &captured{}
-	srv := newServer(t, cap, streamResp(compactionStream()), streamResp(textStream("next")))
+	srv := newServer(t, cap, streamResp(compactionStream("summary of earlier turns", mixedIterations)), streamResp(textStream("next")))
 	c, err := NewClient(Options{BaseURL: srv.URL, APIKey: "k", ServerCompaction: true, PromptCache: true})
 	if err != nil {
 		t.Fatal(err)
@@ -60,10 +75,6 @@ func TestServerCompactionRequestAndResponse(t *testing.T) {
 	}
 	if !resp.Compacted || resp.Message.Content != "continuing" {
 		t.Fatalf("compacted=%v content=%q", resp.Compacted, resp.Message.Content)
-	}
-	u := resp.Usage
-	if u.PromptTokens != 30 || u.CompletionTokens != 7 || u.CompactionPromptTokens != 180000 || u.CompactionCompletionTokens != 900 || u.TotalTokens != 180937 {
-		t.Fatalf("usage = %+v", u)
 	}
 
 	// The compaction block goes back verbatim, through the beta endpoint, also
@@ -87,6 +98,97 @@ func TestServerCompactionRequestAndResponse(t *testing.T) {
 		if !strings.Contains(string(msgs), want) {
 			t.Fatalf("messages lack %s: %s", want, msgs)
 		}
+	}
+	if i, j := strings.Index(string(msgs), `"type":"compaction"`), strings.Index(string(msgs), `"text":"continuing"`); i < 0 || j < i {
+		t.Fatalf("compaction block not kept ahead of the text: %s", msgs)
+	}
+}
+
+// Billing counts the compaction iteration once on top of the top-level usage;
+// the context size is the last message iteration.
+func TestServerCompactionUsageBillingVersusContext(t *testing.T) {
+	for name, tc := range map[string]struct {
+		iterations                                   string
+		prompt, completion, total, context, cached int
+		cachedSet                                    bool
+	}{
+		"mixed iterations":   {mixedIterations, 30 + 180000 + 500, 7 + 900, 30 + 180000 + 500 + 7 + 900, 30, 500, true},
+		"missing iterations": {"", 30, 7, 37, 30, 0, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cap := &captured{}
+			srv := newServer(t, cap, streamResp(compactionStream("s", tc.iterations)))
+			c, _ := NewClient(Options{BaseURL: srv.URL, APIKey: "k", ServerCompaction: true})
+			resp, err := c.Complete(context.Background(), compactingRequest(120000))
+			if err != nil {
+				t.Fatal(err)
+			}
+			u := resp.Usage
+			if u.PromptTokens != tc.prompt || u.CompletionTokens != tc.completion || u.TotalTokens != tc.total {
+				t.Fatalf("usage = %+v, want prompt=%d completion=%d total=%d", u, tc.prompt, tc.completion, tc.total)
+			}
+			if (u.CachedTokens != nil) != tc.cachedSet || (u.CachedTokens != nil && *u.CachedTokens != tc.cached) {
+				t.Fatalf("cached = %v, want %d (set=%v)", u.CachedTokens, tc.cached, tc.cachedSet)
+			}
+			if resp.ContextPromptTokens != tc.context {
+				t.Fatalf("ContextPromptTokens = %d, want %d", resp.ContextPromptTokens, tc.context)
+			}
+		})
+	}
+}
+
+// A compaction block with a null summary is a failed compaction: no
+// compaction is reported and the block is not kept.
+func TestServerCompactionNullBlockIsNoOp(t *testing.T) {
+	cap := &captured{}
+	srv := newServer(t, cap, streamResp(compactionStream("", mixedIterations)), streamResp(textStream("next")))
+	c, _ := NewClient(Options{BaseURL: srv.URL, APIKey: "k", ServerCompaction: true})
+	resp, err := c.Complete(context.Background(), compactingRequest(120000))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Compacted {
+		t.Fatal("a null compaction block reported a compaction")
+	}
+	if hasCompaction([]llm.Message{resp.Message}) {
+		t.Fatal("null compaction block kept in the history")
+	}
+	next := llm.ChatRequest{Model: "claude-test", Messages: []llm.Message{{Role: "system", Content: "sys"}, {Role: "user", Content: "a"}, resp.Message, {Role: "user", Content: "b"}}}
+	if _, err := c.Complete(context.Background(), next); err != nil {
+		t.Fatal(err)
+	}
+	if msgs, _ := json.Marshal(cap.bodies[1]["messages"]); strings.Contains(string(msgs), `"compaction"`) {
+		t.Fatalf("null compaction block sent back: %s", msgs)
+	}
+}
+
+// Native blocks are not serialized: a history restored from JSON (restart,
+// handoff state) carries the text only and goes to the stable endpoint.
+func TestServerCompactionNativeNotPersisted(t *testing.T) {
+	cap := &captured{}
+	srv := newServer(t, cap, streamResp(compactionStream("secret summary", mixedIterations)), streamResp(textStream("next")))
+	c, _ := NewClient(Options{BaseURL: srv.URL, APIKey: "k"})
+	resp, err := c.Complete(context.Background(), compactingRequest(120000))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(resp.Message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "secret summary") || strings.Contains(string(raw), "enc-1") {
+		t.Fatalf("compaction block serialized: %s", raw)
+	}
+	var restored llm.Message
+	if err := json.Unmarshal(raw, &restored); err != nil {
+		t.Fatal(err)
+	}
+	next := llm.ChatRequest{Model: "claude-test", Messages: []llm.Message{{Role: "system", Content: "sys"}, {Role: "user", Content: "a"}, restored, {Role: "user", Content: "b"}}}
+	if _, err := c.Complete(context.Background(), next); err != nil {
+		t.Fatal(err)
+	}
+	if got := cap.headers[1].Get("anthropic-beta"); got != "" {
+		t.Fatalf("restored history sent with anthropic-beta = %q", got)
 	}
 }
 
@@ -116,7 +218,9 @@ func TestServerCompactionOffOrSmallTriggerUsesStableEndpoint(t *testing.T) {
 	}
 }
 
-func TestServerCompactionRejectedFallsBack(t *testing.T) {
+// An explicit rejection of the feature is remembered and returned as
+// ErrServerCompactionUnsupported without resending the request.
+func TestServerCompactionRejectedReturnsSentinel(t *testing.T) {
 	cap := &captured{}
 	srv := newServer(t, cap,
 		errResp(http.StatusBadRequest, "invalid_request_error", "context_management: compact_20260112 is not supported on this model"),
@@ -125,16 +229,44 @@ func TestServerCompactionRejectedFallsBack(t *testing.T) {
 	if !c.ServerCompaction("claude-test") {
 		t.Fatal("ServerCompaction false before a rejection")
 	}
-	if _, err := c.Complete(context.Background(), compactingRequest(120000)); err != nil {
-		t.Fatal(err)
+	_, err := c.Complete(context.Background(), compactingRequest(120000))
+	if !errors.Is(err, llm.ErrServerCompactionUnsupported) {
+		t.Fatalf("err = %v, want ErrServerCompactionUnsupported", err)
 	}
-	if _, ok := cap.bodies[1]["context_management"]; ok {
-		t.Fatal("retry still asked for compaction")
+	if errors.Is(err, llm.ErrRequestRejected) || errors.Is(err, llm.ErrContextOverflow) {
+		t.Fatalf("err %v wraps another sentinel that a caller could resend on", err)
+	}
+	if len(cap.bodies) != 1 {
+		t.Fatalf("requests = %d, want 1 (no resend inside Complete)", len(cap.bodies))
 	}
 	if c.ServerCompaction("claude-test") {
 		t.Fatal("ServerCompaction still true after the model rejected it")
 	}
 	if !c.ServerCompaction("claude-other") {
 		t.Fatal("rejection leaked to another model")
+	}
+}
+
+// Other 400s (validation, overflow, a beta header problem without the
+// feature) are not a compaction rejection.
+func TestServerCompactionOtherErrorsAreNotRejection(t *testing.T) {
+	for _, msg := range []string{
+		"messages: field required",
+		"prompt is too long: 210000 tokens > 200000 maximum",
+		"unknown anthropic-beta value",
+		"context_management.edits.0.trigger.value: must be at least 50000",
+	} {
+		t.Run(msg, func(t *testing.T) {
+			cap := &captured{}
+			srv := newServer(t, cap, errResp(http.StatusBadRequest, "invalid_request_error", msg))
+			c, _ := NewClient(Options{BaseURL: srv.URL, APIKey: "k", ServerCompaction: true, MaxRetries: 0})
+			_, err := c.Complete(context.Background(), compactingRequest(120000))
+			if err == nil || errors.Is(err, llm.ErrServerCompactionUnsupported) {
+				t.Fatalf("err = %v", err)
+			}
+			if !c.ServerCompaction("claude-test") {
+				t.Fatal("server compaction turned off by an unrelated 400")
+			}
+		})
 	}
 }

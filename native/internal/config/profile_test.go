@@ -45,6 +45,9 @@ func TestAnthropicProviderConfig(t *testing.T) {
 	if cfg.AnthropicMaxTokens != 64000 || cfg.AnthropicThinking != "adaptive" || !cfg.AnthropicPromptCache || cfg.AnthropicAuthScheme != "x-api-key" {
 		t.Fatalf("unexpected anthropic defaults: max=%d thinking=%q cache=%v scheme=%q", cfg.AnthropicMaxTokens, cfg.AnthropicThinking, cfg.AnthropicPromptCache, cfg.AnthropicAuthScheme)
 	}
+	if cfg.AnthropicServerCompaction {
+		t.Fatal("server-side compaction must be off unless ADJUTANT_ANTHROPIC_SERVER_COMPACTION enables it")
+	}
 
 	// credential_ref resolves under ADJUTANT_SECRETS_DIR.
 	cfg, err = envLoader(map[string]string{

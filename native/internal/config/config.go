@@ -300,7 +300,7 @@ type Config struct {
 	AnthropicPromptCache bool
 	// AnthropicServerCompaction lets anthropic-loop ask the Messages API to
 	// compact the history (compact_20260112) instead of summarizing it with
-	// its own request (ADJUTANT_ANTHROPIC_SERVER_COMPACTION, default on).
+	// its own request (ADJUTANT_ANTHROPIC_SERVER_COMPACTION, default off).
 	AnthropicServerCompaction bool
 	// EchoReasoningContent sends assistant reasoning_content back in request
 	// history (ADJUTANT_OPENAI_ECHO_REASONING_CONTENT, default false). Kimi K2
@@ -573,7 +573,7 @@ func parse(lookup func(string) (string, bool)) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	serverCompaction, err := envBool(getenv, "ADJUTANT_ANTHROPIC_SERVER_COMPACTION", true)
+	serverCompaction, err := envBool(getenv, "ADJUTANT_ANTHROPIC_SERVER_COMPACTION", false)
 	if err != nil {
 		return Config{}, err
 	}

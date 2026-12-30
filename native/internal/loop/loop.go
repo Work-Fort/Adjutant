@@ -463,6 +463,23 @@ func (r *Runner) HandleBurstWithRawInput(ctx context.Context, burstText, rawFres
 		return true
 	}
 
+	// send builds and sends the next turn request. A request that may ask
+	// the provider to compact the history is only built after authorization
+	// (and the system prompt) was refreshed: a failed refresh sends nothing
+	// and leaves the history as it is, and a revocation rebuilds it from the
+	// fresh system prompt and the raw fresh input first.
+	send := func() (llm.ChatResponse, error) {
+		if r.serverCompactTrigger() > 0 {
+			if _, err := r.RefreshAuthorization(ctx); err != nil {
+				return llm.ChatResponse{}, fmt.Errorf("server compaction: %w", err)
+			}
+			if aborted() {
+				return llm.ChatResponse{}, ErrAuthorizationRevoked
+			}
+		}
+		return r.completeTurn(ctx)
+	}
+
 	for turn := 0; turn < r.cfg.MaxTurns; turn++ {
 		if turn > 0 {
 			r.appendPendingSteer()
@@ -471,17 +488,7 @@ func (r *Runner) HandleBurstWithRawInput(ctx context.Context, burstText, rawFres
 				r.unseen++
 			}
 		}
-		if r.shouldCompact() && r.serverCompactTrigger() > 0 {
-			// The provider compacts during the next request: authorization
-			// (and the system prompt) is refreshed before it, as before a
-			// compaction of our own, and fails closed the same way.
-			if _, err := r.RefreshAuthorization(ctx); err != nil {
-				return "", fmt.Errorf("server compaction: %w", err)
-			}
-			if aborted() {
-				return "", ErrAuthorizationRevoked
-			}
-		} else if r.shouldCompact() {
+		if r.shouldCompact() && r.serverCompactTrigger() == 0 {
 			// Fail closed: when authorization cannot be verified the burst
 			// stops here, before any further request (summary or turn) is
 			// built from the history under an unverified system prompt.
@@ -493,7 +500,26 @@ func (r *Runner) HandleBurstWithRawInput(ctx context.Context, burstText, rawFres
 			}
 		}
 
-		resp, err := r.completeTurn(ctx)
+		resp, err := send()
+		if errors.Is(err, llm.ErrServerCompactionUnsupported) {
+			// The provider rejected server-side compaction (the client
+			// remembers it for the model). One downgrade: authorization is
+			// refreshed again, and the request is rebuilt without it, after
+			// compacting the history ourselves when it is over the threshold.
+			r.workerEvent("server_compaction_unsupported")
+			if r.shouldCompact() {
+				err = r.Compact(ctx)
+			} else {
+				_, err = r.RefreshAuthorization(ctx)
+			}
+			if err != nil {
+				return "", fmt.Errorf("server compaction downgrade: %w", err)
+			}
+			if aborted() {
+				return "", ErrAuthorizationRevoked
+			}
+			resp, err = send()
+		}
 		if errors.Is(err, llm.ErrContextOverflow) && len(r.history) > 2 {
 			if compErr := r.compact(ctx, true); compErr != nil {
 				return "", fmt.Errorf("overflow compaction: %w (original: %v)", compErr, err)
@@ -502,7 +528,7 @@ func (r *Runner) HandleBurstWithRawInput(ctx context.Context, burstText, rawFres
 				return "", ErrAuthorizationRevoked
 			}
 			r.workerEvent("overflow_retry")
-			resp, err = r.completeTurn(ctx)
+			resp, err = send()
 		}
 		if err != nil {
 			return "", err
@@ -522,8 +548,14 @@ func (r *Runner) HandleBurstWithRawInput(ctx context.Context, burstText, rawFres
 			r.resetPromptUsage()
 			r.workerEvent("server_compaction")
 		}
-		if resp.Usage.PromptTokens > 0 {
-			r.lastPromptTokens = resp.Usage.PromptTokens
+		// The context size is that of the reply, not the billed prompt (which
+		// also counts a server-side compaction step).
+		contextPrompt := resp.ContextPromptTokens
+		if contextPrompt == 0 {
+			contextPrompt = resp.Usage.PromptTokens
+		}
+		if contextPrompt > 0 {
+			r.lastPromptTokens = contextPrompt
 		}
 
 		assistantMsg := resp.Message
@@ -531,8 +563,8 @@ func (r *Runner) HandleBurstWithRawInput(ctx context.Context, burstText, rawFres
 			assistantMsg.Role = "assistant"
 		}
 		r.history = append(r.history, assistantMsg)
-		if resp.Usage.PromptTokens > 0 {
-			r.measured = measuredPrompt{tokens: resp.Usage.PromptTokens + resp.Usage.CompletionTokens, messages: len(r.history)}
+		if contextPrompt > 0 {
+			r.measured = measuredPrompt{tokens: contextPrompt + resp.Usage.CompletionTokens, messages: len(r.history)}
 		}
 
 		if r.observer != nil {

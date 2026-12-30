@@ -17,12 +17,6 @@ type Usage struct {
 	// Reported says that the endpoint reported PromptTokens and
 	// CompletionTokens, so that 0 is a count.
 	Reported bool
-	// CompactionPromptTokens and CompactionCompletionTokens are the tokens of
-	// a server-side compaction step that ran before this response (billed
-	// separately; not part of PromptTokens / CompletionTokens, but part of
-	// TotalTokens).
-	CompactionPromptTokens     int
-	CompactionCompletionTokens int
 }
 
 // UnmarshalJSON decodes the usage object of Chat Completions.
@@ -62,8 +56,6 @@ func (u *Usage) Add(o Usage) {
 	u.PromptTokens += o.PromptTokens
 	u.CompletionTokens += o.CompletionTokens
 	u.TotalTokens += o.TotalTokens
-	u.CompactionPromptTokens += o.CompactionPromptTokens
-	u.CompactionCompletionTokens += o.CompactionCompletionTokens
 	u.CachedTokens = addCount(u.CachedTokens, o.CachedTokens)
 	u.ReasoningTokens = addCount(u.ReasoningTokens, o.ReasoningTokens)
 	u.Reported = u.Reported || o.Reported
