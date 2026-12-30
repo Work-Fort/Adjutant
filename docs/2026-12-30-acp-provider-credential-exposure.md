@@ -13,7 +13,7 @@ Related: runner-vs-tool isolation `wi_b3fc4cb1` (which treats provider sign-ins 
 The provider has to authenticate, so its credential is in that process tree too. Every tool subprocess the model starts runs as the same user as the provider. It can read:
 
 - any file the provider can read, and
-- the provider process's environment, either inherited or through `/proc/<ppid>/environ` (same UID, dumpable process).
+- the provider process's environment, either inherited or through `/proc/<ppid>/environ` (same UID; observed with a fake provider, see below).
 
 Moving the whole tree into a container or microVM protects the host. It does not separate the provider's login from the provider's tools.
 
@@ -39,32 +39,42 @@ Either tier needs **three** isolation domains, not two:
 
 Today `adjutant-acp` has two domains, and the CLI and the tool guest are the same one (UID `1000`). So **no ACP harness meets Tier 1 today**. A gateway (below) can enforce only the calls that actually cross it: a tool path that stays inside the CLI's domain is not checked.
 
-## Exposure matrix (verified)
+## Exposure matrix
 
-`TestACPProviderCredentialExposure` (`acp/cmd/adjutant-acp/credexposure_test.go`) checks this matrix with **dummy credentials only**. It prepares the agent the same way a session start does (`syncWorkerCredentials`, `prepareAgent`, `agentSecretEnv`, `acpclient.StartForCheck`). A fake provider CLI then starts tool subprocesses the way a provider's Bash tool does:
+This section keeps two things apart: what a **fake** provider CLI showed in a test, and what operators should **assume** about the real CLIs, which were not run.
+
+### Observed: fake provider CLI, unprivileged test
+
+`TestACPProviderCredentialExposure` (`acp/cmd/adjutant-acp/credexposure_test.go`) uses **dummy credentials only**. It runs the session-start steps (`syncWorkerCredentials`, `prepareAgent`, `agentSecretEnv`, then `acpclient.StartForCheck` with the profile's account and model drops, `cfg.AccountEnv()` and `cfg.ModelEnv()`, as `main.go` does). It differs from a real session start in that every case is a profile config, no tool bindings are added (`bindings.Environ`), the runner environment is the test's own (filtered by the `spawn.Tool` allowlist) and no agent log is recorded.
+
+A fake provider CLI then starts tool subprocesses the way a provider's Bash tool might:
 
 - one inherits the provider's environment;
-- one with a scrubbed environment (`env -i`) reads `/proc/$PPID/environ`;
-- one with a scrubbed environment reads the credential file.
+- one with a cleared environment (`env -i`) reads `/proc/$PPID/environ`;
+- one with a cleared environment reads the credential file.
 
-Results at `master` `e1cb3c4` (2026-12-30):
+Each probe matches the dummy marker in memory and writes only a `0`/`1` result. No environment, `/proc` content or file content is written to disk. The test also sets unrelated ambient sentinels in `GH_TOKEN` and `GITHUB_TOKEN` and fails if any dummy secret or sentinel appears anywhere in the probe output.
 
-| ACP login mode | Credential handed to UID 1000 | Inherited env | `/proc/$PPID/environ` (scrubbed child) | Credential file |
+Results at `master` `e1cb3c4` (2026-12-30), fake provider only:
+
+| ACP login mode | Credential handed to UID 1000 | Inherited env | `/proc/$PPID/environ` (cleared child) | Credential file |
 |---|---|---|---|---|
 | Claude OAuth (`ClaudeCredentialsFile`) | `<ClaudeConfigDir>/.credentials.json` (`0600`), `CLAUDE_CONFIG_DIR` in env | no (path only) | no (path only) | **yes**: `accessToken`, plus `refreshToken` if the shared source has one |
 | Claude API key (`AnthropicAPIKey`) | `ANTHROPIC_API_KEY` in env | **yes** | **yes** | no |
 | Antigravity OAuth (`GeminiTokenFile`) | `<GeminiDir>/antigravity-cli/antigravity-oauth-token` (`0600`) | no | no | **yes** |
-| GitHub Copilot (`CopilotGitHubTokenFile` / `CopilotGitHubToken`) | `COPILOT_GITHUB_TOKEN` in env | **yes** | **yes** | no for the token path. An interactive `copilot login` writes plaintext `config.json` in `COPILOT_HOME` (not tested with a real CLI) |
+| GitHub Copilot (`CopilotGitHubTokenFile` / `CopilotGitHubToken`) | `COPILOT_GITHUB_TOKEN` in env | **yes** | **yes** | no for the token path |
 
-Notes:
-
-- **Same in the image.** The provider and its tools have the same UID whether or not the UID split is active (both are `spawn.Tool` children), so the unprivileged test gives the same result as the image.
 - **Refresh tokens.** `--auth-keeper` publishes `refreshToken`-stripped Claude copies. In those deployments a tool can read only the short-lived access token. A `ClaudeCredentialsFile` that points at a full file (for example a direct `/login` in the same sandbox) also exposes the `refreshToken`.
-- **Scrubbing child env is not enough.** The test shows that even when a provider CLI clears its children's environment, a scrubbed child still reads the parent's environment through `/proc/$PPID/environ`. That read fails only if the provider process is non-dumpable. A quick check confirms it: with `PR_SET_DUMPABLE=0`, `/proc/<pid>/environ` is `root:root 0400` and the read fails. The runner cannot set this for the provider, because `execve` of a normal binary resets dumpable to 1. Only the provider CLI could set it on itself.
-- **Process memory.** For the same reason, a same-UID tool can usually read a dumpable provider's memory (`/proc/<pid>/mem`, `ptrace`), and with it any loaded token, in every mode. This was not tested. It follows from the same kernel access check (`PTRACE_MODE_ATTACH`; the test VM's kernel has no Yama `ptrace_scope`).
+- **Clearing the child environment did not help the fake provider.** A child with a cleared environment still read the fake provider's environment through `/proc/$PPID/environ`. A separate quick check showed that a process which sets `PR_SET_DUMPABLE=0` on itself makes its `/proc/<pid>/environ` unreadable to a same-UID child. The runner cannot set this for the provider, because `execve` of a normal binary resets it. Whether any other condition (kernel, LSM, image settings) also blocks the read was not tested.
+
+### Operator assumptions: real CLIs, not tested
+
+- **Real CLIs were not run** (that needs live accounts). Whether `claude-agent-acp`, `agy` or `copilot` clear their tools' environment, make themselves non-dumpable, or read their credential into a file tools cannot reach is unknown. Operators should **assume the worst case**: any model-run tool can read and reuse the provider sign-in, in all four modes.
+- **The test does not track real CLIs.** It runs only the fake provider, so a change in a real CLI (for better or worse) does not fail it. It fails only when the runner's own preparation (credential sync, env, spawn allowlist and drops) changes a row.
+- **Same UID is not the same environment.** The provider and its tools have the same UID in the image whether or not the UID split is active (both are `spawn.Tool` children). That makes the test representative of the image's access rules, but it does not prove identical behaviour on the image's kernel and settings.
+- **Copilot interactive sign-in.** An interactive `copilot login` writes plaintext `config.json` in `COPILOT_HOME`. Not tested; assume it is readable by tools.
 - **Integrity, not just secrecy.** The same UID can also change the provider's configuration: `CLAUDE_CONFIG_DIR/settings.json`, the guard hooks in `COPILOT_HOME/hooks` and the `agy` `hooks.json`. That is outside this item, but any mitigation that relies on provider-side settings gets no help from them.
-- **Deliberately tool-owned.** `GH_TOKEN` and `GITHUB_TOKEN` are tool-owned by design (`spawn.toolAllow`). This item does not change that.
-- **Not tested.** Real provider CLIs were not run: that would need live accounts. Whether `claude`, `agy` or `copilot` scrub their tool environment, or make themselves non-dumpable, is not verified. The matrix assumes the worst case, which is also what the fake CLI shows.
+- **Deliberately tool-owned.** `GH_TOKEN` and `GITHUB_TOKEN` are tool-owned by design (`wi_b3fc4cb1 §1`). This item does not change that.
 
 ## Mitigation options
 
@@ -99,4 +109,4 @@ So the gateway idea is sound, but within ACP it gives a guarantee only for a har
 3. Any ACP gateway work (`#adjutant#2347`) starts with a per-harness proof that every exec path crosses the gateway, and with a separate UID for the provider CLI that does not share the runner's privileges or the tools' UID. A harness without that proof stays "no guarantee".
 4. For Claude OAuth on ACP, distribute only through `--auth-keeper` (refresh token stripped, option D). Flag a full `.credentials.json` that reaches a worker as weaker.
 5. If the Claude API key mode on ACP has to stay for isolated workloads, design option A as a separate item: a Unix-socket proxy owned by the runner, with paths pinned to `/v1/messages`. It needs security design approval.
-6. Keep `TestACPProviderCredentialExposure` as the current record of the matrix. A change in a provider, spawn or auth path that alters a row fails the test, and the test and this document then change together.
+6. Keep `TestACPProviderCredentialExposure` as the record of the observed (fake provider) matrix. A change in the runner's spawn, env or credential-sync path that alters a row fails the test, and the test and this document then change together. It does not track real provider CLIs.
