@@ -51,6 +51,11 @@ type Options struct {
 	// SecretsDir holds one secret file per Hive credential_ref (default
 	// ADJUTANT_SECRETS_DIR, else /run/secrets).
 	SecretsDir string
+	// ExtraScanRefs, if set, lists the refs under both directories that the
+	// runner itself cannot read, because their folders are for the tool user
+	// only (see ToolScan). It runs on every status request, also concurrently,
+	// and must return well within ioTimeout. Invalid names are left out.
+	ExtraScanRefs func(authDir, secretsDir string) (authRefs, secretRefs []string)
 	// OnChange, if set, is called after every change of the drain state, the
 	// readiness, the boot result or the health reason. It is called with the
 	// Controller locked: it must not block or call the Controller.

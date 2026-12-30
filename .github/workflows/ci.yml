@@ -116,6 +116,13 @@ jobs:
           go test -c -o "$dir/runner.test" ./cmd/adjutant-acp
           sudo ADJUTANT_ROOT_TEST=1 "$dir/runner.test" -test.run '^TestRootStart(KeepsProviderFolders|Identity)$' -test.v
 
+      - name: Credential refs of both users after the drop (as root)
+        run: |
+          dir="$(mktemp -d)" # the tool user must reach the test binary
+          chmod 0755 "$dir"
+          go test -c -o "$dir/refs.test" ./cmd/adjutant-${{ matrix.variant }}
+          sudo ADJUTANT_ROOT_TEST=1 "$dir/refs.test" -test.run '^TestRootStartScansBothUsersRefs$' -test.v
+
       - name: Claude backup out of the tool user's reach (as root)
         if: matrix.variant == 'acp'
         run: |

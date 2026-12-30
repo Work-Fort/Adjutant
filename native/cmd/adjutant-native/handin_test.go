@@ -16,6 +16,8 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/Work-Fort/Adjutant/native/internal/drain"
+	"github.com/Work-Fort/Adjutant/native/internal/privdrop"
 	"github.com/Work-Fort/Adjutant/native/internal/spawn"
 )
 
@@ -23,6 +25,8 @@ import (
 // its real Sharkfin identity out of them.
 func TestMain(m *testing.M) {
 	spawn.RunHelper(os.Args)
+	privdrop.RunHelper(os.Args) // after a real drop (refs_root_test.go)
+	drain.RunHelper(os.Args)
 	// The fake flow and sharkfin CLIs read FAKE_* variables.
 	spawn.AllowEnvPrefixForTest("FAKE_")
 	if os.Getenv(runMainEnv) != "" { // see runAsAdjutant

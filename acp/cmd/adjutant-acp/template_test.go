@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/Work-Fort/Adjutant/acp/internal/claudebackup"
+	"github.com/Work-Fort/Adjutant/acp/internal/drain"
 	"github.com/Work-Fort/Adjutant/acp/internal/privdrop"
 	"github.com/Work-Fort/Adjutant/acp/internal/spawn"
 	"github.com/Work-Fort/Adjutant/acp/internal/toolfs"
@@ -26,6 +27,7 @@ func TestMain(m *testing.M) {
 	toolfs.RunHelper(os.Args)       // see useFileHelper
 	privdrop.RunHelper(os.Args)     // the old-state reader and the reaper,
 	claudebackup.RunHelper(os.Args) // and the backup's reader, after a real drop (rootstart_test.go)
+	drain.RunHelper(os.Args)        // the lister of credential refs (refs_root_test.go)
 	if len(os.Args) == 2 && os.Args[1] == "--guard-bash" {
 		os.Exit(run())
 	}
