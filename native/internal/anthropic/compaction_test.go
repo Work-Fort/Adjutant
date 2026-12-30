@@ -447,3 +447,71 @@ func TestStreamIncompleteLifecycleIsError(t *testing.T) {
 		})
 	}
 }
+
+// Out-of-order deltas are an error: a content_block_delta after its block
+// closed or for a block never opened, and a final message_delta while a block
+// is still open, even when the stream later closes the block and stops.
+func TestStreamOutOfOrderDeltasAreError(t *testing.T) {
+	start := `{"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"claude-test","content":[],"stop_reason":null,"usage":{"input_tokens":30,"output_tokens":1}}}`
+	textStart := `{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`
+	textDelta := `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}`
+	compStart := `{"type":"content_block_start","index":0,"content_block":{"type":"compaction","content":"","encrypted_content":"","signature":null}}`
+	compDelta := `{"type":"content_block_delta","index":0,"delta":{"type":"compaction_delta","content":"summary","encrypted_content":"enc-1"}}`
+	stop0 := `{"type":"content_block_stop","index":0}`
+	endTurn := `{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":7}}`
+	msgStop := `{"type":"message_stop"}`
+	for name, tc := range map[string]struct {
+		body    string
+		trigger int
+	}{
+		"late content_block_delta after content_block_stop":        {sse(start, textStart, textDelta, stop0, textDelta, endTurn, msgStop), 0},
+		"late content_block_delta after content_block_stop (beta)": {sse(start, compStart, compDelta, stop0, compDelta, endTurn, msgStop), 120000},
+		"message_delta while a block is open":                      {sse(start, textStart, textDelta, endTurn, stop0, msgStop), 0},
+		"message_delta while a block is open (beta)":               {sse(start, compStart, compDelta, endTurn, stop0, msgStop), 120000},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cap := &captured{}
+			srv := newServer(t, cap, streamResp(tc.body))
+			c, _ := NewClient(Options{BaseURL: srv.URL, APIKey: "k", ServerCompaction: true})
+			resp, err := c.Complete(context.Background(), compactingRequest(tc.trigger))
+			if err == nil {
+				t.Fatal("want an out-of-order stream error")
+			}
+			if resp.Compacted || resp.Message.Native != nil || len(resp.Message.ToolCalls) > 0 || resp.Message.Content != "" {
+				t.Fatalf("partial response returned: %+v", resp)
+			}
+		})
+	}
+}
+
+// streamLifecycle on its own flags each out-of-order delta, and still accepts
+// a well-ordered stream.
+func TestStreamLifecycleDeltaOrdering(t *testing.T) {
+	type ev struct {
+		typ    string
+		index  int64
+		reason string
+	}
+	ok := []ev{{"message_start", 0, ""}, {"content_block_start", 0, ""}, {"content_block_delta", 0, ""}, {"content_block_stop", 0, ""}, {"message_delta", 0, "end_turn"}, {"message_stop", 0, ""}}
+	for name, tc := range map[string]struct {
+		events []ev
+		want   bool
+	}{
+		"well ordered":                        {ok, true},
+		"delta after content_block_stop":      {[]ev{ok[0], ok[1], ok[2], ok[3], {"content_block_delta", 0, ""}, ok[4], ok[5]}, false},
+		"delta for unopened block":            {[]ev{ok[0], ok[1], {"content_block_delta", 1, ""}, ok[3], ok[4], ok[5]}, false},
+		"delta after message_delta":           {[]ev{ok[0], ok[1], ok[2], ok[3], ok[4], {"content_block_delta", 0, ""}, ok[5]}, false},
+		"message_delta with open block":       {[]ev{ok[0], ok[1], ok[2], ok[4], ok[3], ok[5]}, false},
+		"usage-only message_delta while open": {[]ev{ok[0], ok[1], ok[2], {"message_delta", 0, ""}, ok[3], ok[4], ok[5]}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var l streamLifecycle
+			for _, e := range tc.events {
+				l.observe(e.typ, e.index, e.reason)
+			}
+			if got := l.complete("end_turn"); got != tc.want {
+				t.Fatalf("complete = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
