@@ -115,3 +115,33 @@ func TestNoEnvironWithoutReportField(t *testing.T) {
 		t.Error("nil sender did something")
 	}
 }
+
+func TestReportFileMode(t *testing.T) {
+	cases := []struct {
+		name string
+		mode os.FileMode
+		want os.FileMode
+	}{
+		{"default private", 0, 0o600},
+		{"split UID group-readable", 0o640, 0o640},
+	}
+	for _, c := range cases {
+		bin, _ := fakeFlow(t, 0, false)
+		file := filepath.Join(t.TempDir(), "report.md")
+		// An existing file keeps its mode under WriteFile; Deliver must set it.
+		if err := os.WriteFile(file, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		s := New(Options{FlowBin: bin, ItemID: "wi_1", Report: true, ReportFile: file, ReportMode: c.mode})
+		if how := s.Deliver(context.Background(), "r"); how != "report" {
+			t.Fatalf("%s: delivered as %q", c.name, how)
+		}
+		fi, err := os.Stat(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := fi.Mode().Perm(); got != c.want {
+			t.Errorf("%s: mode %o, want %o", c.name, got, c.want)
+		}
+	}
+}

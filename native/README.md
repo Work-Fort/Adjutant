@@ -44,8 +44,8 @@ Minimal, container-native Go runtime (`CGO_ENABLED=0`) built on `registry.fedora
 | `ADJUTANT_GIT_REPO` | no | — | Git repository URL cloned into `ADJUTANT_WORKSPACE` at startup |
 | `ADJUTANT_GIT_BRANCH` | no | — | Optional branch to clone |
 | `ADJUTANT_GIT_SSH_KEY_FILE` | no | — | Mounted single-repo SSH deploy key (`BatchMode=yes`) |
-| `ADJUTANT_GIT_TOKEN_FILE` | no | — | Mode `0600` token file wired via `GIT_ASKPASS` (never in URL/`argv`) |
-| `ADJUTANT_STATE_DIR` | no | `/state` | Persistent directory for watch cursor and git askpass helper |
+| `ADJUTANT_GIT_TOKEN_FILE` | no | — | Mode `0600` token file wired via `GIT_ASKPASS` (never in URL/`argv`). git runs as the tool user `1000`, so the file must be readable by it. After a root start the helper (`0750`, it names the file but holds no token) is in `/run/adjutant-tools`, which tools can run but not write |
+| `ADJUTANT_STATE_DIR` | no | `/state` | Persistent directory for watch cursor and git askpass helper. After a root start the runner keeps its state in `/var/lib/adjutant/state` instead ([privilege drop](#privilege-drop-at-startup)) |
 | `ADJUTANT_WORKSPACE` | no | `/workspace` | Working directory for `bash` tool and Git repo |
 | `ADJUTANT_CONTEXT_WINDOW` | no | `102400` | Context window size in tokens (Hive `settings.context_window` overrides, including a window discovered by [`models --push`](#model-catalog-cli-adjutant-native-models)) |
 | `ADJUTANT_COMPACT_THRESHOLD` | no | `0.75` | Fraction of `ADJUTANT_CONTEXT_WINDOW` triggering proactive compaction, greater than `0` and at most `1` (Hive `settings.compact_threshold` overrides) |
@@ -857,13 +857,19 @@ The time limit is 60 seconds in total, changed with `--check-timeout <duration>`
 
 ## Privilege drop at startup
 
-When the runner starts as root (design wi_b3fc4cb1, path A), it drops before
+The images start as root and the start step hands root to the runner
+(`/usr/libexec/adjutant/start`, wi_65ffa00d; `adjutant-acp` and the combined
+image keep the interim 1000:1000 start for now). When the runner starts as root (design wi_b3fc4cb1, path A), it drops before
 it does any work, on every thread (libcap `cap` + `psx`):
 
 1. It reads `/run/nexus/secrets/flow-trace-capability` only if it is a regular
    file owned by 999:999 with mode 0400. Anything else turns trace capture off;
    the task is unaffected.
-2. It creates `/var/lib/adjutant` and `/var/lib/adjutant/tmp` (999:999, 0700).
+2. It creates `/var/lib/adjutant`, `/var/lib/adjutant/tmp` and
+   `/var/lib/adjutant/state` (999:999, 0700). For a directory that exists
+   already, such as a volume mounted on `/var/lib/adjutant/state`, it corrects
+   the owner and mode of the directory itself, never its contents, and refuses
+   a symlink.
 3. It keeps only `CAP_SETUID`, `CAP_SETGID` and `CAP_KILL` (bounding, permitted,
    effective), clears ambient and inheritable, sets no groups and UID/GID 999,
    locks securebits `NOROOT|NOROOT_LOCKED|NO_SETUID_FIXUP_LOCKED|KEEP_CAPS_LOCKED`,
@@ -875,7 +881,8 @@ Runner state then lives in `/var/lib/adjutant/state` (the runner's `HOME` is
 `/var/lib/adjutant` and `TMPDIR` is `/var/lib/adjutant/tmp`; tools keep
 `HOME=/home/agent`). Old state in `ADJUTANT_STATE_DIR` (default
 `/state`) is read once by a helper running as UID 1000 (`O_NOFOLLOW`, regular
-files, 1 MiB cap): validated schedules and state values are kept; the trace
+files, 1 MiB cap): validated schedules and state values are kept, and a file
+that already exists in `/var/lib/adjutant/state` wins and is never overwritten; the trace
 queue, drain, handoff and wrapup markers and cached credentials are dropped.
 At exit a reaper running as UID 1000 sends `kill(-1, SIGKILL)` until `/proc`
 shows no UID 1000 process (at most 10 passes) and logs only a count.

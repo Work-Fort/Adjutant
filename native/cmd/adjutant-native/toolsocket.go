@@ -19,8 +19,11 @@ var toolDirReady bool
 // prepareToolSocketDir runs as root before privdrop.Setup: it creates
 // /run/adjutant-tools owned runner:tool-group with mode 02750, so the socket
 // the runner creates after the drop inherits the tool group (no CAP_CHOWN).
+// It is prepared even when ADJUTANT_TOOLS_SOCKET names another socket path,
+// because the directory also holds the files tools must read (git askpass
+// helper, sender metadata, hand-in report).
 func prepareToolSocketDir() {
-	if os.Geteuid() != 0 || os.Getenv(toolsock.EnvPath) != "" {
+	if os.Geteuid() != 0 {
 		return
 	}
 	if err := toolsock.PrepareDir(toolsock.DefaultDir, privdrop.RunnerUID, spawn.ToolGID); err != nil {
@@ -28,6 +31,34 @@ func prepareToolSocketDir() {
 		return
 	}
 	toolDirReady = true
+}
+
+// toolHelperDir is where the runner puts files that tools (running as the
+// tool user) must read: the git askpass helper, the Sharkfin sender metadata
+// and the hand-in report. In a split-UID run they cannot live in the runner's
+// private state directory: they go in the tool socket directory
+// (runner:tool-group 02750), which tools can read but not write. It does not
+// depend on ADJUTANT_TOOLS_SOCKET, which serveToolSocket sets once the socket
+// is open.
+func toolHelperDir(stateDir string) string {
+	if splitToolDir() {
+		return toolsock.DefaultDir
+	}
+	return stateDir
+}
+
+// toolFileMode is the mode of runner-written files that tools read: group
+// readable in a split-UID run (the setgid tool directory gives them the tool
+// group), private otherwise.
+func toolFileMode() os.FileMode {
+	if splitToolDir() {
+		return 0o640
+	}
+	return 0o600
+}
+
+func splitToolDir() bool {
+	return isolation.Dropped && isolation.Err == nil && toolDirReady
 }
 
 // serveToolSocket opens the tool-only socket with only the given handlers

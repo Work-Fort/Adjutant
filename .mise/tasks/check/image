@@ -66,19 +66,41 @@ docker run --rm --user 0 --network none \
   -v "${here}/scripts/check-image-privileges.sh:/tmp/check-image-privileges.sh:ro" \
   --entrypoint bash "$image" /tmp/check-image-privileges.sh /
 
-# Until the runner drops privileges itself, the start step must run it as
-# 1000:1000 with no groups, no capabilities and no_new_privs.
+# The start step hands root unchanged only to /usr/local/bin/adjutant-native,
+# which drops itself to 999:999 and runs tools as 1000:1000 (the canary suite
+# proves the drop). Everything else (adjutant-acp, the supervisor) still runs
+# as 1000:1000 with no groups, no capabilities and no_new_privs. A fake runner
+# bound over the native path shows who the start step runs it as.
+probe="${TMPDIR:-/tmp}/adjutant-start-probe.$$"
 # shellcheck disable=SC2016 # expanded in the container
-got="$(docker run --rm --network none --entrypoint /usr/local/bin/catatonit "$image" -- \
-  /usr/libexec/adjutant/start sh -c 'echo "$(id -u):$(id -g):$(id -G)"; grep -E "^(CapPrm|CapEff|CapBnd|CapAmb|NoNewPrivs):" /proc/self/status | tr -s "\t " " "')"
-want='1000:1000:1000
+printf '#!/bin/sh\necho "$(id -u):$(id -g):$(id -G)"\ngrep -E "^(CapPrm|CapEff|CapBnd|CapAmb|NoNewPrivs):" /proc/self/status | tr -s "\\t " " "\n' >"$probe"
+chmod 0755 "$probe"
+trap 'rm -f "$probe"' EXIT
+start_as() {
+  # $1: --user, $2: runner path the start step gets.
+  docker run --rm --network none --user "$1" -v "$probe:$2:ro" \
+    --entrypoint /usr/local/bin/catatonit "$image" -- /usr/libexec/adjutant/start "$2"
+}
+dropped='1000:1000:1000
 CapPrm: 0000000000000000
 CapEff: 0000000000000000
 CapBnd: 0000000000000000
 CapAmb: 0000000000000000
 NoNewPrivs: 1'
-if [ "$got" != "$want" ]; then
-  printf 'start step runs the runner as:\n%s\nexpected:\n%s\n' "$got" "$want" >&2
-  exit 1
-fi
-echo "start step OK (runner as 1000:1000, no caps, no_new_privs)"
+check_start() {
+  # $1: --user, $2: runner path, $3: expected first line or full output.
+  got="$(start_as "$1" "$2")"
+  case "$3" in
+    *"
+"*) [ "$got" = "$3" ] ;;
+    *) [ "$(printf '%s\n' "$got" | head -n 1 | cut -d: -f1-2)" = "$3" ] ;;
+  esac || {
+    printf 'start step as %s for %s runs it as:\n%s\nexpected:\n%s\n' "$1" "$2" "$got" "$3" >&2
+    exit 1
+  }
+}
+check_start 0 /usr/local/bin/adjutant-native 0:0
+check_start 0 /usr/local/bin/adjutant-acp "$dropped"
+check_start 0 /usr/libexec/adjutant/supervise "$dropped"
+check_start 1000:1000 /usr/local/bin/adjutant-native 1000:1000
+echo "start step OK (adjutant-native gets root and drops itself; others run as 1000:1000, no caps, no_new_privs)"

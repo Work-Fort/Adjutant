@@ -18,7 +18,8 @@ import (
 const reportCapability = "report"
 
 // handInReportFile is where the report for the transition is written, under
-// the state directory.
+// the state directory (the tool directory in a split-UID run, see
+// toolHelperDir).
 const handInReportFile = "handin-report.md"
 
 // hasReportCapability asks Flow once whether the hand-in transition takes a
@@ -46,7 +47,8 @@ func newHandInReporter(ctx context.Context, cfg config.Config, itemID string) *h
 		ItemID:     itemID,
 		Attempts:   min(cfg.FlowRetryAttempts, 3),
 		Interval:   cfg.FlowRetryInterval,
-		ReportFile: filepath.Join(cfg.StateDir, handInReportFile),
+		ReportFile: filepath.Join(toolHelperDir(cfg.StateDir), handInReportFile),
+		ReportMode: toolFileMode(),
 		Report:     capable,
 		Logf: func(format string, args ...any) {
 			log.Printf("adjutant-native: worker: "+format, args...)
