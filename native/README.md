@@ -49,7 +49,7 @@ Minimal, container-native Go runtime (`CGO_ENABLED=0`) built on `registry.fedora
 | `ADJUTANT_WORKSPACE` | no | `/workspace` | Working directory for `bash` tool and Git repo |
 | `ADJUTANT_CONTEXT_WINDOW` | no | `102400` | Context window size in tokens (Hive `settings.context_window` overrides, including a window discovered by [`models --push`](#model-catalog-cli-adjutant-native-models)) |
 | `ADJUTANT_COMPACT_THRESHOLD` | no | `0.75` | Fraction of `ADJUTANT_CONTEXT_WINDOW` triggering proactive compaction, greater than `0` and at most `1` (Hive `settings.compact_threshold` overrides) |
-| `ADJUTANT_REASONING_BUDGET_TOKENS` | no | `4096` | Normal-turn thinking budget (`0` omits field). Never sent to OpenAI or Azure OpenAI, see [Reasoning](#reasoning-effort-and-budget); with `google` mapped to `reasoning_effort` (`≤1024` low, `≤8192` medium, else high) |
+| `ADJUTANT_REASONING_BUDGET_TOKENS` | no | `4096` | Normal-turn thinking budget (`0` omits field). When unset and the output cap (`ADJUTANT_MAX_OUTPUT_TOKENS` or Hive `settings.max_output_tokens`) is 4096 or less, the default is `0`. A budget that is not below the output limit of a request is left out of it. Never sent to OpenAI or Azure OpenAI, see [Reasoning](#reasoning-effort-and-budget); with `google` mapped to `reasoning_effort` (`≤1024` low, `≤8192` medium, else high) |
 | `ADJUTANT_COMPACT_REASONING_BUDGET_TOKENS` | no | `512` | Compaction-turn thinking budget (keeps KV prefix cache active) |
 | `ADJUTANT_REASONING_EFFORT` | no | — | Normal-turn `reasoning_effort`, sent instead of the budget: `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max` (Hive `settings.reasoning_effort` overrides). See [Reasoning](#reasoning-effort-and-budget) |
 | `ADJUTANT_COMPACT_REASONING_EFFORT` | no | — | The same for compaction and handoff summaries (Hive `settings.compact_reasoning_effort` overrides) |
@@ -541,6 +541,7 @@ A positive integer; there is no env counterpart for `openai-loop` and `responses
 | Other `openai-compatible` endpoints | `reasoning_budget_tokens` | `reasoning_effort` instead of the budget |
 | `google` | `reasoning_effort` mapped from the budget | `reasoning_effort` as set |
 
+- A numeric budget, for a normal turn or compaction, that is not below the output limit of the same request is not used. With `google`, no effort is mapped from it either, so the model's default applies; set `ADJUTANT_REASONING_EFFORT` to control it.
 - Normal turns use `ADJUTANT_REASONING_EFFORT`, compaction and handoff summaries `ADJUTANT_COMPACT_REASONING_EFFORT`. Neither falls back to the other.
 - The value is sent as given. Each model accepts only some of the names and the provider rejects the others, so check the model's documentation. A name outside the list is a configuration error.
 - A `reasoning_effort` key in `extra_body` wins for every request, normal and compaction. On other `openai-compatible` endpoints, so does a `reasoning_budget_tokens` key.

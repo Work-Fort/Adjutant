@@ -696,14 +696,15 @@ func (r *Runner) completeTurn(ctx context.Context) (llm.ChatResponse, error) {
 
 // turnRequest is the next turn request, built from the history now.
 func (r *Runner) turnRequest() llm.ChatRequest {
+	maxOut := r.turnOutputLimit()
 	return llm.ChatRequest{
 		Model:                 r.model,
 		Messages:              r.history,
 		Tools:                 r.registry.tools,
 		ToolChoice:            "auto",
-		ReasoningBudgetTokens: r.cfg.ReasoningBudgetTokens,
+		ReasoningBudgetTokens: reasoningBudgetWithin(r.cfg.ReasoningBudgetTokens, maxOut),
 		ReasoningEffort:       r.cfg.ReasoningEffort,
-		MaxOutputTokens:       r.turnOutputLimit(),
+		MaxOutputTokens:       maxOut,
 		ServerCompactTrigger:  r.serverCompactTrigger(),
 	}
 }
@@ -923,14 +924,15 @@ func (r *Runner) summarizeInput(ctx context.Context, compactMsgs []llm.Message, 
 		Content: prompt,
 	})
 
+	maxOut := r.compactOutputLimit(compactMsgs)
 	resp, err := r.complete(ctx, true, nil, llm.ChatRequest{
 		Model:                 r.model,
 		Messages:              compactMsgs,
 		Tools:                 r.registry.tools,
 		ToolChoice:            "auto",
-		ReasoningBudgetTokens: r.cfg.CompactReasoningBudgetTokens,
+		ReasoningBudgetTokens: reasoningBudgetWithin(r.cfg.CompactReasoningBudgetTokens, maxOut),
 		ReasoningEffort:       r.cfg.CompactReasoningEffort,
-		MaxOutputTokens:       r.compactOutputLimit(compactMsgs),
+		MaxOutputTokens:       maxOut,
 	})
 	if err != nil {
 		return "", fmt.Errorf("compaction request: %w", err)
@@ -943,14 +945,15 @@ func (r *Runner) summarizeInput(ctx context.Context, compactMsgs []llm.Message, 
 	if maxBytes > 0 && len(summary) > maxBytes {
 		retryMsgs := buildCompactRetryMessages(compactMsgs, resp.Message, maxBytes)
 		r.workerEvent("shorter_retry")
+		maxOut := r.compactOutputLimit(retryMsgs)
 		retryResp, retryErr := r.complete(ctx, true, nil, llm.ChatRequest{
 			Model:                 r.model,
 			Messages:              retryMsgs,
 			Tools:                 r.registry.tools,
 			ToolChoice:            "auto",
-			ReasoningBudgetTokens: r.cfg.CompactReasoningBudgetTokens,
+			ReasoningBudgetTokens: reasoningBudgetWithin(r.cfg.CompactReasoningBudgetTokens, maxOut),
 			ReasoningEffort:       r.cfg.CompactReasoningEffort,
-			MaxOutputTokens:       r.compactOutputLimit(retryMsgs),
+			MaxOutputTokens:       maxOut,
 		})
 		if retryErr != nil {
 			return "", fmt.Errorf("compaction shorter-summary retry: %w", retryErr)

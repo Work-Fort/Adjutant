@@ -368,10 +368,15 @@ type Config struct {
 	GitSSHKeyFile string
 	GitTokenFile  string
 
-	ContextWindow                int
-	ContextWindowSet             bool // Explicit env or profile setting, not the runner fallback.
-	CompactThreshold             float64
-	ReasoningBudgetTokens        int
+	ContextWindow    int
+	ContextWindowSet bool // Explicit env or profile setting, not the runner fallback.
+	CompactThreshold float64
+	// ReasoningBudgetTokens is ADJUTANT_REASONING_BUDGET_TOKENS. When that is
+	// unset, Finalize picks the default for MaxOutputTokens. The loop never
+	// sends a budget that is not below the output limit of the request.
+	ReasoningBudgetTokens int
+	// reasoningBudgetDefault: ADJUTANT_REASONING_BUDGET_TOKENS holds no number.
+	reasoningBudgetDefault       bool
 	CompactReasoningBudgetTokens int
 	// ReasoningEffort and CompactReasoningEffort are sent as given for normal
 	// turns and compaction, in place of the numeric budget ("" = not set). The
@@ -700,7 +705,8 @@ func parse(lookup func(string) (string, bool)) (Config, error) {
 		ContextWindow:                window,
 		ContextWindowSet:             windowErr == nil,
 		CompactThreshold:             envFloat(getenv, "ADJUTANT_COMPACT_THRESHOLD", 0.75),
-		ReasoningBudgetTokens:        envInt(getenv, "ADJUTANT_REASONING_BUDGET_TOKENS", 4096),
+		ReasoningBudgetTokens:        envInt(getenv, "ADJUTANT_REASONING_BUDGET_TOKENS", defaultReasoningBudgetTokens),
+		reasoningBudgetDefault:       !envIsInt(getenv, "ADJUTANT_REASONING_BUDGET_TOKENS"),
 		CompactReasoningBudgetTokens: envInt(getenv, "ADJUTANT_COMPACT_REASONING_BUDGET_TOKENS", 512),
 		ReasoningEffort:              reasoningEffort,
 		CompactReasoningEffort:       compactReasoningEffort,
@@ -761,6 +767,7 @@ func parse(lookup func(string) (string, bool)) (Config, error) {
 // validates the resolved endpoint, key and model. Call it once after the
 // (optional) Hive profile has been applied.
 func (c *Config) Finalize() error {
+	c.applyDefaultReasoningBudget()
 	if c.Provider == ProviderOpenAIChatGPT {
 		if err := c.finalizeChatGPT(); err != nil {
 			return err
@@ -814,6 +821,23 @@ func (c *Config) Finalize() error {
 		}
 	}
 	return c.checkLimits()
+}
+
+// defaultReasoningBudgetTokens is the thinking budget of a normal turn without
+// ADJUTANT_REASONING_BUDGET_TOKENS.
+const defaultReasoningBudgetTokens = 4096
+
+// applyDefaultReasoningBudget drops the default reasoning budget (0 = not sent)
+// when the output cap, from the environment or the profile, has no room for it.
+// An explicit budget is kept.
+func (c *Config) applyDefaultReasoningBudget() {
+	if !c.reasoningBudgetDefault {
+		return
+	}
+	c.ReasoningBudgetTokens = defaultReasoningBudgetTokens
+	if c.MaxOutputTokens > 0 && c.MaxOutputTokens <= defaultReasoningBudgetTokens {
+		c.ReasoningBudgetTokens = 0
+	}
 }
 
 // checkLimits validates the context settings.
@@ -1025,6 +1049,12 @@ func envInt(getenv func(string) string, key string, def int) int {
 		return def
 	}
 	return n
+}
+
+// envIsInt reports whether envInt reads key rather than its default.
+func envIsInt(getenv func(string) string, key string) bool {
+	_, err := strconv.Atoi(strings.TrimSpace(getenv(key)))
+	return err == nil
 }
 
 func envFloat(getenv func(string) string, key string, def float64) float64 {

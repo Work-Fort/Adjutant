@@ -79,3 +79,44 @@ func TestReasoningEffortProfile(t *testing.T) {
 		}
 	}
 }
+
+func TestDefaultReasoningBudgetFitsOutputCap(t *testing.T) {
+	for _, tc := range []struct {
+		name, budget, limit, profileLimit string
+		want                              int
+	}{
+		{"no cap", "", "", "", 4096},
+		{"small cap", "", "256", "", 0},
+		{"cap equals default", "", "4096", "", 0},
+		{"cap above default", "", "4097", "", 4096},
+		{"unreadable budget", "x", "256", "", 0},
+		{"explicit budget kept", "128", "256", "", 128},
+		{"explicit budget above cap kept", "4096", "256", "", 4096},
+		{"explicit zero", "0", "", "", 0},
+		{"small profile cap", "", "", "256", 0},
+		{"profile raises the cap", "", "256", "8192", 4096},
+		{"explicit budget, profile cap", "2048", "", "256", 2048},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := map[string]string{
+				"ADJUTANT_OPENAI_BASE_URL": "http://llm.invalid/v1", "ADJUTANT_OPENAI_MODEL": "m",
+				"ADJUTANT_REASONING_BUDGET_TOKENS": tc.budget, "ADJUTANT_MAX_OUTPUT_TOKENS": tc.limit,
+			}
+			cfg, err := LoadUnresolvedFrom(envLookup(env))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.profileLimit != "" {
+				if err := cfg.ApplyProfile(&Profile{Settings: ProfileSettings{MaxOutputTokens: json.RawMessage(tc.profileLimit)}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := cfg.Finalize(); err != nil {
+				t.Fatal(err)
+			}
+			if cfg.ReasoningBudgetTokens != tc.want {
+				t.Errorf("budget %d, want %d", cfg.ReasoningBudgetTokens, tc.want)
+			}
+		})
+	}
+}

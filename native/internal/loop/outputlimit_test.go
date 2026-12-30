@@ -155,3 +155,54 @@ func TestCompactOutputLimitReasoningReserve(t *testing.T) {
 		})
 	}
 }
+
+// No request, turn or compaction, may carry a reasoning budget that is not
+// below its own output limit, whatever is configured.
+func TestTurnRequestNeverExceedsMaxOutputTokensWithReasoningBudget(t *testing.T) {
+	for _, tc := range []struct {
+		name                         string
+		window, limit, budget, extra int // extra: bytes already in the history
+		want                         int
+	}{
+		{"budget above limit", 100000, 256, 4096, 0, 0},
+		{"budget equals limit", 100000, 4096, 4096, 0, 0},
+		{"budget just below limit", 100000, 4097, 4096, 0, 4096},
+		{"no limit", 100000, 0, 4096, 0, 4096},
+		{"no budget", 100000, 256, 0, 0, 0},
+		{"limit lowered by a full window", 100000, 50000, 8192, 290000, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := testConfig()
+			cfg.ContextWindow, cfg.MaxOutputTokens, cfg.ReasoningBudgetTokens = tc.window, tc.limit, tc.budget
+			r := NewRunner(nil, "m", "s", cfg, nil, nil)
+			r.history = append(r.history, llm.Message{Role: "user", Content: strings.Repeat("x", tc.extra)})
+			req := r.turnRequest()
+			if req.ReasoningBudgetTokens != tc.want {
+				t.Errorf("budget %d, want %d", req.ReasoningBudgetTokens, tc.want)
+			}
+			if req.MaxOutputTokens > 0 && req.ReasoningBudgetTokens >= req.MaxOutputTokens {
+				t.Errorf("budget %d with output limit %d", req.ReasoningBudgetTokens, req.MaxOutputTokens)
+			}
+		})
+	}
+
+	t.Run("compaction and its retry", func(t *testing.T) {
+		client := &scriptedCompleter{responses: []scriptedResponse{
+			{msg: summaryCall("a", `{"summary":"`+strings.Repeat("long ", 60)+`"}`)},
+			{msg: summaryCall("b", `{"summary":"short"}`)},
+		}}
+		r := newCompactRunner(t, client)
+		r.cfg.MaxOutputTokens, r.cfg.CompactReasoningBudgetTokens, r.cfg.CompactMaxBytes = 256, 512, 128
+		if err := r.Compact(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if len(client.requests) != 2 {
+			t.Fatalf("%d requests, want 2", len(client.requests))
+		}
+		for i, req := range client.requests {
+			if req.MaxOutputTokens <= 0 || req.MaxOutputTokens > 256 || req.ReasoningBudgetTokens != 0 {
+				t.Errorf("request %d: budget %d with output limit %d", i, req.ReasoningBudgetTokens, req.MaxOutputTokens)
+			}
+		}
+	})
+}
