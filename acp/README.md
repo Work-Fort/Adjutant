@@ -439,6 +439,7 @@ After every turn, prompted or [self-started](#self-started-turns) (success, redi
 - **Bounded:** runs in its own process group with `cwd=ADJUTANT_WORKSPACE`, detached from shutdown cancellation but capped by `ADJUTANT_PROMPT_DONE_TIMEOUT`.
 - **Environment:** inherits the runner environment (so `ALLOT_*`, `ADJUTANT_TLS_*`, `FLOW_*` pass through) minus direct secret variables (`ANTHROPIC_API_KEY`, `ADJUTANT_NATIVE_API_KEY`, `ADJUTANT_OPENAI_API_KEY`, `ADJUTANT_ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `HIVE_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN`, `COPILOT_GITHUB_TOKEN`); use file-based credentials such as `ALLOT_TOKEN_FILE` or mTLS cert/key paths. Account attribution must come from an explicit non-secret `ALLOT_ACCOUNT`. The runner sets:
   - `ADJUTANT_HOOK_EVENT=prompt_done`, `ADJUTANT_RUNTIME=acp`, `ADJUTANT_AGENT_NAME`, `ADJUTANT_STATE_DIR`, `ADJUTANT_WORKSPACE`
+  - `ADJUTANT_STATE_DIR` is the state directory of the tool user, which the hook runs as and which holds the provider folders: after a root start the directory the runner was started with (`/state`), never the runner's private `/var/lib/adjutant/state`
   - `ADJUTANT_AGENT_NAME` is the agent slug/identity, never the Hive display name: an explicit `ADJUTANT_AGENT_NAME`, else the Hive agent ID, else `adjutant-acp`. `ADJUTANT_AGENT_DISPLAY_NAME` carries the Hive display name (such as `ShowRunner Lead`) when Hive provides one and is left out otherwise. `ADJUTANT_AGENT_ID` is Hive's stable agent ID, whatever `ADJUTANT_AGENT_NAME` is set to; it is left out when Hive has not provided one (standalone), never replaced by a name. All three follow provisioning refreshes, and inherited values of these names are never passed through
   - `FLOW_WORKER_RUN_ID`, `FLOW_TEAM_ID` and `FLOW_PROJECT_ID`, which Flow sets for each worker attempt, pass through unchanged and are absent when unset
   - `ALLOT_SINGLE_RUN=1` only when every transcript that `allot-push` can find is from this Flow worker run, so that it may attribute them all to `FLOW_WORKER_RUN_ID`; otherwise it is left out. The runner decides once at its start, before it prepares or starts the agent, and all of this must hold:
@@ -761,7 +762,8 @@ shows no UID 1000 process (at most 10 passes) and logs only a count.
 **Provider folders.** The provider CLI runs as UID 1000, so its config folders
 stay the tool user's (`/state/claude`, `/state/gemini`, `/state/copilot`,
 1000:1000, 0700) when runner state moves. If only runner state is mounted
-(`ADJUTANT_STATE_DIR` under `/var/lib/adjutant`), they are in `/state`. The runner
+(`ADJUTANT_STATE_DIR` under `/var/lib/adjutant`), they are in `/state`. The
+`prompt_done` hook gets that state directory as `ADJUTANT_STATE_DIR`. The runner
 never opens these folders or the shared sign-ins itself: a tool could plant a
 symlink there to get a copy of a runner file. Whole operations (write the settings
 and guard hooks, copy or check a sign-in, read a file) run in a helper with the

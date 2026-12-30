@@ -123,6 +123,13 @@ jobs:
           go test -c -o "$dir/refs.test" ./cmd/adjutant-${{ matrix.variant }}
           sudo ADJUTANT_ROOT_TEST=1 "$dir/refs.test" -test.run '^TestRootStartScansBothUsersRefs$' -test.v
 
+      - name: State directory of the prompt_done hook after the drop (as root)
+        run: |
+          dir="$(mktemp -d)" # the tool user must reach the test binary
+          chmod 0755 "$dir"
+          go test -c -o "$dir/hook.test" ./cmd/adjutant-${{ matrix.variant }}
+          sudo ADJUTANT_ROOT_TEST=1 "$dir/hook.test" -test.run '^TestRootPromptDoneHookState$' -test.v
+
       - name: Workspace that only the tool user can enter (as root)
         run: |
           dir="$(mktemp -d)"

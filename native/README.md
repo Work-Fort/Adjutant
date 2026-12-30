@@ -45,7 +45,7 @@ Minimal, container-native Go runtime (`CGO_ENABLED=0`) built on `registry.fedora
 | `ADJUTANT_GIT_BRANCH` | no | — | Optional branch to clone |
 | `ADJUTANT_GIT_SSH_KEY_FILE` | no | — | Mounted single-repo SSH deploy key (`BatchMode=yes`) |
 | `ADJUTANT_GIT_TOKEN_FILE` | no | — | Mode `0600` token file wired via `GIT_ASKPASS` (never in URL/`argv`). git runs as the tool user `1000`, so the file must be readable by it. After a root start the helper (`0750`, it names the file but holds no token) is in `/run/adjutant-tools`, which tools can run but not write |
-| `ADJUTANT_STATE_DIR` | no | `/state` | Persistent directory for watch cursor and git askpass helper. After a root start the runner keeps its state in `/var/lib/adjutant/state` instead ([privilege drop](#privilege-drop-at-startup)) |
+| `ADJUTANT_STATE_DIR` | no | `/state` | Persistent directory for watch cursor and git askpass helper. After a root start the runner keeps its state in `/var/lib/adjutant/state` instead; the usage logs and the `prompt_done` hook stay with this directory ([privilege drop](#privilege-drop-at-startup)) |
 | `ADJUTANT_WORKSPACE` | no | `/workspace` | Working directory for `bash` tool and Git repo |
 | `ADJUTANT_CONTEXT_WINDOW` | no | `102400` | Context window size in tokens (Hive `settings.context_window` overrides, including a window discovered by [`models --push`](#model-catalog-cli-adjutant-native-models)) |
 | `ADJUTANT_COMPACT_THRESHOLD` | no | `0.75` | Fraction of `ADJUTANT_CONTEXT_WINDOW` triggering proactive compaction, greater than `0` and at most `1` (Hive `settings.compact_threshold` overrides) |
@@ -437,6 +437,7 @@ After every turn (success, redirect/cancel, idle or prompt timeout, error — an
 - **Bounded:** runs in its own process group with `cwd=ADJUTANT_WORKSPACE`, detached from shutdown cancellation but capped by `ADJUTANT_PROMPT_DONE_TIMEOUT`.
 - **Environment:** inherits the runner environment (so `ALLOT_*`, `ADJUTANT_TLS_*`, `FLOW_*` pass through) minus direct secret variables (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ADJUTANT_NATIVE_API_KEY`, `ADJUTANT_OPENAI_API_KEY`, `ADJUTANT_ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `HIVE_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN`); use file-based credentials such as `ALLOT_TOKEN_FILE` or mTLS cert/key paths. Account attribution must come from an explicit non-secret `ALLOT_ACCOUNT`. The runner sets:
   - `ADJUTANT_HOOK_EVENT=prompt_done`, `ADJUTANT_RUNTIME=openai`, `ADJUTANT_AGENT_NAME`, `ADJUTANT_STATE_DIR`, `ADJUTANT_WORKSPACE`
+  - `ADJUTANT_STATE_DIR` is the state directory of the tool user, which the hook runs as: after a root start the directory the runner was started with (`/state`), never the runner's private `/var/lib/adjutant/state` ([privilege drop](#privilege-drop-at-startup)). The [token usage](#token-usage-log) and plan limit logs are in it
   - `ADJUTANT_AGENT_NAME` is the agent slug/identity, never the Hive display name: an explicit `ADJUTANT_AGENT_NAME`, else the Hive agent ID, else `adjutant-native`. `ADJUTANT_AGENT_DISPLAY_NAME` carries the Hive display name (such as `ShowRunner Lead`) when Hive provides one and is left out otherwise. `ADJUTANT_AGENT_ID` is Hive's stable agent ID, whatever `ADJUTANT_AGENT_NAME` is set to; it is left out when Hive has not provided one (standalone), never replaced by a name. All three follow provisioning refreshes, and inherited values of these names are never passed through
   - `FLOW_WORKER_RUN_ID`, `FLOW_TEAM_ID` and `FLOW_PROJECT_ID`, which Flow sets for each worker attempt, pass through unchanged and are absent when unset
   - `ADJUTANT_TURN_STATUS=ok|cancelled|timeout|error`, `ADJUTANT_TURN_DURATION_MS`
@@ -462,7 +463,7 @@ With `ADJUTANT_WEBHOOK_URLS` set, the runner sends its events from [Work-Fort/Pr
 
 ## Token usage log
 
-Every model response adds one JSON line to `usage/<YYYY-MM>.jsonl` (UTC month, mode `0600`) in `ADJUTANT_STATE_DIR`. This includes compaction and handoff summaries, and failed responses for which the provider reports usage.
+Every model response adds one JSON line to `usage/<YYYY-MM>.jsonl` (UTC month, mode `0600`) in `ADJUTANT_STATE_DIR`. After a root start that is still the tool user's directory (`/state`), not the runner's private one: a helper running as UID 1000 appends the lines, so that the `prompt_done` hook can read them. This includes compaction and handoff summaries, and failed responses for which the provider reports usage.
 
 | Field | Value |
 |---|---|
@@ -918,6 +919,14 @@ Runner state then lives in `/var/lib/adjutant/state` (the runner's `HOME` is
 files, 1 MiB cap): validated schedules and state values are kept, and a file
 that already exists in `/var/lib/adjutant/state` wins and is never overwritten; the trace
 queue, drain, handoff and wrapup markers and cached credentials are dropped.
+
+The tool user's state directory stays where it was (`ADJUTANT_STATE_DIR` at the
+start, or `/state` if that is under `/var/lib/adjutant`). The `prompt_done` hook
+gets it as `ADJUTANT_STATE_DIR`, and `usage/` and `limits/` are in it, owned by
+1000:1000. The runner never opens these files itself: a helper with the tool
+identity (`internal/usagelog`) takes each line on stdin and appends it, following
+no symlink at the folder or file.
+
 At exit a reaper running as UID 1000 sends `kill(-1, SIGKILL)` until `/proc`
 shows no UID 1000 process (at most 10 passes) and logs only a count.
 
