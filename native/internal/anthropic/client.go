@@ -31,6 +31,8 @@ const minThinkingTopP = 0.95
 // reservedBodyKeys are never overridden by extra_body.
 var reservedBodyKeys = map[string]bool{
 	"model": true, "messages": true, "tools": true, "stream": true, "system": true,
+	// Server-side compaction is only ever asked for by the runner.
+	"context_management": true,
 }
 
 // Options configure a Client.
@@ -160,6 +162,12 @@ func (c *Client) Complete(ctx context.Context, req llm.ChatRequest) (llm.ChatRes
 			}))
 		}
 		compactTrigger := c.compactTrigger(req)
+		if compactTrigger > 0 {
+			// No transparent SDK retry: every resend of a request that may
+			// compact the history goes back to the runner, which refreshes
+			// authorization and rebuilds it first.
+			keyOpts = append(keyOpts, option.WithMaxRetries(0))
+		}
 		var resp llm.ChatResponse
 		if compactTrigger > 0 || hasCompaction(req.Messages) {
 			resp, err = c.streamCompacting(ctx, params, compactTrigger, keyOpts)
@@ -175,6 +183,10 @@ func (c *Client) Complete(ctx context.Context, req llm.ChatRequest) (llm.ChatRes
 			return llm.ChatResponse{}, fmt.Errorf("%w: %v", llm.ErrServerCompactionUnsupported, classifyError(err))
 		}
 		if attempt < maxCapabilityRetries && c.learnUnsupported(req.Model, params, err) {
+			if compactTrigger > 0 {
+				// Not resent here: the runner refreshes and rebuilds first.
+				return llm.ChatResponse{}, fmt.Errorf("%w: %v", llm.ErrCapabilityDowngrade, classifyError(err))
+			}
 			continue
 		}
 		return llm.ChatResponse{}, classifyError(err)
@@ -251,9 +263,17 @@ func compactionRejected(raw string) bool {
 	if lower == "" || strings.Contains(lower, "prompt is too long") {
 		return false
 	}
+	// A field-level validation error (a field path such as
+	// "context_management.edits.0.trigger", an unknown or extra field) is a
+	// malformed request, not a feature the model lacks.
+	for _, s := range []string{"context_management.", ".edits", "edits.", "unknown field", "extra inputs", "field required", "invalid type"} {
+		if strings.Contains(lower, s) {
+			return false
+		}
+	}
 	feature := strings.Contains(lower, "compact") || strings.Contains(lower, "context_management")
 	unsupported := false
-	for _, s := range []string{"not supported", "unsupported", "does not support", "not available", "not enabled", "not permitted", "unknown"} {
+	for _, s := range []string{"not supported", "unsupported", "does not support", "not available", "not enabled"} {
 		if strings.Contains(lower, s) {
 			unsupported = true
 			break
@@ -268,15 +288,24 @@ func (c *Client) limits(model string) modelLimits {
 	return c.unsupported[model]
 }
 
+// errStreamTruncated is returned when a stream ended cleanly before its
+// terminal message_stop event: the reply may be incomplete.
+var errStreamTruncated = errors.New("anthropic stream ended before message_stop")
+
 // stream sends params and accumulates the streamed message. Errors are
 // returned unclassified so Complete can inspect the SDK error.
 func (c *Client) stream(ctx context.Context, params sdk.MessageNewParams, keyOpts []option.RequestOption) (llm.ChatResponse, error) {
 	stream := c.api.Messages.NewStreaming(ctx, params, append(c.extraBodyOptions(), keyOpts...)...)
 	var msg sdk.Message
+	sawStop := false
 	for stream.Next() {
-		if err := msg.Accumulate(stream.Current()); err != nil {
+		ev := stream.Current()
+		if err := msg.Accumulate(ev); err != nil {
 			_ = stream.Close()
 			return llm.ChatResponse{}, fmt.Errorf("accumulate messages stream: %w", err)
+		}
+		if ev.Type == "message_stop" {
+			sawStop = true
 		}
 	}
 	if err := stream.Err(); err != nil {
@@ -284,6 +313,9 @@ func (c *Client) stream(ctx context.Context, params sdk.MessageNewParams, keyOpt
 		return llm.ChatResponse{}, err
 	}
 	_ = stream.Close()
+	if !sawStop {
+		return llm.ChatResponse{}, errStreamTruncated
+	}
 	return toChatResponse(msg)
 }
 
@@ -336,10 +368,15 @@ func (c *Client) streamCompacting(ctx context.Context, params sdk.MessageNewPara
 	betaParams := param.Override[sdk.BetaMessageNewParams](json.RawMessage(body))
 	stream := c.api.Beta.Messages.NewStreaming(ctx, betaParams, append(opts, keyOpts...)...)
 	var msg sdk.BetaMessage
+	sawStop := false
 	for stream.Next() {
-		if err := msg.Accumulate(stream.Current()); err != nil {
+		ev := stream.Current()
+		if err := msg.Accumulate(ev); err != nil {
 			_ = stream.Close()
 			return llm.ChatResponse{}, fmt.Errorf("accumulate messages stream: %w", err)
+		}
+		if ev.Type == "message_stop" {
+			sawStop = true
 		}
 	}
 	if err := stream.Err(); err != nil {
@@ -347,6 +384,10 @@ func (c *Client) streamCompacting(ctx context.Context, params sdk.MessageNewPara
 		return llm.ChatResponse{}, err
 	}
 	_ = stream.Close()
+	if !sawStop {
+		// Never commit a partial reply: no compaction, no tool calls.
+		return llm.ChatResponse{}, errStreamTruncated
+	}
 	return betaToChatResponse(msg)
 }
 
@@ -410,12 +451,12 @@ func betaToChatResponse(msg sdk.BetaMessage) (llm.ChatResponse, error) {
 		finish = "length"
 		log.Printf("adjutant-native: anthropic response hit max_tokens")
 	}
-	usage, contextPrompt := betaUsage(msg)
+	usage, contextPrompt, contextCompletion := betaUsage(msg)
 	if d := msg.Usage.OutputTokensDetails; d.JSON.ThinkingTokens.Valid() {
 		thinking := int(d.ThinkingTokens)
 		usage.ReasoningTokens = &thinking
 	}
-	return llm.ChatResponse{ID: msg.ID, Message: out, FinishReason: finish, Usage: usage, Compacted: compacted, ContextPromptTokens: contextPrompt}, nil
+	return llm.ChatResponse{ID: msg.ID, Message: out, FinishReason: finish, Usage: usage, Compacted: compacted, ContextPromptTokens: contextPrompt, ContextCompletionTokens: contextCompletion}, nil
 }
 
 // betaUsage returns the billed usage of msg and the size of its context.
@@ -423,12 +464,13 @@ func betaToChatResponse(msg sdk.BetaMessage) (llm.ChatResponse, error) {
 // as their own iterations: their tokens are added once to the totals (message
 // iterations are already in them). The context the reply was generated from
 // is the input of the last message iteration (the top-level input without
-// iterations), never the billed sum.
-func betaUsage(msg sdk.BetaMessage) (llm.Usage, int) {
+// iterations), never the billed sum; its output is that of the last message
+// iteration (the top-level output without iterations).
+func betaUsage(msg sdk.BetaMessage) (llm.Usage, int, int) {
 	u := msg.Usage
 	prompt := int(u.InputTokens + u.CacheReadInputTokens + u.CacheCreationInputTokens)
 	completion := int(u.OutputTokens)
-	contextPrompt := prompt
+	contextPrompt, contextCompletion := prompt, completion
 	cachedRead := int(u.CacheReadInputTokens)
 	cachedValid := u.JSON.CacheReadInputTokens.Valid() || u.CacheReadInputTokens > 0
 	usage := llm.Usage{Reported: msg.JSON.Usage.Valid()}
@@ -443,6 +485,7 @@ func betaUsage(msg sdk.BetaMessage) (llm.Usage, int) {
 			}
 		case "message":
 			contextPrompt = int(it.InputTokens + it.CacheReadInputTokens + it.CacheCreationInputTokens)
+			contextCompletion = int(it.OutputTokens)
 		}
 	}
 	usage.PromptTokens, usage.CompletionTokens = prompt, completion
@@ -450,7 +493,7 @@ func betaUsage(msg sdk.BetaMessage) (llm.Usage, int) {
 	if cachedValid {
 		usage.CachedTokens = &cachedRead
 	}
-	return usage, contextPrompt
+	return usage, contextPrompt, contextCompletion
 }
 
 // keyOptions returns the request options that carry the key read from the key

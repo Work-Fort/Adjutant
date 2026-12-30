@@ -29,6 +29,12 @@ var ErrContextOverflow = errors.New("context window exceeded")
 // the caller rebuilds it without ServerCompactTrigger.
 var ErrServerCompactionUnsupported = errors.New("server-side compaction not supported")
 
+// ErrCapabilityDowngrade means the provider rejected a request control (such
+// as a thinking type or effort) on a request that may compact the history on
+// the server. The client remembered the limit but did not resend the request:
+// the caller refreshes authorization and rebuilds it first.
+var ErrCapabilityDowngrade = errors.New("provider rejected a request control; rebuild and resend")
+
 // ErrRateLimited indicates the provider kept rejecting the request with a
 // rate-limit / quota / overload error (HTTP 429 or 503, RESOURCE_EXHAUSTED,
 // UNAVAILABLE) after the bounded retry budget was exhausted.
@@ -156,6 +162,10 @@ type ChatResponse struct {
 	// from, when it differs from Usage.PromptTokens (which, for billing, also
 	// counts a server-side compaction step). 0 = Usage.PromptTokens.
 	ContextPromptTokens int
+	// ContextCompletionTokens is the output of the reply itself, when it
+	// differs from Usage.CompletionTokens (which also counts a server-side
+	// compaction step). 0 = Usage.CompletionTokens.
+	ContextCompletionTokens int
 }
 
 // Client talks to an OpenAI-compatible /chat/completions endpoint.

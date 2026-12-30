@@ -111,9 +111,10 @@ func TestServerCompactionUsageBillingVersusContext(t *testing.T) {
 		iterations                                 string
 		prompt, completion, total, context, cached int
 		cachedSet                                  bool
+		contextOut                                 int
 	}{
-		"mixed iterations":   {mixedIterations, 30 + 180000 + 500, 7 + 900, 30 + 180000 + 500 + 7 + 900, 30, 500, true},
-		"missing iterations": {"", 30, 7, 37, 30, 0, false},
+		"mixed iterations":   {mixedIterations, 30 + 180000 + 500, 7 + 900, 30 + 180000 + 500 + 7 + 900, 30, 500, true, 7},
+		"missing iterations": {"", 30, 7, 37, 30, 0, false, 7},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cap := &captured{}
@@ -132,6 +133,9 @@ func TestServerCompactionUsageBillingVersusContext(t *testing.T) {
 			}
 			if resp.ContextPromptTokens != tc.context {
 				t.Fatalf("ContextPromptTokens = %d, want %d", resp.ContextPromptTokens, tc.context)
+			}
+			if resp.ContextCompletionTokens != tc.contextOut {
+				t.Fatalf("ContextCompletionTokens = %d, want %d", resp.ContextCompletionTokens, tc.contextOut)
 			}
 		})
 	}
@@ -268,5 +272,136 @@ func TestServerCompactionOtherErrorsAreNotRejection(t *testing.T) {
 				t.Fatal("server compaction turned off by an unrelated 400")
 			}
 		})
+	}
+}
+
+// A request that may compact is never resent by the SDK: a 429 or 500 makes
+// exactly one HTTP request, whatever MaxRetries says.
+func TestServerCompactionNoTransparentRetry(t *testing.T) {
+	for name, status := range map[string]int{"429": http.StatusTooManyRequests, "500": http.StatusInternalServerError} {
+		t.Run(name, func(t *testing.T) {
+			cap := &captured{}
+			srv := newServer(t, cap, errResp(status, "api_error", "try again"), streamResp(textStream("ok")), streamResp(textStream("ok")))
+			c, _ := NewClient(Options{BaseURL: srv.URL, APIKey: "k", ServerCompaction: true, MaxRetries: 2})
+			if _, err := c.Complete(context.Background(), compactingRequest(120000)); err == nil {
+				t.Fatal("want an error")
+			}
+			if len(cap.bodies) != 1 {
+				t.Fatalf("requests = %d, want 1", len(cap.bodies))
+			}
+		})
+	}
+}
+
+// A rejected thinking control on a request that may compact is remembered but
+// returned as ErrCapabilityDowngrade, not resent inside Complete.
+func TestServerCompactionCapabilityRejectionNotResent(t *testing.T) {
+	cap := &captured{}
+	srv := newServer(t, cap,
+		errResp(http.StatusBadRequest, "invalid_request_error", "adaptive thinking is not supported on this model"),
+		streamResp(textStream("ok")))
+	c, _ := NewClient(Options{BaseURL: srv.URL, APIKey: "k", ServerCompaction: true})
+	_, err := c.Complete(context.Background(), compactingRequest(120000))
+	if !errors.Is(err, llm.ErrCapabilityDowngrade) || errors.Is(err, llm.ErrRequestRejected) {
+		t.Fatalf("err = %v, want only ErrCapabilityDowngrade", err)
+	}
+	if len(cap.bodies) != 1 {
+		t.Fatalf("requests = %d, want 1", len(cap.bodies))
+	}
+	if !c.limits("claude-test").noAdaptive {
+		t.Fatal("limit not remembered")
+	}
+	// The rebuilt request leaves the control out.
+	if _, err := c.Complete(context.Background(), compactingRequest(120000)); err != nil {
+		t.Fatal(err)
+	}
+	if th, _ := cap.bodies[1]["thinking"].(map[string]any); th["type"] == "adaptive" {
+		t.Fatalf("resent with adaptive thinking: %v", th)
+	}
+}
+
+// Field-level validation errors of the edit are not a missing feature.
+func TestServerCompactionFieldValidationIsNotRejection(t *testing.T) {
+	for _, msg := range []string{
+		"context_management.edits.0.trigger: unknown field",
+		"context_management.edits.0.trigger: Extra inputs are not permitted",
+		"compact_20260112: unknown field `foo`",
+	} {
+		t.Run(msg, func(t *testing.T) {
+			cap := &captured{}
+			srv := newServer(t, cap, errResp(http.StatusBadRequest, "invalid_request_error", msg))
+			c, _ := NewClient(Options{BaseURL: srv.URL, APIKey: "k", ServerCompaction: true})
+			_, err := c.Complete(context.Background(), compactingRequest(120000))
+			if err == nil || errors.Is(err, llm.ErrServerCompactionUnsupported) {
+				t.Fatalf("err = %v", err)
+			}
+			if c.limits("claude-test").noCompaction {
+				t.Fatal("noCompaction set by a validation error")
+			}
+		})
+	}
+}
+
+// A stream that ends cleanly before message_stop is an error: no partial
+// reply, no compaction, no tool calls.
+func TestStreamWithoutMessageStopIsError(t *testing.T) {
+	full := compactionStream("summary", mixedIterations)
+	afterCompaction := full[:strings.Index(full, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":1")]
+	afterDelta := full[:strings.Index(full, "event: message_stop")]
+	plain := textStream("x")
+	plainNoStop := plain[:strings.Index(plain, "event: message_stop")]
+	for name, tc := range map[string]struct {
+		body    string
+		trigger int
+	}{
+		"compaction block then EOF":     {afterCompaction, 120000},
+		"message_delta then EOF (beta)": {afterDelta, 120000},
+		"message_delta then EOF":        {plainNoStop, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cap := &captured{}
+			srv := newServer(t, cap, streamResp(tc.body))
+			c, _ := NewClient(Options{BaseURL: srv.URL, APIKey: "k", ServerCompaction: true})
+			resp, err := c.Complete(context.Background(), compactingRequest(tc.trigger))
+			if err == nil || !strings.Contains(err.Error(), "message_stop") {
+				t.Fatalf("err = %v, want a message_stop error", err)
+			}
+			if resp.Compacted || resp.Message.Native != nil || len(resp.Message.ToolCalls) > 0 {
+				t.Fatalf("partial response returned: %+v", resp)
+			}
+		})
+	}
+}
+
+// extra_body can never carry context_management, also on beta calls with
+// retained compaction blocks and on calls without a trigger.
+func TestExtraBodyCannotSetContextManagement(t *testing.T) {
+	cap := &captured{}
+	srv := newServer(t, cap, streamResp(textStream("a")), streamResp(compactionStream("s", mixedIterations)), streamResp(textStream("b")))
+	extra := map[string]json.RawMessage{"context_management": json.RawMessage(`{"edits":[{"type":"compact_20260112"}]}`)}
+	off, _ := NewClient(Options{BaseURL: srv.URL, APIKey: "k", ExtraBody: extra})
+	if _, err := off.Complete(context.Background(), compactingRequest(120000)); err != nil {
+		t.Fatal(err)
+	}
+	on, _ := NewClient(Options{BaseURL: srv.URL, APIKey: "k", ExtraBody: extra, ServerCompaction: true})
+	resp, err := on.Complete(context.Background(), compactingRequest(120000))
+	if err != nil {
+		t.Fatal(err)
+	}
+	retained := llm.ChatRequest{Model: "claude-test", Messages: []llm.Message{{Role: "system", Content: "sys"}, resp.Message, {Role: "user", Content: "b"}}}
+	if _, err := on.Complete(context.Background(), retained); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := cap.bodies[0]["context_management"]; ok {
+		t.Fatal("stable call carries context_management from extra_body")
+	}
+	if cm, _ := json.Marshal(cap.bodies[1]["context_management"]); !strings.Contains(string(cm), `"value":120000`) {
+		t.Fatalf("triggered call context_management = %s, want only the runner's edit", cm)
+	}
+	if !strings.Contains(cap.headers[2].Get("anthropic-beta"), "compact-2026-01-12") {
+		t.Fatal("retained-block call not on the beta endpoint")
+	}
+	if _, ok := cap.bodies[2]["context_management"]; ok {
+		t.Fatal("retained-block call carries context_management from extra_body")
 	}
 }

@@ -468,16 +468,30 @@ func (r *Runner) HandleBurstWithRawInput(ctx context.Context, burstText, rawFres
 	// (and the system prompt) was refreshed: a failed refresh sends nothing
 	// and leaves the history as it is, and a revocation rebuilds it from the
 	// fresh system prompt and the raw fresh input first.
+	prepare := func() error {
+		if _, err := r.RefreshAuthorization(ctx); err != nil {
+			return fmt.Errorf("server compaction: %w", err)
+		}
+		if aborted() {
+			return ErrAuthorizationRevoked
+		}
+		return nil
+	}
+	// rebuild refreshes and builds the turn request again, for a resend of
+	// a request that may compact the history on the server.
+	rebuild := func() (llm.ChatRequest, error) {
+		if err := prepare(); err != nil {
+			return llm.ChatRequest{}, err
+		}
+		return r.turnRequest(), nil
+	}
 	send := func() (llm.ChatResponse, error) {
 		if r.serverCompactTrigger() > 0 {
-			if _, err := r.RefreshAuthorization(ctx); err != nil {
-				return llm.ChatResponse{}, fmt.Errorf("server compaction: %w", err)
-			}
-			if aborted() {
-				return llm.ChatResponse{}, ErrAuthorizationRevoked
+			if err := prepare(); err != nil {
+				return llm.ChatResponse{}, err
 			}
 		}
-		return r.completeTurn(ctx)
+		return r.complete(ctx, false, rebuild, r.turnRequest())
 	}
 
 	for turn := 0; turn < r.cfg.MaxTurns; turn++ {
@@ -501,22 +515,34 @@ func (r *Runner) HandleBurstWithRawInput(ctx context.Context, burstText, rawFres
 		}
 
 		resp, err := send()
-		if errors.Is(err, llm.ErrServerCompactionUnsupported) {
-			// The provider rejected server-side compaction (the client
-			// remembers it for the model). One downgrade: authorization is
-			// refreshed again, and the request is rebuilt without it, after
-			// compacting the history ourselves when it is over the threshold.
-			r.workerEvent("server_compaction_unsupported")
-			if r.shouldCompact() {
-				err = r.Compact(ctx)
+		// Resends of a request that may compact on the server happen here,
+		// each one after a fresh authorization refresh and a rebuild: at
+		// most one downgrade without server compaction and maxControlRetries
+		// after the provider rejected a thinking / effort control.
+		downgraded := false
+		for controlRetries := 0; err != nil; {
+			if errors.Is(err, llm.ErrServerCompactionUnsupported) && !downgraded {
+				// The client remembers it for the model; the request is
+				// rebuilt without it, after compacting the history ourselves
+				// when it is over the threshold.
+				downgraded = true
+				r.workerEvent("server_compaction_unsupported")
+				if r.shouldCompact() {
+					err = r.Compact(ctx)
+				} else {
+					_, err = r.RefreshAuthorization(ctx)
+				}
+				if err != nil {
+					return "", fmt.Errorf("server compaction downgrade: %w", err)
+				}
+				if aborted() {
+					return "", ErrAuthorizationRevoked
+				}
+			} else if errors.Is(err, llm.ErrCapabilityDowngrade) && controlRetries < maxControlRetries {
+				controlRetries++
+				r.workerEvent("capability_retry")
 			} else {
-				_, err = r.RefreshAuthorization(ctx)
-			}
-			if err != nil {
-				return "", fmt.Errorf("server compaction downgrade: %w", err)
-			}
-			if aborted() {
-				return "", ErrAuthorizationRevoked
+				break
 			}
 			resp, err = send()
 		}
@@ -563,8 +589,12 @@ func (r *Runner) HandleBurstWithRawInput(ctx context.Context, burstText, rawFres
 			assistantMsg.Role = "assistant"
 		}
 		r.history = append(r.history, assistantMsg)
+		contextCompletion := resp.ContextCompletionTokens
+		if contextCompletion == 0 {
+			contextCompletion = resp.Usage.CompletionTokens
+		}
 		if contextPrompt > 0 {
-			r.measured = measuredPrompt{tokens: contextPrompt + resp.Usage.CompletionTokens, messages: len(r.history)}
+			r.measured = measuredPrompt{tokens: contextPrompt + contextCompletion, messages: len(r.history)}
 		}
 
 		if r.observer != nil {
@@ -601,8 +631,19 @@ func (r *Runner) HandleBurstWithRawInput(ctx context.Context, burstText, rawFres
 	return "", &TurnLimitError{Limit: r.cfg.MaxTurns}
 }
 
+// maxControlRetries bounds the resends after the provider rejected a thinking
+// or effort control on a request that may compact on the server (each 400
+// names one control).
+const maxControlRetries = 2
+
+// completeTurn sends the next turn request once (no rebuild on a resend).
 func (r *Runner) completeTurn(ctx context.Context) (llm.ChatResponse, error) {
-	return r.complete(ctx, false, llm.ChatRequest{
+	return r.complete(ctx, false, nil, r.turnRequest())
+}
+
+// turnRequest is the next turn request, built from the history now.
+func (r *Runner) turnRequest() llm.ChatRequest {
+	return llm.ChatRequest{
 		Model:                 r.model,
 		Messages:              r.history,
 		Tools:                 r.tools,
@@ -611,7 +652,7 @@ func (r *Runner) completeTurn(ctx context.Context) (llm.ChatResponse, error) {
 		ReasoningEffort:       r.cfg.ReasoningEffort,
 		MaxOutputTokens:       r.turnOutputLimit(),
 		ServerCompactTrigger:  r.serverCompactTrigger(),
-	})
+	}
 }
 
 // serverCompactTrigger is the input size at which the provider is asked to
@@ -835,7 +876,7 @@ func (r *Runner) summarizeInput(ctx context.Context, compactMsgs []llm.Message, 
 		Content: prompt,
 	})
 
-	resp, err := r.complete(ctx, true, llm.ChatRequest{
+	resp, err := r.complete(ctx, true, nil, llm.ChatRequest{
 		Model:                 r.model,
 		Messages:              compactMsgs,
 		Tools:                 r.tools,
@@ -855,7 +896,7 @@ func (r *Runner) summarizeInput(ctx context.Context, compactMsgs []llm.Message, 
 	if maxBytes > 0 && len(summary) > maxBytes {
 		retryMsgs := buildCompactRetryMessages(compactMsgs, resp.Message, maxBytes)
 		r.workerEvent("shorter_retry")
-		retryResp, retryErr := r.complete(ctx, true, llm.ChatRequest{
+		retryResp, retryErr := r.complete(ctx, true, nil, llm.ChatRequest{
 			Model:                 r.model,
 			Messages:              retryMsgs,
 			Tools:                 r.tools,

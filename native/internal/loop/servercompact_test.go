@@ -53,10 +53,11 @@ func overThreshold(r *Runner) {
 func TestServerCompactionTriggerAndHistory(t *testing.T) {
 	client := &serverCompactor{fn: func(context.Context, llm.ChatRequest) (llm.ChatResponse, error) {
 		return llm.ChatResponse{
-			Message:             llm.Message{Role: "assistant", Content: "after compaction"},
-			Usage:               llm.Usage{PromptTokens: 1040, CompletionTokens: 905, TotalTokens: 1945, Reported: true},
-			ContextPromptTokens: 40,
-			Compacted:           true,
+			Message:                 llm.Message{Role: "assistant", Content: "after compaction"},
+			Usage:                   llm.Usage{PromptTokens: 1040, CompletionTokens: 905, TotalTokens: 1945, Reported: true},
+			ContextPromptTokens:     40,
+			ContextCompletionTokens: 5,
+			Compacted:               true,
 		}, nil
 	}}
 	r := serverCompactConfigRunner(client)
@@ -89,6 +90,10 @@ func TestServerCompactionTriggerAndHistory(t *testing.T) {
 	}
 	if r.lastPromptTokens != 40 {
 		t.Fatalf("lastPromptTokens = %d, want the context size 40", r.lastPromptTokens)
+	}
+	// The measured context is the last message iteration's input + output.
+	if r.measured.tokens != 45 {
+		t.Fatalf("measured tokens = %d, want 40 + 5", r.measured.tokens)
 	}
 }
 
@@ -301,4 +306,119 @@ func TestOwnCompactionWithoutServerCompaction(t *testing.T) {
 	if got := serverCompactConfigRunner(fakeCompleter{}).serverCompactTrigger(); got != 0 {
 		t.Fatalf("plain completer trigger = %d", got)
 	}
+}
+
+// A rejected thinking / effort control on a compacting request is resent by
+// the runner only after a fresh refresh and rebuild, at most maxControlRetries
+// times; a failed refresh in between sends nothing more.
+func TestServerCompactionCapabilityRetry(t *testing.T) {
+	rejected := fmt.Errorf("%w: 400 adaptive thinking", llm.ErrCapabilityDowngrade)
+	t.Run("refreshes and rebuilds", func(t *testing.T) {
+		client := &serverCompactor{}
+		client.fn = func(context.Context, llm.ChatRequest) (llm.ChatResponse, error) {
+			if len(client.requests) == 1 {
+				return llm.ChatResponse{}, rejected
+			}
+			return llm.ChatResponse{Message: llm.Message{Role: "assistant", Content: "ok"}}, nil
+		}
+		r := serverCompactConfigRunner(client)
+		refreshed := 0
+		r.SetAuthorizationRefresher(func(context.Context) (Authorization, error) {
+			refreshed++
+			return Authorization{SystemPrompt: fmt.Sprintf("sys v%d", refreshed)}, nil
+		})
+		if _, err := r.HandleBurst(context.Background(), "hi"); err != nil {
+			t.Fatal(err)
+		}
+		if len(client.requests) != 2 || refreshed != 2 || client.requests[1].Messages[0].Content != "sys v2" {
+			t.Fatalf("requests=%d refreshed=%d", len(client.requests), refreshed)
+		}
+	})
+	t.Run("refresh error sends nothing more", func(t *testing.T) {
+		client := &serverCompactor{fn: func(context.Context, llm.ChatRequest) (llm.ChatResponse, error) { return llm.ChatResponse{}, rejected }}
+		r := serverCompactConfigRunner(client)
+		calls := 0
+		r.SetAuthorizationRefresher(func(context.Context) (Authorization, error) {
+			calls++
+			if calls > 1 {
+				return Authorization{}, errors.New("hive down")
+			}
+			return Authorization{SystemPrompt: "sys"}, nil
+		})
+		if _, err := r.HandleBurst(context.Background(), "hi"); !errors.Is(err, ErrAuthorizationUnverified) || len(client.requests) != 1 {
+			t.Fatalf("err=%v requests=%d", err, len(client.requests))
+		}
+	})
+	t.Run("revocation sends nothing more", func(t *testing.T) {
+		client := &serverCompactor{fn: func(context.Context, llm.ChatRequest) (llm.ChatResponse, error) { return llm.ChatResponse{}, rejected }}
+		r := serverCompactConfigRunner(client)
+		calls := 0
+		r.SetAuthorizationRefresher(func(context.Context) (Authorization, error) {
+			calls++
+			return Authorization{SystemPrompt: "sys", Revoked: calls > 1}, nil
+		})
+		if _, err := r.HandleBurstAbortingOnRevocation(context.Background(), "hi"); !errors.Is(err, ErrAuthorizationRevoked) || len(client.requests) != 1 {
+			t.Fatalf("err=%v requests=%d", err, len(client.requests))
+		}
+	})
+	t.Run("bounded", func(t *testing.T) {
+		client := &serverCompactor{fn: func(context.Context, llm.ChatRequest) (llm.ChatResponse, error) { return llm.ChatResponse{}, rejected }}
+		r := serverCompactConfigRunner(client)
+		if _, err := r.HandleBurst(context.Background(), "hi"); !errors.Is(err, llm.ErrCapabilityDowngrade) || len(client.requests) != 1+maxControlRetries {
+			t.Fatalf("err=%v requests=%d", err, len(client.requests))
+		}
+	})
+}
+
+// The image retry of a compacting request refreshes and rebuilds first; a
+// failed refresh sends no second request.
+func TestServerCompactionImageRetryRefreshes(t *testing.T) {
+	withImage := func(r *Runner) {
+		r.history = append(r.history,
+			llm.Message{Role: "user", Content: "look"},
+			llm.Message{Role: "assistant", ToolCalls: []llm.ToolCall{{ID: "v1", Type: "function", Function: llm.FunctionCall{Name: "view_image", Arguments: `{}`}}}},
+			llm.Message{Role: "tool", ToolCallID: "v1", Content: "img", Images: []llm.Image{{MediaType: "image/png", Data: []byte("png")}}},
+		)
+	}
+	rejectImages := func(_ context.Context, req llm.ChatRequest) (llm.ChatResponse, error) {
+		if llm.HasImages(req.Messages) {
+			return llm.ChatResponse{}, fmt.Errorf("%w: 400 bad image", llm.ErrRequestRejected)
+		}
+		return llm.ChatResponse{Message: llm.Message{Role: "assistant", Content: "ok"}}, nil
+	}
+	t.Run("rebuilt after refresh", func(t *testing.T) {
+		client := &serverCompactor{fn: rejectImages}
+		r := serverCompactConfigRunner(client)
+		withImage(r)
+		refreshed := 0
+		r.SetAuthorizationRefresher(func(context.Context) (Authorization, error) {
+			refreshed++
+			return Authorization{SystemPrompt: fmt.Sprintf("sys v%d", refreshed)}, nil
+		})
+		if _, err := r.HandleBurst(context.Background(), "go"); err != nil {
+			t.Fatal(err)
+		}
+		if len(client.requests) != 2 || refreshed != 2 {
+			t.Fatalf("requests=%d refreshed=%d", len(client.requests), refreshed)
+		}
+		if got := client.requests[1].Messages[0].Content; got != "sys v2" || llm.HasImages(client.requests[1].Messages) {
+			t.Fatalf("retry system=%q images=%v", got, llm.HasImages(client.requests[1].Messages))
+		}
+	})
+	t.Run("refresh error", func(t *testing.T) {
+		client := &serverCompactor{fn: rejectImages}
+		r := serverCompactConfigRunner(client)
+		withImage(r)
+		calls := 0
+		r.SetAuthorizationRefresher(func(context.Context) (Authorization, error) {
+			calls++
+			if calls > 1 {
+				return Authorization{}, errors.New("hive down")
+			}
+			return Authorization{SystemPrompt: "sys"}, nil
+		})
+		if _, err := r.HandleBurst(context.Background(), "go"); !errors.Is(err, ErrAuthorizationUnverified) || len(client.requests) != 1 {
+			t.Fatalf("err=%v requests=%d", err, len(client.requests))
+		}
+	})
 }
