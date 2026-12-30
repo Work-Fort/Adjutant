@@ -14,7 +14,7 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/Work-Fort/Adjutant/native/internal/drain"
+	"github.com/Work-Fort/Adjutant/native/internal/toolsock"
 )
 
 // Action is the control socket action answered by Manager.Handle.
@@ -41,7 +41,7 @@ so on). Several arguments are run as one command with exactly these arguments.
 `
 
 type cliRequest struct {
-	Op      string        `json:"op"` // start, list, get or cancel
+	Op      string        `json:"op"` // start, list, get, logs or cancel
 	ID      string        `json:"id,omitempty"`
 	Name    string        `json:"name,omitempty"`
 	Command string        `json:"command,omitempty"`
@@ -57,6 +57,12 @@ func (m *Manager) Handle(payload json.RawMessage) (any, error) {
 	var job Job
 	var err error
 	switch req.Op {
+	case "logs":
+		tail, err := m.Logs(req.ID, logsBytes)
+		if err != nil {
+			return nil, err
+		}
+		return tail, nil
 	case "start":
 		job, err = m.Start(req.Name, req.Command, req.Timeout)
 	case "get":
@@ -66,7 +72,7 @@ func (m *Manager) Handle(payload json.RawMessage) (any, error) {
 	case "list":
 		list := m.List()
 		for i := range list {
-			list[i].Command = oneLine(list[i].Command)
+			list[i] = public(list[i])
 		}
 		return list, nil
 	default:
@@ -75,8 +81,15 @@ func (m *Manager) Handle(payload json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	return []Job{public(job)}, nil
+}
+
+// public is job as the tool socket shows it: one-line command and no private
+// runner paths (the log file lives in the runner's 0600 state).
+func public(job Job) Job {
 	job.Command = oneLine(job.Command)
-	return []Job{job}, nil
+	job.Log = ""
+	return job
 }
 
 // RunCLI runs `adjutant bg` with args and returns the exit code: 0 on success,
@@ -92,22 +105,26 @@ func RunCLI(args []string, getenv func(string) string, stdout, stderr io.Writer)
 		return 2
 	}
 
-	// logs asks for the job and then reads its file directly.
-	logs := req.Op == "logs"
-	if logs {
-		req.Op = "get"
+	path := toolsock.ClientPath(getenv)
+	if req.Op == "logs" {
+		// The runner reads its private log file and returns a bounded tail.
+		var tail LogTail
+		if err = toolsock.Call(path, Action, req, &tail); err != nil {
+			fmt.Fprintf(stderr, "adjutant bg: %v\n", err)
+			return 1
+		}
+		fmt.Fprint(stdout, tail.Text)
+		note := ""
+		if tail.Truncated {
+			note = fmt.Sprintf("; showing the last %d of %d bytes", len(tail.Text), tail.Size)
+		}
+		fmt.Fprintf(stderr, "\n[%s: %s, %s%s]\n", tail.Job.label(), tail.Job.result(), tail.Job.duration(), note)
+		return 0
 	}
 	var list []Job
-	err = drain.Call(drain.SocketPath(getenv), Action, req, &list)
+	err = toolsock.Call(path, Action, req, &list)
 	if err == nil && req.Op != "list" && len(list) != 1 {
 		err = errors.New("unexpected answer from the runner")
-	}
-	if err == nil && logs {
-		var text string
-		if text, err = excerpt(list[0].Log, 0, logsBytes); err == nil {
-			fmt.Fprint(stdout, text)
-			fmt.Fprintf(stderr, "\n[%s: %s, %s; full log: %s]\n", list[0].label(), list[0].result(), list[0].duration(), list[0].Log)
-		}
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "adjutant bg: %v\n", err)
@@ -117,7 +134,7 @@ func RunCLI(args []string, getenv func(string) string, stdout, stderr io.Writer)
 	switch req.Op {
 	case "start":
 		fmt.Fprintln(stdout, list[0].ID)
-		fmt.Fprintf(stderr, "Started (timeout %s). You get a message when it ends; do not poll. Log: %s\n", list[0].Timeout, list[0].Log)
+		fmt.Fprintf(stderr, "Started (timeout %s). You get a message when it ends; do not poll. Output: adjutant bg logs %s\n", list[0].Timeout, list[0].ID)
 	case "cancel":
 		fmt.Fprintf(stdout, "%s cancelled\n", list[0].ID)
 	case "list":

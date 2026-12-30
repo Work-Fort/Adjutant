@@ -13,8 +13,8 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/Work-Fort/Adjutant/acp/internal/drain"
 	"github.com/Work-Fort/Adjutant/acp/internal/flowclient"
+	"github.com/Work-Fort/Adjutant/acp/internal/toolsock"
 )
 
 // Action is the control socket action answered by Manager.Handle.
@@ -113,7 +113,7 @@ func RunCLI(args []string, getenv func(string) string, stdout, stderr io.Writer)
 		// Flow keeps the schedules and wakes the runner (FLOW_URL is set).
 		list, err = callFlow(req, getenv, cliNow())
 	} else {
-		err = drain.Call(drain.SocketPath(getenv), Action, req, &list)
+		err = toolsock.Call(toolsock.ClientPath(getenv), Action, req, &list)
 	}
 	if err == nil && req.Op != "list" && len(list) != 1 {
 		err = errors.New("unexpected answer from the runner")

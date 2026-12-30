@@ -21,6 +21,7 @@ import (
 	"github.com/Work-Fort/Adjutant/native/internal/jobs"
 	"github.com/Work-Fort/Adjutant/native/internal/loop"
 	"github.com/Work-Fort/Adjutant/native/internal/spawn"
+	"github.com/Work-Fort/Adjutant/native/internal/toolsock"
 	"github.com/Work-Fort/Adjutant/native/internal/watch"
 	"github.com/Work-Fort/Adjutant/native/internal/worker"
 	"github.com/Work-Fort/Adjutant/native/internal/workrecord"
@@ -44,7 +45,8 @@ func workerAuthor(ctx context.Context, cfg config.Config, bashEnv []string) gita
 type workerJobs struct {
 	manager *jobs.Manager
 	notices *watch.BurstInbox
-	srv     *drain.Server
+	srv     *toolsock.Server
+	drain   *drain.Server
 }
 
 // openWorkerJobs makes background jobs available until Close. The control
@@ -67,15 +69,20 @@ func openWorkerJobs(cfg config.Config, env []string, record *workrecord.Recorder
 		LogIDsOnly: true,
 	})
 	var err error
-	w.srv, err = drain.Serve(cfg.DrainSocket, nil, drain.WorkerRefusal, map[string]drain.Handler{jobs.Action: w.manager.Handle})
+	w.srv, err = serveToolSocket(cfg, map[string]toolsock.Handler{jobs.Action: w.manager.Handle})
 	if err != nil {
-		logf("background jobs unavailable: %v", err)
+		logf("background jobs unavailable: tool socket: %v", err)
+	}
+	// The drain socket only refuses: a worker is not drained.
+	if w.drain, err = drain.Serve(cfg.DrainSocket, nil, drain.WorkerRefusal, nil); err != nil {
+		logf("drain control unavailable: %v", err)
 	}
 	return w
 }
 
 func (w *workerJobs) Close() {
 	w.srv.Close()
+	w.drain.Close()
 	w.manager.Close()
 }
 

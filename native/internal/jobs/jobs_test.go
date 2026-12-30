@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Work-Fort/Adjutant/native/internal/drain"
+	"github.com/Work-Fort/Adjutant/native/internal/toolsock"
 )
 
 type fixture struct {
@@ -423,6 +423,9 @@ func TestCLI(t *testing.T) {
 		if k == "ADJUTANT_STATE_DIR" {
 			return f.opts.StateDir
 		}
+		if k == toolsock.EnvPath {
+			return filepath.Join(f.opts.StateDir, "run", "adjutant-tools.sock")
+		}
 		return ""
 	}
 	bg := func(args ...string) (int, string, string) {
@@ -430,11 +433,11 @@ func TestCLI(t *testing.T) {
 		code := RunCLI(args, env, &out, &errOut)
 		return code, out.String(), errOut.String()
 	}
-	if code, _, errOut := bg("list"); code != 1 || !strings.Contains(errOut, "runner unreachable") {
+	if code, _, errOut := bg("list"); code != 1 || !strings.Contains(errOut, "unreachable") {
 		t.Fatalf("without a runner: %d %q", code, errOut)
 	}
 	// Background jobs work for Flow workers, whose drain is refused.
-	srv, err := drain.Serve(drain.SocketPath(env), nil, drain.WorkerRefusal, map[string]drain.Handler{Action: f.Handle})
+	srv, err := toolsock.Serve(toolsock.Options{Path: toolsock.ClientPath(env), MakeDir: true, AllowedUIDs: []int{os.Geteuid()}, OwnerUID: -1, OwnerGID: -1, Handlers: map[string]toolsock.Handler{Action: f.Handle}})
 	if err != nil {
 		t.Fatal(err)
 	}

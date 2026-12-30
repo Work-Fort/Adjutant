@@ -36,6 +36,7 @@ func setupIsolation() {
 	if exe, err := os.Executable(); err == nil {
 		selfExe = exe
 	}
+	prepareToolSocketDir()
 	isolation = privdrop.Setup()
 	if isolation.Err != nil {
 		spawn.Block(isolation.Err)

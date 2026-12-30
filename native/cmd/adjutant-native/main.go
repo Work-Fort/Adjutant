@@ -47,6 +47,7 @@ import (
 	"github.com/Work-Fort/Adjutant/native/internal/shell"
 	"github.com/Work-Fort/Adjutant/native/internal/skills"
 	"github.com/Work-Fort/Adjutant/native/internal/spawn"
+	"github.com/Work-Fort/Adjutant/native/internal/toolsock"
 	"github.com/Work-Fort/Adjutant/native/internal/usagelog"
 	"github.com/Work-Fort/Adjutant/native/internal/watch"
 	"github.com/Work-Fort/Adjutant/native/internal/webhook"
@@ -259,32 +260,42 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		jobManager    atomic.Pointer[jobs.Manager] // nil until jobs can be started
 		cronManager   atomic.Pointer[cron.Manager] // nil until schedules run
 	)
-	defer func() { drainServer.Close() }()
-	// openDrain starts answering `adjutant drain`. It is called again later in
-	// case another runner still had the socket.
+	var toolServer *toolsock.Server
+	defer func() { drainServer.Close(); toolServer.Close() }()
+	// openDrain starts answering `adjutant drain` on the private drain socket
+	// and `adjutant bg` / `adjutant cron` on the tool-only socket. It is called
+	// again later in case another runner still had a socket.
 	openDrain := func() {
+		if toolServer == nil {
+			srv, err := serveToolSocket(cfg, map[string]toolsock.Handler{
+				jobs.Action: func(payload json.RawMessage) (any, error) {
+					if m := jobManager.Load(); m != nil {
+						return m.Handle(payload)
+					}
+					return nil, errors.New("the runner is still starting and cannot run background jobs yet")
+				},
+				cron.Action: func(payload json.RawMessage) (any, error) {
+					if m := cronManager.Load(); m != nil {
+						return m.Handle(payload)
+					}
+					if flowclient.Enabled(os.Getenv) {
+						return nil, errors.New("Flow keeps the schedules: run `adjutant cron` with FLOW_URL set")
+					}
+					return nil, errors.New("the runner is still starting and cannot change schedules yet")
+				},
+			})
+			if err != nil {
+				log.Printf("adjutant-native: background jobs and schedule changes unavailable: tool socket: %v", err)
+			} else {
+				toolServer = srv
+			}
+		}
 		if drainServer != nil {
 			return
 		}
-		srv, err := drain.Serve(cfg.DrainSocket, ctl, "", map[string]drain.Handler{
-			jobs.Action: func(payload json.RawMessage) (any, error) {
-				if m := jobManager.Load(); m != nil {
-					return m.Handle(payload)
-				}
-				return nil, errors.New("the runner is still starting and cannot run background jobs yet")
-			},
-			cron.Action: func(payload json.RawMessage) (any, error) {
-				if m := cronManager.Load(); m != nil {
-					return m.Handle(payload)
-				}
-				if flowclient.Enabled(os.Getenv) {
-					return nil, errors.New("Flow keeps the schedules: run `adjutant cron` with FLOW_URL set")
-				}
-				return nil, errors.New("the runner is still starting and cannot change schedules yet")
-			},
-		})
+		srv, err := drain.Serve(cfg.DrainSocket, ctl, "", nil)
 		if err != nil {
-			log.Printf("adjutant-native: drain control, background jobs and schedule changes unavailable: %v", err)
+			log.Printf("adjutant-native: drain control unavailable: %v", err)
 			return
 		}
 		drainServer = srv

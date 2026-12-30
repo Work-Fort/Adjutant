@@ -66,7 +66,7 @@ type Job struct {
 	Timeout   time.Duration `json:"timeout"`
 	StartedAt time.Time     `json:"started_at"`
 	EndedAt   time.Time     `json:"ended_at,omitzero"`
-	Log       string        `json:"log"`
+	Log       string        `json:"log,omitempty"` // private; never sent over the tool socket
 	// Reported is set once the agent needs no (further) notice about the job.
 	Reported bool `json:"reported,omitempty"`
 }
@@ -392,7 +392,7 @@ func (m *Manager) pruneLocked() {
 	})
 	known := make(map[string]bool, len(m.jobs))
 	for _, e := range m.jobs {
-		known[filepath.Base(e.Log)] = true
+		known[e.ID+".log"] = true
 	}
 	logs, _ := filepath.Glob(filepath.Join(m.dir, "*.log"))
 	for _, path := range logs {
@@ -419,6 +419,12 @@ func (m *Manager) load() {
 		return
 	}
 	for _, j := range saved {
+		// The log path is derived from the ID, never taken from the file.
+		if !validJobID.MatchString(j.ID) {
+			m.opts.Logf("jobs: ignoring saved job with invalid ID %q", j.ID)
+			continue
+		}
+		j.Log = filepath.Join(m.dir, j.ID+".log")
 		m.jobs = append(m.jobs, &entry{Job: j})
 	}
 }

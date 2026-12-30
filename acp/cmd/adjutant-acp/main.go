@@ -47,6 +47,7 @@ import (
 	"github.com/Work-Fort/Adjutant/acp/internal/runtimeswitch"
 	"github.com/Work-Fort/Adjutant/acp/internal/skills"
 	"github.com/Work-Fort/Adjutant/acp/internal/spawn"
+	"github.com/Work-Fort/Adjutant/acp/internal/toolsock"
 	"github.com/Work-Fort/Adjutant/acp/internal/watch"
 	"github.com/Work-Fort/Adjutant/acp/internal/websearch"
 	"github.com/Work-Fort/Adjutant/acp/internal/worker"
@@ -316,9 +317,31 @@ func run() (exitCode int) {
 	// openDrain starts answering `adjutant drain`. It is called again later in
 	// case another runner still had the socket.
 	var drainServer *drain.Server
+	var toolServer *toolsock.Server
 	var cronManager atomic.Pointer[cron.Manager] // nil until schedules run
-	defer func() { drainServer.Close() }()
+	defer func() { drainServer.Close(); toolServer.Close() }()
 	openDrain := func() {
+		if toolServer == nil {
+			srv, err := serveToolSocket(cfg, map[string]toolsock.Handler{
+				cron.Action: func(payload json.RawMessage) (any, error) {
+					if m := cronManager.Load(); m != nil {
+						return m.Handle(payload)
+					}
+					if cfg.WorkerMode() {
+						return nil, errors.New("one-shot workers have no schedules; finish the work item instead")
+					}
+					if flowclient.Enabled(os.Getenv) {
+						return nil, errors.New("Flow keeps the schedules: run `adjutant cron` with FLOW_URL set")
+					}
+					return nil, errors.New("the runner is still starting and cannot change schedules yet")
+				},
+			})
+			if err != nil {
+				log.Printf("adjutant-acp: schedule changes unavailable: tool socket: %v", err)
+			} else {
+				toolServer = srv
+			}
+		}
 		if drainServer != nil {
 			return
 		}
@@ -326,22 +349,9 @@ func run() (exitCode int) {
 		if cfg.WorkerMode() {
 			refusal = drain.WorkerRefusal
 		}
-		srv, err := drain.Serve(cfg.DrainSocket, ctl, refusal, map[string]drain.Handler{
-			cron.Action: func(payload json.RawMessage) (any, error) {
-				if m := cronManager.Load(); m != nil {
-					return m.Handle(payload)
-				}
-				if cfg.WorkerMode() {
-					return nil, errors.New("one-shot workers have no schedules; finish the work item instead")
-				}
-				if flowclient.Enabled(os.Getenv) {
-					return nil, errors.New("Flow keeps the schedules: run `adjutant cron` with FLOW_URL set")
-				}
-				return nil, errors.New("the runner is still starting and cannot change schedules yet")
-			},
-		})
+		srv, err := drain.Serve(cfg.DrainSocket, ctl, refusal, nil)
 		if err != nil {
-			log.Printf("adjutant-acp: drain control and schedule changes unavailable: %v", err)
+			log.Printf("adjutant-acp: drain control unavailable: %v", err)
 			return
 		}
 		drainServer = srv
