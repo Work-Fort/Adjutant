@@ -264,8 +264,8 @@ func TestToolEnvVMRegression(t *testing.T) {
 		// same as the acp list (acp/internal/spawn, wi_6dbcf297)
 		"LANGUAGE", "VISUAL", "GONOPROXY", "GOTOOLCHAIN", "ALL_PROXY", "all_proxy",
 		"NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE",
-		// the selected phone
-		"NEXUS_DEVICE_ADB", "ANDROID_SERIAL",
+		// the selected phone, serial port and browser
+		"NEXUS_DEVICE_ADB", "ANDROID_SERIAL", "NEXUS_DEVICE_SERIAL", "NEXUS_DEVICE_BROWSER",
 	}
 	drop := []string{
 		"XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "ADJUTANT_WORKER_TRACE_JSON",

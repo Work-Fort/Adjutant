@@ -119,7 +119,7 @@ func TestCheckVsockRun(t *testing.T) {
 		network.ProxyFileEnv, "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
 		"HIVE_URL", "HIVE_TOKEN", "HIVE_TOKEN_FILE", "HIVE_CREDENTIALS_FILE", "HIVE_CLIENT_CERT", "HIVE_CLIENT_KEY",
 		"FLOW_URL", "FLOW_WORK_ITEM_ID", "FLOW_TOKEN", "SHARKFIN_URL", "SHARKFIN_DAEMON", "COMBINE_URL",
-		"NEXUS_DEVICE_ADB", "NEXUS_CLIENT_KEY", "ALLOT_TOKEN_FILE",
+		"NEXUS_DEVICE_ADB", "NEXUS_DEVICE_SERIAL", "NEXUS_DEVICE_BROWSER", "NEXUS_CLIENT_KEY", "ALLOT_TOKEN_FILE",
 	} {
 		for _, n := range []string{n, strings.ToLower(n), mixedCase(n)} {
 			err := CheckVsockRun(envList(vsockEnv(n, "secret-value")), true)

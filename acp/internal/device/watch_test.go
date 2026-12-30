@@ -584,3 +584,271 @@ func TestValidEndpoint(t *testing.T) {
 		}
 	}
 }
+
+const (
+	serialA  = "10.0.0.1:41001"
+	serialB  = "10.0.0.1:41002"
+	browserA = "10.0.0.1:42001"
+	browserB = "10.0.0.1:42002"
+)
+
+// guest is an entry of another kind than adb, with until_revoked and
+// expires_at as given ("" leaves the field out).
+func guest(kind, addr, lease string, untilRevoked bool, expiry string) string {
+	e := fmt.Sprintf(`{"leaseId":%q,"kind":%q,"endpoint":%q`, lease, kind, addr)
+	if untilRevoked {
+		e += `,"untilRevoked":true`
+	}
+	if expiry != "" {
+		e += fmt.Sprintf(`,"expiresAt":%q`, expiry)
+	}
+	return e + "}"
+}
+
+func serial(addr string) string  { return guest(kindSerial, addr, "lease-"+addr, true, "") }
+func browser(addr string) string { return guest(kindBrowser, addr, "lease-"+addr, true, "") }
+
+func (l *lab) wantGuests(serial, browser string) {
+	l.t.Helper()
+	l.wantEnv(SerialAddrEnv, serial)
+	l.wantEnv(BrowserAddrEnv, browser)
+}
+
+// ADB, serial and browser come and go on their own: lending or revoking a
+// serial port or a browser never touches adb.
+func TestCoexistingKinds(t *testing.T) {
+	l := newLab(t, nil)
+	l.write(snap(1, lent(phoneA), serial(serialA), browser(browserA)))
+	w := l.boot()
+	l.want(phoneA, phoneA)
+	l.wantGuests(serialA, browserA)
+
+	l.write(snap(2, lent(phoneA), browser(browserA)))
+	steps(w)
+	l.want(phoneA, phoneA)
+	l.wantGuests("", browserA)
+
+	l.write(snap(3, lent(phoneA), serial(serialB)))
+	steps(w)
+	l.want(phoneA, phoneA)
+	l.wantGuests(serialB, "")
+
+	l.write(snap(4, serial(serialB), browser(browserB)))
+	steps(w)
+	l.want("")
+	l.wantGuests(serialB, browserB)
+	l.wantCalls(0, "start-server", "connect "+phoneA, "disconnect "+phoneA)
+}
+
+// A serial port alone needs no adb, and replaces a stale inherited value.
+func TestGuestWithoutAnyPhone(t *testing.T) {
+	l := newLab(t, map[string]string{SerialAddrEnv: serialB, BrowserAddrEnv: browserB})
+	l.write(snap(1, serial(serialA)))
+	l.boot()
+	l.want("")
+	l.wantGuests(serialA, "")
+	if got := l.adbCalls(); got != nil {
+		t.Fatalf("adb ran for a serial port: %q", got)
+	}
+}
+
+func TestSeveralGuestsOfAKindSelectNone(t *testing.T) {
+	l := newLab(t, nil)
+	l.write(snap(1, serial(serialA), serial(serialB), browser(browserA), browser(browserB)))
+	w := l.boot()
+	l.wantGuests("", "")
+
+	l.write(snap(2, serial(serialA), browser(browserA), browser(browserB)))
+	steps(w)
+	l.wantGuests(serialA, "")
+}
+
+func TestUntilRevokedHasNoExpiry(t *testing.T) {
+	start := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	l := newLab(t, nil)
+	l.setClock(start)
+	l.o.Poll = time.Hour
+	l.write(snap(1, serial(serialA), browser(browserA), guest(kindADB, phoneA, "p", true, "")))
+	w := l.boot()
+	steps(w)
+	l.want(phoneA, phoneA)
+	l.wantGuests(serialA, browserA)
+	if d := w.step(context.Background()); d != time.Hour {
+		t.Fatalf("next step in %s, want the poll (1h): until_revoked has no expiry", d)
+	}
+	l.setClock(start.Add(100 * 365 * 24 * time.Hour))
+	steps(w)
+	l.want(phoneA, phoneA)
+	l.wantGuests(serialA, browserA)
+}
+
+// Expiries of all kinds wake the watcher, and an expired one is unselected.
+func TestGuestExpiry(t *testing.T) {
+	start := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	at := func(d time.Duration) string { return start.Add(d).Format(time.RFC3339) }
+	l := newLab(t, nil)
+	l.setClock(start)
+	l.o.Poll = time.Hour
+	l.write(snap(2,
+		lent(phoneA),
+		guest(kindSerial, serialA, "s", false, at(time.Minute)),
+		guest(kindBrowser, browserA, "b", false, at(5*time.Minute)),
+		guest(kindBrowser, browserB, "old", false, at(0)))) // expired already
+	w := l.boot()
+	steps(w)
+	l.want(phoneA, phoneA)
+	l.wantGuests(serialA, browserA)
+	if d := w.step(context.Background()); d != time.Minute {
+		t.Fatalf("next step in %s, want 1m (the serial expiry)", d)
+	}
+	l.setClock(start.Add(time.Minute))
+	if d := w.step(context.Background()); d != 4*time.Minute {
+		t.Fatalf("next step in %s, want 4m (the browser expiry)", d)
+	}
+	l.want(phoneA, phoneA)
+	l.wantGuests("", browserA)
+	l.setClock(start.Add(5 * time.Minute))
+	if d := w.step(context.Background()); d != time.Hour {
+		t.Fatalf("next step in %s, want the poll", d)
+	}
+	l.want(phoneA, phoneA)
+	l.wantGuests("", "")
+}
+
+// The expiry of a browser alone wakes the background loop.
+func TestGuestExpiryWakesTheLoop(t *testing.T) {
+	l := newLab(t, nil)
+	l.o.Poll = time.Hour
+	l.write(snap(2, guest(kindBrowser, browserA, "b", false, time.Now().Add(2*time.Second).Format(time.RFC3339Nano))))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	Start(ctx, l.o)
+	l.wantGuests("", browserA)
+	l.eventually("the expired browser is unselected", func() bool { return l.o.Getenv(BrowserAddrEnv) == "" })
+}
+
+// A bad serial or browser entry drops its kind only; the phones stay.
+func TestBadGuestEntryDropsItsKind(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "shell-ran")
+	conflict := time.Now().Add(time.Hour).Format(time.RFC3339)
+	for name, bad := range map[string]string{
+		"until_revoked and expires_at": guest(kindSerial, serialB, "x", true, conflict),
+		"host name":                    guest(kindSerial, "localhost:5555", "x", true, ""),
+		"url":                          guest(kindSerial, "rfc2217://10.0.0.1:41001", "x", true, ""),
+		"flag":                         guest(kindSerial, "--help", "x", true, ""),
+		"shell":                        guest(kindSerial, "10.0.0.1:1;touch "+marker, "x", true, ""),
+		"bad expiry":                   guest(kindSerial, serialB, "x", false, "tomorrow"),
+		"listed twice":                 serial(serialA),
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := newLab(t, nil)
+			l.write(snap(1, lent(phoneA), serial(serialA), browser(browserA)))
+			w := l.boot()
+			l.wantGuests(serialA, browserA)
+
+			l.write(snap(2, lent(phoneA), serial(serialA), bad, browser(browserA)))
+			steps(w)
+			l.want(phoneA, phoneA)
+			l.wantGuests("", browserA)
+			l.wantCalls(0, "start-server", "connect "+phoneA)
+			if _, err := os.Stat(marker); err == nil {
+				t.Fatal("a shell ran the endpoint")
+			}
+
+			// The same rule for browsers.
+			l.write(snap(3, lent(phoneA), serial(serialA), browser(browserA),
+				strings.Replace(bad, `"kind":"serial"`, `"kind":"browser"`, 1)))
+			steps(w)
+			l.want(phoneA, phoneA)
+			l.wantGuests(serialA, "")
+		})
+	}
+}
+
+// until_revoked with expires_at on a phone is a bad adb entry: nothing is lent.
+func TestConflictingADBEntryInvalidatesSnapshot(t *testing.T) {
+	l := newLab(t, nil)
+	l.write(snap(1, lent(phoneA), serial(serialA)))
+	w := l.boot()
+	l.want(phoneA, phoneA)
+	l.write(snap(2, guest(kindADB, phoneA, "lease-"+phoneA, true, time.Now().Add(time.Hour).Format(time.RFC3339)), serial(serialA)))
+	steps(w)
+	l.want("")
+	l.wantGuests("", "")
+}
+
+// Detach, an unreadable or missing snapshot, and a new lease on the endpoint.
+func TestGuestRemoval(t *testing.T) {
+	for name, change := range map[string]func(l *lab){
+		"detach":     func(l *lab) { l.write(snap(2, lent(phoneA))) },
+		"corrupt":    func(l *lab) { l.write("{") },
+		"revision 0": func(l *lab) { l.write(snap(0, serial(serialA), browser(browserA))) },
+		"missing": func(l *lab) {
+			if err := os.Remove(l.o.File); err != nil {
+				l.t.Fatal(err)
+			}
+		},
+		"unreadable": func(l *lab) {
+			if err := os.Remove(l.o.File); err != nil {
+				l.t.Fatal(err)
+			}
+			if err := os.Mkdir(l.o.File, 0o755); err != nil {
+				l.t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := newLab(t, nil)
+			l.write(snap(1, lent(phoneA), serial(serialA), browser(browserA)))
+			w := l.boot()
+			l.wantGuests(serialA, browserA)
+			change(l)
+			w.step(context.Background()) // at once, in a single step
+			l.wantGuests("", "")
+		})
+	}
+}
+
+// A new lease on the same endpoint is the new lease's: it stays selected, and
+// the runner tracks the new lease ID.
+func TestGuestLeaseRotation(t *testing.T) {
+	l := newLab(t, nil)
+	l.write(snap(1, guest(kindSerial, serialA, "one", true, "")))
+	w := l.boot()
+	l.wantGuests(serialA, "")
+	l.write(snap(2, guest(kindSerial, serialA, "two", true, "")))
+	w.step(context.Background())
+	l.wantGuests(serialA, "")
+	if got := w.guests[kindSerial]; got != serialA+" two" {
+		t.Fatalf("tracked %q, want the new lease", got)
+	}
+	l.write(snap(3, guest(kindSerial, serialB, "three", true, "")))
+	w.step(context.Background())
+	l.wantGuests(serialB, "")
+}
+
+func TestParseEndpointDurations(t *testing.T) {
+	now := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		name      string
+		entry     string
+		active    bool
+		hasExpiry bool
+		bad       bool
+	}{
+		{"until_revoked", guest(kindSerial, serialA, "l", true, ""), true, false, false},
+		{"neither (older Nexus)", guest(kindSerial, serialA, "l", false, ""), true, false, false},
+		{"future expiry", guest(kindSerial, serialA, "l", false, now.Add(time.Second).Format(time.RFC3339)), true, true, false},
+		{"past expiry", guest(kindSerial, serialA, "l", false, now.Format(time.RFC3339)), false, true, false},
+		{"both", guest(kindSerial, serialA, "l", true, now.Add(time.Hour).Format(time.RFC3339)), false, false, true},
+	} {
+		s, err := parseSnapshot([]byte(snap(1, c.entry)), now)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		_, active := s.guests[kindSerial][serialA]
+		if active != c.active || !s.nextExpiry.IsZero() != (c.hasExpiry && c.active) || (s.guestErr[kindSerial] != nil) != c.bad {
+			t.Errorf("%s: active %v, expiry %v, err %v", c.name, active, s.nextExpiry, s.guestErr[kindSerial])
+		}
+	}
+}

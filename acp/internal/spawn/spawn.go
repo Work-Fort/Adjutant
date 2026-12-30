@@ -126,7 +126,8 @@ var toolAllow = []string{
 	"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY",
 	"http_proxy", "https_proxy", "no_proxy", "all_proxy",
 	"SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE",
-	// Devices a tool may drive (NEXUS_DEVICE_ADB is covered by NEXUS_). The ADB
+	// Devices a tool may drive (NEXUS_DEVICE_ADB, NEXUS_DEVICE_SERIAL and
+	// NEXUS_DEVICE_BROWSER are covered by NEXUS_). The ADB
 	// key stays with the runner, whose adb server the tools use.
 	"ANDROID_SERIAL",
 	// Provider sign-ins that are tool-owned (out of scope of the threat model).

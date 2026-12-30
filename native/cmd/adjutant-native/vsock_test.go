@@ -132,6 +132,8 @@ func TestVsockRefusedBeforeAnySideEffect(t *testing.T) {
 		{"Https_Proxy", "http://127.0.0.1:9"},
 		{"No_Proxy", "*"},
 		{"NEXUS_DEVICE_ADB", "127.0.0.1:5555"},
+		{"NEXUS_DEVICE_SERIAL", "127.0.0.1:41001"},
+		{"NEXUS_DEVICE_BROWSER", "127.0.0.1:42001"},
 		{"ADJUTANT_PROMPT_DONE_HOOK", "/bin/true"},
 		{"ADJUTANT_REMOTE_DEVICES_FILE", secretFile},
 	} {
