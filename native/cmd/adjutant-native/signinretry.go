@@ -4,7 +4,9 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"log"
+	"os"
 	"time"
 
 	"github.com/Work-Fort/Adjutant/native/internal/config"
@@ -29,18 +31,40 @@ const signInContinuePrompt = "The model provider refused the sign-in in the midd
 type signInRotation struct {
 	withdraw func() // drops the messages of the failed turn that no model call answered
 	watch    *retry.FileWatch
-	answered bool // the model answered in the last turn
-	retried  bool // no model call has succeeded since the last retry
+	hash     [sha256.Size]byte // of the key file, taken with watch
+	answered bool              // the model answered in the last turn
+	retried  bool              // no model call has succeeded since the last retry
 	total    int
 }
 
-// turnStarting and accepted follow the model calls of a turn.
-func (r *signInRotation) turnStarting() { r.answered = false }
-func (r *signInRotation) accepted()     { r.answered, r.retried = true, false }
+// turnStarting and accepted follow the model calls of a turn. Both remember the
+// key file as it is before the next request reads it, so that a replacement
+// while that request is in flight counts as well.
+func (r *signInRotation) turnStarting(cfg config.Config) {
+	r.answered = false
+	r.snapshot(cfg)
+}
 
-// turnFailed remembers the key file as it was when the provider refused it.
-func (r *signInRotation) turnFailed(cfg config.Config) {
+func (r *signInRotation) accepted(cfg config.Config) {
+	r.answered, r.retried = true, false
+	r.snapshot(cfg)
+}
+
+func (r *signInRotation) snapshot(cfg config.Config) {
 	r.watch = retry.NewFileWatch(cfg.OpenAIAPIKeyFile)
+	r.hash, _ = hashKeyFile(cfg.OpenAIAPIKeyFile)
+}
+
+// hashKeyFile returns the hash of a key file; ok is false if there is no key.
+func hashKeyFile(path string) (hash [sha256.Size]byte, ok bool) {
+	if path == "" {
+		return hash, false
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || len(data) == 0 {
+		return hash, false
+	}
+	return sha256.Sum256(data), true
 }
 
 // next waits for the key file to be replaced after a refused sign-in. If it was,
@@ -50,7 +74,10 @@ func (r *signInRotation) next(ctx context.Context, cfg config.Config, prompt str
 		return "", false
 	}
 	log.Printf("adjutant-native: worker: the provider refused the sign-in; waiting at most %s for a replaced key file", cfg.WorkerAuthRetryWait)
-	if !r.watch.Await(ctx, cfg.WorkerAuthRetryWait, workerAuthRetryPoll, nil) {
+	if !r.watch.Await(ctx, cfg.WorkerAuthRetryWait, workerAuthRetryPoll, func() bool {
+		hash, ok := hashKeyFile(cfg.OpenAIAPIKeyFile)
+		return ok && hash != r.hash
+	}) {
 		return "", false
 	}
 	r.retried = true

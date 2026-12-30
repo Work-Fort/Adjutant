@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Work-Fort/Adjutant/native/internal/config"
 )
 
 // rotationProvider plays a provider that accepts only the key "fresh-key". The
@@ -143,6 +145,90 @@ func TestWorkerAuthRefusalRetriesOnCredentialRotation(t *testing.T) {
 		})
 		p.requireWorker(w, code, logs, 77, refusedLog, "stale-key", "stale-key", "key-2", "key-2", "key-4", "key-4")
 	})
+}
+
+// The key file is replaced while the request that will be refused is in flight,
+// so nothing changes any more once the worker sees the refusal.
+func TestWorkerAuthRefusalRetriesWhenRotatedInFlight(t *testing.T) {
+	const wait = 20 * time.Second // the worker must not use it up
+	requireFast := func(t *testing.T, refusedAt time.Time) {
+		t.Helper()
+		if took := time.Since(refusedAt); took >= wait/2 {
+			t.Errorf("the worker took %s after the refusal, want an immediate retry", took)
+		}
+	}
+	for _, provider := range rotationProviders {
+		t.Run(provider, func(t *testing.T) {
+			p := newRotationProvider(t)
+			var refusedAt time.Time
+			w, code, _, logs := runItemWorker(t, p.env(provider, wait.String()), func(n int, setStep func(string), w http.ResponseWriter, r *http.Request) {
+				if n == 1 {
+					p.put("fresh-key") // before the answer
+					refusedAt = time.Now()
+				}
+				if !p.refused(w, r, "fresh-key") {
+					setStep("stp_df_local_review")
+				}
+			})
+			p.requireWorker(w, code, logs, 0, handedIn, "stale-key", "fresh-key")
+			requireFast(t, refusedAt)
+		})
+	}
+	// The same for a later request of the turn, after an accepted one.
+	t.Run("mid-turn", func(t *testing.T) {
+		p := newRotationProvider(t)
+		var refusedAt time.Time
+		w, code, _, logs := runItemWorker(t, p.env("openai-compatible", wait.String()), func(n int, setStep func(string), w http.ResponseWriter, r *http.Request) {
+			switch n {
+			case 1:
+				p.refused(w, r, "stale-key")
+				w.Header().Set(answeredHeader, "1")
+				_, _ = fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"","tool_calls":[{"id":"c1","type":"function","function":{"name":"bash","arguments":"{\"command\":\"true\"}"}}]}}]}`)
+			case 2:
+				p.put("fresh-key")
+				refusedAt = time.Now()
+				p.refused(w, r, "fresh-key")
+			default:
+				p.refused(w, r, "fresh-key")
+				setStep("stp_df_local_review")
+			}
+		})
+		p.requireWorker(w, code, logs, 0, handedIn, "stale-key", "stale-key", "fresh-key")
+		requireFast(t, refusedAt)
+	})
+}
+
+// The key file counts as replaced from the moment before a request reads it, also
+// if the replacement has the size and the mtime of the old file.
+func TestSignInRotationComparesWithTheFileBeforeTheRequest(t *testing.T) {
+	for name, snapshot := range map[string]func(*signInRotation, config.Config){
+		"first request":             (*signInRotation).turnStarting,
+		"after an accepted request": (*signInRotation).accepted,
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newRotationProvider(t)
+			cfg := config.Config{OpenAIAPIKeyFile: p.file, WorkerAuthRetryWait: 150 * time.Millisecond}
+			before, err := os.Stat(p.file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := &signInRotation{withdraw: func() {}}
+			snapshot(r, cfg)
+			p.put("fresh-key") // as long as stale-key
+			if err := os.Chtimes(p.file, before.ModTime(), before.ModTime()); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := r.next(t.Context(), cfg, "prompt"); !ok {
+				t.Error("the replaced key file was not noticed")
+			}
+			// The retry starts from the new file.
+			r.turnStarting(cfg)
+			r.retried = false
+			if _, ok := r.next(t.Context(), cfg, "prompt"); ok {
+				t.Error("the same key file counted as replaced twice")
+			}
+		})
+	}
 }
 
 // current returns the key in the file.

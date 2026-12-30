@@ -600,9 +600,9 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 	if oneShot {
 		log.Printf("adjutant-native: running one-shot prompt as %s (provider=%s, harness=%s, model=%s, workspace=%s, bytes=%d)", agentName, cfg.Provider, cfg.Harness, model, cfg.Workspace, len(oneShotPrompt))
 		rotation := &signInRotation{withdraw: runner.Withdraw}
-		runner.SetAcceptedFunc(rotation.accepted)
+		runner.SetAcceptedFunc(func() { rotation.accepted(cfg) })
 		turn := func(turnCtx context.Context, prompt string) (string, error) {
-			rotation.turnStarting()
+			rotation.turnStarting(cfg)
 			started := time.Now()
 			var reply string
 			var err error
@@ -611,9 +611,6 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 					state.Begin()
 					defer state.End()
 					reply, err = runner.HandleBurst(turnCtx, prompt)
-					if err != nil {
-						rotation.turnFailed(cfg) // before the hook, which can take a while
-					}
 					return err
 				})
 			})
