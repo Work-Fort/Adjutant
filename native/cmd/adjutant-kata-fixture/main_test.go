@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -397,6 +398,42 @@ func TestOutPathRefused(t *testing.T) {
 			t.Errorf("exit %d: %s", code, stderr)
 		}
 	})
+}
+
+// TestMarkerUnreadableOutAndUmask writes the marker with only write and search
+// permission on the output directory, as on a host mount with mode 0733, and
+// under a umask that would hide the marker from the host.
+func TestMarkerUnreadableOutAndUmask(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root can read anywhere")
+	}
+	f := newTestFixture(t, "ok")
+	if err := os.Chmod(f.outDir, 0o300); err != nil {
+		t.Fatal(err)
+	}
+	old := syscall.Umask(0o077)
+	t.Cleanup(func() { syscall.Umask(old) })
+	if _, err := os.ReadDir(f.outDir); err == nil {
+		t.Fatal("the output directory is readable")
+	}
+	if code, stderr := f.exec(f.args(modeAllow), handoff()); code != exitOK {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	info, err := os.Lstat(f.outDir + "/marker.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode() != 0o644 {
+		t.Errorf("marker mode %v, want a regular file with 0644", info.Mode())
+	}
+	// A second run must not replace the marker.
+	if code, stderr := f.exec(f.args(modeAllow), handoff()); code != exitRefused || !strings.Contains(stderr, "already exists") {
+		t.Errorf("second run: exit %d: %s", code, stderr)
+	}
+	if err := os.Chmod(f.outDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	readMarker(t, f) // and nothing else
 }
 
 // TestMarkerWriteFailure swaps a symlink in after the check: the write fails

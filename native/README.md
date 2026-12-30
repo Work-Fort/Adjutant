@@ -141,7 +141,7 @@ Pin the image by the digest in the release notes, and one argument list per mode
 - **`off-route`:** one `POST /v1/embeddings`, which no grant can allow. Passes only on Nexus's explicit `403` `route not allowed`; a transport failure or any other refusal fails. That the upstream saw nothing is for the host's records to show.
 - **`cancel-stream`:** opens one streaming request and reads it until the host cuts it. It never writes a marker and never exits `0`, because the guest cannot tell a revoked grant from any other lost connection: the host proves the cancellation. Pin a cap large enough for the stream to be open when the job is cancelled.
 
-The marker is one line of JSON (mode, harness, model, cap, port, result), the same bytes for the same arguments and port. It is written in one step, only after validation; on a failure `/out` stays empty. `/out` must be a mounted directory that UID `1000` can write: this is checked before anything is sent.
+The marker is one line of JSON (mode, harness, model, cap, port, result), the same bytes for the same arguments and port. It is written in one step, only after validation; on a failure `/out` stays empty. `/out` must be a mounted directory that UID `1000` can write and search (it need not be readable, so mode `0733` works): this is checked before anything is sent. The marker always has mode `0644`.
 
 Nexus discards stderr, so each kind of failure has its own exit code: `2` flags, environment, prompt or `/out` refused (nothing was sent), `3` `adjutant-native` failed, `4` unexpected reply, `5` no explicit route denial, `6` the stream was not established or ended by itself, `7` the established stream was cut (the expected end of `cancel-stream`), `8` the marker could not be written.
 

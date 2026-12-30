@@ -65,11 +65,12 @@ fi
 
 # Runs one launcher in the image and expects an exit code: see the exit codes
 # in native/cmd/adjutant-kata-fixture/main.go.
+out_opts=uid=1000,gid=1000,mode=0700
 expect() {
   local want="$1" code=0
   shift
   docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
-    --tmpfs /out:uid=1000,gid=1000,mode=0700 "$@" || code=$?
+    --tmpfs "/out:${out_opts}" "$@" || code=$?
   [ "$code" = "$want" ] || die "exit ${code}, expected ${want}: $*"
 }
 args=(--model m --max-output-tokens 16 --harness openai-loop --out /out/marker.json)
@@ -81,4 +82,8 @@ expect 2 -e NEXUS_VSOCK_HOST_CID=2 -e NEXUS_VSOCK_INFERENCE_PORT=1024 "$image" "
 expect 3 "${handoff[@]}" "$image" "${args[@]}"
 expect 5 "${handoff[@]}" "$image" --mode off-route "${args[@]}"
 expect 6 "${handoff[@]}" "$image" --mode cancel-stream "${args[@]}"
+# Nexus's /out belongs to another user and is write and search only (0733).
+# The launcher must accept it: a refusal is exit 2.
+out_opts=uid=0,gid=0,mode=0733
+expect 3 "${handoff[@]}" "$image" "${args[@]}"
 echo "${image} OK (1000:1000, no setuid or capabilities, adjutant-native of ${native})"

@@ -38,8 +38,8 @@ var outNameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 
 // outFile is a marker file still to be written, in an open output directory.
 type outFile struct {
-	root *os.Root
-	name string
+	dirFD int
+	name  string
 }
 
 // openOut checks that path is <dir>/<name>, that dir is a real, writable
@@ -63,14 +63,16 @@ func openOut(dir, path string) (_ *outFile, err error) {
 	if _, err := os.Lstat(filepath.Join(dir, name)); !errors.Is(err, fs.ErrNotExist) {
 		return nil, errors.New("--out already exists")
 	}
-	root, err := os.OpenRoot(dir)
+	// O_PATH: the directory may be writable but not readable for this user
+	// (mode 0733), and any other open needs read permission.
+	fd, err := unix.Open(dir, unix.O_PATH|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return nil, fmt.Errorf("output directory: %w", err)
 	}
-	return &outFile{root: root, name: name}, nil
+	return &outFile{dirFD: fd, name: name}, nil
 }
 
-func (o *outFile) Close() { _ = o.root.Close() }
+func (o *outFile) Close() { _ = unix.Close(o.dirFD) }
 
 // write publishes m under its name in one step, or leaves nothing behind.
 func (o *outFile) write(m marker) (err error) {
@@ -80,23 +82,28 @@ func (o *outFile) write(m marker) (err error) {
 	}
 	tmp := "." + o.name + ".tmp"
 	// O_EXCL never follows a symlink and never reuses a file.
-	file, err := o.root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	fd, err := unix.Openat(o.dirFD, tmp, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o644)
 	if err != nil {
 		return fmt.Errorf("marker: %w", err)
 	}
+	file := os.NewFile(uintptr(fd), tmp)
 	defer func() {
 		if err != nil {
-			_ = o.root.Remove(tmp)
+			_ = unix.Unlinkat(o.dirFD, tmp, 0)
 		}
 	}()
-	_, err = file.Write(append(data, '\n'))
+	// The host reads the marker as another user, whatever the umask here.
+	err = file.Chmod(0o644)
+	if err == nil {
+		_, err = file.Write(append(data, '\n'))
+	}
 	if err == nil {
 		err = file.Sync()
 	}
 	if err = errors.Join(err, file.Close()); err != nil {
 		return fmt.Errorf("marker: %w", err)
 	}
-	if err = o.root.Rename(tmp, o.name); err != nil {
+	if err = unix.Renameat(o.dirFD, tmp, o.dirFD, o.name); err != nil {
 		return fmt.Errorf("marker: %w", err)
 	}
 	return nil
