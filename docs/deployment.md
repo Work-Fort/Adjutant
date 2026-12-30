@@ -230,7 +230,7 @@ Tools keep the numeric user `1000:1000`, with `HOME=/home/agent`, so files they 
 
 ### Agents that need extra tools
 
-The published images are generic. If an agent needs more tools (a browser, media tools, a language toolchain), build a local image `FROM` a generic release. Install as `USER 0`. For `adjutant-acp` and `adjutant-native`, end with `USER 0` (the start step runs `adjutant-acp` as `1000`; `adjutant-native` drops itself to `999` and runs tools as `1000`); for `adjutant-tools-updater`, end with `USER 1000:1000`. Don't add setuid or setgid files or file capabilities, and rerun `mise run check:image` on the local image:
+The published images are generic. If an agent needs more tools (a browser, media tools, a language toolchain), build a local image `FROM` a generic release. Install as `USER 0`. For `adjutant-acp` and `adjutant-native`, end with `USER 0` (the runner drops itself to `999` and runs tools as `1000`); for `adjutant-tools-updater`, end with `USER 1000:1000`. Don't add setuid or setgid files or file capabilities, and rerun `mise run check:image` on the local image:
 
 ```dockerfile
 FROM ghcr.io/work-fort/adjutant-acp:<tag>
