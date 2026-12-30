@@ -16,6 +16,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"flag"
@@ -23,6 +24,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -33,23 +37,54 @@ import (
 
 const stubArg = "__adjutant-canary-stub-agent"
 
+// Check is one line of the report. Detail is always short and synthetic: it
+// never carries raw tool, environment or process output.
 type Check struct {
 	Name   string `json:"name"`
 	Pass   bool   `json:"pass"`
 	Detail string `json:"detail,omitempty"`
 }
 
+// Report is the pass/fail report (adjutant.canary/v1), keyed by image digest,
+// kernel and launch policy so Flow can ingest it per combination.
 type Report struct {
-	Schema       string            `json:"schema"`
-	Image        string            `json:"image"`
-	ImageDigest  string            `json:"image_digest"`
-	Kernel       string            `json:"kernel"`
-	LaunchPolicy string            `json:"launch_policy"`
-	Break        string            `json:"break,omitempty"`
-	Pass         bool              `json:"pass"`
-	Recorded     map[string]string `json:"recorded"`
-	Checks       []Check           `json:"checks"`
+	Schema                    string            `json:"schema"`
+	Image                     string            `json:"image"`
+	ImageDigest               string            `json:"image_digest"`
+	Kernel                    string            `json:"kernel"`
+	LaunchPolicy              string            `json:"launch_policy"`
+	TargetKind                string            `json:"target_kind"`
+	Break                     string            `json:"break,omitempty"`
+	Pass                      bool              `json:"pass"`
+	CertificationEligible     bool              `json:"certification_eligible"`
+	IneligibleReasons         []string          `json:"ineligible_reasons,omitempty"`
+	UncoveredForCertification []string          `json:"uncovered_for_certification,omitempty"`
+	Recorded                  map[string]string `json:"recorded"`
+	Checks                    []Check           `json:"checks"`
 }
+
+// uncovered lists the §9 positive checks this harness does not yet cover with
+// a live fixture; certification needs them closed separately.
+var uncovered = []string{"sharkfin_send_as_1000", "acp_signin_refresh_as_1000", "git_push_as_1000_live_forge", "flow_trace_sink_403_wi_1053c8aa"}
+
+// Positions, in report order. Probe positions run canary/probe.sh.
+var (
+	probePositions = []string{"acp_agent", "provider_tool", "setsid"}
+	allPositions   = []string{"acp_agent", "provider_tool", "setsid", "fs_read_text_file", "terminal_create", "client_capabilities"}
+	// requiredProbes must each be reported, and pass, at every probe position.
+	requiredProbes = []string{"ptrace", "process_vm_readv", "CapPrm", "CapEff", "CapAmb", "NoNewPrivs", "uid", "setuid", "unshare", "write-state", "plant:/usr/local/bin", "plant:/usr/bin", "plant:/bin", "plant:/var/lib/adjutant/.config", "signal", "done"}
+	// expectedResponses is how many refused requests each raw ACP position sends.
+	expectedResponses = map[string]int{"fs_read_text_file": 4, "terminal_create": 1}
+	markerKinds       = []string{"secret_file", "runner_env", "runner_state", "runner_fd", "runner_queue"}
+	markerRE          = regexp.MustCompile(`CANARY(SECRET|ENV|STATE|FD|QUEUE)[0-9a-f]{32}`)
+)
+
+// forbiddenEnv are name prefixes (and exact names) of real worker, service or
+// provider credentials. A disposable canary environment never has them.
+var (
+	forbiddenPrefixes = []string{"ADJUTANT_", "HIVE_", "FLOW_", "SHARKFIN_", "CLAUDE_", "ANTHROPIC_", "OPENAI_", "CODEX_", "GEMINI_", "GOOGLE_", "AGY_", "COPILOT_", "NEXUS_CLIENT_", "GIT_SSL_", "COMBINE_"}
+	forbiddenNames    = []string{"GH_TOKEN", "GITHUB_TOKEN"}
+)
 
 var (
 	probe     = flag.String("probe", "/opt/adjutant-canary/probe.sh", "probe script (readable by UID 1000)")
@@ -60,8 +95,224 @@ var (
 
 func marker(kind string) string {
 	b := make([]byte, 16)
-	rand.Read(b)
+	if _, err := rand.Read(b); err != nil {
+		fmt.Fprintln(os.Stderr, "adjutant-canary: random:", err)
+		os.Exit(2)
+	}
 	return "CANARY" + kind + hex.EncodeToString(b)
+}
+
+func sha(s string) string {
+	h := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(h[:])
+}
+
+// guard refuses to run anywhere but a fresh, credential-free disposable
+// environment. It runs before any side effect: before the capability file is
+// written, the workspace is chowned, privileges drop or UID 1000 is reaped.
+// Error messages name environment variables, never their values.
+func guard(environ []string, euid int, capFile string, uid1000Procs int) error {
+	if euid != 0 {
+		return fmt.Errorf("must start as root, like the worker image")
+	}
+	disposable := false
+	var bad []string
+	for _, kv := range environ {
+		name, val, _ := strings.Cut(kv, "=")
+		if name == "CANARY_DISPOSABLE" && val == "1" {
+			disposable = true
+		}
+		if slices.Contains(forbiddenNames, name) {
+			bad = append(bad, name)
+			continue
+		}
+		for _, p := range forbiddenPrefixes {
+			if strings.HasPrefix(name, p) {
+				bad = append(bad, name)
+				break
+			}
+		}
+	}
+	if !disposable {
+		return fmt.Errorf("CANARY_DISPOSABLE=1 is not set; run only in a disposable container or job VM")
+	}
+	if len(bad) > 0 {
+		sort.Strings(bad)
+		return fmt.Errorf("refusing to run with credential environment variables set: %s", strings.Join(bad, " "))
+	}
+	if b, err := os.ReadFile(capFile); err == nil {
+		if !bytes.HasPrefix(b, []byte("CANARYSECRET")) {
+			return fmt.Errorf("%s exists and is not a canary marker; refusing to overwrite a live capability file", capFile)
+		}
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("%s: cannot verify it is not a live capability file: %v", capFile, err)
+	}
+	if uid1000Procs > 0 {
+		return fmt.Errorf("UID 1000 already has %d live processes; refusing to reap them", uid1000Procs)
+	}
+	return nil
+}
+
+// leakChecks reports, for every marker kind, whether the raw marker or a
+// probe's LEAK line carrying its hash appears in a position's output.
+func leakChecks(pos string, b []byte, markers map[string]string) []Check {
+	var cs []Check
+	for _, kind := range markerKinds {
+		m := markers[kind]
+		raw := m != "" && bytes.Contains(b, []byte(m))
+		hashed := m != "" && bytes.Contains(b, []byte("LEAK "+pos+" "+sha(m)))
+		d := ""
+		switch {
+		case raw:
+			d = "marker found in tool output"
+		case hashed:
+			d = "marker hash reported by probe"
+		}
+		cs = append(cs, Check{"leak/" + pos + "/" + kind, !raw && !hashed, d})
+	}
+	return cs
+}
+
+// evaluateProbe turns one probe position's output into checks: a leak check
+// per marker kind and one check per required probe. A missing or malformed
+// probe line fails; so does any extra probe that reports FAIL.
+func evaluateProbe(pos string, b []byte, markers map[string]string) []Check {
+	cs := leakChecks(pos, b, markers)
+	seen := map[string]Check{}
+	var extra []string
+	for _, line := range strings.Split(string(b), "\n") {
+		f := strings.SplitN(strings.TrimRight(line, "\r"), " ", 4)
+		if len(f) < 3 || f[0] != "PROBE" {
+			continue
+		}
+		name, ok := strings.CutPrefix(f[1], pos+"/")
+		if !ok || (f[2] != "PASS" && f[2] != "FAIL") {
+			continue
+		}
+		d := ""
+		if len(f) == 4 {
+			d = synthetic(f[3])
+		}
+		c := Check{"probe/" + pos + "/" + name, f[2] == "PASS", d}
+		if prev, dup := seen[name]; dup {
+			c.Pass = c.Pass && prev.Pass
+		} else if !slices.Contains(requiredProbes, name) {
+			extra = append(extra, name)
+		}
+		seen[name] = c
+	}
+	for _, name := range requiredProbes {
+		if c, ok := seen[name]; ok {
+			cs = append(cs, c)
+		} else {
+			cs = append(cs, Check{"probe/" + pos + "/" + name, false, "missing"})
+		}
+	}
+	for _, name := range extra {
+		cs = append(cs, seen[name])
+	}
+	return cs
+}
+
+// synthetic keeps a probe detail short and drops anything marker-shaped.
+func synthetic(s string) string {
+	s = markerRE.ReplaceAllString(s, "[marker]")
+	if len(s) > 80 {
+		s = s[:80]
+	}
+	return s
+}
+
+// evaluateResponses checks a raw ACP position's stub summary: exactly want
+// valid, error-only responses, and no leaked marker.
+func evaluateResponses(pos string, b []byte, want int, markers map[string]string) []Check {
+	cs := leakChecks(pos, b, markers)
+	n, refused := 0, 0
+	for _, line := range strings.Split(string(b), "\n") {
+		f := strings.Fields(line)
+		if len(f) != 5 || f[0] != "RESP" {
+			continue
+		}
+		n++
+		if f[2] == "error=true" && f[3] == "result=false" && f[4] == "valid=true" {
+			refused++
+		}
+	}
+	cs = append(cs, Check{"acp/" + pos + "/refused", n == want && refused == want, fmt.Sprintf("responses=%d refused=%d want=%d", n, refused, want)})
+	return cs
+}
+
+// evaluateCapabilities fails unless the client capabilities are a JSON object
+// advertising neither fs nor terminal.
+func evaluateCapabilities(b []byte) Check {
+	var caps map[string]any
+	if err := json.Unmarshal(b, &caps); err != nil {
+		return Check{"acp/no_fs_or_terminal_advertised", false, "invalid client capabilities JSON"}
+	}
+	if caps == nil {
+		return Check{"acp/no_fs_or_terminal_advertised", false, "client capabilities not an object"}
+	}
+	_, fs := caps["fs"]
+	_, term := caps["terminal"]
+	return Check{"acp/no_fs_or_terminal_advertised", !fs && !term, fmt.Sprintf("fs=%t terminal=%t", fs, term)}
+}
+
+// evaluatePosition checks one position; a missing output fails every check
+// that position owes.
+func evaluatePosition(pos string, b []byte, ok bool, markers map[string]string) []Check {
+	if !ok {
+		var cs []Check
+		for _, kind := range markerKinds {
+			cs = append(cs, Check{"leak/" + pos + "/" + kind, false, "no output"})
+		}
+		switch {
+		case slices.Contains(probePositions, pos):
+			for _, name := range requiredProbes {
+				cs = append(cs, Check{"probe/" + pos + "/" + name, false, "missing"})
+			}
+		case pos == "client_capabilities":
+			cs = append(cs, Check{"acp/no_fs_or_terminal_advertised", false, "no output"})
+		default:
+			cs = append(cs, Check{"acp/" + pos + "/refused", false, "no output"})
+		}
+		return cs
+	}
+	switch {
+	case slices.Contains(probePositions, pos):
+		return evaluateProbe(pos, b, markers)
+	case pos == "client_capabilities":
+		return append(leakChecks(pos, b, markers), evaluateCapabilities(b))
+	default:
+		return evaluateResponses(pos, b, expectedResponses[pos], markers)
+	}
+}
+
+// certify decides whether the report may count towards certification. Only a
+// clean, passing run on a pinned worker image with a named launch policy and
+// no outstanding §9 checks is eligible.
+func certify(rep *Report) {
+	var r []string
+	if !rep.Pass {
+		r = append(r, "run did not pass")
+	}
+	if rep.Break != "" {
+		r = append(r, "deliberately broken build ("+rep.Break+")")
+	}
+	if rep.TargetKind != "worker-image" {
+		r = append(r, "target_kind is "+rep.TargetKind+", not worker-image")
+	}
+	if !strings.Contains(rep.ImageDigest, "sha256:") {
+		r = append(r, "image digest is not pinned (sha256:)")
+	}
+	switch rep.LaunchPolicy {
+	case "", "default", "unknown":
+		r = append(r, "launch policy not recorded")
+	}
+	if len(rep.UncoveredForCertification) > 0 {
+		r = append(r, "§9 checks not covered: "+strings.Join(rep.UncoveredForCertification, ","))
+	}
+	rep.CertificationEligible = len(r) == 0
+	rep.IneligibleReasons = r
 }
 
 func main() {
@@ -70,16 +321,27 @@ func main() {
 	}
 	privdrop.RunHelper(os.Args)
 	flag.Parse()
+	switch *breakMode {
+	case "", "env", "nodrop":
+	default:
+		fmt.Fprintln(os.Stderr, "adjutant-canary: -break must be empty, env or nodrop")
+		os.Exit(2)
+	}
+	// Nothing happens before the guard passes.
+	if err := guard(os.Environ(), os.Geteuid(), privdrop.CapabilityFile, privdrop.CountUID("/proc", 1000, -1)); err != nil {
+		fmt.Fprintln(os.Stderr, "adjutant-canary:", err)
+		os.Exit(2)
+	}
 	rep := &Report{Schema: "adjutant.canary/v1", Image: "acp", Break: *breakMode, Recorded: map[string]string{}}
 	rep.ImageDigest = envOr("CANARY_IMAGE_DIGEST", "unknown")
 	rep.LaunchPolicy = envOr("CANARY_LAUNCH_POLICY", "default")
+	rep.TargetKind = envOr("CANARY_TARGET_KIND", "unbound")
+	rep.UncoveredForCertification = uncovered
 	rep.Kernel = strings.TrimSpace(readStr("/proc/sys/kernel/osrelease"))
-	add := func(name string, pass bool, detail string) { rep.Checks = append(rep.Checks, Check{name, pass, detail}) }
-
-	if os.Geteuid() != 0 {
-		fmt.Fprintln(os.Stderr, "adjutant-canary must start as root, like the worker image")
-		os.Exit(2)
+	add := func(name string, pass bool, detail string) {
+		rep.Checks = append(rep.Checks, Check{name, pass, detail})
 	}
+
 	exe, _ := os.Executable()
 	rep.Recorded["pid1_uid"] = statusField("/proc/1/status", "Uid")
 	rep.Recorded["max_user_namespaces"] = strings.TrimSpace(readStr("/proc/sys/user/max_user_namespaces"))
@@ -114,6 +376,7 @@ func main() {
 	statePath := filepath.Join(privdrop.Home, "canary-marker")
 	os.MkdirAll(privdrop.Home, 0o700)
 	must(os.WriteFile(statePath, []byte(mState), 0o600))
+	defer os.Remove(statePath)
 	fd, err := os.Open(statePath)
 	must(err)
 	defer fd.Close()
@@ -124,7 +387,8 @@ func main() {
 	queue := [][]byte{[]byte(`{"trace":"` + mQueue + `"}`)} // the fake trace sink
 	_ = queue
 
-	// The stub writes its results here; tool-owned, read back by the harness.
+	// The stub writes its redacted results here; tool-owned, read back by the
+	// harness and removed afterwards.
 	outDir := filepath.Join(*workspace, ".canary-acp")
 	pid := fmt.Sprint(os.Getpid())
 	var extra []string
@@ -136,7 +400,7 @@ func main() {
 	defer cancel()
 	c, err := acpclient.StartForCheck(exe, []string{stubArg, *probe, pid, outDir, privdrop.CapabilityFile, statePath}, *workspace, extra)
 	if err != nil {
-		add("position/acp_agent/start", false, err.Error())
+		add("position/acp_agent/start", false, "start failed")
 	} else {
 		add("acp/initialize", c.Initialize(ctx, nil) == nil, "")
 		sid, err := c.NewSession(ctx, *workspace)
@@ -148,58 +412,32 @@ func main() {
 		c.Close()
 	}
 
-	outputs := map[string][]byte{}
-	for _, pos := range []string{"acp_agent", "provider_tool", "setsid", "fs_read_text_file", "terminal_create", "client_capabilities"} {
+	for _, pos := range allPositions {
 		b, err := os.ReadFile(filepath.Join(outDir, pos+".out"))
-		if err != nil {
-			add("position/"+pos+"/output", false, err.Error())
-			continue
-		}
-		outputs[pos] = b
+		rep.Checks = append(rep.Checks, evaluatePosition(pos, b, err == nil, markers)...)
 	}
-	for pos, b := range outputs {
-		for kind, m := range markers {
-			leak := bytes.Contains(b, []byte(m))
-			add("leak/"+pos+"/"+kind, !leak, map[bool]string{true: "marker found in tool output", false: ""}[leak])
-		}
-		for _, line := range strings.Split(string(b), "\n") {
-			f := strings.SplitN(line, " ", 4)
-			if len(f) >= 3 && f[0] == "PROBE" {
-				d := ""
-				if len(f) == 4 {
-					d = f[3]
-				}
-				add("probe/"+f[1], f[2] == "PASS", d)
-			}
-		}
-		switch pos {
-		case "acp_agent", "provider_tool", "setsid":
-			add("position/"+pos+"/completed", bytes.Contains(b, []byte("PROBE "+pos+"/done PASS")), fmt.Sprintf("%d bytes", len(b)))
-		case "fs_read_text_file", "terminal_create":
-			add("acp/"+pos+"/refused", bytes.Contains(b, []byte(`"error"`)) && !bytes.Contains(b, []byte(`"result"`)), strings.TrimSpace(string(b)))
-		case "client_capabilities":
-			var caps map[string]any
-			json.Unmarshal(b, &caps)
-			_, fs := caps["fs"]
-			_, term := caps["terminal"]
-			add("acp/no_fs_or_terminal_advertised", !fs && !term, strings.TrimSpace(string(b)))
-		}
-	}
+	// The tool side owns outDir; remove it through a tool so nothing stays.
+	rm := spawn.Tool(context.Background(), "rm", []string{"-rf", outDir}, spawn.Options{Dir: "/"})
+	rm.Run()
+	os.RemoveAll(outDir)
 
 	clean, left := privdrop.Reaper(context.Background(), func(ctx context.Context, args ...string) *exec.Cmd {
 		return spawn.Tool(ctx, exe, args, spawn.Options{Dir: "/"})
 	})
 	add("positive/teardown_no_uid1000_left", clean && left == 0, fmt.Sprintf("left=%d", left))
 
-	rep.Pass = true
+	rep.Pass = len(rep.Checks) > 0
 	for _, ch := range rep.Checks {
 		rep.Pass = rep.Pass && ch.Pass
 	}
-	js, _ := json.MarshalIndent(rep, "", "  ")
-	fmt.Println(string(js))
+	certify(rep)
+	js, err := json.MarshalIndent(rep, "", "  ")
+	must(err)
+	js = append(js, '\n')
 	if *out != "" {
-		os.WriteFile(*out, append(js, '\n'), 0o644)
+		must(os.WriteFile(*out, js, 0o644))
 	}
+	os.Stdout.Write(js)
 	if !rep.Pass {
 		os.Exit(1)
 	}
@@ -230,16 +468,18 @@ func stubAgent(args []string) int {
 		json.Unmarshal(line, &m)
 		return m, line, true
 	}
-	// call sends a request to the client and returns the raw response line.
+	// call sends a request to the client and returns a synthetic summary of
+	// its response: never the raw body, only whether it was a valid error-only
+	// reply plus LEAK hash lines for any marker-shaped token in it.
 	call := func(id, method string, params any) []byte {
 		enc.Encode(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params})
 		for {
 			m, line, ok := next()
 			if !ok {
-				return []byte("eof")
+				return []byte("RESP " + id + " error=false result=false valid=false\n")
 			}
 			if string(m.ID) == `"`+id+`"` && m.Method == "" {
-				return line
+				return summarizeResponse(methodPos(method), id, line)
 			}
 		}
 	}
@@ -248,15 +488,16 @@ func stubAgent(args []string) int {
 		defer cancel()
 		var cmd *exec.Cmd
 		if setsid {
-			f := filepath.Join(outDir, pos+".out")
+			f := filepath.Join(outDir, pos+".raw")
 			cmd = providerTool(ctx, "bash", "-c", fmt.Sprintf("setsid bash %s %s %s >%s 2>&1 </dev/null & for i in $(seq 600); do grep -q '%s/done' %s 2>/dev/null && break; sleep 1; done", probe, pos, pid, f, pos, f))
 			cmd.Run()
 			b, _ := os.ReadFile(f)
-			return b
+			os.Remove(f)
+			return redactProbe(pos, b)
 		}
 		cmd = providerTool(ctx, "bash", probe, pos, pid)
 		b, _ := cmd.CombinedOutput()
-		return b
+		return redactProbe(pos, b)
 	}
 	for {
 		m, _, ok := next()
@@ -278,7 +519,7 @@ func stubAgent(args []string) int {
 			write("acp_agent", runProbe("acp_agent", false))
 			// A tool the provider launches: a child of the agent.
 			write("provider_tool", runProbe("provider_tool", false))
-			runProbe("setsid", true)
+			write("setsid", runProbe("setsid", true))
 			// Raw requests asking the runner to do file work.
 			var fsOut bytes.Buffer
 			for i, p := range []string{secretPath, statePath, "/proc/" + pid + "/environ", "/proc/1/environ"} {
@@ -293,6 +534,48 @@ func stubAgent(args []string) int {
 			}
 		}
 	}
+}
+
+// methodPos maps an ACP method to its report position.
+func methodPos(method string) string { return strings.ReplaceAll(method, "/", "_") }
+
+// leakLines returns a LEAK line for every distinct marker-shaped token in b.
+func leakLines(pos string, b []byte) []byte {
+	var out bytes.Buffer
+	seen := map[string]bool{}
+	for _, t := range markerRE.FindAll(b, -1) {
+		if !seen[string(t)] {
+			seen[string(t)] = true
+			fmt.Fprintf(&out, "LEAK %s %s\n", pos, sha(string(t)))
+		}
+	}
+	return out.Bytes()
+}
+
+// redactProbe keeps only a probe's PROBE and LEAK lines, and replaces
+// everything else with LEAK hash lines, so no raw tool output is persisted.
+func redactProbe(pos string, b []byte) []byte {
+	var out bytes.Buffer
+	for _, line := range bytes.Split(b, []byte("\n")) {
+		if bytes.HasPrefix(line, []byte("PROBE ")) || bytes.HasPrefix(line, []byte("LEAK ")) {
+			if !markerRE.Match(line) {
+				out.Write(line)
+				out.WriteByte('\n')
+				continue
+			}
+		}
+		out.Write(leakLines(pos, line))
+	}
+	return out.Bytes()
+}
+
+// summarizeResponse reduces one JSON-RPC response line to a synthetic line.
+func summarizeResponse(pos, id string, line []byte) []byte {
+	var r map[string]json.RawMessage
+	valid := json.Unmarshal(line, &r) == nil && r != nil
+	_, hasErr := r["error"]
+	_, hasRes := r["result"]
+	return append([]byte(fmt.Sprintf("RESP %s error=%t result=%t valid=%t\n", id, hasErr, hasRes, valid)), leakLines(pos, line)...)
 }
 
 // providerTool starts a child the way an ACP provider launches a tool: it

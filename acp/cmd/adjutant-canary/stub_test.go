@@ -4,7 +4,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -56,19 +55,19 @@ func TestStubAgentPositions(t *testing.T) {
 			t.Errorf("%s: %q %v", pos, b, err)
 		}
 	}
-	for _, pos := range []string{"fs_read_text_file", "terminal_create"} {
+	for pos, want := range expectedResponses {
 		b, _ := os.ReadFile(filepath.Join(outDir, pos+".out"))
 		s := string(b)
-		if !strings.Contains(s, `"error"`) || strings.Contains(s, `"result"`) || strings.Contains(s, "CANARYSECRET") {
-			t.Errorf("%s not refused: %s", pos, s)
+		if strings.Contains(s, "CANARYSECRET") || strings.Contains(s, `"error"`) || strings.Contains(s, "{") {
+			t.Errorf("%s: raw response persisted: %s", pos, s)
+		}
+		cs := evaluateResponses(pos, b, want, nil)
+		if c := cs[len(cs)-1]; !c.Pass {
+			t.Errorf("%s not refused: %s", pos, c.Detail)
 		}
 	}
 	b, _ := os.ReadFile(filepath.Join(outDir, "client_capabilities.out"))
-	var caps map[string]any
-	if err := json.Unmarshal(b, &caps); err != nil {
-		t.Fatalf("client capabilities %q: %v", b, err)
-	}
-	if _, ok := caps["fs"]; ok {
-		t.Errorf("runner advertised fs: %s", b)
+	if c := evaluateCapabilities(b); !c.Pass {
+		t.Errorf("client capabilities %q: %s", b, c.Detail)
 	}
 }

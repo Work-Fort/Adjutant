@@ -28,3 +28,9 @@ adjutant-test:
   env:
     MISE_TRUSTED_CONFIG_PATHS: "{workspace}"
     GOCACHE: "{workspace}/.cache/go-build"
+    # Every job of this profile is a fresh, credential-free disposable VM, so
+    # the canary suite may run here (it refuses to run without this). Runs of
+    # this build image are never certification evidence: worker-image runs
+    # set CANARY_TARGET_KIND=worker-image in their own profile (docs/canary-suite.md).
+    CANARY_DISPOSABLE: "1"
+    CANARY_TARGET_KIND: "build-image"
