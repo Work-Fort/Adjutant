@@ -118,6 +118,35 @@ ADJUTANT_OPENAI_BASE_URL=vsock://2:8080/v1 ADJUTANT_OPENAI_MODEL=<model> \
   ADJUTANT_MAX_OUTPUT_TOKENS=<cap> adjutant-native --prompt-file /run/eval/prompt.txt
 ```
 
+### Kata inference fixture
+
+`ghcr.io/work-fort/adjutant-kata-fixture` ([`Dockerfile.kata-fixture`](Dockerfile.kata-fixture), [`cmd/adjutant-kata-fixture`](cmd/adjutant-kata-fixture)) is the test-only workload of Nexus's trusted Kata inference fixture. It holds the `adjutant-native` binary of the same release, copied from its published image, a launcher and one benign prompt; the `adjutant-native` image holds no fixture code. Nexus hands a workload only `NEXUS_VSOCK_HOST_CID` and `NEXUS_VSOCK_INFERENCE_PORT`, which `adjutant-native` refuses. The launcher checks them (CID `2`; a plain decimal port from `1025` to `4294967294`) and starts `adjutant-native --prompt-file` with an environment built from scratch: nothing it was given itself is passed on.
+
+Pin the image by the digest in the release notes, and one argument list per mode:
+
+```sh
+/usr/local/bin/adjutant-kata-fixture --mode allow --model <model> --max-output-tokens <cap> \
+  --harness openai-loop --out /out/marker.json
+```
+
+| Flag | Value |
+| --- | --- |
+| `--mode` | `allow` (default), `off-route` or `cancel-stream` |
+| `--model` | a model the grant allows |
+| `--max-output-tokens` | positive integer; the host refuses one above the grant's cap |
+| `--harness` | `openai-loop` for a `/v1/chat/completions` grant, `responses-loop` for `/v1/responses` |
+| `--out` | the marker, a plain file name directly under `/out` that does not exist yet; optional (and never written) with `cancel-stream` |
+
+- **`allow`:** one inference request (one turn, no retries) through `adjutant-native`. Passes when it exits `0` and the reply is exactly the expected word.
+- **`off-route`:** one `POST /v1/embeddings`, which no grant can allow. Passes only on Nexus's explicit `403` `route not allowed`; a transport failure or any other refusal fails. That the upstream saw nothing is for the host's records to show.
+- **`cancel-stream`:** opens one streaming request and reads it until the host cuts it. It never writes a marker and never exits `0`, because the guest cannot tell a revoked grant from any other lost connection: the host proves the cancellation. Pin a cap large enough for the stream to be open when the job is cancelled.
+
+The marker is one line of JSON (mode, harness, model, cap, port, result), the same bytes for the same arguments and port. It is written in one step, only after validation; on a failure `/out` stays empty. `/out` must be a mounted directory that UID `1000` can write: this is checked before anything is sent.
+
+Nexus discards stderr, so each kind of failure has its own exit code: `2` flags, environment, prompt or `/out` refused (nothing was sent), `3` `adjutant-native` failed, `4` unexpected reply, `5` no explicit route denial, `6` the stream was not established or ended by itself, `7` the established stream was cut (the expected end of `cancel-stream`), `8` the marker could not be written.
+
+Build and check it locally with `mise run native:build`, `mise run native:build-kata-fixture` and `mise run check:kata-fixture adjutant-kata-fixture:local adjutant-native:local`.
+
 ## Background jobs (`adjutant bg`)
 
 Lets the agent start a long command and be woken by its result, instead of blocking a turn or polling. There is no extra model tool: the agent calls the CLI from `bash`, and the CLI talks to the runner over its tool-only socket (`ADJUTANT_TOOLS_SOCKET`, `/run/adjutant-tools/tools.sock` when the runner dropped privileges; never the drain socket).

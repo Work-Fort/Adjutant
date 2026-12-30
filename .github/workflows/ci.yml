@@ -183,3 +183,15 @@ jobs:
       - name: Smoke test bundled tools, state folders and privileges
         if: matrix.variant != 'tools-updater'
         run: bash .mise/tasks/check/image adjutant-${{ matrix.variant }}:ci
+
+      # Built with the default builder, which sees the image loaded above.
+      - name: Build and check the Kata inference fixture
+        if: matrix.variant == 'native'
+        env:
+          BUILDX_BUILDER: default
+          NATIVE_IMAGE: adjutant-native:ci
+          KATA_FIXTURE_IMAGE: adjutant-kata-fixture:ci
+        run: |
+          bash .mise/tasks/native/build-kata-fixture
+          bash .mise/tasks/check/kata-fixture "$KATA_FIXTURE_IMAGE" "$NATIVE_IMAGE"
+          bash .mise/tasks/check/no-vendor-tools "$KATA_FIXTURE_IMAGE"

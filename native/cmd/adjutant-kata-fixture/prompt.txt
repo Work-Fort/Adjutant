@@ -1,0 +1,1 @@
+Reply with exactly this one word and nothing else, no punctuation, no quotes, no tools: KATA-FIXTURE-OK

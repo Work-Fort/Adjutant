@@ -28,6 +28,7 @@ cd "$(dirname "$0")/../../.."
 declare -A external=(
   [native/internal/auth]="OAuth and API-key checks with model providers"
   [native/internal/llm]="model provider APIs"
+  [native/cmd/adjutant-kata-fixture]="model provider API through the vsock inference channel (test fixture)"
 )
 
 # Files in a checked package whose JSON writers only write local files.

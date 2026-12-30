@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Build the Kata inference fixture image (adjutant-kata-fixture:local) from adjutant-native:local"
+set -euo pipefail
+
+cd "$(dirname "$0")/../../.."
+
+native="${NATIVE_IMAGE:-adjutant-native:local}"
+image="${KATA_FIXTURE_IMAGE:-adjutant-kata-fixture:local}"
+docker build --build-arg "NATIVE_IMAGE=${native}" -f native/Dockerfile.kata-fixture -t "$image" native/
+echo "Built ${image} from ${native}"
