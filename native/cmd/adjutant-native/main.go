@@ -425,7 +425,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		logMemory("startup", cfg, sent, prov)
 	}
 
-	if err := workspace.Sync(ctx, cfg.Workspace, cfg.GitRepo, cfg.GitBranch, gitHelperDir(cfg.StateDir), cfg.GitSSHKeyFile, cfg.GitTokenFile); err != nil {
+	if err := workspace.Sync(ctx, cfg.Workspace, cfg.GitRepo, cfg.GitBranch, toolHelperDir(cfg.StateDir), cfg.GitSSHKeyFile, cfg.GitTokenFile); err != nil {
 		log.Printf("adjutant-native: workspace sync failed: %v", err)
 		return 1
 	}
@@ -434,7 +434,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		return 0
 	}
 
-	bashEnv, err := workspace.GitEnv(gitHelperDir(cfg.StateDir), cfg.GitSSHKeyFile, cfg.GitTokenFile)
+	bashEnv, err := workspace.GitEnv(toolHelperDir(cfg.StateDir), cfg.GitSSHKeyFile, cfg.GitTokenFile)
 	if err != nil {
 		log.Printf("adjutant-native: git env setup failed: %v", err)
 		return 1
@@ -466,7 +466,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		// The Sharkfin CLI puts this file's metadata on each message: workers
 		// share their Sharkfin identity, and Sharkfin does not copy presence
 		// into a message's account. publishMetadata rewrites it on reload.
-		senderMetadata = &watch.MetadataFile{Path: filepath.Join(cfg.StateDir, watch.SenderMetadataFile), Logf: logf}
+		senderMetadata = &watch.MetadataFile{Path: filepath.Join(toolHelperDir(cfg.StateDir), watch.SenderMetadataFile), Mode: toolFileMode(), Logf: logf}
 		senderMetadata.Write(modelMetadata(cfg, model))
 		bashEnv = append(bashEnv, watch.SenderMetadataEnv+"="+senderMetadata.Path)
 	}

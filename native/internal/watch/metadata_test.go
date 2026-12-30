@@ -332,3 +332,25 @@ func TestSenderFileHoldTarget(t *testing.T) {
 		}
 	}
 }
+
+func TestMetadataFileMode(t *testing.T) {
+	cases := []struct {
+		name string
+		mode os.FileMode
+		want os.FileMode
+	}{
+		{"default private", 0, 0o600},
+		{"split UID group-readable", 0o640, 0o640},
+	}
+	for _, c := range cases {
+		f := &MetadataFile{Path: filepath.Join(t.TempDir(), SenderMetadataFile), Mode: c.mode}
+		f.Write(Metadata{Runtime: "claude"})
+		fi, err := os.Stat(f.Path)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if got := fi.Mode().Perm(); got != c.want {
+			t.Errorf("%s: mode %o, want %o", c.name, got, c.want)
+		}
+	}
+}

@@ -40,6 +40,10 @@ type Options struct {
 	// ReportFile is where the report is written for the transition when
 	// Report is true.
 	ReportFile string
+	// ReportMode is the report file's permission bits; 0 means 0o600. A
+	// split-UID runner sets 0o640 so the tool group can read the report but
+	// not change it.
+	ReportMode os.FileMode
 	// Report tells that Flow takes the report with the hand-in transition
 	// (the `report` capability of its /ui/health answer). Then no comment is
 	// posted.
@@ -62,6 +66,9 @@ func New(opts Options) *Sender {
 		opts.Timeout = DefaultTimeout
 	}
 	opts.Attempts = max(opts.Attempts, 1)
+	if opts.ReportMode == 0 {
+		opts.ReportMode = 0o600
+	}
 	if opts.Logf == nil {
 		opts.Logf = func(string, ...any) {}
 	}
@@ -89,7 +96,12 @@ func (s *Sender) Deliver(ctx context.Context, report string) string {
 		return ""
 	}
 	if s.opts.Report && s.opts.ReportFile != "" {
-		err := os.WriteFile(s.opts.ReportFile, []byte(report), 0o600)
+		err := os.WriteFile(s.opts.ReportFile, []byte(report), s.opts.ReportMode)
+		if err == nil {
+			// WriteFile's mode only applies to a new file and is cut by the
+			// umask; set it explicitly so the tool group can read it.
+			err = os.Chmod(s.opts.ReportFile, s.opts.ReportMode)
+		}
 		if err == nil {
 			s.last = report
 			return "report"
