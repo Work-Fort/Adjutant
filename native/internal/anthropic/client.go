@@ -288,24 +288,81 @@ func (c *Client) limits(model string) modelLimits {
 	return c.unsupported[model]
 }
 
-// errStreamTruncated is returned when a stream ended cleanly before its
-// terminal message_stop event: the reply may be incomplete.
+// errStreamTruncated is returned when a stream ended cleanly without a full
+// message lifecycle (message_start, every content block closed, a
+// message_delta with a stop_reason, then message_stop): the reply may be
+// incomplete. The SDK accumulator alone does not catch this, it accepts
+// unfinished blocks and an empty stop reason.
 var errStreamTruncated = errors.New("anthropic stream ended before message_stop")
+
+// streamLifecycle tracks the SSE events of one message so a reply is only
+// committed after a complete, well-ordered stream.
+type streamLifecycle struct {
+	sawStart   bool
+	sawDelta   bool
+	sawStop    bool
+	invalid    bool
+	openBlocks map[int64]bool
+}
+
+func (l *streamLifecycle) observe(typ string, index int64, stopReason string) {
+	if l.openBlocks == nil {
+		l.openBlocks = map[int64]bool{}
+	}
+	if l.sawStop {
+		// Nothing may follow message_stop.
+		l.invalid = true
+		return
+	}
+	switch typ {
+	case "message_start":
+		if l.sawStart {
+			l.invalid = true
+		}
+		l.sawStart = true
+	case "content_block_start":
+		if !l.sawStart || l.sawDelta || l.openBlocks[index] {
+			l.invalid = true
+		}
+		l.openBlocks[index] = true
+	case "content_block_stop":
+		if !l.openBlocks[index] {
+			l.invalid = true
+		}
+		delete(l.openBlocks, index)
+	case "message_delta":
+		if !l.sawStart {
+			l.invalid = true
+		}
+		if stopReason != "" {
+			l.sawDelta = true
+		}
+	case "message_stop":
+		if !l.sawStart || !l.sawDelta || len(l.openBlocks) > 0 {
+			l.invalid = true
+		}
+		l.sawStop = true
+	}
+}
+
+// complete reports whether the stream finished a whole message whose
+// accumulated stop reason is stopReason.
+func (l *streamLifecycle) complete(stopReason string) bool {
+	return !l.invalid && l.sawStart && l.sawDelta && l.sawStop && len(l.openBlocks) == 0 && stopReason != ""
+}
 
 // stream sends params and accumulates the streamed message. Errors are
 // returned unclassified so Complete can inspect the SDK error.
 func (c *Client) stream(ctx context.Context, params sdk.MessageNewParams, keyOpts []option.RequestOption) (llm.ChatResponse, error) {
 	stream := c.api.Messages.NewStreaming(ctx, params, append(c.extraBodyOptions(), keyOpts...)...)
 	var msg sdk.Message
-	sawStop := false
+	var life streamLifecycle
 	for stream.Next() {
 		ev := stream.Current()
+		life.observe(ev.Type, ev.Index, string(ev.Delta.StopReason))
 		if err := msg.Accumulate(ev); err != nil {
 			_ = stream.Close()
 			return llm.ChatResponse{}, fmt.Errorf("accumulate messages stream: %w", err)
-		}
-		if ev.Type == "message_stop" {
-			sawStop = true
 		}
 	}
 	if err := stream.Err(); err != nil {
@@ -313,7 +370,7 @@ func (c *Client) stream(ctx context.Context, params sdk.MessageNewParams, keyOpt
 		return llm.ChatResponse{}, err
 	}
 	_ = stream.Close()
-	if !sawStop {
+	if !life.complete(string(msg.StopReason)) {
 		return llm.ChatResponse{}, errStreamTruncated
 	}
 	return toChatResponse(msg)
@@ -368,15 +425,13 @@ func (c *Client) streamCompacting(ctx context.Context, params sdk.MessageNewPara
 	betaParams := param.Override[sdk.BetaMessageNewParams](json.RawMessage(body))
 	stream := c.api.Beta.Messages.NewStreaming(ctx, betaParams, append(opts, keyOpts...)...)
 	var msg sdk.BetaMessage
-	sawStop := false
+	var life streamLifecycle
 	for stream.Next() {
 		ev := stream.Current()
+		life.observe(ev.Type, ev.Index, string(ev.Delta.StopReason))
 		if err := msg.Accumulate(ev); err != nil {
 			_ = stream.Close()
 			return llm.ChatResponse{}, fmt.Errorf("accumulate messages stream: %w", err)
-		}
-		if ev.Type == "message_stop" {
-			sawStop = true
 		}
 	}
 	if err := stream.Err(); err != nil {
@@ -384,7 +439,7 @@ func (c *Client) streamCompacting(ctx context.Context, params sdk.MessageNewPara
 		return llm.ChatResponse{}, err
 	}
 	_ = stream.Close()
-	if !sawStop {
+	if !life.complete(string(msg.StopReason)) {
 		// Never commit a partial reply: no compaction, no tool calls.
 		return llm.ChatResponse{}, errStreamTruncated
 	}

@@ -405,3 +405,45 @@ func TestExtraBodyCannotSetContextManagement(t *testing.T) {
 		t.Fatal("retained-block call carries context_management from extra_body")
 	}
 }
+
+// A message_stop alone does not make a stream complete: the reply needs a
+// message_delta with a stop reason and every content block closed, or no
+// compaction, reply or tool call is kept.
+func TestStreamIncompleteLifecycleIsError(t *testing.T) {
+	start := `{"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"claude-test","content":[],"stop_reason":null,"usage":{"input_tokens":30,"output_tokens":1}}}`
+	compStart := `{"type":"content_block_start","index":0,"content_block":{"type":"compaction","content":"","encrypted_content":"","signature":null}}`
+	compDelta := `{"type":"content_block_delta","index":0,"delta":{"type":"compaction_delta","content":"summary","encrypted_content":"enc-1"}}`
+	toolStart := `{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"bash","input":{}}}`
+	toolDelta := `{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"command\":\"ls\"}"}}`
+	stop0 := `{"type":"content_block_stop","index":0}`
+	delta := func(reason string) string {
+		return `{"type":"message_delta","delta":{"stop_reason":"` + reason + `"},"usage":{"output_tokens":7}}`
+	}
+	noReason := `{"type":"message_delta","delta":{},"usage":{"output_tokens":7}}`
+	msgStop := `{"type":"message_stop"}`
+	for name, tc := range map[string]struct {
+		body    string
+		trigger int
+	}{
+		"no message_delta, compaction block (beta)": {sse(start, compStart, compDelta, stop0, msgStop), 120000},
+		"message_delta without stop_reason (beta)":  {sse(start, compStart, compDelta, stop0, noReason, msgStop), 120000},
+		"unclosed compaction block (beta)":          {sse(start, compStart, compDelta, delta("end_turn"), msgStop), 120000},
+		"unclosed tool_use block (beta)":            {sse(start, toolStart, toolDelta, delta("tool_use"), msgStop), 120000},
+		"unclosed tool_use block":                   {sse(start, toolStart, toolDelta, delta("tool_use"), msgStop), 0},
+		"no message_delta, tool_use block":          {sse(start, toolStart, toolDelta, stop0, msgStop), 0},
+		"no message_start":                          {sse(toolStart, toolDelta, stop0, delta("tool_use"), msgStop), 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cap := &captured{}
+			srv := newServer(t, cap, streamResp(tc.body))
+			c, _ := NewClient(Options{BaseURL: srv.URL, APIKey: "k", ServerCompaction: true})
+			resp, err := c.Complete(context.Background(), compactingRequest(tc.trigger))
+			if err == nil {
+				t.Fatal("want an incomplete-stream error")
+			}
+			if resp.Compacted || resp.Message.Native != nil || len(resp.Message.ToolCalls) > 0 || resp.Message.Content != "" {
+				t.Fatalf("partial response returned: %+v", resp)
+			}
+		})
+	}
+}
