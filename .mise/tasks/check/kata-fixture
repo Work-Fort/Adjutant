@@ -50,6 +50,19 @@ done
 if awk '$2 != "0/0" && $6 !~ /^(tmp|workspace|home|home\/agent)\/$/' "$work/files" | grep .; then
   die "unexpected files not owned by root"
 fi
+# The workload's user must be able to reach the root-owned files. dev, proc and
+# sys come from docker, not from the image.
+if awk '$1 ~ /^d/ && $2 == "0/0" && $1 !~ /^drwxr-xr-x/ && $6 !~ /^(dev|proc|sys)\//' "$work/files" | grep .; then
+  die "root-owned directories that are not 0755"
+fi
+for entry in \
+  '-r--r--r-- usr/local/share/adjutant-kata-fixture/prompt.txt' \
+  '-rw-r--r-- etc/passwd' \
+  '-rw-r--r-- etc/group' \
+  '-rwxr-xr-x usr/local/bin/adjutant-kata-fixture'; do
+  awk -v entry="$entry" '$2 == "0/0" && $1 " " $6 == entry { ok = 1 } END { exit !ok }' "$work/files" ||
+    die "missing, or wrong mode or owner: ${entry}"
+done
 if awk '{ print $6 }' "$work/files" | grep -E '^out(/|$)'; then
   die "/out exists: a missing output mount would go unnoticed"
 fi

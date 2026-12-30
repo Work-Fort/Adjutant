@@ -18,9 +18,17 @@ ARG TARGETOS
 ARG TARGETARCH
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
     go build -trimpath -ldflags="-s -w" -o /out/adjutant-kata-fixture ./cmd/adjutant-kata-fixture
+# The root-owned files with their directories, every mode set here: COPY --chmod
+# also applies to the parent directories it creates, which UID 1000 then cannot
+# search.
 RUN mkdir /empty \
+    && install -d -m 0755 /rootfs /rootfs/etc /rootfs/usr /rootfs/usr/local \
+        /rootfs/usr/local/bin /rootfs/usr/local/share /rootfs/usr/local/share/adjutant-kata-fixture \
     && echo 'agent:x:1000:1000:Adjutant agent:/home/agent:/sbin/nologin' > /out/passwd \
-    && echo 'agent:x:1000:' > /out/group
+    && echo 'agent:x:1000:' > /out/group \
+    && install -m 0644 /out/passwd /out/group /rootfs/etc/ \
+    && install -m 0755 /out/adjutant-kata-fixture /rootfs/usr/local/bin/ \
+    && install -m 0444 cmd/adjutant-kata-fixture/prompt.txt /rootfs/usr/local/share/adjutant-kata-fixture/
 
 FROM ${NATIVE_IMAGE} AS native
 
@@ -28,13 +36,11 @@ FROM ${NATIVE_IMAGE} AS native
 # both platforms build without emulation. There is no /out either, so a run
 # without the host's output mount fails instead of losing its marker.
 FROM scratch
-COPY --from=build --chmod=0644 /out/passwd /out/group /etc/
+COPY --from=build /rootfs/ /
 COPY --from=build --chown=1000:1000 /empty/ /tmp/
 COPY --from=build --chown=1000:1000 /empty/ /workspace/
 COPY --from=build --chown=1000:1000 /empty/ /home/agent/
 COPY --from=native /usr/local/bin/adjutant-native /usr/local/bin/adjutant-native
-COPY --from=build --chmod=0755 /out/adjutant-kata-fixture /usr/local/bin/adjutant-kata-fixture
-COPY --chmod=0444 cmd/adjutant-kata-fixture/prompt.txt /usr/local/share/adjutant-kata-fixture/prompt.txt
 ENV PATH=/usr/local/bin HOME=/home/agent
 USER 1000:1000
 WORKDIR /workspace
