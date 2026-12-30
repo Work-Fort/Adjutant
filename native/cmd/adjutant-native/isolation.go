@@ -13,8 +13,10 @@ import (
 
 	"github.com/Work-Fort/Adjutant/native/internal/config"
 	"github.com/Work-Fort/Adjutant/native/internal/handinreport"
+	"github.com/Work-Fort/Adjutant/native/internal/network"
 	"github.com/Work-Fort/Adjutant/native/internal/privdrop"
 	"github.com/Work-Fort/Adjutant/native/internal/spawn"
+	"github.com/Work-Fort/Adjutant/native/internal/toolsock"
 )
 
 // isolation is the result of the startup privilege drop (design wi_b3fc4cb1
@@ -48,6 +50,9 @@ func setupIsolation() {
 	}
 	oldState := config.StateDirFromEnv(os.Getenv)
 	newState := filepath.Join(privdrop.Home, "state")
+	if toolDirReady {
+		network.UseToolDir(toolsock.DefaultDir) // tools need the company CA bundle, too
+	}
 	// Only names tools never inherit (spawn sets HOME for tools itself). XDG_*
 	// stays as it is: tools inherit it, and runner helpers get their own from
 	// spawn.RunnerEnv.
