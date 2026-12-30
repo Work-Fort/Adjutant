@@ -139,7 +139,6 @@ RUN set -eu; \
     chown 999:999 /var/lib/adjutant; \
     chmod 0700 /state/claude /state/gemini /state/copilot /var/lib/adjutant
 COPY bootstrap.md /etc/adjutant/bootstrap.md
-COPY --chmod=0755 start.sh /usr/libexec/adjutant/start
 RUN chmod 0644 /etc/adjutant/bootstrap.md
 
 # No way back to root for tools: remove sudo, su and newuidmap/newgidmap,
@@ -158,4 +157,4 @@ RUN set -eu; \
 USER 0
 
 WORKDIR /workspace
-ENTRYPOINT ["/usr/local/bin/catatonit", "--", "/usr/libexec/adjutant/start", "/usr/local/bin/adjutant-native"]
+ENTRYPOINT ["/usr/local/bin/catatonit", "--", "/usr/local/bin/adjutant-native"]

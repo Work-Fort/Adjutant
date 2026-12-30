@@ -46,7 +46,7 @@ root_test() {
   local variant="$1" pkg="$2" test="$3"
   (cd "${root}/${variant}" && go test -c -o "${tmp}/${variant}-${test}.test" "${pkg}")
   chmod 0755 "${tmp}"
-  as_root "${tmp}/${variant}-${test}.test" -test.run "^${test}\$" -test.v
+  as_root env ADJUTANT_ROOT_TEST=1 "${tmp}/${variant}-${test}.test" -test.run "^${test}\$" -test.v
 }
 
 case "${suite}" in
@@ -58,6 +58,9 @@ case "${suite}" in
     ;;
   acp-root)
     root_test acp ./internal/privdrop TestDropAllThreads
+    root_test acp ./internal/privdrop TestDropAllForGood
+    root_test acp ./cmd/adjutant-acp TestRootStartKeepsProviderFolders
+    root_test acp ./cmd/adjutant-acp TestRootStartIdentity
     root_test acp ./internal/claudebackup TestToolUserCannotTouchBackup
     ;;
   canary)

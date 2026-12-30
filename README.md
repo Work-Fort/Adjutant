@@ -136,7 +136,7 @@ queues one job per suite, for example `nexus build adjutant-test <commit> --repo
 
 ## Running on Nexus
 
-Container/VM name is the operator-visible label; the agent's in-chat name comes from Hive (`/v1/agents/me`) or `ADJUTANT_AGENT_NAME`. Mount mTLS certificates (or `0600` key files), writable `/state`, and shared tools (`/opt/workfort/tools:ro`, populated by `adjutant-tools-updater`). The images start as root. `adjutant-native` drops itself to `adjutant` (`999:999`) and runs every tool as `agent` (`1000:1000`); its state lives in `/var/lib/adjutant/state` (`999:999`, `0700`), migrated once from `/state` on first start (files already there win), so mount its state drive there. `adjutant-acp` and the combined image still run the runner as `1000:1000` with its state in `/state`:
+Container/VM name is the operator-visible label; the agent's in-chat name comes from Hive (`/v1/agents/me`) or `ADJUTANT_AGENT_NAME`. Mount mTLS certificates (or `0600` key files), writable `/state`, and shared tools (`/opt/workfort/tools:ro`, populated by `adjutant-tools-updater`). The images start as root. The runner drops itself to `adjutant` (`999:999`) and runs every tool as `agent` (`1000:1000`); its state lives in `/var/lib/adjutant/state` (`999:999`, `0700`), migrated once from `/state` on first start (files already there win), so mount its state drive there. `adjutant-acp` also needs `/state` (`1000:1000`) for the provider CLIs' folders, sign-ins and conversations (see [Runtime Users](docs/deployment.md#runtime-users-adjutant-999-agent-1000)):
 
 ```sh
 nexus vm create agent-1 \

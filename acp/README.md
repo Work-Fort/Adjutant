@@ -723,10 +723,7 @@ It sends **nothing** if any step fails, if the candidates cannot be read, if the
 
 ## Privilege drop at startup
 
-The `adjutant-acp` image does not hand root to this runner yet: its start step
-(`/usr/libexec/adjutant/start`) still runs it as 1000:1000 (wi_67154c95),
-because the provider CLI runs as 1000 and shares its config folders with the
-runner. Only `adjutant-native` gets root (wi_65ffa00d). When the runner starts as root (design wi_b3fc4cb1, path A), it drops before
+The image starts the runner as root (wi_fb723ad1). When the runner starts as root (design wi_b3fc4cb1, path A), it drops before
 it does any work, on every thread (libcap `cap` + `psx`):
 
 1. It reads `/run/nexus/secrets/flow-trace-capability` only if it is a regular
@@ -754,6 +751,28 @@ queue, drain, handoff and wrapup markers and cached credentials are dropped.
 At exit a reaper running as UID 1000 sends `kill(-1, SIGKILL)` until `/proc`
 shows no UID 1000 process (at most 10 passes) and logs only a count.
 
+**Provider folders.** The provider CLI runs as UID 1000, so its config folders
+stay the tool user's (`/state/claude`, `/state/gemini`, `/state/copilot`,
+1000:1000, 0700) when runner state moves. If only runner state is mounted
+(`ADJUTANT_STATE_DIR` under `/var/lib/adjutant`), they are in `/state`. The runner
+never opens these folders or the shared sign-ins itself: a tool could plant a
+symlink there to get a copy of a runner file. Whole operations (write the settings
+and guard hooks, copy or check a sign-in, read a file) run in a helper with the
+tool identity (`internal/toolfs`). The request goes to its stdin and its answer is
+bounded and treated as untrusted. A file it replaces must be a regular file, not a
+symlink.
+
+**Not a security boundary for the sign-in.** The provider CLI and its tools share
+UID 1000. A tool can still read the provider sign-in and edit the guard hooks; see
+[the credential exposure note](../docs/2026-12-30-acp-provider-credential-exposure.md).
+
+**Keeper and `models`.** `--auth-keeper`, `ADJUTANT_AUTH_KEEPER` and
+`adjutant-acp models` started as root become 1000:1000 for good instead, with no
+capabilities, and keep their state in `ADJUTANT_STATE_DIR`. The provider CLIs they
+start do not get the settings of the WorkFort services (`HIVE_*`, `FLOW_*`,
+`SHARKFIN_*`, `COMBINE_*`, `NEXUS_*`). If the drop fails, or the mode turns out to
+be another one once the configuration is read, the process exits.
+
 A runner started as any other user skips all of this and behaves as before.
 
 `/livez` is the one documented exception to "no localhost TCP listener
@@ -779,7 +798,10 @@ two ways (Claude harness only):
    30 s, so a turn never waits long; a cut pass goes on at the next one) and
    every hour. With the privilege drop the runner creates that folder as
    999:999, 0700 while it is still root (`ADJUTANT_STATE_DIR`, default
-   `/state`), and the backup is off if it is not such a folder: Claude Code and its
+   `/state`), without following a symlink. A folder there that belongs to
+   another user, such as the backup of a version that ran as 1000:1000, is kept
+   as `.adjutant-backup.old-<time>` and a new backup is started; delete the old
+   one when you no longer need it. The backup is off if it is not such a folder: Claude Code and its
    tools (UID 1000) can neither read nor change it, and the source is read by a
    helper running as UID 1000 (directories and files opened with
    `O_NOFOLLOW`, regular files only, 1 GiB per file). Without the drop the

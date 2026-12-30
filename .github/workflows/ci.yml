@@ -56,8 +56,6 @@ jobs:
             .mise/tasks/check/* \
             .mise/tasks/job/* \
             scripts/*.sh \
-            acp/start.sh \
-            native/start.sh \
             combined/*.sh
 
       - name: Test the runtime supervisor
@@ -71,9 +69,6 @@ jobs:
 
       - name: Test the image privilege check
         run: bash .mise/tasks/check/image-privileges-test
-
-      - name: Check that the start step is the same in all images
-        run: cmp acp/start.sh native/start.sh
 
       - name: Test tools-updater
         run: ./tools-updater/test_tools_updater.sh
@@ -104,6 +99,16 @@ jobs:
         run: |
           go test -c -o "$RUNNER_TEMP/privdrop.test" ./internal/privdrop
           sudo "$RUNNER_TEMP/privdrop.test" -test.run '^TestDropAllThreads$' -test.v
+
+      - name: Full drop, and provider folders after the drop (as root)
+        if: matrix.variant == 'acp'
+        run: |
+          dir="$(mktemp -d)" # the tool user must reach the test binary
+          chmod 0755 "$dir"
+          go test -c -o "$dir/privdrop.test" ./internal/privdrop
+          sudo "$dir/privdrop.test" -test.run '^TestDropAllForGood$' -test.v
+          go test -c -o "$dir/runner.test" ./cmd/adjutant-acp
+          sudo ADJUTANT_ROOT_TEST=1 "$dir/runner.test" -test.run '^TestRootStart(KeepsProviderFolders|Identity)$' -test.v
 
       - name: Claude backup out of the tool user's reach (as root)
         if: matrix.variant == 'acp'
