@@ -163,6 +163,10 @@ type Options struct {
 	AllowedUIDs []int
 	// OwnerUID and OwnerGID are the expected socket owner (-1: not checked).
 	OwnerUID, OwnerGID int
+	// RequireSplitDir (split-UID mode) requires the socket directory to be a
+	// real directory owned OwnerUID:OwnerGID with DirMode (02750), so the
+	// socket inherits the tool group, and requires both owner checks.
+	RequireSplitDir bool
 	// Handlers are the only actions answered.
 	Handlers map[string]Handler
 	// Logf reports refused peers (optional).
@@ -197,6 +201,14 @@ func Serve(opts Options) (*Server, error) {
 	}
 	if di.Mode().Perm()&0o002 != 0 && di.Mode()&os.ModeSticky == 0 {
 		return nil, fmt.Errorf("tool socket dir %s is world-writable without the sticky bit", dir)
+	}
+	if opts.RequireSplitDir {
+		if opts.OwnerUID < 0 || opts.OwnerGID < 0 {
+			return nil, errors.New("tool socket: split-UID mode needs the owner UID and GID checked")
+		}
+		if err := checkDir(dir, opts.OwnerUID, opts.OwnerGID); err != nil {
+			return nil, err
+		}
 	}
 	if info, err := os.Lstat(opts.Path); err == nil {
 		if info.Mode().Type() != os.ModeSocket {

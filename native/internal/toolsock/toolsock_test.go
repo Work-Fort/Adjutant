@@ -258,3 +258,48 @@ func TestPrepareDirRefusals(t *testing.T) {
 		t.Fatalf("mode %v", info.Mode())
 	}
 }
+
+func TestRequireSplitDir(t *testing.T) {
+	d := shortDir(t)
+	uid, gid := os.Geteuid(), os.Getegid()
+	base := Options{AllowedUIDs: []int{uid}, OwnerUID: uid, OwnerGID: gid, RequireSplitDir: true}
+
+	// Unchecked owner GID is refused in split-UID mode.
+	good := filepath.Join(d, "good")
+	if err := PrepareDir(good, uid, gid); err != nil {
+		t.Fatal(err)
+	}
+	o := base
+	o.Path, o.OwnerGID = filepath.Join(good, "tools.sock"), -1
+	if _, err := Serve(o); err == nil {
+		t.Fatal("split-UID socket served without a GID check")
+	}
+
+	// A plain 0700 directory (no setgid, wrong mode) is refused.
+	plain := filepath.Join(d, "plain")
+	_ = os.Mkdir(plain, 0o700)
+	o = base
+	o.Path = filepath.Join(plain, "tools.sock")
+	if _, err := Serve(o); err == nil {
+		t.Fatal("directory without mode 02750 accepted")
+	}
+	if _, err := os.Lstat(o.Path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("socket created in refused dir: %v", err)
+	}
+
+	// A directory with the wrong group is refused.
+	o = base
+	o.Path, o.OwnerGID = filepath.Join(good, "tools.sock"), gid+1
+	if _, err := Serve(o); err == nil {
+		t.Fatal("directory with unexpected group accepted")
+	}
+
+	// The prepared 02750 directory is accepted and the socket owner checked.
+	o = base
+	o.Path = filepath.Join(good, "tools.sock")
+	s, err := Serve(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+}

@@ -139,7 +139,7 @@ func TestNoticePerOutcome(t *testing.T) {
 				t.Fatalf("started %+v", j)
 			}
 			got := f.waitNotices(1)[0]
-			requireContains(t, got, append(tc.want, "not a message from a user", j.ID+" ("+tc.name+")", "Duration: ", "Full log: "+j.Log, "Command: ")...)
+			requireContains(t, got, append(tc.want, "not a message from a user", j.ID+" ("+tc.name+")", "Duration: ", "Full log: adjutant bg logs "+j.ID, "Command: ")...)
 			if time.Since(begin) > 8*time.Second {
 				t.Error("notice came late")
 			}
@@ -388,7 +388,10 @@ func TestInterruptedJobsAreReportedOnceAndNotRerun(t *testing.T) {
 			if len(got) != 1 {
 				t.Fatalf("notices after boot: %q", got)
 			}
-			requireContains(t, got[0], "not started again", "not a message from a user", a.ID+" (build)", b.ID, a.Log)
+			requireContains(t, got[0], "not started again", "not a message from a user", a.ID+" (build)", b.ID)
+			if strings.Contains(got[0], a.Log) {
+				t.Errorf("notice leaks the log path: %q", got[0])
+			}
 			if f.state(a.ID) != Interrupted || f.HandoffNotice() != "" {
 				t.Error("job still counts as running")
 			}
@@ -550,5 +553,17 @@ func TestRunningNamesListsOnlyRunningJobsByNameOrID(t *testing.T) {
 	}
 	if got := f.RunningNames(); len(got) != 1 {
 		t.Fatalf("after cancel: %q", got)
+	}
+}
+
+func TestNoticesOmitLogPath(t *testing.T) {
+	j := Job{ID: "job_abc", Command: "true", Log: "/var/lib/adjutant/state/jobs/job_abc.log", StartedAt: time.Now()}
+	for _, got := range []string{finishedNotice(j), interruptedNotice([]Job{j})} {
+		if strings.Contains(got, j.Log) || strings.Contains(got, "/var/lib/adjutant") {
+			t.Fatalf("notice leaks the runner log path: %q", got)
+		}
+	}
+	if got := finishedNotice(j); !strings.Contains(got, "adjutant bg logs job_abc") {
+		t.Fatalf("notice does not point at bg logs: %q", got)
 	}
 }

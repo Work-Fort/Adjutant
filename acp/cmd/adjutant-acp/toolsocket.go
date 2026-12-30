@@ -48,9 +48,11 @@ func serveToolSocket(cfg config.Config, handlers map[string]toolsock.Handler) (*
 	if split {
 		opts.AllowedUIDs = []int{spawn.ToolUID}
 		opts.OwnerUID, opts.OwnerGID = privdrop.RunnerUID, spawn.ToolGID
-		if os.Getenv(toolsock.EnvPath) != "" {
-			opts.OwnerGID = -1 // explicit path: the operator owns the directory setup
-		} else if !toolDirReady {
+		// The directory must be runner:tool-group 02750 and the socket
+		// runner:tool-group 0660, also for an explicit path (which the
+		// operator prepares; it is verified, not trusted).
+		opts.RequireSplitDir = true
+		if os.Getenv(toolsock.EnvPath) == "" && !toolDirReady {
 			return nil, os.ErrNotExist
 		}
 	} else {

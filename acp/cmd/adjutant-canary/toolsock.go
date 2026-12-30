@@ -99,7 +99,7 @@ func toolSocketChecks(ctx context.Context, exe, runDir string, dirErr error, add
 	var worker atomic.Bool
 	srv, err := toolsock.Serve(toolsock.Options{
 		Path: toolsock.DefaultPath, AllowedUIDs: []int{spawn.ToolUID},
-		OwnerUID: privdrop.RunnerUID, OwnerGID: spawn.ToolGID,
+		OwnerUID: privdrop.RunnerUID, OwnerGID: spawn.ToolGID, RequireSplitDir: true,
 		Handlers: map[string]toolsock.Handler{
 			cron.Action: func(p json.RawMessage) (any, error) {
 				if worker.Load() {

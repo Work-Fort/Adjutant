@@ -139,7 +139,7 @@ func (m *Manager) Logs(id string, max int64) (LogTail, error) {
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
-		return LogTail{}, err
+		return LogTail{}, fmt.Errorf("log of %s unavailable: %w", id, errors.Unwrap(err))
 	}
 	if !info.Mode().IsRegular() {
 		return LogTail{}, fmt.Errorf("log of %s is not a regular file", id)
@@ -148,7 +148,7 @@ func (m *Manager) Logs(id string, max int64) (LogTail, error) {
 	off := max64(0, size-max)
 	data, err := io.ReadAll(io.NewSectionReader(f, off, size-off))
 	if err != nil {
-		return LogTail{}, err
+		return LogTail{}, fmt.Errorf("log of %s unreadable: %w", id, errors.Unwrap(err))
 	}
 	return LogTail{Job: public(job), Text: strings.ToValidUTF8(string(data), "�"), Size: size, Truncated: off > 0}, nil
 }

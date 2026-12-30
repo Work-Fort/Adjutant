@@ -3,7 +3,9 @@
 package jobs
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"strings"
 	"time"
 )
@@ -21,11 +23,16 @@ const (
 // finishedNotice wakes the agent after j ended by itself or timed out.
 func finishedNotice(j Job) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s\nJob: %s\nCommand: %s\nResult: %s\nDuration: %s\nFull log: %s\n",
-		noticeHeader, j.label(), oneLine(j.Command), j.result(), j.duration(), j.Log)
+	fmt.Fprintf(&b, "%s\nJob: %s\nCommand: %s\nResult: %s\nDuration: %s\nFull log: adjutant bg logs %s\n",
+		noticeHeader, j.label(), oneLine(j.Command), j.result(), j.duration(), j.ID)
 	output, err := excerpt(j.Log, noticeHeadBytes, noticeTailBytes)
 	switch {
 	case err != nil:
+		// Name the cause only: the error's path is a private runner path.
+		var pe *fs.PathError
+		if errors.As(err, &pe) {
+			err = pe.Err
+		}
 		fmt.Fprintf(&b, "Output: unreadable (%v)", err)
 	case strings.TrimSpace(output) == "":
 		b.WriteString("Output: none")
@@ -46,7 +53,7 @@ func interruptedNotice(interrupted []Job) string {
 func describe(list []Job) string {
 	var b strings.Builder
 	for _, j := range list {
-		fmt.Fprintf(&b, "- %s, started %s, log %s: %s\n", j.label(), j.StartedAt.UTC().Format(time.RFC3339), j.Log, oneLine(j.Command))
+		fmt.Fprintf(&b, "- %s, started %s: %s\n", j.label(), j.StartedAt.UTC().Format(time.RFC3339), oneLine(j.Command))
 	}
 	return b.String()
 }
