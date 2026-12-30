@@ -55,6 +55,7 @@ case "${suite}" in
     ;;
   native-root)
     root_test native ./internal/privdrop TestDropAllThreads
+    root_test native ./internal/device TestRootADBKeyIsolation
     ;;
   acp-root)
     root_test acp ./internal/privdrop TestDropAllThreads
@@ -62,6 +63,7 @@ case "${suite}" in
     root_test acp ./cmd/adjutant-acp TestRootStartKeepsProviderFolders
     root_test acp ./cmd/adjutant-acp TestRootStartIdentity
     root_test acp ./internal/claudebackup TestToolUserCannotTouchBackup
+    root_test acp ./internal/device TestRootADBKeyIsolation
     ;;
   canary)
     # Disposable job VM only (design wi_b3fc4cb1 §9): for each runtime the real

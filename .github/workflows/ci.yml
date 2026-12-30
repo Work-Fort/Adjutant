@@ -100,6 +100,12 @@ jobs:
           go test -c -o "$RUNNER_TEMP/privdrop.test" ./internal/privdrop
           sudo "$RUNNER_TEMP/privdrop.test" -test.run '^TestDropAllThreads$' -test.v
 
+      - name: Persistent ADB key out of the tools' reach (as root)
+        run: |
+          dir="$(mktemp -d)"
+          go test -c -o "$dir/device.test" ./internal/device
+          sudo ADJUTANT_ROOT_TEST=1 "$dir/device.test" -test.run '^TestRootADBKeyIsolation$' -test.v
+
       - name: Full drop, and provider folders after the drop (as root)
         if: matrix.variant == 'acp'
         run: |
