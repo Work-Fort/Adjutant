@@ -80,3 +80,33 @@ func TestBurstInboxCoalesces(t *testing.T) {
 		t.Fatalf("unexpected drained bursts: %q", got)
 	}
 }
+
+// Reaction wakes (Sharkfin v0.180.2 line format) never preempt, even from a
+// person in #human-needed or when the excerpt mentions the agent.
+func TestReactionLinesDoNotPreempt(t *testing.T) {
+	for _, burst := range []string{
+		`[#human-needed#42] kazw (user) reacted 👍 to your message: "please look"`,
+		`[#adjutant#7] kazw (user) reacted 🎉 to your message: "@adjutant-dev done"`,
+		`[#adjutant#7] kazw (user) reacted 👀 to your message: "@adjutant shipped"`,
+		`[dm:kazw#3] kazw (user) reacted ✅ to your message: "kazw (user): @adjutant-dev hi"`,
+		`[#human-needed#42] kazw (user) reacted 👍 to your message`,
+		`[id=501] #human-needed kazw (user) reacted 👍 to your message`,
+	} {
+		if IsUrgentHumanMention(burst, "adjutant-dev", "adjutant") {
+			t.Errorf("reaction preempts: %q", burst)
+		}
+	}
+	// A real mention in the same burst still preempts.
+	burst := `[#adjutant#7] kazw (user) reacted 👍 to your message: "x"` + "\n" + `[#adjutant#8] kazw (user): @adjutant-dev now`
+	if !IsUrgentHumanMention(burst, "adjutant-dev", "adjutant") {
+		t.Fatal("mention next to a reaction does not preempt")
+	}
+}
+
+// Rendered from the JSON frame the runner reads, a reaction does not preempt.
+func TestRenderedReactionFrameDoesNotPreempt(t *testing.T) {
+	frame := `{"type":"reaction","reaction_id":12,"target_id":900,"target_seq":42,"emoji":"👍","from":"kazw","from_type":"user","channel":"human-needed"}`
+	if got := formatBurst(frame); IsUrgentHumanMention(got, "adjutant-dev", "adjutant") {
+		t.Fatalf("reaction preempts: %q", got)
+	}
+}

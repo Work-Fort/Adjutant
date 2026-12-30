@@ -82,3 +82,37 @@ func TestFollowerIgnoresReactionFrames(t *testing.T) {
 		t.Fatalf("got %+v", msgs)
 	}
 }
+
+// Follower.lastID (the --since of a restarted watch) follows message IDs
+// only: reaction IDs, larger or smaller, never move it, and a message after
+// a reaction still moves it.
+func TestFollowerLastIDOnlyFromMessages(t *testing.T) {
+	f := &Follower{opts: FollowerOptions{Identity: "dev"}}
+	// Sharkfin v0.180.2 --format json reaction frames have no top-level id.
+	big := `{"type":"reaction","reaction_id":99999,"target_id":99999,"target_seq":4,"emoji":"👍","from":"kaz","from_type":"user","channel":"c"}`
+	small := `{"type":"reaction","reaction_id":1,"target_id":1,"target_seq":1,"emoji":"🎉","from":"kaz","from_type":"user","channel":"c"}`
+	for _, step := range []struct {
+		line string
+		want int64
+	}{
+		{msgLine(10, 1, "c", "channel", "x", "@dev one"), 10},
+		{big, 10},
+		{`{"type":"reaction_cursor","reaction_id":99999}`, 10},
+		{small, 10},
+		{msgLine(11, 2, "c", "channel", "x", "chatter"), 11},
+		{big, 11},
+		{msgLine(12, 3, "c", "channel", "x", "@dev two"), 12},
+	} {
+		f.receive([]byte(step.line))
+		if f.lastID != step.want {
+			t.Fatalf("after %s: lastID %d, want %d", step.line, f.lastID, step.want)
+		}
+	}
+	if f.unread != 0 {
+		t.Fatalf("%d unreadable lines", f.unread)
+	}
+	msgs, _ := f.Take()
+	if len(msgs) != 2 || msgs[0].ID != 10 || msgs[1].ID != 12 {
+		t.Fatalf("got %+v", msgs)
+	}
+}
