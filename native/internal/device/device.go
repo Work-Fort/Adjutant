@@ -5,6 +5,9 @@
 // the VM runs (watch.go); without that file, NEXUS_DEVICE_ADB holds the ADB TCP
 // address of one phone at startup. Nexus also shares the agent's persistent ADB
 // key pair at /run/workfort-adb; without it no phone is attached (key.go).
+// The snapshot also lends serial ports (RFC 2217) and browsers
+// (workfort.scope.v1): the runner only selects them through NEXUS_DEVICE_SERIAL
+// and NEXUS_DEVICE_BROWSER, and they never touch adb.
 // Programs the runner starts inherit the variables set here. The package is the same in adjutant-native and adjutant-acp.
 package device
 

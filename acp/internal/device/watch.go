@@ -32,7 +32,16 @@ const (
 	// raises no inotify event in the VM (Kata virtiofs), so it is polled.
 	DefaultPoll = 2 * time.Second
 
+	// SerialAddrEnv is the literal <ip>:<port> of the one RFC 2217 serial port
+	// lent to this VM (rfc2217://<ip>:<port>); unset with none or several.
+	SerialAddrEnv = "NEXUS_DEVICE_SERIAL"
+	// BrowserAddrEnv is the literal <ip>:<port> of the one workfort.scope.v1
+	// browser lent to this VM; unset with none or several.
+	BrowserAddrEnv = "NEXUS_DEVICE_BROWSER"
+
 	kindADB         = "adb"
+	kindSerial      = "serial"
+	kindBrowser     = "browser"
 	maxSnapshotSize = 1 << 20
 	maxRetryDelay   = time.Minute
 	rereadDelay     = 50 * time.Millisecond
@@ -95,13 +104,14 @@ type watcher struct {
 	start      retry  // failed starts of the server
 	phones     map[string]*phone
 	want       map[string]string // lent now: endpoint to lease ID
+	guests     map[string]string // guest kind to its selected endpoint, as last set
 	lastState  string            // last logged snapshot state
 	readFailed bool
 }
 
 func newWatcher(o Options) *watcher {
 	o.defaults()
-	w := &watcher{o: o, retryDelay: o.RetryDelay, phones: map[string]*phone{}}
+	w := &watcher{o: o, retryDelay: o.RetryDelay, phones: map[string]*phone{}, guests: map[string]string{}}
 	if w.retryDelay == 0 {
 		w.retryDelay = DefaultRetryDelay
 	}
@@ -114,6 +124,7 @@ func newWatcher(o Options) *watcher {
 // connect at once.
 func (w *watcher) boot(ctx context.Context) {
 	if _, err := os.Stat(w.o.File); errors.Is(err, fs.ErrNotExist) {
+		w.updateGuests(&snapshot{}) // only a snapshot selects serial and browser
 		w.attachEnv(ctx)
 		return
 	}
@@ -177,6 +188,7 @@ func (w *watcher) step(ctx context.Context) time.Duration {
 	data, err := w.read()
 	if !w.adopted {
 		if errors.Is(err, fs.ErrNotExist) {
+			w.updateGuests(&snapshot{})
 			if w.envPending {
 				w.attachEnv(ctx)
 			}
@@ -192,9 +204,17 @@ func (w *watcher) step(ctx context.Context) time.Duration {
 		snap = &snapshot{}
 		w.logState(fmt.Sprintf("no usable device snapshot, no phone is lent: %v", err))
 	} else {
-		w.logState(fmt.Sprintf("device snapshot revision %d: %d phone(s) lent", snap.revision, len(snap.phones)))
+		state := fmt.Sprintf("device snapshot revision %d: %d phone(s), %d serial port(s), %d browser(s) lent",
+			snap.revision, len(snap.phones), len(snap.guests[kindSerial]), len(snap.guests[kindBrowser]))
+		for _, g := range guestKinds {
+			if err := snap.guestErr[g.kind]; err != nil {
+				state += fmt.Sprintf("; %s entries are unusable: %v", g.kind, err)
+			}
+		}
+		w.logState(state)
 	}
 	w.want = snap.phones
+	w.updateGuests(snap) // serial and browser do not wait for adb
 
 	w.updateEnv() // first, so that nothing new selects a removed phone
 	w.disconnectRemoved(ctx)
@@ -322,6 +342,40 @@ func (w *watcher) updateEnv() {
 	}
 }
 
+// guestKinds are the kinds the runner selects through a variable only: it
+// connects to none of them, and they never touch adb.
+var guestKinds = []struct{ kind, env string }{
+	{kindSerial, SerialAddrEnv},
+	{kindBrowser, BrowserAddrEnv},
+}
+
+// updateGuests selects the serial port and the browser when exactly one of
+// its kind is lent, and clears the selection otherwise.
+func (w *watcher) updateGuests(snap *snapshot) {
+	for _, g := range guestKinds {
+		selected, lease := "", ""
+		if len(snap.guests[g.kind]) == 1 {
+			for addr, l := range snap.guests[g.kind] {
+				selected, lease = addr, l
+			}
+		}
+		if prev := w.guests[g.kind]; prev != selected+" "+lease {
+			switch {
+			case selected != "":
+				w.o.Logf("device: %s %s is lent (lease %s); %s selects it", g.kind, selected, lease, g.env)
+			case prev != "":
+				w.o.Logf("device: %s %s is no longer selected (%d lent)", g.kind, strings.Fields(prev)[0], len(snap.guests[g.kind]))
+			}
+		}
+		if selected == "" {
+			delete(w.guests, g.kind)
+		} else {
+			w.guests[g.kind] = selected + " " + lease
+		}
+		w.setenv(g.env, selected)
+	}
+}
+
 // setenv sets or, for "", removes a variable: adb takes an empty
 // ANDROID_SERIAL for the name of a phone.
 func (w *watcher) setenv(key, value string) {
@@ -363,14 +417,20 @@ func (w *watcher) delay(expiry time.Time) time.Duration {
 
 // snapshot is what the runner uses of a RemoteDeviceEndpointSnapshot.
 type snapshot struct {
-	revision   uint64
-	phones     map[string]string // unexpired adb endpoints: endpoint to lease ID
-	nextExpiry time.Time         // the first of them to expire; zero if none does
+	revision uint64
+	phones   map[string]string // unexpired adb endpoints: endpoint to lease ID
+	// unexpired serial and browser endpoints, by kind: endpoint to lease ID
+	guests map[string]map[string]string
+	// why a guest kind was dropped; its endpoints are then all left out
+	guestErr   map[string]error
+	nextExpiry time.Time // the first endpoint to expire; zero if none does
 }
 
 // parseSnapshot decodes and checks a snapshot. One bad adb entry makes the
-// whole snapshot invalid; entries of other kinds are ignored. Unknown fields are
-// ignored too, so that a newer Nexus can add some without disconnecting phones.
+// whole snapshot invalid. One bad serial or browser entry drops every endpoint
+// of its kind but leaves the phones alone. Entries of other kinds are ignored.
+// Unknown fields are ignored too, so that a newer Nexus can add some without
+// disconnecting phones.
 func parseSnapshot(data []byte, now time.Time) (*snapshot, error) {
 	var msg nexusv1.RemoteDeviceEndpointSnapshot
 	if err := wire.Unmarshal(data, &msg); err != nil {
@@ -379,32 +439,81 @@ func parseSnapshot(data []byte, now time.Time) (*snapshot, error) {
 	if msg.GetRevision() == 0 {
 		return nil, errors.New("revision 0 is invalid")
 	}
-	s := &snapshot{revision: msg.GetRevision(), phones: map[string]string{}}
+	s := &snapshot{
+		revision: msg.GetRevision(),
+		phones:   map[string]string{},
+		guests:   map[string]map[string]string{kindSerial: {}, kindBrowser: {}},
+		guestErr: map[string]error{},
+	}
+	var expiries []struct {
+		kind string
+		at   time.Time
+	}
 	for _, e := range msg.GetEndpoints() {
-		if e.GetKind() != kindADB {
-			continue
-		}
-		if err := validEndpoint(e.GetEndpoint()); err != nil {
-			return nil, err
-		}
-		if e.GetExpiresAt() != "" {
-			expiry, err := time.Parse(time.RFC3339, e.GetExpiresAt())
-			if err != nil {
-				return nil, fmt.Errorf("expires_at of %s is not an RFC 3339 time", e.GetEndpoint())
-			}
-			if !expiry.After(now) {
+		kind := e.GetKind()
+		var into map[string]string
+		switch kind {
+		case kindADB:
+			into = s.phones
+		case kindSerial, kindBrowser:
+			if s.guestErr[kind] != nil {
 				continue
 			}
-			if s.nextExpiry.IsZero() || expiry.Before(s.nextExpiry) {
-				s.nextExpiry = expiry
+			into = s.guests[kind]
+		default:
+			continue
+		}
+		active, expiry, err := parseEndpoint(e, now)
+		if err == nil {
+			if _, dup := into[e.GetEndpoint()]; dup && active {
+				err = fmt.Errorf("%s is listed twice", e.GetEndpoint())
 			}
 		}
-		if _, dup := s.phones[e.GetEndpoint()]; dup {
-			return nil, fmt.Errorf("%s is listed twice", e.GetEndpoint())
+		if err != nil {
+			if kind == kindADB {
+				return nil, err
+			}
+			s.guestErr[kind] = err
+			s.guests[kind] = map[string]string{}
+			continue
 		}
-		s.phones[e.GetEndpoint()] = e.GetLeaseId()
+		if !active {
+			continue
+		}
+		if !expiry.IsZero() {
+			expiries = append(expiries, struct {
+				kind string
+				at   time.Time
+			}{kind, expiry})
+		}
+		into[e.GetEndpoint()] = e.GetLeaseId()
+	}
+	for _, x := range expiries {
+		if s.guestErr[x.kind] == nil && (s.nextExpiry.IsZero() || x.at.Before(s.nextExpiry)) {
+			s.nextExpiry = x.at
+		}
 	}
 	return s, nil
+}
+
+// parseEndpoint checks one entry. It reports whether the lease is still active
+// and when it expires: zero for until_revoked, and for an older Nexus that
+// sends neither field (the lease then lasts while it is listed).
+func parseEndpoint(e *nexusv1.RemoteDeviceEndpoint, now time.Time) (bool, time.Time, error) {
+	if err := validEndpoint(e.GetEndpoint()); err != nil {
+		return false, time.Time{}, err
+	}
+	if e.GetExpiresAt() == "" {
+		return true, time.Time{}, nil
+	}
+	if e.GetUntilRevoked() {
+		return false, time.Time{}, fmt.Errorf("%s is until_revoked and has expires_at", e.GetEndpoint())
+	}
+	expiry, err := time.Parse(time.RFC3339, e.GetExpiresAt())
+	if err != nil {
+		return false, time.Time{}, fmt.Errorf("expires_at of %s is not an RFC 3339 time", e.GetEndpoint())
+	}
+	return expiry.After(now), expiry, nil
 }
 
 // validEndpoint accepts only a literal <ip>:<port>, written the way adb names

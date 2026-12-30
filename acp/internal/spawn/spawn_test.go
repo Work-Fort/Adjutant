@@ -262,6 +262,7 @@ var leadVM = []struct {
 	// Nexus CLI.
 	{"NEXUS_URL", true}, {"NEXUS_CA_CERT", true}, {"NEXUS_CLIENT_CERT", true},
 	{"NEXUS_CLIENT_KEY", true}, {"NEXUS_VM_ID", true}, {"NEXUS_DEVICE_ADB", true},
+	{"NEXUS_DEVICE_SERIAL", true}, {"NEXUS_DEVICE_BROWSER", true},
 	{"ANDROID_SERIAL", true},
 	// Tool caches and settings.
 	{"GOCACHE", true}, {"GOPATH", true}, {"GOFLAGS", true}, {"GOMODCACHE", true},
