@@ -108,9 +108,9 @@ func TestServerCompactionRequestAndResponse(t *testing.T) {
 // the context size is the last message iteration.
 func TestServerCompactionUsageBillingVersusContext(t *testing.T) {
 	for name, tc := range map[string]struct {
-		iterations                                   string
+		iterations                                 string
 		prompt, completion, total, context, cached int
-		cachedSet                                    bool
+		cachedSet                                  bool
 	}{
 		"mixed iterations":   {mixedIterations, 30 + 180000 + 500, 7 + 900, 30 + 180000 + 500 + 7 + 900, 30, 500, true},
 		"missing iterations": {"", 30, 7, 37, 30, 0, false},
