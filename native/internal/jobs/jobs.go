@@ -23,6 +23,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/Work-Fort/Adjutant/native/internal/guard"
@@ -66,7 +67,7 @@ type Job struct {
 	Timeout   time.Duration `json:"timeout"`
 	StartedAt time.Time     `json:"started_at"`
 	EndedAt   time.Time     `json:"ended_at,omitzero"`
-	Log       string        `json:"log"`
+	Log       string        `json:"log,omitempty"` // private; never sent over the tool socket
 	// Reported is set once the agent needs no (further) notice about the job.
 	Reported bool `json:"reported,omitempty"`
 }
@@ -134,7 +135,7 @@ func Open(opts Options) *Manager {
 		case e.State == Interrupted:
 			interrupted = append(interrupted, e.Job)
 		default:
-			opts.Notify(finishedNotice(e.Job))
+			opts.Notify(m.finishedNotice(e.Job))
 		}
 		e.Reported = true
 	}
@@ -184,7 +185,7 @@ func (m *Manager) Start(name, command string, timeout time.Duration) (Job, error
 		return Job{}, fmt.Errorf("%d background jobs are already running (limit %d); wait for one to end or cancel one", n, m.opts.MaxJobs)
 	}
 	if err := os.MkdirAll(m.dir, 0o700); err != nil {
-		return Job{}, err
+		return Job{}, m.pathFree("start job: create the job log", err)
 	}
 	id := newID()
 	e := &entry{
@@ -196,7 +197,7 @@ func (m *Manager) Start(name, command string, timeout time.Duration) (Job, error
 	}
 	out, err := createLog(e.Log, m.opts.LogMaxBytes)
 	if err != nil {
-		return Job{}, fmt.Errorf("create log: %w", err)
+		return Job{}, m.pathFree("start job: create the job log", err)
 	}
 	ctx, stop := context.WithTimeout(context.Background(), timeout)
 	e.stop = stop
@@ -215,7 +216,7 @@ func (m *Manager) Start(name, command string, timeout time.Duration) (Job, error
 		_ = os.Remove(e.Log)
 		m.jobs = m.jobs[:len(m.jobs)-1]
 		m.saveLocked()
-		return Job{}, fmt.Errorf("start job: %w", err)
+		return Job{}, m.pathFree("start job", err)
 	}
 	m.opts.Logf("jobs: started %s (timeout %s)", m.logLabel(e.Job), timeout)
 	if m.opts.Started != nil {
@@ -229,6 +230,26 @@ func (m *Manager) Start(name, command string, timeout time.Duration) (Job, error
 		}
 	})
 	return e.Job, nil
+}
+
+// pathFree logs err in full runner-side and returns what a tool may see: err
+// itself when it names no runner file, so that sentinels such as
+// hold.ErrLatched still match, or else a cause without the path.
+func (m *Manager) pathFree(what string, err error) error {
+	m.opts.Logf("jobs: %s: %v", what, err)
+	var pe *fs.PathError
+	var le *os.LinkError
+	msg := err.Error()
+	if errors.As(err, &pe) || errors.As(err, &le) || strings.Contains(msg, m.dir) ||
+		(m.opts.StateDir != "" && strings.Contains(msg, m.opts.StateDir)) {
+		cause := "file system error"
+		var errno syscall.Errno
+		if errors.As(err, &errno) {
+			cause = errno.Error()
+		}
+		return fmt.Errorf("%s: %s (details in the runner log)", what, cause)
+	}
+	return fmt.Errorf("%s: %w", what, err)
 }
 
 // logLabel names a job in the log.
@@ -276,7 +297,7 @@ func (m *Manager) wait(ctx context.Context, e *entry, cmd *exec.Cmd, out *logFil
 	if !e.Reported && e.State != Interrupted {
 		// Saved by the inbox before the job is marked; a crash in between
 		// repeats the notice instead of losing it.
-		m.opts.Notify(finishedNotice(e.Job))
+		m.opts.Notify(m.finishedNotice(e.Job))
 		e.Reported = true
 	}
 	m.pruneLocked()
@@ -392,7 +413,7 @@ func (m *Manager) pruneLocked() {
 	})
 	known := make(map[string]bool, len(m.jobs))
 	for _, e := range m.jobs {
-		known[filepath.Base(e.Log)] = true
+		known[e.ID+".log"] = true
 	}
 	logs, _ := filepath.Glob(filepath.Join(m.dir, "*.log"))
 	for _, path := range logs {
@@ -419,6 +440,12 @@ func (m *Manager) load() {
 		return
 	}
 	for _, j := range saved {
+		// The log path is derived from the ID, never taken from the file.
+		if !validJobID.MatchString(j.ID) {
+			m.opts.Logf("jobs: ignoring saved job with invalid ID %q", j.ID)
+			continue
+		}
+		j.Log = filepath.Join(m.dir, j.ID+".log")
 		m.jobs = append(m.jobs, &entry{Job: j})
 	}
 }

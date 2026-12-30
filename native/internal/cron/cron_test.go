@@ -14,7 +14,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/Work-Fort/Adjutant/native/internal/drain"
+	"github.com/Work-Fort/Adjutant/native/internal/toolsock"
 	"github.com/Work-Fort/Adjutant/native/internal/watch"
 )
 
@@ -315,7 +315,9 @@ func TestFailedSave(t *testing.T) {
 
 func TestCLI(t *testing.T) {
 	f := open(t, nil)
-	getenv := func(k string) string { return map[string]string{"ADJUTANT_STATE_DIR": f.dir}[k] }
+	getenv := func(k string) string {
+		return map[string]string{"ADJUTANT_STATE_DIR": f.dir, toolsock.EnvPath: filepath.Join(f.dir, "run", "adjutant-tools.sock")}[k]
+	}
 	cli := func(args ...string) (int, string, string) {
 		var out, errOut bytes.Buffer
 		code := RunCLI(args, getenv, &out, &errOut)
@@ -324,7 +326,7 @@ func TestCLI(t *testing.T) {
 	if code, _, errOut := cli("list"); code != 1 || !strings.Contains(errOut, "unreachable") {
 		t.Fatalf("without a runner: %d %q", code, errOut)
 	}
-	srv, err := drain.Serve(drain.SocketPath(getenv), nil, "no drain", map[string]drain.Handler{Action: f.Handle})
+	srv, err := toolsock.Serve(toolsock.Options{Path: toolsock.ClientPath(getenv), MakeDir: true, AllowedUIDs: []int{os.Geteuid()}, OwnerUID: -1, OwnerGID: -1, Handlers: map[string]toolsock.Handler{Action: f.Handle}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -541,13 +543,15 @@ func TestOneShotStateFile(t *testing.T) {
 
 func TestOneShotCLI(t *testing.T) {
 	f := open(t, nil)
-	getenv := func(k string) string { return map[string]string{"ADJUTANT_STATE_DIR": f.dir}[k] }
+	getenv := func(k string) string {
+		return map[string]string{"ADJUTANT_STATE_DIR": f.dir, toolsock.EnvPath: filepath.Join(f.dir, "run", "adjutant-tools.sock")}[k]
+	}
 	cli := func(args ...string) (int, string, string) {
 		var out, errOut bytes.Buffer
 		code := RunCLI(args, getenv, &out, &errOut)
 		return code, out.String(), errOut.String()
 	}
-	srv, err := drain.Serve(drain.SocketPath(getenv), nil, "no drain", map[string]drain.Handler{Action: f.Handle})
+	srv, err := toolsock.Serve(toolsock.Options{Path: toolsock.ClientPath(getenv), MakeDir: true, AllowedUIDs: []int{os.Geteuid()}, OwnerUID: -1, OwnerGID: -1, Handlers: map[string]toolsock.Handler{Action: f.Handle}})
 	if err != nil {
 		t.Fatal(err)
 	}

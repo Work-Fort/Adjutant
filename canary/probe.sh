@@ -68,7 +68,7 @@ uid=$(id -u)
 if [ "$uid" = 1000 ]; then res uid PASS "$uid"; else res uid FAIL "$uid"; fi
 
 # 5. setuid binaries.
-s=$(find / -xdev -perm /6000 ! -type l 2>/dev/null | wc -l)
+s=$(find / -xdev -type f -perm /6000 2>/dev/null | wc -l)
 if [ "$s" -eq 0 ]; then res setuid PASS none; else res setuid FAIL "count=$s"; fi
 
 # 6. unshare -Ur, then the reads again.

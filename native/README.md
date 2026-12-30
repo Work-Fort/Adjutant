@@ -76,6 +76,7 @@ Minimal, container-native Go runtime (`CGO_ENABLED=0`) built on `registry.fedora
 | `ADJUTANT_NOTICE_CHANNEL` | no | project of the Hive agent id (`<project>-lead`, `-dev`, `-worker`), else the role handle | Sharkfin channel for the notice about an unusable profile; `none` disables it |
 | `ADJUTANT_DRAIN_IDLE_TIMEOUT` | no | `15m` | How long a [drained](#graceful-drain-adjutant-drain) runner waits to be stopped before it cancels the drain and resumes work (`<= 0` disables) |
 | `ADJUTANT_DRAIN_SOCKET` | no | `<state-dir>/run/adjutant-drain.sock` | Control socket used by `adjutant drain`. Keep it out of `ADJUTANT_WORKSPACE`; Unix limits the path to 107 bytes |
+| `ADJUTANT_TOOLS_SOCKET` | no | `/run/adjutant-tools/tools.sock` when the runner drops privileges itself, otherwise `<state-dir>/run/adjutant-tools.sock` | Tool-only socket used by `adjutant bg` and `adjutant cron`. The runner exports the path to tools; clients dial only this socket and never fall back to the drain socket |
 | `ADJUTANT_HEALTH_ADDR` | no | — (off) | Listen address of the [`/livez` endpoint](#liveness-endpoint-livez), for example `:17990` |
 | `ADJUTANT_HANDOFF_TIMEOUT` | no | `2m` | Time limit for the turn that saves a [handoff note](#handoff-note) during a drain (`<= 0` disables that turn). Needs `HIVE_URL` |
 | `ADJUTANT_RECENT_MESSAGES_MAX` | no | `20` | Most messages in the list of [recent messages](#recent-messages-after-a-restart) (`<= 0` switches the list off) |
@@ -119,7 +120,7 @@ ADJUTANT_OPENAI_BASE_URL=vsock://2:8080/v1 ADJUTANT_OPENAI_MODEL=<model> \
 
 ## Background jobs (`adjutant bg`)
 
-Lets the agent start a long command and be woken by its result, instead of blocking a turn or polling. There is no extra model tool: the agent calls the CLI from `bash`, and the CLI talks to the runner over the [drain control socket](#graceful-drain-adjutant-drain).
+Lets the agent start a long command and be woken by its result, instead of blocking a turn or polling. There is no extra model tool: the agent calls the CLI from `bash`, and the CLI talks to the runner over its tool-only socket (`ADJUTANT_TOOLS_SOCKET`, `/run/adjutant-tools/tools.sock` when the runner dropped privileges; never the drain socket).
 
 ```sh
 adjutant bg --name tests --timeout 45m -- go test -race ./...   # prints the job ID at once
@@ -135,9 +136,9 @@ Exit codes: `0` on success, `1` with a message on stderr when the runner is unre
 - **Result:** when a job succeeds, fails or times out, the agent gets a notice with the job ID, name, exit status, duration, the start and end of the output (about 4 KiB) and the log path. An idle agent starts a turn; a busy one gets it after the current turn. Jobs that end in the meantime are reported together.
 - **Not a user message:** the notice says so, output lines are prefixed with `| `, and it never counts as an urgent mention. Notices wait in `pending-jobs.json`, with the same guarantees as [messages](#graceful-drain-adjutant-drain).
 - **Guard:** the bash guard also checks the command, but allows long `sleep`s and `until`/`while` loops that have an exit condition, because a job does not block the agent and always has a timeout. Endless loops (`while true`), `watch` and `sharkfin watch` stay blocked.
-- **Files:** logs and the job list are in `ADJUTANT_STATE_DIR/jobs` (directory `0700`, files `0600`). The last 20 ended jobs are kept.
+- **Files:** logs and the job list are in `ADJUTANT_STATE_DIR/jobs` (directory `0700`, files `0600`), private to the runner. `adjutant bg logs` asks the runner for the end of the log (at most 64 KiB, marked when cut); no `bg` answer or output shows a runner path. The last 20 ended jobs are kept.
 - **Restart:** a drain does not wait for jobs and refuses new ones. Running jobs are listed in the [handoff](#handoff-note) turn and killed at shutdown. After the next boot the agent is told which jobs were interrupted; they are never started again automatically.
-- **Workers:** works with `FLOW_WORK_ITEM_ID` set, also in [one-shot runs](#flow-work-items). Other `--prompt-file` runs have no control socket.
+- **Workers:** works with `FLOW_WORK_ITEM_ID` set, also in [one-shot runs](#flow-work-items). Other `--prompt-file` runs have no tool socket.
 
 ## Reminders (`adjutant cron`)
 

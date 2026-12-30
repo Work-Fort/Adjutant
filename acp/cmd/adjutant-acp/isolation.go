@@ -41,6 +41,7 @@ func setupIsolation() {
 	}
 	claudeBackupState = backupState
 	prepareClaudeBackupDir(backupState)
+	prepareToolSocketDir()
 	isolation = privdrop.Setup()
 	if isolation.Err != nil {
 		spawn.Block(isolation.Err)

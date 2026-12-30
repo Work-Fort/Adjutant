@@ -33,6 +33,7 @@ import (
 	"github.com/Work-Fort/Adjutant/acp/internal/acpclient"
 	"github.com/Work-Fort/Adjutant/acp/internal/privdrop"
 	"github.com/Work-Fort/Adjutant/acp/internal/spawn"
+	"github.com/Work-Fort/Adjutant/acp/internal/toolsock"
 )
 
 const stubArg = "__adjutant-canary-stub-agent"
@@ -320,6 +321,7 @@ func main() {
 		os.Exit(stubAgent(os.Args[2:]))
 	}
 	privdrop.RunHelper(os.Args)
+	runToolClient(os.Args)
 	flag.Parse()
 	os.Exit(run())
 }
@@ -381,6 +383,8 @@ func run() int {
 	}()
 	ws := tw.Dir
 
+	// The tool socket directory is made as root, before the drop.
+	toolDirErr := toolsock.PrepareDir(toolsock.DefaultDir, privdrop.RunnerUID, spawn.ToolGID)
 	if *breakMode != "nodrop" {
 		res := privdrop.Setup()
 		add("privdrop/setup", res.Err == nil, errStr(res.Err))
@@ -458,6 +462,8 @@ func run() int {
 	rm := spawn.Tool(context.Background(), "rm", []string{"-rf", outDir}, spawn.Options{Dir: "/"})
 	rm.Run()
 	os.RemoveAll(outDir)
+
+	toolSocketChecks(context.Background(), exe, runDir, toolDirErr, add)
 
 	clean, left := privdrop.Reaper(context.Background(), func(ctx context.Context, args ...string) *exec.Cmd {
 		return spawn.Tool(ctx, exe, args, spawn.Options{Dir: "/"})

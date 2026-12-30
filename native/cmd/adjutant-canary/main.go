@@ -30,6 +30,7 @@ import (
 	"github.com/Work-Fort/Adjutant/native/internal/privdrop"
 	"github.com/Work-Fort/Adjutant/native/internal/shell"
 	"github.com/Work-Fort/Adjutant/native/internal/spawn"
+	"github.com/Work-Fort/Adjutant/native/internal/toolsock"
 )
 
 var (
@@ -51,6 +52,7 @@ var wsDir string
 func main() {
 	spawn.RunHelper(os.Args)
 	privdrop.RunHelper(os.Args)
+	runToolClient(os.Args)
 	flag.Parse()
 	os.Exit(run())
 }
@@ -118,6 +120,8 @@ func run() int {
 	os.Setenv("CANARY_RUNNER_MARKER", mEnv)
 	os.Setenv("ADJUTANT_WORKER_TRACE_JSON", `{"capability":"`+mEnv+`"}`)
 
+	// The tool socket directory is made as root, before the drop.
+	toolDirErr := toolsock.PrepareDir(toolsock.DefaultDir, privdrop.RunnerUID, spawn.ToolGID)
 	if *breakMode != "nodrop" {
 		res := privdrop.Setup()
 		add("privdrop/setup", res.Err == nil, errStr(res.Err))
@@ -230,6 +234,7 @@ func run() int {
 		}
 	}
 
+	toolSocketChecks(ctx, exe, runDir, toolDirErr, add)
 	positive(ctx, extra, exe, add)
 
 	rep.Pass = len(rep.Checks) > 0

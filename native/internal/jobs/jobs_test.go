@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Work-Fort/Adjutant/native/internal/drain"
+	"github.com/Work-Fort/Adjutant/native/internal/toolsock"
 )
 
 type fixture struct {
@@ -139,7 +139,7 @@ func TestNoticePerOutcome(t *testing.T) {
 				t.Fatalf("started %+v", j)
 			}
 			got := f.waitNotices(1)[0]
-			requireContains(t, got, append(tc.want, "not a message from a user", j.ID+" ("+tc.name+")", "Duration: ", "Full log: "+j.Log, "Command: ")...)
+			requireContains(t, got, append(tc.want, "not a message from a user", j.ID+" ("+tc.name+")", "Duration: ", "Log tail: adjutant bg logs "+j.ID, "Command: ")...)
 			if time.Since(begin) > 8*time.Second {
 				t.Error("notice came late")
 			}
@@ -388,7 +388,10 @@ func TestInterruptedJobsAreReportedOnceAndNotRerun(t *testing.T) {
 			if len(got) != 1 {
 				t.Fatalf("notices after boot: %q", got)
 			}
-			requireContains(t, got[0], "not started again", "not a message from a user", a.ID+" (build)", b.ID, a.Log)
+			requireContains(t, got[0], "not started again", "not a message from a user", a.ID+" (build)", b.ID)
+			if strings.Contains(got[0], a.Log) {
+				t.Errorf("notice leaks the log path: %q", got[0])
+			}
 			if f.state(a.ID) != Interrupted || f.HandoffNotice() != "" {
 				t.Error("job still counts as running")
 			}
@@ -423,6 +426,9 @@ func TestCLI(t *testing.T) {
 		if k == "ADJUTANT_STATE_DIR" {
 			return f.opts.StateDir
 		}
+		if k == toolsock.EnvPath {
+			return filepath.Join(f.opts.StateDir, "run", "adjutant-tools.sock")
+		}
 		return ""
 	}
 	bg := func(args ...string) (int, string, string) {
@@ -430,11 +436,11 @@ func TestCLI(t *testing.T) {
 		code := RunCLI(args, env, &out, &errOut)
 		return code, out.String(), errOut.String()
 	}
-	if code, _, errOut := bg("list"); code != 1 || !strings.Contains(errOut, "runner unreachable") {
+	if code, _, errOut := bg("list"); code != 1 || !strings.Contains(errOut, "unreachable") {
 		t.Fatalf("without a runner: %d %q", code, errOut)
 	}
 	// Background jobs work for Flow workers, whose drain is refused.
-	srv, err := drain.Serve(drain.SocketPath(env), nil, drain.WorkerRefusal, map[string]drain.Handler{Action: f.Handle})
+	srv, err := toolsock.Serve(toolsock.Options{Path: toolsock.ClientPath(env), MakeDir: true, AllowedUIDs: []int{os.Geteuid()}, OwnerUID: -1, OwnerGID: -1, Handlers: map[string]toolsock.Handler{Action: f.Handle}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -547,5 +553,18 @@ func TestRunningNamesListsOnlyRunningJobsByNameOrID(t *testing.T) {
 	}
 	if got := f.RunningNames(); len(got) != 1 {
 		t.Fatalf("after cancel: %q", got)
+	}
+}
+
+func TestNoticesOmitLogPath(t *testing.T) {
+	f := newFixture(t, nil)
+	j := Job{ID: "bg-00abc", Command: "true", Log: "/var/lib/adjutant/state/jobs/bg-00abc.log", StartedAt: time.Now()}
+	for _, got := range []string{f.finishedNotice(j), interruptedNotice([]Job{j})} {
+		if strings.Contains(got, j.Log) || strings.Contains(got, "/var/lib/adjutant") {
+			t.Fatalf("notice leaks the runner log path: %q", got)
+		}
+	}
+	if got := f.finishedNotice(j); !strings.Contains(got, "Log tail: adjutant bg logs bg-00abc") || strings.Contains(got, f.opts.StateDir) {
+		t.Fatalf("notice does not point at bg logs: %q", got)
 	}
 }

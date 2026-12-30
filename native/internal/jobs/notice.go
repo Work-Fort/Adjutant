@@ -18,12 +18,22 @@ const (
 	commandBytes = 200
 )
 
-// finishedNotice wakes the agent after j ended by itself or timed out.
-func finishedNotice(j Job) string {
+// finishedNotice wakes the agent after j ended by itself or timed out. The
+// output excerpt is read through openLog, never from j.Log.
+func (m *Manager) finishedNotice(j Job) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s\nJob: %s\nCommand: %s\nResult: %s\nDuration: %s\nFull log: %s\n",
-		noticeHeader, j.label(), oneLine(j.Command), j.result(), j.duration(), j.Log)
-	output, err := excerpt(j.Log, noticeHeadBytes, noticeTailBytes)
+	fmt.Fprintf(&b, "%s\nJob: %s\nCommand: %s\nResult: %s\nDuration: %s\nLog tail: adjutant bg logs %s\n",
+		noticeHeader, j.label(), oneLine(j.Command), j.result(), j.duration(), j.ID)
+	var output string
+	f, err := m.openLog(j.ID)
+	if err == nil {
+		output, err = excerpt(f, noticeHeadBytes, noticeTailBytes)
+		_ = f.Close()
+		if err != nil {
+			m.opts.Logf("jobs: read log of %s: %v", j.ID, err)
+			err = errLogUnavailable
+		}
+	}
 	switch {
 	case err != nil:
 		fmt.Fprintf(&b, "Output: unreadable (%v)", err)
@@ -46,7 +56,7 @@ func interruptedNotice(interrupted []Job) string {
 func describe(list []Job) string {
 	var b strings.Builder
 	for _, j := range list {
-		fmt.Fprintf(&b, "- %s, started %s, log %s: %s\n", j.label(), j.StartedAt.UTC().Format(time.RFC3339), j.Log, oneLine(j.Command))
+		fmt.Fprintf(&b, "- %s, started %s: %s\n", j.label(), j.StartedAt.UTC().Format(time.RFC3339), oneLine(j.Command))
 	}
 	return b.String()
 }
