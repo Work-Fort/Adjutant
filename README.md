@@ -118,7 +118,7 @@ A job runs one suite with `mise run job:test <suite>`, which first unsets every 
 | Suite | Runs |
 | --- | --- |
 | `native`, `acp` | `go vet` and `go test -race` of the runtime |
-| `native-root`, `acp-root` | the root tests (privilege drop, persistent ADB key, credential refs of both users; for acp also the Claude backup) |
+| `native-root`, `acp-root` | the root tests (privilege drop, persistent ADB key, credential refs of both users, workspace closed to the runner; for acp also the Claude backup) |
 | `hold-race` | the synthetic hold race suite (`mise run hold:race`) |
 | `lint` | `bash -n`, `shellcheck` and `check:bundled-tools` |
 | `tools-updater` | tools-updater's offline tests |

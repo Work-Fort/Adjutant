@@ -53,9 +53,12 @@ func GitEnv(stateDir, sshKeyFile, tokenFile string) ([]string, error) {
 }
 
 // Sync clones repoURL into workspaceDir (if not yet cloned) or fetches updates.
+// The workspace belongs to the tool user and may be closed to the runner (mode
+// 0700), so every look at it and every folder made for it goes through a tool
+// child: a runner-side stat would take "permission denied" for "no repository".
 func Sync(ctx context.Context, workspaceDir, repoURL, branch, stateDir, sshKeyFile, tokenFile string) error {
 	if repoURL == "" {
-		return os.MkdirAll(workspaceDir, 0o755)
+		return mkdirAll(ctx, workspaceDir)
 	}
 
 	gitEnv, err := GitEnv(stateDir, sshKeyFile, tokenFile)
@@ -64,12 +67,14 @@ func Sync(ctx context.Context, workspaceDir, repoURL, branch, stateDir, sshKeyFi
 	}
 	baseEnv := spawn.ToolEnv(gitEnv...)
 
+	// Looks at this path only, never at a parent's repository, and accepts a
+	// .git folder as well as the .git file of a worktree.
 	gitMarker := filepath.Join(workspaceDir, ".git")
-	if _, err := os.Stat(gitMarker); err == nil {
+	if err := runGit(ctx, baseEnv, "rev-parse", "--resolve-git-dir", gitMarker); err == nil {
 		return runGit(ctx, baseEnv, "-C", workspaceDir, "fetch", "--prune", "origin")
 	}
 
-	if err := os.MkdirAll(filepath.Dir(workspaceDir), 0o755); err != nil {
+	if err := mkdirAll(ctx, filepath.Dir(workspaceDir)); err != nil {
 		return fmt.Errorf("create workspace parent: %w", err)
 	}
 
@@ -79,6 +84,15 @@ func Sync(ctx context.Context, workspaceDir, repoURL, branch, stateDir, sshKeyFi
 	}
 	args = append(args, repoURL, workspaceDir)
 	return runGit(ctx, baseEnv, args...)
+}
+
+// mkdirAll makes dir and its missing parents as the tool user, who then owns
+// them. An existing folder is left as it is.
+func mkdirAll(ctx context.Context, dir string) error {
+	if out, err := spawn.Tool(ctx, "", nil, "mkdir", "-p", "--", dir).CombinedOutput(); err != nil {
+		return fmt.Errorf("mkdir %s: %w (%s)", dir, err, strings.TrimSpace(string(out)))
+	}
+	return nil
 }
 
 func runGit(ctx context.Context, env []string, args ...string) error {
