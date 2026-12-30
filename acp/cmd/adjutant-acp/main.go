@@ -111,6 +111,7 @@ func main() {
 	privdrop.RunHelper(os.Args)     // the teardown reaper and the old-state reader exit here
 	toolfs.RunHelper(os.Args)       // operations on the tool user's files exit here
 	claudebackup.RunHelper(os.Args) // the reader of Claude's conversations for the backup exits here
+	drain.RunHelper(os.Args)        // the lister of the tool user's credential refs exits here
 	if code, ok := websearch.Dispatch(os.Args, websearchCommand, os.Stdout, os.Stderr); ok {
 		os.Exit(code)
 	}
@@ -313,9 +314,10 @@ func run() (exitCode int) {
 	// coming during a sleep drain so that one cancels the sleep.
 	wakeGate := &idle.Gate{}
 	ctl := drain.NewController(drain.Options{
-		IdleTimeout:  cfg.DrainIdleTimeout,
-		AuthShareDir: cfg.AuthShareDir,
-		SecretsDir:   cfg.SecretsDir,
+		IdleTimeout:   cfg.DrainIdleTimeout,
+		AuthShareDir:  cfg.AuthShareDir,
+		SecretsDir:    cfg.SecretsDir,
+		ExtraScanRefs: extraScanRefs(logf),
 		BeforeDrained: func(ctx context.Context) {
 			if beforeDrained != nil {
 				beforeDrained(ctx)

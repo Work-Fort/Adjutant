@@ -101,6 +101,7 @@ Never print or deliver secret keys, credentials, or internal deployment hostname
 func main() {
 	spawn.RunHelper(os.Args)    // a spawn.Tool helper (view_image reads) exits here
 	privdrop.RunHelper(os.Args) // so do the teardown reaper and the old-state reader
+	drain.RunHelper(os.Args)    // and the lister of the tool user's credential refs
 	if code, ok := runtimeswitch.RunTake(os.Args, os.Stdout, os.Stderr); ok {
 		os.Exit(code)
 	}
@@ -339,9 +340,10 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		setWebhookAgent(cfg.AgentName)
 		setWebhookAgentID("") // until Hive provides it
 		ctl = drain.NewController(drain.Options{
-			IdleTimeout:  cfg.DrainIdleTimeout,
-			AuthShareDir: cfg.AuthShareDir,
-			SecretsDir:   cfg.SecretsDir,
+			IdleTimeout:   cfg.DrainIdleTimeout,
+			AuthShareDir:  cfg.AuthShareDir,
+			SecretsDir:    cfg.SecretsDir,
+			ExtraScanRefs: extraScanRefs(logf),
 			BeforeDrained: func(ctx context.Context) {
 				if beforeDrained != nil {
 					beforeDrained(ctx)

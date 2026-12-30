@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 
 	"github.com/Work-Fort/Adjutant/native/internal/config"
+	"github.com/Work-Fort/Adjutant/native/internal/drain"
 	"github.com/Work-Fort/Adjutant/native/internal/network"
 	"github.com/Work-Fort/Adjutant/native/internal/privdrop"
 	"github.com/Work-Fort/Adjutant/native/internal/spawn"
@@ -83,6 +84,16 @@ func isolationError(err error) {
 // toolStarter starts the runner binary as a spawn.Tool helper.
 func toolStarter(ctx context.Context, args ...string) *exec.Cmd {
 	return spawn.Tool(ctx, "/", spawn.ToolEnv(), selfExe, args...)
+}
+
+// extraScanRefs lists the mounted credential refs that only the tool user can
+// read, for the drain status. It is nil without the UID split: then the runner
+// reads everything itself.
+func extraScanRefs(logf func(string, ...any)) func(authDir, secretsDir string) (authRefs, secretRefs []string) {
+	if !isolation.Dropped || isolation.Err != nil || selfExe == "" {
+		return nil
+	}
+	return drain.ToolScan(toolStarter, logf)
 }
 
 // isolationFailed tells run to stop after a failed drop. Nothing is started, not

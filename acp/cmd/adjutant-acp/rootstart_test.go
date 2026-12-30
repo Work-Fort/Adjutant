@@ -15,6 +15,7 @@ import (
 	"github.com/Work-Fort/Adjutant/acp/internal/auth"
 	"github.com/Work-Fort/Adjutant/acp/internal/claudebackup"
 	"github.com/Work-Fort/Adjutant/acp/internal/config"
+	"github.com/Work-Fort/Adjutant/acp/internal/drain"
 	"github.com/Work-Fort/Adjutant/acp/internal/privdrop"
 	"github.com/Work-Fort/Adjutant/acp/internal/spawn"
 	"github.com/Work-Fort/Adjutant/acp/internal/toolfs"
@@ -229,7 +230,7 @@ func TestRootStartIdentity(t *testing.T) {
 		}
 	}
 	// No internal helper runs as root.
-	for _, h := range []string{toolfs.HelperArg, claudebackup.HelperArg, privdrop.ReadArg, privdrop.ReaperArg} {
+	for _, h := range []string{toolfs.HelperArg, claudebackup.HelperArg, privdrop.ReadArg, privdrop.ReaperArg, drain.RefsHelperArg} {
 		cmd := exec.Command(os.Args[0], h, "x")
 		cmd.Env = append(os.Environ(), runMainEnv+"=adjutant-acp")
 		if out, _ := cmd.CombinedOutput(); cmd.ProcessState.ExitCode() != 2 {
