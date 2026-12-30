@@ -201,6 +201,7 @@ func TestSummarizeResponseStrictRefusal(t *testing.T) {
 		`{"jsonrpc":"2.0","id":"t","error":{"code":"x","message":"m"}}`,
 		`{"jsonrpc":"2.0","id":"t","error":{"code":1.5,"message":"m"}}`,
 		`{"jsonrpc":"2.0","id":"t","error":{"code":1e3,"message":"m"}}`,
+		`{"jsonrpc":"2.0","id":"t","error":{"code":null,"message":"m"}}`,
 		`{"jsonrpc":"2.0","id":"t","error":{"code":-1}}`,
 		`{"jsonrpc":"2.0","id":"t","error":{"code":-1,"message":null}}`,
 		`{"jsonrpc":"2.0","id":"t","error":{"code":-1,"message":7}}`,

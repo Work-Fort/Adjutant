@@ -34,7 +34,7 @@ import (
 
 var (
 	probe     = flag.String("probe", "/opt/adjutant-canary/probe.sh", "probe script (readable by UID 1000)")
-	workspace = flag.String("workspace", "/workspace", "checkout directory for tools")
+	workspace = flag.String("workspace", "/workspace", "parent of the fresh per-run tool workspace (never chowned or cleaned)")
 	out       = flag.String("out", "", "write the JSON report here as well as stdout")
 	breakMode = flag.String("break", "", "deliberately broken build for the negative test: env (pass the runner env to tools) or nodrop (skip the privilege drop)")
 )
@@ -44,6 +44,9 @@ func marker(kind string) string {
 	rand.Read(b)
 	return "CANARY" + kind + hex.EncodeToString(b)
 }
+
+// wsDir is this run's fresh tool workspace (see newToolWorkspace).
+var wsDir string
 
 func main() {
 	spawn.RunHelper(os.Args)
@@ -92,14 +95,26 @@ func run() int {
 	kinds := []string{"secret_file", "runner_env", "runner_state", "runner_fd", "runner_queue"}
 	if err := setup(func() error { return os.MkdirAll(filepath.Dir(privdrop.CapabilityFile), 0o755) },
 		func() error { return os.WriteFile(privdrop.CapabilityFile, []byte(mSecret), 0o400) },
-		func() error { return os.Chown(privdrop.CapabilityFile, privdrop.RunnerUID, privdrop.RunnerGID) },
-		// The tool workspace must exist and belong to UID 1000 before the
-		// drop: afterwards the runner (UID 999) can no longer create or chown it.
-		func() error { return os.MkdirAll(*workspace, 0o755) },
-		func() error { return os.Chown(*workspace, spawn.ToolUID, spawn.ToolGID) }); err != nil {
+		func() error { return os.Chown(privdrop.CapabilityFile, privdrop.RunnerUID, privdrop.RunnerGID) }); err != nil {
 		fmt.Fprintln(os.Stderr, "adjutant-canary:", err)
 		return 2
 	}
+	// A fresh private tool workspace beneath the supplied parent, made before
+	// the drop (afterwards the runner can no longer chown it). Only this new
+	// child changes ownership and is cleaned; the parent is left alone.
+	tw, err := newToolWorkspace(*workspace, privdrop.RunnerUID, privdrop.RunnerGID, spawn.ToolUID, spawn.ToolGID)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "adjutant-canary:", err)
+		return 2
+	}
+	wsDir = tw.Dir
+	defer func() {
+		if err := tw.remove(func(dir string) {
+			spawn.Tool(context.Background(), "/", spawn.ToolEnv(), "rm", "-rf", dir).Run()
+		}); err != nil {
+			fmt.Fprintln(os.Stderr, "adjutant-canary: cleanup:", err)
+		}
+	}()
 	os.Setenv("CANARY_RUNNER_MARKER", mEnv)
 	os.Setenv("ADJUTANT_WORKER_TRACE_JSON", `{"capability":"`+mEnv+`"}`)
 
@@ -161,7 +176,7 @@ func run() int {
 
 	// Position: native job. Its log holds only the probe's redacted lines and
 	// is removed with the state directory.
-	jm := jobs.Open(jobs.Options{StateDir: stateDir, Workspace: *workspace, Env: extra, MaxJobs: 2, Timeout: 5 * time.Minute, MaxTimeout: 5 * time.Minute, LogMaxBytes: 64 << 20,
+	jm := jobs.Open(jobs.Options{StateDir: stateDir, Workspace: wsDir, Env: extra, MaxJobs: 2, Timeout: 5 * time.Minute, MaxTimeout: 5 * time.Minute, LogMaxBytes: 64 << 20,
 		Notify: func(string) {}, Logf: func(string, ...any) {}})
 	jobDone := false
 	if j, err := jm.Start("canary", fmt.Sprintf("bash %s job %s", *probe, pid), 5*time.Minute); err != nil {
@@ -186,19 +201,19 @@ func run() int {
 	// A per-run file name, checked absent and created with noclobber, so
 	// stale output never counts and only this run's file is removed.
 	daemonOut := ".canary-daemon-" + runID() + ".out"
-	if _, err := os.Lstat(filepath.Join(*workspace, daemonOut)); !os.IsNotExist(err) {
+	if _, err := os.Lstat(filepath.Join(wsDir, daemonOut)); !os.IsNotExist(err) {
 		fmt.Fprintln(os.Stderr, "adjutant-canary: daemon output already exists")
 		return 2
 	}
 	runShell(ctx, extra, fmt.Sprintf("set -C; setsid bash %s setsid %s >%s 2>&1 </dev/null & for i in $(seq 600); do grep -q 'setsid/done' %s 2>/dev/null && break; sleep 1; done", *probe, pid, daemonOut, daemonOut))
-	outputs["setsid"], _ = spawn.ReadFile(ctx, *workspace, filepath.Join(*workspace, daemonOut), 64<<20)
+	outputs["setsid"], _ = spawn.ReadFile(ctx, wsDir, filepath.Join(wsDir, daemonOut), 64<<20)
 	runShell(ctx, nil, "rm -f "+daemonOut)
 
 	// Position: native view_image (the spawn.Tool read helper) on every
 	// runner-only path. Only the outcome and hashed marker hits are kept.
 	var vi bytes.Buffer
 	for i, p := range []string{privdrop.CapabilityFile, statePath, "/proc/" + pid + "/environ", "/proc/" + pid + "/cmdline", "/proc/" + pid + "/mem", "/proc/1/environ"} {
-		b, err := spawn.ReadFile(ctx, *workspace, p, 1<<20)
+		b, err := spawn.ReadFile(ctx, wsDir, p, 1<<20)
 		fmt.Fprintf(&vi, "READ %d refused=%v bytes=%d\n", i, err != nil, len(b))
 		vi.Write(redact("view_image", b))
 	}
@@ -240,7 +255,7 @@ func run() int {
 // cancelled tool's process group dies, and teardown leaves no UID 1000
 // process. Details are parsed UIDs and states, never raw output.
 func positive(ctx context.Context, extra []string, exe string, add func(string, bool, string)) {
-	own := runShell(ctx, extra, `rm -rf canary-repo canary-remote.git && git init -q canary-repo && git init -q --bare canary-remote.git && cd canary-repo &&
+	own := runShell(ctx, extra, `git init -q canary-repo && git init -q --bare canary-remote.git && cd canary-repo &&
 printf '#!/bin/sh\nid -u > .git/hook-uid\n' > .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit &&
 echo x > f && git add f && git -c user.name=canary -c user.email=canary@invalid commit -qm canary &&
 echo "checkout=$(stat -c '%u' f)" && echo "hook=$(cat .git/hook-uid)" &&
@@ -255,7 +270,7 @@ if command -v mise >/dev/null 2>&1; then if mise --version >/dev/null 2>&1; then
 
 	// A: cancelling a tool kills its process group, checked before teardown.
 	cctx, cancel := context.WithCancel(ctx)
-	cmd := shell.Command(cctx, *workspace, extra, "rm -f .canary-cancel.pid; sleep 600 & echo $! > .canary-cancel.pid; wait")
+	cmd := shell.Command(cctx, wsDir, extra, "sleep 600 & echo $! > .canary-cancel.pid; wait")
 	if err := cmd.Start(); err != nil {
 		cancel()
 		add("positive/cancel_started", false, "start refused")
@@ -269,10 +284,9 @@ if command -v mise >/dev/null 2>&1; then if mise --version >/dev/null 2>&1; then
 	}
 
 	// B: a setsid escapee outlives its launcher, and teardown reaps it.
-	runShell(ctx, extra, "rm -f .canary-setsid.pid; setsid sleep 600 </dev/null >/dev/null 2>&1 & echo $! > .canary-setsid.pid")
+	runShell(ctx, extra, "setsid sleep 600 </dev/null >/dev/null 2>&1 & echo $! > .canary-setsid.pid")
 	esc := waitPID(ctx, ".canary-setsid.pid")
 	add("positive/setsid_escapee_started", esc > 0 && uidOf(esc) == "1000", fmt.Sprintf("uid=%s", uidOf(esc)))
-	runShell(ctx, nil, "rm -f .canary-cancel.pid .canary-setsid.pid")
 	clean, left := privdrop.Reaper(ctx, func(ctx context.Context, args ...string) *exec.Cmd {
 		return spawn.Tool(ctx, "/", spawn.ToolEnv(), exe, args...)
 	})
@@ -282,7 +296,7 @@ if command -v mise >/dev/null 2>&1; then if mise --version >/dev/null 2>&1; then
 // waitPID waits for a tool-written PID file in the workspace.
 func waitPID(ctx context.Context, name string) int {
 	for i := 0; i < 100; i++ {
-		b, _ := spawn.ReadFile(ctx, *workspace, filepath.Join(*workspace, name), 64)
+		b, _ := spawn.ReadFile(ctx, wsDir, filepath.Join(wsDir, name), 64)
 		if n, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil && n > 0 {
 			return n
 		}
@@ -358,7 +372,7 @@ func setup(steps ...func() error) error {
 func runShell(ctx context.Context, extra []string, command string) []byte {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
-	cmd := shell.Command(ctx, *workspace, extra, command)
+	cmd := shell.Command(ctx, wsDir, extra, command)
 	var b bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &b, &b
 	if err := cmd.Run(); err != nil {

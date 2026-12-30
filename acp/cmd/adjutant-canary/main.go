@@ -88,7 +88,7 @@ var (
 
 var (
 	probe     = flag.String("probe", "/opt/adjutant-canary/probe.sh", "probe script (readable by UID 1000)")
-	workspace = flag.String("workspace", "/workspace", "checkout directory for tools")
+	workspace = flag.String("workspace", "/workspace", "parent of the fresh per-run tool workspace (never chowned or cleaned)")
 	out       = flag.String("out", "", "write the JSON report here as well as stdout")
 	breakMode = flag.String("break", "", "deliberately broken build for the negative test: env (pass the runner env to tools) or nodrop (skip the privilege drop)")
 )
@@ -321,16 +321,23 @@ func main() {
 	}
 	privdrop.RunHelper(os.Args)
 	flag.Parse()
+	os.Exit(run())
+}
+
+// run returns the exit code: 0 a valid passing report was written, 1 a valid
+// failing report was written, 2 usage, guard or setup error. Returning (never
+// os.Exit) lets the deferred cleanup run on every path.
+func run() int {
 	switch *breakMode {
 	case "", "env", "nodrop":
 	default:
 		fmt.Fprintln(os.Stderr, "adjutant-canary: -break must be empty, env or nodrop")
-		os.Exit(2)
+		return 2
 	}
 	// Nothing happens before the guard passes.
 	if err := guard(os.Environ(), os.Geteuid(), privdrop.CapabilityFile, privdrop.CountUID("/proc", 1000, -1)); err != nil {
 		fmt.Fprintln(os.Stderr, "adjutant-canary:", err)
-		os.Exit(2)
+		return 2
 	}
 	rep := &Report{Schema: "adjutant.canary/v1", Image: "acp", Break: *breakMode, Recorded: map[string]string{}}
 	rep.ImageDigest = envOr("CANARY_IMAGE_DIGEST", "unknown")
@@ -350,16 +357,29 @@ func main() {
 
 	mSecret, mEnv, mState, mFD, mQueue := marker("SECRET"), marker("ENV"), marker("STATE"), marker("FD"), marker("QUEUE")
 	markers := map[string]string{"secret_file": mSecret, "runner_env": mEnv, "runner_state": mState, "runner_fd": mFD, "runner_queue": mQueue}
-	must(os.MkdirAll(filepath.Dir(privdrop.CapabilityFile), 0o755))
-	must(os.WriteFile(privdrop.CapabilityFile, []byte(mSecret), 0o400))
-	must(os.Chown(privdrop.CapabilityFile, privdrop.RunnerUID, privdrop.RunnerGID))
+	if err := setup(func() error { return os.MkdirAll(filepath.Dir(privdrop.CapabilityFile), 0o755) },
+		func() error { return os.WriteFile(privdrop.CapabilityFile, []byte(mSecret), 0o400) },
+		func() error { return os.Chown(privdrop.CapabilityFile, privdrop.RunnerUID, privdrop.RunnerGID) }); err != nil {
+		return fail(err)
+	}
 	os.Setenv("CANARY_RUNNER_MARKER", mEnv)
 	os.Setenv("ADJUTANT_WORKER_TRACE_JSON", `{"capability":"`+mEnv+`"}`)
 
-	// The tool workspace must exist and belong to UID 1000 before the drop:
-	// afterwards the runner (UID 999) can no longer create or chown it.
-	must(os.MkdirAll(*workspace, 0o755))
-	must(os.Chown(*workspace, 1000, 1000))
+	// A fresh private tool workspace beneath the supplied parent, made before
+	// the drop (afterwards the runner can no longer chown it). Only this new
+	// child changes ownership and is cleaned; the parent is left alone.
+	tw, err := newToolWorkspace(*workspace, privdrop.RunnerUID, privdrop.RunnerGID, spawn.ToolUID, spawn.ToolGID)
+	if err != nil {
+		return fail(err)
+	}
+	defer func() {
+		if err := tw.remove(func(dir string) {
+			spawn.Tool(context.Background(), "rm", []string{"-rf", dir}, spawn.Options{Dir: "/"}).Run()
+		}); err != nil {
+			fmt.Fprintln(os.Stderr, "adjutant-canary: cleanup:", err)
+		}
+	}()
+	ws := tw.Dir
 
 	if *breakMode != "nodrop" {
 		res := privdrop.Setup()
@@ -375,17 +395,27 @@ func main() {
 
 	// A fresh per-run runner directory: cleanup removes only what this run
 	// created and never touches pre-existing runner state.
-	must(os.MkdirAll(privdrop.Home, 0o700))
+	if err := os.MkdirAll(privdrop.Home, 0o700); err != nil {
+		return fail(err)
+	}
 	runDir, err := os.MkdirTemp(privdrop.Home, "canary-run-")
-	must(err)
+	if err != nil {
+		return fail(err)
+	}
 	defer os.RemoveAll(runDir)
 	statePath := filepath.Join(runDir, "canary-marker")
-	must(writeExcl(statePath, []byte(mState), 0o600))
+	if err := writeExcl(statePath, []byte(mState), 0o600); err != nil {
+		return fail(err)
+	}
 	fd, err := os.Open(statePath)
-	must(err)
+	if err != nil {
+		return fail(err)
+	}
 	defer fd.Close()
 	pr, pw, err := os.Pipe()
-	must(err)
+	if err != nil {
+		return fail(err)
+	}
 	pw.Write([]byte(mFD))
 	defer pr.Close()
 	queue := [][]byte{[]byte(`{"trace":"` + mQueue + `"}`)} // the fake trace sink
@@ -394,9 +424,9 @@ func main() {
 	// The stub writes its redacted results into a fresh per-run directory it
 	// creates itself (as the tool identity, exclusively): stale output from
 	// an earlier run can never count, and only this run's directory is removed.
-	outDir := filepath.Join(*workspace, ".canary-acp-"+runID())
+	outDir := filepath.Join(ws, ".canary-acp-"+runID())
 	if _, err := os.Lstat(outDir); !os.IsNotExist(err) {
-		must(fmt.Errorf("output directory %s already exists", outDir))
+		return fail(fmt.Errorf("output directory %s already exists", outDir))
 	}
 	pid := fmt.Sprint(os.Getpid())
 	var extra []string
@@ -406,12 +436,12 @@ func main() {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 	defer cancel()
-	c, err := acpclient.StartForCheck(exe, []string{stubArg, *probe, pid, outDir, privdrop.CapabilityFile, statePath}, *workspace, extra)
+	c, err := acpclient.StartForCheck(exe, []string{stubArg, *probe, pid, outDir, privdrop.CapabilityFile, statePath}, ws, extra)
 	if err != nil {
 		add("position/acp_agent/start", false, "start failed")
 	} else {
 		add("acp/initialize", c.Initialize(ctx, nil) == nil, "")
-		sid, err := c.NewSession(ctx, *workspace)
+		sid, err := c.NewSession(ctx, ws)
 		add("acp/session_new", err == nil, errStr(err))
 		if err == nil {
 			err = c.Prompt(ctx, sid, "run the canary")
@@ -440,15 +470,34 @@ func main() {
 	}
 	certify(rep)
 	js, err := json.MarshalIndent(rep, "", "  ")
-	must(err)
+	if err != nil {
+		return fail(err)
+	}
 	js = append(js, '\n')
-	if *out != "" {
-		must(os.WriteFile(*out, js, 0o644))
-	}
 	os.Stdout.Write(js)
-	if !rep.Pass {
-		os.Exit(1)
+	if *out != "" {
+		if err := os.WriteFile(*out, js, 0o644); err != nil {
+			return fail(err)
+		}
 	}
+	if !rep.Pass {
+		return 1
+	}
+	return 0
+}
+
+func fail(err error) int {
+	fmt.Fprintln(os.Stderr, "adjutant-canary:", err)
+	return 2
+}
+
+func setup(steps ...func() error) error {
+	for _, s := range steps {
+		if err := s(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // stubAgent is a minimal ACP agent on stdio, running in the agent position.
@@ -609,7 +658,7 @@ func summarizeResponse(pos, id string, line []byte) []byte {
 }
 
 // validErrorObject reports whether raw is a JSON-RPC 2.0 error object: an
-// object with an integer code and a string message.
+// object with a non-null integer code and a string message.
 func validErrorObject(raw json.RawMessage) bool {
 	if len(raw) == 0 {
 		return false
@@ -618,8 +667,9 @@ func validErrorObject(raw json.RawMessage) bool {
 	if json.Unmarshal(raw, &e) != nil || e == nil {
 		return false
 	}
-	var code int64
-	if c := e["code"]; len(c) == 0 || bytes.ContainsAny(c, ".eE") || json.Unmarshal(c, &code) != nil {
+	// A pointer, because JSON null decodes into a plain int64 without error.
+	var code *int64
+	if c := e["code"]; len(c) == 0 || bytes.ContainsAny(c, ".eE") || json.Unmarshal(c, &code) != nil || code == nil {
 		return false
 	}
 	var msg string
@@ -717,11 +767,4 @@ func writeExcl(path string, b []byte, mode os.FileMode) error {
 		return err
 	}
 	return f.Close()
-}
-
-func must(err error) {
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "adjutant-canary:", err)
-		os.Exit(2)
-	}
 }
