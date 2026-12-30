@@ -298,6 +298,10 @@ type Config struct {
 	AnthropicEffort      string
 	AnthropicThinking    string // adaptive | enabled | off
 	AnthropicPromptCache bool
+	// AnthropicServerCompaction lets anthropic-loop ask the Messages API to
+	// compact the history (compact_20260112) instead of summarizing it with
+	// its own request (ADJUTANT_ANTHROPIC_SERVER_COMPACTION, default on).
+	AnthropicServerCompaction bool
 	// EchoReasoningContent sends assistant reasoning_content back in request
 	// history (ADJUTANT_OPENAI_ECHO_REASONING_CONTENT, default false). Kimi K2
 	// thinking models need it on tool-call turns; some endpoints reject it.
@@ -569,6 +573,10 @@ func parse(lookup func(string) (string, bool)) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	serverCompaction, err := envBool(getenv, "ADJUTANT_ANTHROPIC_SERVER_COMPACTION", true)
+	if err != nil {
+		return Config{}, err
+	}
 	authScheme := strings.ToLower(envString(getenv, "ADJUTANT_ANTHROPIC_AUTH_SCHEME", "x-api-key"))
 	if authScheme != "x-api-key" && authScheme != "bearer" {
 		return Config{}, fmt.Errorf("ADJUTANT_ANTHROPIC_AUTH_SCHEME must be x-api-key or bearer, got %q", authScheme)
@@ -633,17 +641,18 @@ func parse(lookup func(string) (string, bool)) (Config, error) {
 		OpenAITLS:            mergeTLS(endpointTLS, fallbackTLS),
 		EchoReasoningContent: echoReasoning,
 
-		Account:              strings.TrimSpace(getenv("ADJUTANT_ACCOUNT")),
-		SecretsDir:           envString(getenv, "ADJUTANT_SECRETS_DIR", defaultSecretsDir),
-		AuthShareDir:         envString(getenv, "ADJUTANT_AUTH_SHARE_DIR", defaultAuthShareDir),
-		ExtraBody:            extraBody,
-		MaxOutputTokens:      maxOutputTokens,
-		LocalMode:            localMode,
-		AnthropicAuthScheme:  authScheme,
-		AnthropicMaxTokens:   envInt(getenv, "ADJUTANT_ANTHROPIC_MAX_TOKENS", 64000),
-		AnthropicEffort:      effort,
-		AnthropicThinking:    thinking,
-		AnthropicPromptCache: promptCache,
+		Account:                   strings.TrimSpace(getenv("ADJUTANT_ACCOUNT")),
+		SecretsDir:                envString(getenv, "ADJUTANT_SECRETS_DIR", defaultSecretsDir),
+		AuthShareDir:              envString(getenv, "ADJUTANT_AUTH_SHARE_DIR", defaultAuthShareDir),
+		ExtraBody:                 extraBody,
+		MaxOutputTokens:           maxOutputTokens,
+		LocalMode:                 localMode,
+		AnthropicAuthScheme:       authScheme,
+		AnthropicMaxTokens:        envInt(getenv, "ADJUTANT_ANTHROPIC_MAX_TOKENS", 64000),
+		AnthropicEffort:           effort,
+		AnthropicThinking:         thinking,
+		AnthropicPromptCache:      promptCache,
+		AnthropicServerCompaction: serverCompaction,
 
 		HiveURL:   strings.TrimRight(strings.TrimSpace(getenv("HIVE_URL")), "/"),
 		HiveToken: hiveToken,

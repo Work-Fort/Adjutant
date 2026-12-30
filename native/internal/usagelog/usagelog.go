@@ -33,6 +33,11 @@ type Entry struct {
 	CachedTokens    *int      `json:"cached_input_tokens,omitempty"`
 	OutputTokens    *int      `json:"output_tokens,omitempty"`
 	ReasoningTokens *int      `json:"reasoning_tokens,omitempty"`
+	// CompactionInputTokens and CompactionOutputTokens are those of a
+	// provider-side compaction step before the response (billed on top of
+	// input_tokens / output_tokens); absent without one.
+	CompactionInputTokens  *int `json:"compaction_input_tokens,omitempty"`
+	CompactionOutputTokens *int `json:"compaction_output_tokens,omitempty"`
 	Attribution
 }
 
@@ -125,6 +130,9 @@ func (l *Log) Append(resp llm.ChatResponse) {
 	if u := resp.Usage; u.Reported {
 		e.InputTokens, e.OutputTokens = &u.PromptTokens, &u.CompletionTokens
 		e.CachedTokens, e.ReasoningTokens = u.CachedTokens, u.ReasoningTokens
+		if u.CompactionPromptTokens > 0 || u.CompactionCompletionTokens > 0 {
+			e.CompactionInputTokens, e.CompactionOutputTokens = &u.CompactionPromptTokens, &u.CompactionCompletionTokens
+		}
 	}
 	if err := write(filepath.Join(l.stateDir, Dir), e.Time, e); err != nil {
 		l.logf("token usage not recorded: %v", err)

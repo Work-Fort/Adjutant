@@ -39,6 +39,15 @@ type Completer interface {
 	Complete(ctx context.Context, req llm.ChatRequest) (llm.ChatResponse, error)
 }
 
+// ServerCompactor is a Completer that can compact the history on the
+// provider's side (llm.ChatRequest.ServerCompactTrigger), such as the
+// Anthropic Messages API. ServerCompaction reports whether it can for model;
+// it may turn false once the provider rejected it, and the loop then
+// compacts the history itself again.
+type ServerCompactor interface {
+	ServerCompaction(model string) bool
+}
+
 // BashExecutor runs a shell command inside the workspace and returns formatted output.
 type BashExecutor func(ctx context.Context, command string) string
 
@@ -462,7 +471,17 @@ func (r *Runner) HandleBurstWithRawInput(ctx context.Context, burstText, rawFres
 				r.unseen++
 			}
 		}
-		if r.shouldCompact() {
+		if r.shouldCompact() && r.serverCompactTrigger() > 0 {
+			// The provider compacts during the next request: authorization
+			// (and the system prompt) is refreshed before it, as before a
+			// compaction of our own, and fails closed the same way.
+			if _, err := r.RefreshAuthorization(ctx); err != nil {
+				return "", fmt.Errorf("server compaction: %w", err)
+			}
+			if aborted() {
+				return "", ErrAuthorizationRevoked
+			}
+		} else if r.shouldCompact() {
 			// Fail closed: when authorization cannot be verified the burst
 			// stops here, before any further request (summary or turn) is
 			// built from the history under an unverified system prompt.
@@ -494,6 +513,15 @@ func (r *Runner) HandleBurstWithRawInput(ctx context.Context, burstText, rawFres
 			r.acceptedFn()
 		}
 
+		if resp.Compacted && len(r.history) > 0 {
+			// The provider summarized everything before this response into
+			// the compaction block it carries and ignores those messages from
+			// now on: only the system prompt is kept ahead of it.
+			r.history = r.history[:1]
+			r.unseen = 0
+			r.resetPromptUsage()
+			r.workerEvent("server_compaction")
+		}
 		if resp.Usage.PromptTokens > 0 {
 			r.lastPromptTokens = resp.Usage.PromptTokens
 		}
@@ -550,7 +578,24 @@ func (r *Runner) completeTurn(ctx context.Context) (llm.ChatResponse, error) {
 		ReasoningBudgetTokens: r.cfg.ReasoningBudgetTokens,
 		ReasoningEffort:       r.cfg.ReasoningEffort,
 		MaxOutputTokens:       r.turnOutputLimit(),
+		ServerCompactTrigger:  r.serverCompactTrigger(),
 	})
+}
+
+// serverCompactTrigger is the input size at which the provider is asked to
+// compact the history (the same context_window x compact_threshold at which
+// the loop compacts it itself), or 0 when the provider cannot compact for this
+// model or the size is below what it accepts.
+func (r *Runner) serverCompactTrigger() int {
+	sc, ok := r.client.(ServerCompactor)
+	if !ok || !sc.ServerCompaction(r.model) {
+		return 0
+	}
+	trigger := int(float64(r.cfg.ContextWindow) * r.cfg.CompactThreshold)
+	if trigger < llm.MinServerCompactTrigger {
+		return 0
+	}
+	return trigger
 }
 
 // runToolCall returns a message with the content of the result.

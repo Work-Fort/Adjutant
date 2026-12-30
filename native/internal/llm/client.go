@@ -120,10 +120,19 @@ type ChatRequest struct {
 	TopP                  *float64       `json:"top_p,omitempty"`
 	// MaxOutputTokens limits generated tokens (0 = provider default). Each
 	// client sends it in the field its endpoint supports.
-	MaxOutputTokens     int `json:"-"`
-	MaxTokens           int `json:"max_tokens,omitempty"`
-	MaxCompletionTokens int `json:"max_completion_tokens,omitempty"`
+	MaxOutputTokens int `json:"-"`
+	// ServerCompactTrigger asks a provider with server-side compaction to
+	// summarize the history once the input reaches this many tokens (0 = off).
+	// Only clients that report ServerCompaction honour it.
+	ServerCompactTrigger int `json:"-"`
+	MaxTokens            int `json:"max_tokens,omitempty"`
+	MaxCompletionTokens  int `json:"max_completion_tokens,omitempty"`
 }
+
+// MinServerCompactTrigger is the smallest ServerCompactTrigger a provider
+// accepts (Anthropic compact_20260112: 50000 input tokens). Below it the loop
+// compacts the history itself.
+const MinServerCompactTrigger = 50000
 
 // ChatResponse holds the reassembled assistant message, finish reason, and
 // usage. With an error, only ID and Usage may be set: some failed responses
@@ -134,6 +143,10 @@ type ChatResponse struct {
 	FinishReason string
 	Usage        Usage
 	PlanLimit    *PlanLimit
+	// Compacted says that the provider compacted the history server-side for
+	// this response: Message carries the compaction, and the history before it
+	// is no longer needed.
+	Compacted bool
 }
 
 // Client talks to an OpenAI-compatible /chat/completions endpoint.
