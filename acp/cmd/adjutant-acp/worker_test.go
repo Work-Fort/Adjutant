@@ -29,7 +29,8 @@ import (
 // prompt, changes the model in the first turn and hands in on the second. The
 // first $FAKE_ACP_REFUSED_STARTS sessions are refused for their sign-in, and
 // sessions from number $FAKE_ACP_LIMITED_FROM on for a used-up quota. With
-// $FAKE_ACP_MODELS, sessions offer a model setting.
+// $FAKE_ACP_MODELS, sessions offer a model setting, whose first
+// $FAKE_ACP_MODEL_NETWORK_FAILS calls fail with a network error.
 const fakeWorkerACP = `#!/usr/bin/env bash
 set -uo pipefail
 pending=""
@@ -94,6 +95,10 @@ while IFS= read -r line; do
     *'"method":"session/cancel"'*)
       reply_cancelled ;;
     *'"method":"session/set_config_option"'*)
+      echo x >> "$FAKE_PROMPT_LOG.models"
+      if [ "$(wc -l < "$FAKE_PROMPT_LOG.models")" -le "${FAKE_ACP_MODEL_NETWORK_FAILS:-0}" ]; then
+        printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32603,"message":"Internal error: Network error. Please check your internet connection · model not changed"}}\n' "$id"; continue
+      fi
       printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id" ;;
     *'"method":"session/prompt"'*)
       printf '%s\n' "$line" >> "$FAKE_PROMPT_LOG"
@@ -244,6 +249,7 @@ func newWorkerHarness(t *testing.T, mode string, extraEnv map[string]string) wor
 		"FAKE_ACP_REFUSED_STARTS":          "",
 		"FAKE_ACP_LIMITED_FROM":            "",
 		"FAKE_ACP_MODELS":                  "",
+		"FAKE_ACP_MODEL_NETWORK_FAILS":     "",
 		"FAKE_PROMPT_LOG":                  h.promptLog,
 		"FAKE_FLOW_LOG":                    h.flowLog,
 		"FAKE_FLOW_FAIL":                   "",

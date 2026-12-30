@@ -726,7 +726,9 @@ func run() (exitCode int) {
 		}
 		if cfg.SetsModel() {
 			selected, err := callWithin(ctx, "the model setting", startLimit, func(ctx context.Context) (string, error) {
-				return c.SetModel(ctx, sid, cfg.Model)
+				return setModelWithRetry(ctx, modelRetryBackoff, sleepContext, func(ctx context.Context) (string, error) {
+					return c.SetModel(ctx, sid, cfg.Model)
+				})
 			})
 			if err != nil {
 				models.CallFailed(acpclient.ErrorKind(err))
@@ -1043,7 +1045,9 @@ func run() (exitCode int) {
 			closeSession()
 		case next.SetsModel() && next.Model != old.Model:
 			selected, err := callWithin(ctx, "the model setting", next.SessionStartTimeout, func(ctx context.Context) (string, error) {
-				return client.SetModel(ctx, sessionID, next.Model)
+				return setModelWithRetry(ctx, modelRetryBackoff, sleepContext, func(ctx context.Context) (string, error) {
+					return client.SetModel(ctx, sessionID, next.Model)
+				})
 			})
 			if err != nil {
 				models.CallFailed(acpclient.ErrorKind(err))
