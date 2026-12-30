@@ -7,10 +7,13 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
-const testRunnerPath = "/usr/local/bin:/usr/bin:/bin"
+// testRunnerPath leaves out /usr/local/bin, which is not root-only on every host
+// that runs the tests, such as GitHub's.
+const testRunnerPath = "/usr/bin:/bin"
 
 func TestTrustedBinaryIgnoresThePath(t *testing.T) {
 	want, err := filepath.EvalSymlinks("/bin/sh")
@@ -33,6 +36,27 @@ func TestTrustedBinaryIgnoresThePath(t *testing.T) {
 	if got, err := resolveTrusted("only-in-tool-path", testRunnerPath); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("found %q in the tools' PATH (%v)", got, err)
 	}
+}
+
+// A writable folder early in the path stops the lookup, with or without the
+// binary in it: going on to the next folder would hide the wrong setup.
+func TestTrustedBinaryFailsClosedOnAWritableFolder(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o777); err != nil { // also when root runs the tests
+		t.Fatal(err)
+	}
+	check := func(state string) {
+		t.Helper()
+		got, err := resolveTrusted("sh", dir+":"+testRunnerPath)
+		if err == nil || got != "" || !strings.Contains(err.Error(), "must be owned by root and not writable by group or others") {
+			t.Errorf("%s: sh is %q (%v), want the root-only error", state, got, err)
+		}
+	}
+	check("empty folder")
+	if err := os.WriteFile(filepath.Join(dir, "sh"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	check("folder with sh")
 }
 
 func TestTrustedBinaryChecksEveryFolder(t *testing.T) {
