@@ -3,9 +3,7 @@
 package jobs
 
 import (
-	"errors"
 	"fmt"
-	"io/fs"
 	"strings"
 	"time"
 )
@@ -20,19 +18,24 @@ const (
 	commandBytes = 200
 )
 
-// finishedNotice wakes the agent after j ended by itself or timed out.
-func finishedNotice(j Job) string {
+// finishedNotice wakes the agent after j ended by itself or timed out. The
+// output excerpt is read through openLog, never from j.Log.
+func (m *Manager) finishedNotice(j Job) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s\nJob: %s\nCommand: %s\nResult: %s\nDuration: %s\nFull log: adjutant bg logs %s\n",
+	fmt.Fprintf(&b, "%s\nJob: %s\nCommand: %s\nResult: %s\nDuration: %s\nLog tail: adjutant bg logs %s\n",
 		noticeHeader, j.label(), oneLine(j.Command), j.result(), j.duration(), j.ID)
-	output, err := excerpt(j.Log, noticeHeadBytes, noticeTailBytes)
+	var output string
+	f, err := m.openLog(j.ID)
+	if err == nil {
+		output, err = excerpt(f, noticeHeadBytes, noticeTailBytes)
+		_ = f.Close()
+		if err != nil {
+			m.opts.Logf("jobs: read log of %s: %v", j.ID, err)
+			err = errLogUnavailable
+		}
+	}
 	switch {
 	case err != nil:
-		// Name the cause only: the error's path is a private runner path.
-		var pe *fs.PathError
-		if errors.As(err, &pe) {
-			err = pe.Err
-		}
 		fmt.Fprintf(&b, "Output: unreadable (%v)", err)
 	case strings.TrimSpace(output) == "":
 		b.WriteString("Output: none")

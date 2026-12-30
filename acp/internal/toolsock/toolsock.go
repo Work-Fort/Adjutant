@@ -85,6 +85,13 @@ func ServerPath(getenv func(string) string, split bool, stateDir string) string 
 // or writable by others without the sticky bit, and an existing dir that is
 // not a directory.
 func PrepareDir(dir string, uid, gid int) error {
+	if !filepath.IsAbs(dir) {
+		return fmt.Errorf("tool socket dir %s is not an absolute path", dir)
+	}
+	dir = filepath.Clean(dir)
+	if err := checkAncestors(dir, uid); err != nil {
+		return err
+	}
 	parent := filepath.Dir(dir)
 	pi, err := os.Lstat(parent)
 	if err != nil {
@@ -125,6 +132,39 @@ func safeParent(path string, info os.FileInfo) error {
 	return nil
 }
 
+// checkAncestors walks every ancestor directory of path up to "/" and refuses
+// a symlink, a non-directory, an owner other than root or trustedUID, or one
+// writable by group or others unless it is a root-owned sticky directory (such
+// as /tmp). Anyone who can rename an ancestor could swap the socket directory.
+func checkAncestors(path string, trustedUID int) error {
+	for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {
+		info, err := os.Lstat(dir)
+		if err != nil {
+			return fmt.Errorf("tool socket ancestor %s: %w", dir, err)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("tool socket ancestor %s is a symlink", dir)
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("tool socket ancestor %s is not a directory", dir)
+		}
+		st, ok := info.Sys().(*syscall.Stat_t)
+		if !ok {
+			return fmt.Errorf("tool socket ancestor %s: no owner information", dir)
+		}
+		owner := int(st.Uid)
+		if owner != 0 && (trustedUID < 0 || owner != trustedUID) {
+			return fmt.Errorf("tool socket ancestor %s is owned by untrusted uid %d", dir, owner)
+		}
+		if info.Mode().Perm()&0o022 != 0 && (owner != 0 || info.Mode()&os.ModeSticky == 0) {
+			return fmt.Errorf("tool socket ancestor %s is writable by group or others (mode %v)", dir, info.Mode())
+		}
+		if dir == "/" {
+			return nil
+		}
+	}
+}
+
 // checkDir verifies dir is a real directory owned uid:gid with DirMode (uid or
 // gid < 0 skips that check).
 func checkDir(dir string, uid, gid int) error {
@@ -150,6 +190,11 @@ func checkOwner(path string, info os.FileInfo, uid, gid int) error {
 		return fmt.Errorf("%s is owned %d:%d, want %d:%d", path, st.Uid, st.Gid, uid, gid)
 	}
 	return nil
+}
+
+// dial probes an existing socket before Serve replaces it (a hook for tests).
+var dial = func(path string, timeout time.Duration) (net.Conn, error) {
+	return net.DialTimeout("unix", path, timeout)
 }
 
 // Options configure Serve.
@@ -186,6 +231,12 @@ func Serve(opts Options) (*Server, error) {
 	if len(opts.AllowedUIDs) == 0 {
 		return nil, errors.New("tool socket: no allowed peer UID")
 	}
+	if opts.RequireSplitDir {
+		if !filepath.IsAbs(opts.Path) {
+			return nil, fmt.Errorf("tool socket path %s is not absolute", opts.Path)
+		}
+		opts.Path = filepath.Clean(opts.Path)
+	}
 	dir := filepath.Dir(opts.Path)
 	if opts.MakeDir {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -206,6 +257,9 @@ func Serve(opts Options) (*Server, error) {
 		if opts.OwnerUID < 0 || opts.OwnerGID < 0 {
 			return nil, errors.New("tool socket: split-UID mode needs the owner UID and GID checked")
 		}
+		if err := checkAncestors(dir, opts.OwnerUID); err != nil {
+			return nil, err
+		}
 		if err := checkDir(dir, opts.OwnerUID, opts.OwnerGID); err != nil {
 			return nil, err
 		}
@@ -214,9 +268,18 @@ func Serve(opts Options) (*Server, error) {
 		if info.Mode().Type() != os.ModeSocket {
 			return nil, fmt.Errorf("tool socket path %s exists and is not a socket", opts.Path)
 		}
-		if conn, err := net.DialTimeout("unix", opts.Path, time.Second); err == nil {
+		// Only a socket this runner could have made is considered at all, and
+		// only one that is confirmed dead (ECONNREFUSED) is removed.
+		if err := verifySocket(opts.Path, opts.OwnerUID, opts.OwnerGID); err != nil {
+			return nil, fmt.Errorf("existing tool socket left untouched: %w", err)
+		}
+		conn, err := dial(opts.Path, time.Second)
+		if err == nil {
 			_ = conn.Close()
 			return nil, fmt.Errorf("tool socket %s is in use by another runner", opts.Path)
+		}
+		if !errors.Is(err, syscall.ECONNREFUSED) {
+			return nil, fmt.Errorf("tool socket %s exists and is not confirmed stale; left untouched: %w", opts.Path, err)
 		}
 		if err := os.Remove(opts.Path); err != nil {
 			return nil, fmt.Errorf("remove stale tool socket: %w", err)

@@ -73,14 +73,9 @@ func (l *logFile) Close() error {
 	return errors.Join(l.err, l.f.Close())
 }
 
-// excerpt returns the first head and the last tail bytes of the file at path,
-// or all of it if it is not longer than that.
-func excerpt(path string, head, tail int64) (string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
+// excerpt returns the first head and the last tail bytes of f, or all of it if
+// it is not longer than that.
+func excerpt(f *os.File, head, tail int64) (string, error) {
 	info, err := f.Stat()
 	if err != nil {
 		return "", err
@@ -99,6 +94,36 @@ func excerpt(path string, head, tail int64) (string, error) {
 		out = read(0, head) + "\n" + out
 	}
 	return out, err
+}
+
+// errLogUnavailable is what callers learn of a log that cannot be opened; the
+// cause, which names a private runner path, is logged by the runner only.
+var errLogUnavailable = errors.New("unavailable")
+
+// openLog opens the log of the job with the given ID. The file is derived from
+// the validated ID under the manager's own log directory (never from a path
+// persisted on disk or given by a caller), opened without following symlinks
+// and without blocking on a FIFO, and must be a regular file. Errors carry no
+// path; the full cause goes to the runner's log.
+func (m *Manager) openLog(id string) (*os.File, error) {
+	if !validJobID.MatchString(id) {
+		return nil, fmt.Errorf("invalid job ID %q", id)
+	}
+	f, err := os.OpenFile(filepath.Join(m.dir, id+".log"), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		m.opts.Logf("jobs: open log of %s: %v", id, err)
+		return nil, errLogUnavailable
+	}
+	info, err := f.Stat()
+	if err == nil && !info.Mode().IsRegular() {
+		err = errors.New("not a regular file")
+	}
+	if err != nil {
+		_ = f.Close()
+		m.opts.Logf("jobs: log of %s: %v", id, err)
+		return nil, errLogUnavailable
+	}
+	return f, nil
 }
 
 // maxLogTail is the ceiling of a tail returned over the tool socket.
@@ -132,23 +157,22 @@ func (m *Manager) Logs(id string, max int64) (LogTail, error) {
 	if err != nil {
 		return LogTail{}, err
 	}
-	f, err := os.OpenFile(filepath.Join(m.dir, job.ID+".log"), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	f, err := m.openLog(job.ID)
 	if err != nil {
-		return LogTail{}, fmt.Errorf("log of %s unavailable: %w", id, errors.Unwrap(err))
+		return LogTail{}, fmt.Errorf("log of %s: %w", id, err)
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
-		return LogTail{}, fmt.Errorf("log of %s unavailable: %w", id, errors.Unwrap(err))
-	}
-	if !info.Mode().IsRegular() {
-		return LogTail{}, fmt.Errorf("log of %s is not a regular file", id)
+		m.opts.Logf("jobs: log of %s: %v", id, err)
+		return LogTail{}, fmt.Errorf("log of %s: %w", id, errLogUnavailable)
 	}
 	size := info.Size()
 	off := max64(0, size-max)
 	data, err := io.ReadAll(io.NewSectionReader(f, off, size-off))
 	if err != nil {
-		return LogTail{}, fmt.Errorf("log of %s unreadable: %w", id, errors.Unwrap(err))
+		m.opts.Logf("jobs: read log of %s: %v", id, err)
+		return LogTail{}, fmt.Errorf("log of %s is unreadable", id)
 	}
 	return LogTail{Job: public(job), Text: strings.ToValidUTF8(string(data), "�"), Size: size, Truncated: off > 0}, nil
 }

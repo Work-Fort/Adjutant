@@ -139,7 +139,7 @@ func TestNoticePerOutcome(t *testing.T) {
 				t.Fatalf("started %+v", j)
 			}
 			got := f.waitNotices(1)[0]
-			requireContains(t, got, append(tc.want, "not a message from a user", j.ID+" ("+tc.name+")", "Duration: ", "Full log: adjutant bg logs "+j.ID, "Command: ")...)
+			requireContains(t, got, append(tc.want, "not a message from a user", j.ID+" ("+tc.name+")", "Duration: ", "Log tail: adjutant bg logs "+j.ID, "Command: ")...)
 			if time.Since(begin) > 8*time.Second {
 				t.Error("notice came late")
 			}
@@ -557,13 +557,14 @@ func TestRunningNamesListsOnlyRunningJobsByNameOrID(t *testing.T) {
 }
 
 func TestNoticesOmitLogPath(t *testing.T) {
-	j := Job{ID: "job_abc", Command: "true", Log: "/var/lib/adjutant/state/jobs/job_abc.log", StartedAt: time.Now()}
-	for _, got := range []string{finishedNotice(j), interruptedNotice([]Job{j})} {
+	f := newFixture(t, nil)
+	j := Job{ID: "bg-00abc", Command: "true", Log: "/var/lib/adjutant/state/jobs/bg-00abc.log", StartedAt: time.Now()}
+	for _, got := range []string{f.finishedNotice(j), interruptedNotice([]Job{j})} {
 		if strings.Contains(got, j.Log) || strings.Contains(got, "/var/lib/adjutant") {
 			t.Fatalf("notice leaks the runner log path: %q", got)
 		}
 	}
-	if got := finishedNotice(j); !strings.Contains(got, "adjutant bg logs job_abc") {
+	if got := f.finishedNotice(j); !strings.Contains(got, "Log tail: adjutant bg logs bg-00abc") || strings.Contains(got, f.opts.StateDir) {
 		t.Fatalf("notice does not point at bg logs: %q", got)
 	}
 }

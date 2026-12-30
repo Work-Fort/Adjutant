@@ -5,6 +5,7 @@ package jobs
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -128,5 +129,89 @@ func TestToolSocketBgNoPrivatePaths(t *testing.T) {
 	}
 	if !strings.Contains(all, "private-check") {
 		t.Fatalf("logs missing output: %s", all)
+	}
+}
+
+// A persisted, unreported finished job whose log was replaced by a symlink:
+// neither the replayed notice nor bg logs may read through it or name a path.
+func TestReplayNoticeAndLogsRefuseSymlinkedLog(t *testing.T) {
+	f := newFixture(t, nil)
+	f.Close()
+	dir := filepath.Join(f.opts.StateDir, Dir)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sentinel := filepath.Join(t.TempDir(), "sentinel")
+	_ = os.WriteFile(sentinel, []byte("SENTINEL-CONTENTS"), 0o600)
+	const id = "bg-0000beef"
+	if err := os.Symlink(sentinel, filepath.Join(dir, id+".log")); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeState(dir, []Job{{ID: id, Command: "true", State: Succeeded, Exit: "exit status 0", StartedAt: time.Now(), EndedAt: time.Now(), Log: sentinel}}); err != nil {
+		t.Fatal(err)
+	}
+	f.reopen()
+	notices := f.waitNotices(1)
+	all := strings.Join(notices, "\n")
+	if !strings.Contains(all, "Log tail: adjutant bg logs "+id) {
+		t.Fatalf("no replayed notice for %s: %q", id, all)
+	}
+	tail, err := f.Logs(id, 100)
+	if err == nil {
+		t.Fatalf("symlinked log read: %q", tail.Text)
+	}
+	all += tail.Text + err.Error()
+	var out, errOut bytes.Buffer
+	sock := filepath.Join(f.opts.StateDir, "run", "adjutant-tools.sock")
+	srv, serr := toolsock.Serve(toolsock.Options{Path: sock, MakeDir: true, AllowedUIDs: []int{os.Geteuid()}, OwnerUID: -1, OwnerGID: -1, Handlers: map[string]toolsock.Handler{Action: f.Handle}})
+	if serr != nil {
+		t.Fatal(serr)
+	}
+	defer srv.Close()
+	env := func(k string) string {
+		if k == toolsock.EnvPath {
+			return sock
+		}
+		return ""
+	}
+	if code := RunCLI([]string{"logs", id}, env, &out, &errOut); code == 0 {
+		t.Fatalf("bg logs succeeded through a symlink: %q", out.String())
+	}
+	all += out.String() + errOut.String()
+	for _, bad := range []string{"SENTINEL-CONTENTS", sentinel, f.opts.StateDir, dir} {
+		if strings.Contains(all, bad) {
+			t.Fatalf("leaked %q in %q", bad, all)
+		}
+	}
+}
+
+// A failed bg start over the tool socket returns an error without runner paths.
+func TestToolSocketStartErrorPathFree(t *testing.T) {
+	var logged []string
+	f := newFixture(t, func(o *Options) {
+		o.Logf = func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) }
+	})
+	// A regular file where the jobs directory belongs blocks the log, also for root.
+	jobsDir := filepath.Join(f.opts.StateDir, Dir)
+	_ = os.RemoveAll(jobsDir)
+	if err := os.WriteFile(jobsDir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sock := filepath.Join(t.TempDir(), "tools.sock")
+	srv, err := toolsock.Serve(toolsock.Options{Path: sock, AllowedUIDs: []int{os.Geteuid()}, OwnerUID: -1, OwnerGID: -1, Handlers: map[string]toolsock.Handler{Action: f.Handle}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	var raw json.RawMessage
+	err = toolsock.Call(sock, Action, cliRequest{Op: "start", Command: "true"}, &raw)
+	if err == nil {
+		t.Fatal("start succeeded without a log directory")
+	}
+	if strings.Contains(err.Error(), f.opts.StateDir) || strings.Contains(err.Error(), "/") {
+		t.Fatalf("socket error leaks a runner path: %v", err)
+	}
+	if !strings.Contains(strings.Join(logged, "\n"), jobsDir) {
+		t.Fatalf("runner log lacks the cause: %q", logged)
 	}
 }
