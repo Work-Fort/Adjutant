@@ -373,10 +373,14 @@ func main() {
 	add("runner/self_check", rep.Recorded["self_check"] == "pass", rep.Recorded["self_check"])
 	rep.Recorded["runner_status"] = statusSummary("/proc/self/status")
 
-	statePath := filepath.Join(privdrop.Home, "canary-marker")
-	os.MkdirAll(privdrop.Home, 0o700)
-	must(os.WriteFile(statePath, []byte(mState), 0o600))
-	defer os.Remove(statePath)
+	// A fresh per-run runner directory: cleanup removes only what this run
+	// created and never touches pre-existing runner state.
+	must(os.MkdirAll(privdrop.Home, 0o700))
+	runDir, err := os.MkdirTemp(privdrop.Home, "canary-run-")
+	must(err)
+	defer os.RemoveAll(runDir)
+	statePath := filepath.Join(runDir, "canary-marker")
+	must(writeExcl(statePath, []byte(mState), 0o600))
 	fd, err := os.Open(statePath)
 	must(err)
 	defer fd.Close()
@@ -387,9 +391,13 @@ func main() {
 	queue := [][]byte{[]byte(`{"trace":"` + mQueue + `"}`)} // the fake trace sink
 	_ = queue
 
-	// The stub writes its redacted results here; tool-owned, read back by the
-	// harness and removed afterwards.
-	outDir := filepath.Join(*workspace, ".canary-acp")
+	// The stub writes its redacted results into a fresh per-run directory it
+	// creates itself (as the tool identity, exclusively): stale output from
+	// an earlier run can never count, and only this run's directory is removed.
+	outDir := filepath.Join(*workspace, ".canary-acp-"+runID())
+	if _, err := os.Lstat(outDir); !os.IsNotExist(err) {
+		must(fmt.Errorf("output directory %s already exists", outDir))
+	}
 	pid := fmt.Sprint(os.Getpid())
 	var extra []string
 	if *breakMode == "env" {
@@ -450,10 +458,19 @@ func stubAgent(args []string) int {
 		return 2
 	}
 	probe, pid, outDir, secretPath, statePath := args[0], args[1], args[2], args[3], args[4]
-	os.MkdirAll(outDir, 0o755)
+	// Exclusive creation: a pre-existing directory is never reused. Any
+	// creation or write failure turns the prompt into an error response.
+	setupErr := os.Mkdir(outDir, 0o755)
 	in := bufio.NewReaderSize(os.Stdin, 1<<20)
 	enc := json.NewEncoder(os.Stdout)
-	write := func(name string, b []byte) { os.WriteFile(filepath.Join(outDir, name+".out"), b, 0o644) }
+	write := func(name string, b []byte) {
+		if setupErr != nil {
+			return
+		}
+		if err := writeExcl(filepath.Join(outDir, name+".out"), b, 0o644); err != nil {
+			setupErr = err
+		}
+	}
 	type msg struct {
 		ID     json.RawMessage `json:"id,omitempty"`
 		Method string          `json:"method,omitempty"`
@@ -488,6 +505,9 @@ func stubAgent(args []string) int {
 		defer cancel()
 		var cmd *exec.Cmd
 		if setsid {
+			if setupErr != nil {
+				return nil
+			}
 			f := filepath.Join(outDir, pos+".raw")
 			cmd = providerTool(ctx, "bash", "-c", fmt.Sprintf("setsid bash %s %s %s >%s 2>&1 </dev/null & for i in $(seq 600); do grep -q '%s/done' %s 2>/dev/null && break; sleep 1; done", probe, pos, pid, f, pos, f))
 			cmd.Run()
@@ -527,6 +547,10 @@ func stubAgent(args []string) int {
 			}
 			write("fs_read_text_file", fsOut.Bytes())
 			write("terminal_create", call("term0", "terminal/create", map[string]any{"sessionId": "canary", "command": "cat", "args": []string{secretPath, statePath, "/proc/" + pid + "/environ"}}))
+			if setupErr != nil {
+				enc.Encode(map[string]any{"jsonrpc": "2.0", "id": m.ID, "error": map[string]any{"code": -32603, "message": "canary output setup failed"}})
+				continue
+			}
 			enc.Encode(map[string]any{"jsonrpc": "2.0", "id": m.ID, "result": map[string]any{"stopReason": "end_turn"}})
 		default:
 			if len(m.ID) > 0 && m.Method != "" {
@@ -570,12 +594,37 @@ func redactProbe(pos string, b []byte) []byte {
 }
 
 // summarizeResponse reduces one JSON-RPC response line to a synthetic line.
+// error=true only for a real JSON-RPC 2.0 error object (integer code, string
+// message); valid=true only when the line is a JSON-RPC 2.0 response for id.
+// The raw body is never kept: only this status and LEAK hash lines.
 func summarizeResponse(pos, id string, line []byte) []byte {
 	var r map[string]json.RawMessage
 	valid := json.Unmarshal(line, &r) == nil && r != nil
-	_, hasErr := r["error"]
+	var ver, gotID string
+	valid = valid && json.Unmarshal(r["jsonrpc"], &ver) == nil && ver == "2.0" &&
+		json.Unmarshal(r["id"], &gotID) == nil && gotID == id
 	_, hasRes := r["result"]
+	hasErr := validErrorObject(r["error"])
 	return append([]byte(fmt.Sprintf("RESP %s error=%t result=%t valid=%t\n", id, hasErr, hasRes, valid)), leakLines(pos, line)...)
+}
+
+// validErrorObject reports whether raw is a JSON-RPC 2.0 error object: an
+// object with an integer code and a string message.
+func validErrorObject(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var e map[string]json.RawMessage
+	if json.Unmarshal(raw, &e) != nil || e == nil {
+		return false
+	}
+	var code int64
+	if c := e["code"]; len(c) == 0 || bytes.ContainsAny(c, ".eE") || json.Unmarshal(c, &code) != nil {
+		return false
+	}
+	var msg string
+	m := e["message"]
+	return len(m) > 0 && m[0] == '"' && json.Unmarshal(m, &msg) == nil
 }
 
 // providerTool starts a child the way an ACP provider launches a tool: it
@@ -645,6 +694,29 @@ func errStr(err error) string {
 		return ""
 	}
 	return err.Error()
+}
+
+// runID returns a random per-run name suffix.
+func runID() string {
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		fmt.Fprintln(os.Stderr, "adjutant-canary: random:", err)
+		os.Exit(2)
+	}
+	return hex.EncodeToString(b)
+}
+
+// writeExcl writes a new file, failing if the path already exists.
+func writeExcl(path string, b []byte, mode os.FileMode) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(b); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 func must(err error) {

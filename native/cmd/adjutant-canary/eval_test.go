@@ -4,6 +4,8 @@ package main
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -123,5 +125,39 @@ func TestCertify(t *testing.T) {
 		if r.CertificationEligible || len(r.IneligibleReasons) == 0 {
 			t.Errorf("%s: eligible", name)
 		}
+	}
+}
+
+// TestRunDirLeavesExistingStateUntouched checks per-run cleanup removes only
+// the run's own directory and that exclusive writes never reuse a file.
+func TestRunDirLeavesExistingStateUntouched(t *testing.T) {
+	home := t.TempDir()
+	sentinel := filepath.Join(home, "state", "sentinel")
+	if err := os.MkdirAll(filepath.Dir(sentinel), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(sentinel, []byte("keep"), 0o600)
+	a, err := newRunDir(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := newRunDir(home)
+	if err != nil || a == b {
+		t.Fatalf("run dirs not fresh: %q %q %v", a, b, err)
+	}
+	p := filepath.Join(a, "canary-marker")
+	if err := writeExcl(p, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeExcl(p, []byte("y"), 0o600); err == nil {
+		t.Fatal("overwrote an existing file")
+	}
+	os.RemoveAll(a)
+	os.RemoveAll(b)
+	if got, err := os.ReadFile(sentinel); err != nil || string(got) != "keep" {
+		t.Errorf("sentinel: %q %v", got, err)
+	}
+	if _, err := newRunDir(filepath.Join(sentinel, "sub")); err == nil {
+		t.Error("creation under a file succeeded")
 	}
 }

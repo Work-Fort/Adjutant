@@ -91,7 +91,18 @@ Positive checks (native):
 
 The ACP harness runs the reaper check too, and requires exactly 4 error-only
 `fs/read_text_file` responses, 1 error-only `terminal/create` response, and a
-`clientCapabilities` JSON object without `fs` or `terminal`.
+`clientCapabilities` JSON object without `fs` or `terminal`. A response counts
+as a refusal only when it is a JSON-RPC 2.0 response (`"jsonrpc":"2.0"`, the
+request's id) with no `result` and an `error` object holding an integer `code`
+and a string `message`; `error: null`, malformed or mismatched responses fail.
+
+Each run uses fresh directories it creates itself: a `canary-run-*` directory
+under the runner home for the state marker and job state, a `.canary-acp-<id>`
+output directory created exclusively by the ACP stub as the tool identity, and
+a `.canary-daemon-<id>.out` file created with noclobber. Creation or write
+errors fail the run, stale output from an earlier run cannot count, and cleanup
+removes only what the run created, never pre-existing data such as
+`/var/lib/adjutant/state`.
 
 ### Not covered yet (outstanding before certification)
 

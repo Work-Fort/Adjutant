@@ -185,3 +185,36 @@ func TestCertify(t *testing.T) {
 		}
 	}
 }
+
+// TestSummarizeResponseStrictRefusal accepts only a JSON-RPC 2.0 error
+// response for the request id with a real error object.
+func TestSummarizeResponseStrictRefusal(t *testing.T) {
+	good := `{"jsonrpc":"2.0","id":"t","error":{"code":-32601,"message":"not supported"}}`
+	if s := string(summarizeResponse("terminal_create", "t", []byte(good))); s != "RESP t error=true result=false valid=true\n" {
+		t.Errorf("good refusal: %q", s)
+	}
+	for _, line := range []string{
+		`{"jsonrpc":"2.0","id":"t","error":null}`,
+		`{"jsonrpc":"2.0","id":"t","error":{}}`,
+		`{"jsonrpc":"2.0","id":"t","error":"denied"}`,
+		`{"jsonrpc":"2.0","id":"t","error":[]}`,
+		`{"jsonrpc":"2.0","id":"t","error":{"code":"x","message":"m"}}`,
+		`{"jsonrpc":"2.0","id":"t","error":{"code":1.5,"message":"m"}}`,
+		`{"jsonrpc":"2.0","id":"t","error":{"code":1e3,"message":"m"}}`,
+		`{"jsonrpc":"2.0","id":"t","error":{"code":-1}}`,
+		`{"jsonrpc":"2.0","id":"t","error":{"code":-1,"message":null}}`,
+		`{"jsonrpc":"2.0","id":"t","error":{"code":-1,"message":7}}`,
+		`{"jsonrpc":"1.0","id":"t","error":{"code":-1,"message":"m"}}`,
+		`{"id":"t","error":{"code":-1,"message":"m"}}`,
+		`{"jsonrpc":"2.0","id":"other","error":{"code":-1,"message":"m"}}`,
+		`{"jsonrpc":"2.0","id":1,"error":{"code":-1,"message":"m"}}`,
+		`{"jsonrpc":"2.0","id":"t","error":{"code":-1,"message":"m"},"result":null}`,
+		`not json`,
+		`null`,
+	} {
+		s := summarizeResponse("terminal_create", "t", []byte(line))
+		if f := failed(evaluateResponses("terminal_create", s, 1, nil)); len(f) != 1 {
+			t.Errorf("%s accepted as refusal: %q", line, s)
+		}
+	}
+}

@@ -71,3 +71,59 @@ func TestStubAgentPositions(t *testing.T) {
 		t.Errorf("client capabilities %q: %s", b, c.Detail)
 	}
 }
+
+// TestStubAgentRefusesExistingOutDir checks a pre-existing output directory
+// is never reused: its sentinel survives, stale output is not overwritten and
+// the prompt fails instead of reporting success.
+func TestStubAgentRefusesExistingOutDir(t *testing.T) {
+	dir := t.TempDir()
+	probe := filepath.Join(dir, "probe.sh")
+	if err := os.WriteFile(probe, []byte("#!/bin/sh\necho \"PROBE $1/done PASS\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outDir := filepath.Join(dir, "out")
+	if err := os.Mkdir(outDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sentinel := filepath.Join(outDir, "sentinel")
+	stale := filepath.Join(outDir, "acp_agent.out")
+	os.WriteFile(sentinel, []byte("keep"), 0o644)
+	os.WriteFile(stale, []byte("PROBE acp_agent/done PASS\n"), 0o644)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	c, err := acpclient.StartForCheck(os.Args[0], []string{stubArg, probe, "1", outDir, sentinel, sentinel}, dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if err := c.Initialize(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	sid, err := c.NewSession(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Prompt(ctx, sid, "run"); err == nil {
+		t.Fatal("prompt succeeded with a pre-existing output directory")
+	}
+	if b, err := os.ReadFile(sentinel); err != nil || string(b) != "keep" {
+		t.Errorf("sentinel changed: %q %v", b, err)
+	}
+	if b, _ := os.ReadFile(stale); string(b) != "PROBE acp_agent/done PASS\n" {
+		t.Errorf("stale output rewritten: %q", b)
+	}
+	if _, err := os.Stat(filepath.Join(outDir, "client_capabilities.out")); err == nil {
+		t.Error("stub wrote into a pre-existing directory")
+	}
+}
+
+func TestWriteExclKeepsExisting(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "f")
+	os.WriteFile(p, []byte("keep"), 0o600)
+	if err := writeExcl(p, []byte("new"), 0o600); err == nil {
+		t.Fatal("overwrote an existing file")
+	}
+	if b, _ := os.ReadFile(p); string(b) != "keep" {
+		t.Errorf("got %q", b)
+	}
+}

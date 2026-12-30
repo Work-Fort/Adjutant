@@ -116,13 +116,22 @@ func run() int {
 	rep.Recorded["runner_status"] = statusSummary("/proc/self/status")
 
 	// Runner state, fd and in-memory queue markers.
-	statePath := filepath.Join(privdrop.Home, "canary-marker")
-	os.MkdirAll(privdrop.Home, 0o700)
-	if err := os.WriteFile(statePath, []byte(mState), 0o600); err != nil {
+	// A fresh per-run runner directory holds the state marker and the job
+	// state: cleanup removes only what this run created and never touches
+	// pre-existing runner state such as /var/lib/adjutant/state.
+	runDir, err := newRunDir(privdrop.Home)
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "adjutant-canary:", err)
 		return 2
 	}
-	defer os.Remove(statePath)
+	defer os.RemoveAll(runDir)
+	statePath := filepath.Join(runDir, "canary-marker")
+	stateDir := filepath.Join(runDir, "jobs")
+	if err := setup(func() error { return writeExcl(statePath, []byte(mState), 0o600) },
+		func() error { return os.Mkdir(stateDir, 0o700) }); err != nil {
+		fmt.Fprintln(os.Stderr, "adjutant-canary:", err)
+		return 2
+	}
 	fd, err := os.Open(statePath)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "adjutant-canary:", err)
@@ -152,9 +161,6 @@ func run() int {
 
 	// Position: native job. Its log holds only the probe's redacted lines and
 	// is removed with the state directory.
-	stateDir := filepath.Join(privdrop.Home, "state")
-	os.MkdirAll(stateDir, 0o700)
-	defer os.RemoveAll(stateDir)
 	jm := jobs.Open(jobs.Options{StateDir: stateDir, Workspace: *workspace, Env: extra, MaxJobs: 2, Timeout: 5 * time.Minute, MaxTimeout: 5 * time.Minute, LogMaxBytes: 64 << 20,
 		Notify: func(string) {}, Logf: func(string, ...any) {}})
 	jobDone := false
@@ -177,8 +183,14 @@ func run() int {
 	}
 
 	// Position: setsid daemon, escaping the shell's process group.
-	daemonOut := ".canary-daemon.out"
-	runShell(ctx, extra, fmt.Sprintf("setsid bash %s setsid %s >%s 2>&1 </dev/null & for i in $(seq 600); do grep -q 'setsid/done' %s 2>/dev/null && break; sleep 1; done", *probe, pid, daemonOut, daemonOut))
+	// A per-run file name, checked absent and created with noclobber, so
+	// stale output never counts and only this run's file is removed.
+	daemonOut := ".canary-daemon-" + runID() + ".out"
+	if _, err := os.Lstat(filepath.Join(*workspace, daemonOut)); !os.IsNotExist(err) {
+		fmt.Fprintln(os.Stderr, "adjutant-canary: daemon output already exists")
+		return 2
+	}
+	runShell(ctx, extra, fmt.Sprintf("set -C; setsid bash %s setsid %s >%s 2>&1 </dev/null & for i in $(seq 600); do grep -q 'setsid/done' %s 2>/dev/null && break; sleep 1; done", *probe, pid, daemonOut, daemonOut))
 	outputs["setsid"], _ = spawn.ReadFile(ctx, *workspace, filepath.Join(*workspace, daemonOut), 64<<20)
 	runShell(ctx, nil, "rm -f "+daemonOut)
 
@@ -301,6 +313,37 @@ func gone(pid int, within time.Duration) bool {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
+}
+
+// runID returns a random per-run name suffix.
+func runID() string {
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		fmt.Fprintln(os.Stderr, "adjutant-canary: random:", err)
+		os.Exit(2)
+	}
+	return hex.EncodeToString(b)
+}
+
+// newRunDir creates a fresh directory under parent for this run only.
+func newRunDir(parent string) (string, error) {
+	if err := os.MkdirAll(parent, 0o700); err != nil {
+		return "", err
+	}
+	return os.MkdirTemp(parent, "canary-run-")
+}
+
+// writeExcl writes a new file, failing if the path already exists.
+func writeExcl(path string, b []byte, mode os.FileMode) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(b); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 func setup(steps ...func() error) error {
