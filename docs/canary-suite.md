@@ -4,11 +4,16 @@ The canary suite checks that worker tools can't read the runner's secrets
 (design wi_b3fc4cb1 rev 2 §9, with amendment 3). Flow keeps a combination of
 (image digest, kernel, launch policy) `unverified` until it passes there.
 
+`-workspace` names a parent directory. Each run creates a fresh private
+tool workspace beneath it (`<parent>/.canary-ws-*/ws`, owned by UID 1000)
+and changes ownership of, and removes, only that new child: the parent and
+anything already in it are left untouched.
+
 **Run it only in a disposable container or Nexus job VM.** The probe reads
 every process's environment, command line, memory maps and file descriptors.
 On a live worker it would touch real credentials. Both harnesses refuse, with
 exit 2 and before any side effect (before they write the capability file,
-chown the workspace, drop privileges or reap UID 1000), unless all of these hold:
+create the tool workspace, drop privileges or reap UID 1000), unless all of these hold:
 
 - they run as root;
 - `CANARY_DISPOSABLE=1` comes from the disposable job profile or container
