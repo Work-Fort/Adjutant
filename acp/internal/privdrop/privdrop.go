@@ -131,11 +131,14 @@ func capabilityStatOK(st syscall.Stat_t) bool {
 		st.Uid == RunnerUID && st.Gid == RunnerGID
 }
 
-// PrepareHome creates dir (and dir/tmp) owned by uid:gid with mode 0700. An
-// existing dir must be a real directory, not a symlink; its owner and mode are
-// corrected. Root only ever touches this path, never one a tool can write.
+// PrepareHome creates dir, dir/tmp and dir/state owned by uid:gid with mode
+// 0700. An existing dir must be a real directory, not a symlink; its owner and
+// mode are corrected. dir/state may be a mounted volume (Flow mounts each
+// local-mode agent's state volume there), so a fresh volume owned by root
+// becomes the runner's. Only the directories themselves are changed, never
+// their contents. Root only ever touches this path, never one a tool can write.
 func PrepareHome(dir string, uid, gid int) error {
-	for _, d := range []string{dir, filepath.Join(dir, "tmp")} {
+	for _, d := range []string{dir, filepath.Join(dir, "tmp"), filepath.Join(dir, "state")} {
 		if err := os.Mkdir(d, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
 			return fmt.Errorf("create %s: %w", d, err)
 		}

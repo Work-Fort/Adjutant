@@ -30,6 +30,18 @@ func prepareToolSocketDir() {
 	toolDirReady = true
 }
 
+// gitHelperDir is where the git askpass helper goes. git runs as the tool
+// user, so in a split-UID run the helper cannot live in the runner's private
+// state directory: it goes in the tool socket directory (runner:tool-group
+// 02750), which tools can read and run from but not write. The helper holds
+// only the token file's path, never the token.
+func gitHelperDir(stateDir string) string {
+	if isolation.Dropped && isolation.Err == nil && toolDirReady && os.Getenv(toolsock.EnvPath) == "" {
+		return toolsock.DefaultDir
+	}
+	return stateDir
+}
+
 // serveToolSocket opens the tool-only socket with only the given handlers
 // (cron, and bg in native). In split-UID mode only the tool UID may connect;
 // otherwise only the runner's own UID. The path is exported to tools through

@@ -200,11 +200,44 @@ func TestPrepareHome(t *testing.T) {
 	if err := PrepareHome(home, os.Getuid(), os.Getgid()); err != nil {
 		t.Fatal(err)
 	}
-	for _, d := range []string{home, filepath.Join(home, "tmp")} {
+	for _, d := range []string{home, filepath.Join(home, "tmp"), filepath.Join(home, "state")} {
 		info, err := os.Lstat(d)
 		if err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
 			t.Fatalf("%s: %v %v", d, info, err)
 		}
+	}
+}
+
+func TestPrepareHomeFixesExistingState(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "adjutant")
+	state := filepath.Join(home, "state")
+	if err := os.MkdirAll(state, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(state, "cron.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := PrepareHome(home, os.Getuid(), os.Getgid()); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Lstat(state); err != nil || info.Mode().Perm() != 0o700 {
+		t.Fatalf("state: %v %v", info, err)
+	}
+	if info, err := os.Lstat(filepath.Join(state, "cron.json")); err != nil || info.Mode().Perm() != 0o644 {
+		t.Fatalf("state contents changed: %v %v", info, err)
+	}
+}
+
+func TestPrepareHomeRefusesSymlinkedState(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "adjutant")
+	if err := os.Mkdir(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(t.TempDir(), filepath.Join(home, "state")); err != nil {
+		t.Fatal(err)
+	}
+	if err := PrepareHome(home, os.Getuid(), os.Getgid()); err == nil {
+		t.Fatal("symlinked state accepted")
 	}
 }
 

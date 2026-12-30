@@ -425,7 +425,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		logMemory("startup", cfg, sent, prov)
 	}
 
-	if err := workspace.Sync(ctx, cfg.Workspace, cfg.GitRepo, cfg.GitBranch, cfg.StateDir, cfg.GitSSHKeyFile, cfg.GitTokenFile); err != nil {
+	if err := workspace.Sync(ctx, cfg.Workspace, cfg.GitRepo, cfg.GitBranch, gitHelperDir(cfg.StateDir), cfg.GitSSHKeyFile, cfg.GitTokenFile); err != nil {
 		log.Printf("adjutant-native: workspace sync failed: %v", err)
 		return 1
 	}
@@ -434,7 +434,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		return 0
 	}
 
-	bashEnv, err := workspace.GitEnv(cfg.StateDir, cfg.GitSSHKeyFile, cfg.GitTokenFile)
+	bashEnv, err := workspace.GitEnv(gitHelperDir(cfg.StateDir), cfg.GitSSHKeyFile, cfg.GitTokenFile)
 	if err != nil {
 		log.Printf("adjutant-native: git env setup failed: %v", err)
 		return 1
