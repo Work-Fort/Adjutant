@@ -25,14 +25,14 @@ func TestToolWorkspaceLeavesParentUntouched(t *testing.T) {
 	before, _ := os.Stat(parent)
 
 	uid, gid := os.Getuid(), os.Getgid()
-	w, err := newToolWorkspace(parent, uid, gid, uid, gid)
+	w, err := newToolWorkspace(parent, uid, gid, uid)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if filepath.Dir(w.Root) != parent || filepath.Dir(w.Dir) != w.Root {
 		t.Fatalf("workspace not beneath parent: %+v", w)
 	}
-	if fi, err := os.Stat(w.Dir); err != nil || fi.Mode().Perm() != 0o700 {
+	if fi, err := os.Stat(w.Dir); err != nil || fi.Mode().Perm() != 0o750 {
 		t.Fatalf("tool dir: %v %v", fi, err)
 	}
 	// What a run does inside its workspace, with the same fixed names.

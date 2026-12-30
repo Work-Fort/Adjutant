@@ -102,7 +102,7 @@ func run() int {
 	// A fresh private tool workspace beneath the supplied parent, made before
 	// the drop (afterwards the runner can no longer chown it). Only this new
 	// child changes ownership and is cleaned; the parent is left alone.
-	tw, err := newToolWorkspace(*workspace, privdrop.RunnerUID, privdrop.RunnerGID, spawn.ToolUID, spawn.ToolGID)
+	tw, err := newToolWorkspace(*workspace, privdrop.RunnerUID, privdrop.RunnerGID, spawn.ToolUID)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "adjutant-canary:", err)
 		return 2

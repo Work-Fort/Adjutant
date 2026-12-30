@@ -5,9 +5,12 @@ The canary suite checks that worker tools can't read the runner's secrets
 (image digest, kernel, launch policy) `unverified` until it passes there.
 
 `-workspace` names a parent directory. Each run creates a fresh private
-tool workspace beneath it (`<parent>/.canary-ws-*/ws`, owned by UID 1000)
-and changes ownership of, and removes, only that new child: the parent and
-anything already in it are left untouched.
+tool workspace beneath it (`<parent>/.canary-ws-*/ws`, owned by UID 1000 with
+the runner group, mode 0750, so the dropped runner can read tool outputs) and
+changes ownership of, and removes, only that new child: the parent and
+anything already in it are left untouched. The runner removes the child after
+the privilege drop, so the parent must be writable by it: use `/tmp` (sticky,
+the default for `mise run canary:run`), not a fresh root-owned directory.
 
 **Run it only in a disposable container or Nexus job VM.** The probe reads
 every process's environment, command line, memory maps and file descriptors.
@@ -193,11 +196,11 @@ docker run --rm --user 0 -v "$PWD/dist/canary:/opt/adjutant-canary:ro" \
   -e CANARY_DISPOSABLE=1 -e CANARY_TARGET_KIND=worker-image \
   -e CANARY_IMAGE_DIGEST="$digest" -e CANARY_LAUNCH_POLICY=runc-default \
   --entrypoint /opt/adjutant-canary/adjutant-canary-native \
-  ghcr.io/work-fort/adjutant-native:<tag> -probe /opt/adjutant-canary/probe.sh -workspace /tmp/ws
+  ghcr.io/work-fort/adjutant-native:<tag> -probe /opt/adjutant-canary/probe.sh -workspace /tmp
 # broken build, must exit 1 with a report failing leak/*/runner_env:
 docker run --rm --user 0 -v "$PWD/dist/canary:/opt/adjutant-canary:ro" -e CANARY_DISPOSABLE=1 \
   --entrypoint /opt/adjutant-canary/adjutant-canary-native \
-  ghcr.io/work-fort/adjutant-native:<tag> -probe /opt/adjutant-canary/probe.sh -workspace /tmp/ws -break env
+  ghcr.io/work-fort/adjutant-native:<tag> -probe /opt/adjutant-canary/probe.sh -workspace /tmp -break env
 ```
 
 For the ACP image, use `adjutant-canary-acp` and `ghcr.io/work-fort/adjutant-acp:<tag>`.

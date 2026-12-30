@@ -45,7 +45,7 @@ CANARY_DIST="${dir}" bash "${root}/.mise/tasks/canary/build" >/dev/null
 # A stale report must never satisfy a run.
 rm -f "${out}"
 set +e
-"${dir}/adjutant-canary-${variant}" -probe "${dir}/probe.sh" -workspace "${CANARY_WORKSPACE:-/tmp/canary-workspace-${variant}}" -break "${mode}" >"${out}"
+"${dir}/adjutant-canary-${variant}" -probe "${dir}/probe.sh" -workspace "${CANARY_WORKSPACE:-/tmp}" -break "${mode}" >"${out}"
 rc=$?
 set -e
 

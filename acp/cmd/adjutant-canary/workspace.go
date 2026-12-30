@@ -12,13 +12,15 @@ import (
 //
 // Root belongs to the runner so that, after the privilege drop, the runner can
 // still remove the (tool-emptied) Dir; Dir belongs to the tool identity and is
-// where every tool runs and writes its fixtures.
+// where every tool runs and writes its fixtures. Dir is group-owned by the
+// runner GID (mode 0750) so the runner, after the drop, can still traverse it
+// to Lstat and read tool-written outputs; the tool still owns and writes it.
 type toolWorkspace struct {
 	Root string // parent/.canary-ws-*, runner-owned, mode 0755
-	Dir  string // Root/ws, tool-owned, mode 0700
+	Dir  string // Root/ws, tool:runner-group, mode 0750
 }
 
-func newToolWorkspace(parent string, runnerUID, runnerGID, toolUID, toolGID int) (*toolWorkspace, error) {
+func newToolWorkspace(parent string, runnerUID, runnerGID, toolUID int) (*toolWorkspace, error) {
 	if err := os.MkdirAll(parent, 0o755); err != nil {
 		return nil, err
 	}
@@ -29,8 +31,9 @@ func newToolWorkspace(parent string, runnerUID, runnerGID, toolUID, toolGID int)
 	w := &toolWorkspace{Root: root, Dir: filepath.Join(root, "ws")}
 	for _, step := range []func() error{
 		func() error { return os.Chmod(root, 0o755) },
-		func() error { return os.Mkdir(w.Dir, 0o700) },
-		func() error { return os.Chown(w.Dir, toolUID, toolGID) },
+		func() error { return os.Mkdir(w.Dir, 0o750) },
+		func() error { return os.Chown(w.Dir, toolUID, runnerGID) },
+		func() error { return os.Chmod(w.Dir, 0o750) },
 		func() error { return os.Chown(root, runnerUID, runnerGID) },
 	} {
 		if err := step(); err != nil {
