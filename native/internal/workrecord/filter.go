@@ -4,7 +4,8 @@ package workrecord
 
 import (
 	"encoding/json"
-	"io"
+	"errors"
+	"io/fs"
 	"net/url"
 	"os"
 	"regexp"
@@ -21,6 +22,8 @@ const (
 	// refreshWait limits reading the credential files again, which can be on a
 	// network mount.
 	refreshWait = 100 * time.Millisecond
+	// splitRefreshWait is the least limit after the privilege drop.
+	splitRefreshWait = 2 * time.Second
 
 	maxSecretFile = 64 << 10
 	// Shorter values are not looked for: they are also ordinary words.
@@ -313,6 +316,9 @@ func (s *secrets) refresh(limit time.Duration) {
 	if !s.reading.TryLock() {
 		return
 	}
+	if toolFilesApart() {
+		limit = max(limit, splitRefreshWait) // each sign-in file takes a process
+	}
 	done := make(chan struct{})
 	go func() {
 		defer func() {
@@ -350,10 +356,15 @@ func fromEnviron(environ []string) (values, files []string) {
 		switch {
 		case !secretVariable.MatchString(name):
 		case strings.HasPrefix(v, "/"):
-			if info, err := os.Stat(v); err == nil {
+			info, err := os.Stat(v)
+			if err == nil {
 				if info.Mode().IsRegular() {
 					files = append(files, v)
 				}
+				continue
+			}
+			if errors.Is(err, fs.ErrPermission) && toolFilesApart() {
+				files = append(files, v) // perhaps the tool user's
 				continue
 			}
 			if !strings.HasSuffix(name, "_FILE") && !strings.HasSuffix(name, "_DIR") {
@@ -380,15 +391,32 @@ func urlPassword(s string) []string {
 	return []string{u.User.Username()} // a token without a password
 }
 
+// secretFile reads a credential file. After the privilege drop, the ones the
+// runner may not read (the provider sign-ins) are read as the tool user, so that
+// they are still filtered.
+func secretFile(path string) ([]byte, bool) {
+	info, err := os.Stat(path)
+	if err == nil {
+		if !info.Mode().IsRegular() || info.Size() > maxSecretFile {
+			return nil, false
+		}
+		var data []byte
+		if data, err = os.ReadFile(path); err == nil {
+			return data, true
+		}
+	}
+	if !errors.Is(err, fs.ErrPermission) || !toolFilesApart() {
+		return nil, false
+	}
+	data, err := readToolFile(path)
+	return data, err == nil && len(data) <= maxSecretFile
+}
+
 // fromFile returns the secrets in a credential file: the secret fields of JSON,
 // or else every line.
 func fromFile(path string) []string {
-	info, err := os.Stat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Size() > maxSecretFile {
-		return nil
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
+	data, ok := secretFile(path)
+	if !ok {
 		return nil
 	}
 	var doc any
@@ -433,18 +461,12 @@ func fromJSON(name string, v any) (values []string) {
 
 // ReadTail returns the end of a command's output file, or "" if there is none.
 func ReadTail(path string) string {
-	info, err := os.Stat(path)
-	if err != nil || !info.Mode().IsRegular() {
-		return ""
-	}
-	f, err := os.Open(path)
+	// The file is a tool's: read it as the tool user.
+	data, cut, err := readToolTail(path, maxOutputBytes)
 	if err != nil {
 		return ""
 	}
-	defer f.Close()
-	off := max(info.Size()-maxOutputBytes, 0)
-	data, _ := io.ReadAll(io.NewSectionReader(f, off, maxOutputBytes))
-	if off == 0 {
+	if !cut {
 		return string(data)
 	}
 	return dropLine(string(data))

@@ -14,8 +14,6 @@ import (
 	"sync"
 	"time"
 	"unicode"
-
-	"github.com/Work-Fort/Adjutant/acp/internal/toolfs"
 )
 
 const (
@@ -318,7 +316,7 @@ func (s *secrets) refresh(limit time.Duration) {
 	if !s.reading.TryLock() {
 		return
 	}
-	if toolfs.Split() {
+	if toolFilesApart() {
 		limit = max(limit, splitRefreshWait) // each sign-in file takes a process
 	}
 	done := make(chan struct{})
@@ -365,7 +363,7 @@ func fromEnviron(environ []string) (values, files []string) {
 				}
 				continue
 			}
-			if errors.Is(err, fs.ErrPermission) && toolfs.Split() {
+			if errors.Is(err, fs.ErrPermission) && toolFilesApart() {
 				files = append(files, v) // perhaps the tool user's
 				continue
 			}
@@ -407,10 +405,10 @@ func secretFile(path string) ([]byte, bool) {
 			return data, true
 		}
 	}
-	if !errors.Is(err, fs.ErrPermission) || !toolfs.Split() {
+	if !errors.Is(err, fs.ErrPermission) || !toolFilesApart() {
 		return nil, false
 	}
-	data, err := toolfs.ReadFile(path)
+	data, err := readToolFile(path)
 	return data, err == nil && len(data) <= maxSecretFile
 }
 
@@ -464,14 +462,14 @@ func fromJSON(name string, v any) (values []string) {
 // ReadTail returns the end of a command's output file, or "" if there is none.
 func ReadTail(path string) string {
 	// The file is a tool's: read it as the tool user.
-	tail, err := toolfs.ReadTail(path, maxOutputBytes)
+	data, cut, err := readToolTail(path, maxOutputBytes)
 	if err != nil {
 		return ""
 	}
-	if !tail.Cut {
-		return string(tail.Data)
+	if !cut {
+		return string(data)
 	}
-	return dropLine(string(tail.Data))
+	return dropLine(string(data))
 }
 
 // Tail returns the end of a command's output.
