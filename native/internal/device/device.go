@@ -57,7 +57,7 @@ type Options struct {
 	ADB            string // adb binary, "adb" if empty
 	ADBHome        string // HOME of adb; if empty a private one, see adbHome
 	KeyFile        string // KeyFile if empty
-	ServerPort     int    // DefaultServerPort if 0
+	ServerPort     int    // DefaultServerPort if 0; with OnDemand, any free port if negative
 	Server         func() (Server, error)
 	File           string // $ADJUTANT_REMOTE_DEVICES_FILE or SnapshotFile if empty
 	Poll           time.Duration
@@ -65,6 +65,11 @@ type Options struct {
 	AttemptTimeout time.Duration
 	RetryDelay     time.Duration
 	Logf           func(format string, args ...any)
+
+	// OnDemand connects a phone only when a tool uses it. ServerPort is then the
+	// port of a proxy, and adb's own server gets another port (see
+	// StartController). Server, if set, looks up that internal server.
+	OnDemand bool
 }
 
 func (o *Options) defaults() {
@@ -216,6 +221,9 @@ func adbOutput(ctx context.Context, o Options, args ...string) (string, error) {
 // 127.0.0.1 here.
 func (o *Options) adbEnv() []string {
 	env := []string{fmt.Sprintf("ADB_SERVER_SOCKET=tcp:localhost:%d", o.ServerPort)}
+	if o.OnDemand {
+		env = append(env, fmt.Sprintf("ANDROID_ADB_SERVER_PORT=%d", o.ServerPort))
+	}
 	if o.ADBHome != "" {
 		env = append(env, "HOME="+o.ADBHome)
 	}

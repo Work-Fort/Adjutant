@@ -54,11 +54,7 @@ const (
 // Without a snapshot file (a VM without the mount) it runs Connect for
 // NEXUS_DEVICE_ADB once, until a snapshot file appears. From then on only the
 // snapshot counts: a missing or invalid one means that no phone is lent.
-func Start(ctx context.Context, o Options) {
-	w := newWatcher(o)
-	w.boot(ctx)
-	go w.run(ctx)
-}
+func Start(ctx context.Context, o Options) { StartController(ctx, o) }
 
 // phone is an endpoint this runner told adb to connect to. No other endpoint is
 // ever disconnected.
@@ -107,6 +103,7 @@ type watcher struct {
 	guests     map[string]string // guest kind to its selected endpoint, as last set
 	lastState  string            // last logged snapshot state
 	readFailed bool
+	front      *front // connects the phones on demand; nil: they are connected here
 }
 
 func newWatcher(o Options) *watcher {
@@ -123,6 +120,10 @@ func newWatcher(o Options) *watcher {
 // boot does the first reconcile, with a few tries for phones that do not
 // connect at once.
 func (w *watcher) boot(ctx context.Context) {
+	if w.front != nil {
+		w.step(ctx) // connects nothing, so there is nothing to try again
+		return
+	}
 	if _, err := os.Stat(w.o.File); errors.Is(err, fs.ErrNotExist) {
 		w.updateGuests(&snapshot{}) // only a snapshot selects serial and browser
 		w.attachEnv(ctx)
@@ -146,6 +147,22 @@ func (w *watcher) attachEnv(ctx context.Context) {
 	if ok || (!w.envPending && validEndpoint(addr) == nil) {
 		w.phones[addr] = &phone{connected: ok}
 	}
+}
+
+// offerEnv offers the phone of NEXUS_DEVICE_ADB on demand.
+func (w *watcher) offerEnv() {
+	addr := strings.TrimSpace(w.o.Getenv(AddrEnv))
+	if addr == "" || w.want != nil {
+		return
+	}
+	w.want = map[string]string{}
+	if err := validEndpoint(addr); err != nil {
+		w.o.Logf("device: continuing without the phone of %s: %v", AddrEnv, err)
+		return
+	}
+	w.want[addr] = "" // its lease is not known yet
+	w.updateEnv()
+	w.front.offer(w.want)
 }
 
 // settled reports whether each lent phone is connected or had its tries. A
@@ -185,11 +202,16 @@ func sleep(ctx context.Context, d time.Duration) bool {
 // connects at most one phone, so that a slow one does not delay a removal, and
 // returns how long to wait before the next step.
 func (w *watcher) step(ctx context.Context) time.Duration {
+	if w.front != nil {
+		w.front.listen()
+	}
 	data, err := w.read()
 	if !w.adopted {
 		if errors.Is(err, fs.ErrNotExist) {
 			w.updateGuests(&snapshot{})
-			if w.envPending {
+			if w.front != nil {
+				w.offerEnv()
+			} else if w.envPending {
 				w.attachEnv(ctx)
 			}
 			return w.o.Poll
@@ -216,6 +238,11 @@ func (w *watcher) step(ctx context.Context) time.Duration {
 	w.want = snap.phones
 	w.updateGuests(snap) // serial and browser do not wait for adb
 
+	if w.front != nil {
+		w.updateEnv()
+		w.front.offer(w.want)
+		return w.delay(snap.nextExpiry)
+	}
 	w.updateEnv() // first, so that nothing new selects a removed phone
 	w.disconnectRemoved(ctx)
 	if w.attach = w.superviseServer(ctx); w.attach {
@@ -326,12 +353,12 @@ func (w *watcher) due(addr string) bool {
 }
 
 // updateEnv selects the phone when exactly one is lent and connected, and
-// clears the selection otherwise.
+// clears the selection otherwise. On demand it need not be connected.
 func (w *watcher) updateEnv() {
 	selected := ""
 	if len(w.want) == 1 {
 		for addr, lease := range w.want {
-			if p := w.phones[addr]; p != nil && p.connected && p.lease == lease {
+			if p := w.phones[addr]; w.front != nil || (p != nil && p.connected && p.lease == lease) {
 				selected = addr
 			}
 		}
@@ -398,6 +425,9 @@ func (w *watcher) delay(expiry time.Time) time.Duration {
 	now, d := w.o.Now(), w.o.Poll
 	if !expiry.IsZero() {
 		d = min(d, expiry.Sub(now))
+	}
+	if w.front != nil {
+		return max(d, 10*time.Millisecond)
 	}
 	for addr := range w.want {
 		if w.attach && w.due(addr) {
