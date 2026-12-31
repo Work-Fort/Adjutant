@@ -328,6 +328,90 @@ func TestMigrate(t *testing.T) {
 	}
 }
 
+func TestMigrateOnce(t *testing.T) {
+	transient := []string{"pending-messages.json", "pending-steers.json", "retry-messages.json", "hold.json"}
+	full := map[string]string{"cron.json": `{"schedules":[]}`, "sharkfin-watch.state": "10\n"}
+	for _, name := range transient {
+		full[name] = `{"old":true}`
+	}
+	reads := 0
+	reader := func(old map[string]string) func(string, int64) ([]byte, error) {
+		return func(name string, _ int64) ([]byte, error) {
+			reads++
+			if v, ok := old[name]; ok {
+				return []byte(v), nil
+			}
+			return nil, os.ErrNotExist
+		}
+	}
+	once := func(t *testing.T, old map[string]string, dst string, wantKept int, wantRan bool) {
+		t.Helper()
+		reads = 0
+		kept, ran, err := MigrateOnce(reader(old), dst)
+		if err != nil || len(kept) != wantKept || ran != wantRan {
+			t.Fatalf("kept %v, ran %v, err %v", kept, ran, err)
+		}
+		if !wantRan && reads != 0 {
+			t.Fatalf("the old state was read %d times", reads)
+		}
+		if info, err := os.Lstat(filepath.Join(dst, MigratedMarker)); err != nil || info.Mode() != 0o600 {
+			t.Fatalf("marker: %v %v", info, err)
+		}
+	}
+	absent := func(t *testing.T, dst string, names ...string) {
+		t.Helper()
+		for _, name := range names {
+			if _, err := os.Lstat(filepath.Join(dst, name)); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("%s came back: %v", name, err)
+			}
+		}
+	}
+
+	t.Run("fresh", func(t *testing.T) {
+		dst := t.TempDir()
+		if err := os.Mkdir(filepath.Join(dst, "lost+found"), 0o700); err != nil { // no state
+			t.Fatal(err)
+		}
+		once(t, full, dst, len(full), true)
+		for name, want := range full {
+			if b, err := os.ReadFile(filepath.Join(dst, name)); err != nil || string(b) != want {
+				t.Errorf("%s: %q %v", name, b, err)
+			}
+		}
+		for _, name := range transient {
+			if err := os.Remove(filepath.Join(dst, name)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		once(t, full, dst, 0, false)
+		absent(t, dst, transient...)
+	})
+	t.Run("migrated by a version without the marker", func(t *testing.T) {
+		dst := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dst, "sharkfin-watch.state"), []byte("20\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		once(t, full, dst, 0, false)
+		absent(t, dst, transient...)
+		if b, _ := os.ReadFile(filepath.Join(dst, "sharkfin-watch.state")); string(b) != "20\n" {
+			t.Errorf("watch state changed: %q", b)
+		}
+	})
+	t.Run("nothing to migrate", func(t *testing.T) {
+		dst := t.TempDir()
+		once(t, nil, dst, 0, true)
+		once(t, full, dst, 0, false)
+		absent(t, dst, transient...)
+	})
+	t.Run("error", func(t *testing.T) {
+		dst := filepath.Join(t.TempDir(), "none")
+		if _, _, err := MigrateOnce(reader(full), dst); err == nil {
+			t.Fatal("no error")
+		}
+		absent(t, dst, MigratedMarker)
+	})
+}
+
 func TestReapPassCap(t *testing.T) {
 	kills := 0
 	left := Reap(func() error { kills++; return nil }, func() int { return 3 }, MaxReapPasses, 0)

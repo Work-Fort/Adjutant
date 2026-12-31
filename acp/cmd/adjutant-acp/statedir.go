@@ -16,10 +16,8 @@ import (
 	"github.com/Work-Fort/Adjutant/acp/internal/statefile"
 )
 
-// migratedMarker in the runner's folder on the state drive says that the state
-// from before the user split was read. A file the runner has removed since (no
-// messages are waiting any more) must not come back from there.
-const migratedMarker = ".migrated"
+// migratedMarker says that the state from before the user split was handled.
+const migratedMarker = privdrop.MigratedMarker
 
 // maxSocketPath is the longest path of a Unix socket on Linux.
 const maxSocketPath = 107
@@ -97,23 +95,15 @@ func (d runnerStateDir) afterDrop(private string) runnerStateDir {
 	return runnerStateDir{path: private}
 }
 
-// migrate copies the state from before the user split, once per state drive.
+// migrate copies the state from before the user split, once per state folder.
 func (d runnerStateDir) migrate(read func(name string, max int64) ([]byte, error)) {
-	marker := filepath.Join(d.path, migratedMarker)
-	if d.root != nil {
-		if _, err := os.Lstat(marker); err == nil {
-			return
-		}
-	}
-	kept, err := privdrop.Migrate(read, d.path)
+	kept, ran, err := privdrop.MigrateOnce(read, d.path)
 	if err != nil {
 		log.Printf("adjutant-acp: state migration: %v", err)
-	} else if d.root != nil {
-		if err := statefile.Write(marker, nil); err != nil {
-			log.Printf("adjutant-acp: state migration: %v", err)
-		}
 	}
-	log.Printf("adjutant-acp: state migration kept %d file(s)", len(kept))
+	if ran {
+		log.Printf("adjutant-acp: state migration kept %d file(s)", len(kept))
+	}
 }
 
 // shortDrainSocket returns the private drain socket if the one in stateDir

@@ -133,6 +133,71 @@ func TestRunnerStateDirUsesStateDriveWhenVarLibNotMounted(t *testing.T) {
 	}
 }
 
+// A drive mounted at the runner's own state folder is migrated once, too:
+// messages handled since must not come back from the old state on a restart.
+func TestRunnerStateDirMountedMigratesOnce(t *testing.T) {
+	for name, tc := range map[string]struct {
+		populated bool // by a version that did not write the marker
+		watch     string
+	}{
+		"new drive":            {false, "10\n"},
+		"drive without marker": {true, "20\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			base := t.TempDir()
+			state, private := filepath.Join(base, "state"), filepath.Join(base, "home", "state")
+			write := func(dir, name, body string) {
+				t.Helper()
+				if err := errors.Join(os.MkdirAll(dir, 0o700), os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write(state, "sharkfin-watch.state", "10\n")
+			write(state, "pending-messages.json", `["old"]`)
+			if err := os.MkdirAll(private, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if tc.populated {
+				write(private, "sharkfin-watch.state", tc.watch)
+			}
+			mountedAt(t, private)
+			reads := 0
+			boot := func() {
+				t.Helper()
+				d := prepareRunnerStateDir(state, private, os.Getuid(), os.Getgid()).afterDrop(private)
+				if d.path != private || d.root != nil {
+					t.Fatalf("not the mounted drive: %+v", d)
+				}
+				reads = 0
+				d.migrate(func(name string, _ int64) ([]byte, error) {
+					reads++
+					return os.ReadFile(filepath.Join(state, name))
+				})
+				if _, err := os.Lstat(filepath.Join(private, migratedMarker)); err != nil {
+					t.Fatalf("no marker: %v", err)
+				}
+			}
+			pending := filepath.Join(private, "pending-messages.json")
+			boot()
+			if !tc.populated {
+				if err := os.Remove(pending); err != nil { // migrated, then handled
+					t.Fatal(err)
+				}
+				boot()
+			}
+			if reads != 0 {
+				t.Errorf("the old state was read %d times", reads)
+			}
+			if _, err := os.Lstat(pending); !os.IsNotExist(err) {
+				t.Errorf("handled messages came back: %v", err)
+			}
+			if data, _ := os.ReadFile(filepath.Join(private, "sharkfin-watch.state")); string(data) != tc.watch {
+				t.Errorf("watch state: %q", data)
+			}
+		})
+	}
+}
+
 func TestShortDrainSocket(t *testing.T) {
 	if got := shortDrainSocket("/state/.adjutant-state"); got != "" {
 		t.Errorf("usual state: %s", got)

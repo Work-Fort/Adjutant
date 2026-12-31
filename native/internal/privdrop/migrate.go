@@ -8,10 +8,18 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
+
+	"github.com/Work-Fort/Adjutant/native/internal/statefile"
 )
 
 // MaxMigrateBytes caps every migrated file.
 const MaxMigrateBytes = 1 << 20
+
+// MigratedMarker in the runner's state folder says that the old state was
+// handled. A file the runner has removed since (no messages are waiting any
+// more) must not come back from there.
+const MigratedMarker = ".migrated"
 
 // keepRules are the old state files carried over, each with its validator
 // (design §5: validated cron schedules and statefile values). Everything else
@@ -60,4 +68,45 @@ func Migrate(read func(name string, max int64) ([]byte, error), dst string) ([]s
 		kept = append(kept, name)
 	}
 	return kept, nil
+}
+
+// MigrateOnce runs Migrate unless dst already holds runner state, and records
+// that in MigratedMarker so that later starts do not read the old state again.
+// State without the marker is from a version that did not write it: that version
+// migrated already, so only the marker is added. It returns the names kept and
+// whether Migrate ran. After an error the marker is missing.
+func MigrateOnce(read func(name string, max int64) ([]byte, error), dst string) ([]string, bool, error) {
+	marker := filepath.Join(dst, MigratedMarker)
+	if _, err := os.Lstat(marker); err == nil {
+		return nil, false, nil
+	}
+	used, err := hasState(dst)
+	if err != nil {
+		return nil, false, err
+	}
+	var kept []string
+	if !used {
+		if kept, err = Migrate(read, dst); err != nil {
+			return kept, true, err
+		}
+	}
+	if err := statefile.Write(marker, nil); err != nil {
+		return kept, !used, fmt.Errorf("record the migration: %w", err)
+	}
+	return kept, !used, nil
+}
+
+// hasState reports whether dir holds a state file: a regular file that is not
+// hidden. Folders (run, lost+found) do not count.
+func hasState(dir string) (bool, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false, err
+	}
+	for _, e := range entries {
+		if e.Type().IsRegular() && !strings.HasPrefix(e.Name(), ".") {
+			return true, nil
+		}
+	}
+	return false, nil
 }
