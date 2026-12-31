@@ -80,3 +80,29 @@ func TestFileHandoffStore(t *testing.T) {
 		t.Fatalf("note of B: %q", note)
 	}
 }
+
+func TestFileCursorStore(t *testing.T) {
+	ctx, dir := t.Context(), filepath.Join(t.TempDir(), "cursor")
+	s := NewFileCursorStore(dir)
+	if _, ok, err := s.Load(ctx, fortA); ok || err != nil {
+		t.Fatalf("load without a cursor: %v, %v", ok, err)
+	}
+	for _, id := range []int64{0, 1 << 60} {
+		if err := s.Save(ctx, fortA, id); err != nil {
+			t.Fatal(err)
+		}
+		if got, ok, err := NewFileCursorStore(dir).Load(ctx, fortA); got != id || !ok || err != nil {
+			t.Fatalf("load: %d, %v, %v; want %d", got, ok, err, id)
+		}
+	}
+	if _, ok, err := s.Load(ctx, fortB); ok || err != nil {
+		t.Fatalf("cursor of B: %v, %v", ok, err)
+	}
+	// Reading on without a cursor would lose messages, so this is an error.
+	if err := os.WriteFile(keyFile(dir, fortA), []byte(`{"key":{"fort_id":"fort-a","agent_id":"agent"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := s.Load(ctx, fortA); ok || err == nil {
+		t.Fatalf("load of a broken file: %v, %v", ok, err)
+	}
+}

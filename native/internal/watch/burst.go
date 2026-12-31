@@ -80,25 +80,30 @@ func formatNew(out string, seen *watchCursor) delivery {
 		if !isNew(m.ID, &seen.msgID, &d.messages) {
 			continue
 		}
-		ref := "[" + m.Ref() + "]"
-		if m.Seq <= 0 {
-			ref = m.Ref()
-			if m.ID > 0 {
-				ref = fmt.Sprintf("[id=%d] %s", m.ID, ref)
-			}
-		}
-		kind := m.FromType
-		if kind == "" {
-			kind = "user"
-		}
-		body := strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ", "\t", " ").Replace(m.Body)
-		lines = append(lines, fmt.Sprintf("%s %s (%s)%s: %s", ref, m.From, kind, m.press(), withAttachments(body, []byte(line))))
+		lines = append(lines, m.line([]byte(line)))
 	}
 	if skipped > 0 {
 		log.Printf("sharkfin watch: skipped %d unreadable frame(s)", skipped)
 	}
 	d.text = strings.Join(lines, "\n")
 	return d
+}
+
+// line renders m, decoded from frame, like `sharkfin watch --format line`.
+func (m Message) line(frame []byte) string {
+	ref := "[" + m.Ref() + "]"
+	if m.Seq <= 0 {
+		ref = m.Ref()
+		if m.ID > 0 {
+			ref = fmt.Sprintf("[id=%d] %s", m.ID, ref)
+		}
+	}
+	kind := m.FromType
+	if kind == "" {
+		kind = "user"
+	}
+	body := strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ", "\t", " ").Replace(m.Body)
+	return fmt.Sprintf("%s %s (%s)%s: %s", ref, m.From, kind, m.press(), withAttachments(body, frame))
 }
 
 // Preserve the attachment tags that sharkfin watch --format line prints.

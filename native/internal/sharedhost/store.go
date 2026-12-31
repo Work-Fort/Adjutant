@@ -87,6 +87,16 @@ type HandoffStore interface {
 	Delete(ctx context.Context, key SessionKey) error
 }
 
+// CursorStore keeps how far the messages for each session were read from their
+// source. A change is durable once its method returned. Implementations are
+// safe for concurrent use and keep the sessions apart.
+type CursorStore interface {
+	// Load returns the cursor of key; ok is false if there is none.
+	Load(ctx context.Context, key SessionKey) (id int64, ok bool, err error)
+	// Save replaces the cursor of key.
+	Save(ctx context.Context, key SessionKey, id int64) error
+}
+
 // keyLocks serializes the access to the file of a session. Sessions rarely
 // share a lock, so one Fort's slow write does not hold up the others.
 type keyLocks [64]sync.Mutex
@@ -296,6 +306,51 @@ func (s *FileHandoffStore) Delete(_ context.Context, key SessionKey) error {
 	defer s.locks.lock(key)()
 	if err := removeKeyFile(keyFile(s.dir, key)); err != nil {
 		return fmt.Errorf("handoff note of %s: %w", key, err)
+	}
+	return nil
+}
+
+// FileCursorStore is a CursorStore with one file per session, each replaced
+// atomically. Only one store may use a directory at a time, and not the one of
+// another kind of store.
+type FileCursorStore struct {
+	dir   string
+	locks keyLocks
+}
+
+type cursorFile struct {
+	Key SessionKey `json:"key"`
+	ID  *int64     `json:"id"`
+}
+
+// NewFileCursorStore returns a store in dir, which is created when needed.
+func NewFileCursorStore(dir string) *FileCursorStore { return &FileCursorStore{dir: dir} }
+
+// Load implements CursorStore.
+func (s *FileCursorStore) Load(_ context.Context, key SessionKey) (int64, bool, error) {
+	defer s.locks.lock(key)()
+	var f cursorFile
+	found, err := readKeyFile(keyFile(s.dir, key), &f)
+	switch {
+	case err != nil || !found:
+	case f.Key != key:
+		err = fmt.Errorf("the file belongs to %s", f.Key)
+	case f.ID == nil || *f.ID < 0:
+		err = errors.New("the file has no valid ID")
+	default:
+		return *f.ID, true, nil
+	}
+	if err != nil {
+		err = fmt.Errorf("cursor of %s: %w", key, err)
+	}
+	return 0, false, err
+}
+
+// Save implements CursorStore.
+func (s *FileCursorStore) Save(_ context.Context, key SessionKey, id int64) error {
+	defer s.locks.lock(key)()
+	if err := writeKeyFile(keyFile(s.dir, key), cursorFile{Key: key, ID: &id}); err != nil {
+		return fmt.Errorf("cursor of %s: %w", key, err)
 	}
 	return nil
 }
