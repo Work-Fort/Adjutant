@@ -23,6 +23,7 @@ package hold
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -116,6 +117,8 @@ type closure struct {
 	// interrupted is set when work was cancelled in it: what waits is then
 	// dropped, not resumed.
 	interrupted bool
+	// flow is set when a Flow hold was part of it.
+	flow bool
 }
 
 type named struct {
@@ -188,6 +191,9 @@ func (g *Gate) settleLocked() {
 	if g.interruptingLocked() {
 		g.shut.interrupted = true
 	}
+	if g.flowHeld {
+		g.shut.flow = true
+	}
 }
 
 func isClosed(c <-chan struct{}) bool {
@@ -222,6 +228,17 @@ func (g *Gate) Closed() bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.closedLocked()
+}
+
+// Interrupting reports whether the gate is latched by a source that cancels
+// work, as opposed to an after-turn pause alone.
+func (g *Gate) Interrupting() bool {
+	if g == nil {
+		return false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.interruptingLocked()
 }
 
 // Latched is closed once the gate latches. A nil Gate never latches.
@@ -768,9 +785,17 @@ func (g *Gate) admissionLocked() string {
 // waiting is dropped, never resumed.
 var ErrReleased = errors.New("hold: released; the interrupted work is not resumed")
 
+// ErrResumed is the ErrReleased of a gate that only Hive had closed, with an
+// emergency stop: no Flow hold took part.
+var ErrResumed = fmt.Errorf("%w: agents were resumed in Hive after an emergency stop", ErrReleased)
+
+// ErrInterrupted is in the error of a turn that the gate cancelled.
+var ErrInterrupted = errors.New("hold: the turn was cancelled")
+
 // Wait returns nil while admission is open. Latched, it waits until ctx ends
-// (its error) or the gate reopens: ErrReleased if a hold or an emergency stop
-// closed it, nil if only an after-turn pause did, which interrupted nothing.
+// (its error) or the gate reopens: ErrReleased if a hold closed it, ErrResumed
+// (also an ErrReleased) if only an emergency stop did, nil if only an after-turn
+// pause did, which interrupted nothing.
 // Timeouts, drains and reloads end only the wait, never the hold.
 func (g *Gate) Wait(ctx context.Context, what string) error {
 	if g == nil {
@@ -790,8 +815,11 @@ func (g *Gate) Wait(ctx context.Context, what string) error {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if shut.interrupted {
+	switch {
+	case shut.interrupted && shut.flow:
 		return ErrReleased
+	case shut.interrupted:
+		return ErrResumed
 	}
 	return nil
 }

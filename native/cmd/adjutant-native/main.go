@@ -219,9 +219,10 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 	logf := func(format string, args ...any) { log.Printf("adjutant-native: "+format, args...) }
 	// A Flow hold on this runner's own attempt latches admission shut and
 	// cancels the stream, the turn and every tool process; the control loop
-	// stays up.
-	// A hold stored before a restart latches here, before anything is
-	// admitted, and stays until Flow releases it.
+	// stays up. A pause of the agent in Hive latches it too (watchHivePause),
+	// and cancels only if it is an emergency stop.
+	// A hold or pause stored before a restart latches here, before anything is
+	// admitted, and stays until Flow releases it or Hive resumes the agent.
 	holdGate = hold.New(hold.Options{Logf: logf, Store: holdStore(config.StateDirFromEnv(os.Getenv))})
 	holdGate.Restore()
 	shell.SetGate(holdGate)
@@ -329,6 +330,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 	if oneShot {
 		cfg, prov, code = resolveConfig(ctx, configCode, flowWorker)
 		if code == 0 {
+			watchHivePause(ctx, cfg, logf)
 			webhooks = startWebhooks(cfg, logf)
 			setWebhookAgent(cfg.AgentName)
 			setWebhookAgentID(prov.Agent.ID)
@@ -374,6 +376,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 			}
 		}()
 		base = cfg
+		watchHivePause(ctx, cfg, logf)
 		prov, code = bootstrapFromHive(ctx, cfg)
 		setWebhookAgentID(prov.Agent.ID)
 		if code == 0 && handOff(provisionedRuntime(prov)) {
@@ -723,7 +726,12 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 			runner.SetHandoffSaver(note.SaveFromTurn)
 			defer runner.SetHandoffSaver(nil)
 		}
-		turnID := inTurn(func() { _, err = runner.HandleBurstAbortingOnRevocation(turnCtx, prompt+background.HandoffNotice()) })
+		turnID := inTurn(func() {
+			err = holdGate.TryTurn(turnCtx, "handoff turn", func(ctx context.Context) error {
+				_, err := runner.HandleBurstAbortingOnRevocation(ctx, prompt+background.HandoffNotice())
+				return err
+			})
+		})
 		live.Progress()
 		state.End()
 		runPromptDone(ctx, cfg, agentName, hookAgent, model, turnID, runner.LastTurnUsage(), time.Since(started), err)
@@ -746,7 +754,12 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 			state.Begin()
 			var summary string
 			var err error
-			turnID := inTurn(func() { summary, err = runner.SummarizeForHandoff(sumCtx, hive.MaxHandoffBytes) })
+			turnID := inTurn(func() {
+				err = holdGate.TryTurn(sumCtx, "handoff summary", func(ctx context.Context) (err error) {
+					summary, err = runner.SummarizeForHandoff(ctx, hive.MaxHandoffBytes)
+					return err
+				})
+			})
 			live.Progress()
 			state.End()
 			runPromptDone(ctx, cfg, agentName, hookAgent, model, turnID, runner.LastTurnUsage(), time.Since(started), err)
@@ -764,7 +777,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 			return
 		}
 		if holdGate.Closed() {
-			log.Printf("adjutant-native: a Flow hold closed admission; skipping the handoff turn")
+			log.Printf("adjutant-native: admission is closed by a hold or pause; skipping the handoff turn")
 			return
 		}
 		note.Save(ctx, answered, func(ctx context.Context) (string, error) {
@@ -945,7 +958,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 			log.Printf("adjutant-native: shutting down")
 			return 0
 		}
-		// A Flow hold latched admission: the inbox, cron notices, retries and
+		// A Flow hold or a Hive pause latched admission: the inbox, cron notices, retries and
 		// profile reloads all wait; health stays up.
 		if holdGate.Closed() {
 			releaseIdleDevices()
@@ -1113,9 +1126,11 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		turnActive = false
 		turnMu.Unlock()
 		reason := failureReason(err)
-		// A turn a Flow hold cancelled is never resumed or retried: after the
-		// release the next start is fresh.
-		heldTurn := err != nil && holdGate.Closed()
+		// A turn that a Flow hold or an emergency stop cancelled is never resumed
+		// or retried, also if the agent runs again by now: the next start is
+		// fresh. An after-turn pause cancels nothing: a turn that fails in it is
+		// retried like any other.
+		heldTurn := err != nil && (errors.Is(err, hold.ErrInterrupted) || errors.Is(err, hold.ErrReleased) || holdGate.Interrupting())
 		keep := !heldTurn && err != nil && ctx.Err() == nil && retry.Retryable(reason)
 		if keep {
 			// What the model has not seen leaves the conversation and is sent
@@ -1151,6 +1166,10 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 			if ctx.Err() != nil {
 				log.Printf("adjutant-native: shutting down during turn")
 				return 0
+			}
+			if heldTurn {
+				log.Printf("adjutant-native: turn cancelled by a hold or an emergency stop; it is not resumed: %v", err)
+				continue
 			}
 			ctl.PromptFailed(reason, healthDetail(cfg, err))
 			log.Printf("adjutant-native: turn error: %v", err)
@@ -1441,7 +1460,7 @@ func turnStatus(ctx context.Context, err error) string {
 		return hook.StatusOK
 	case errors.Is(err, context.DeadlineExceeded):
 		return hook.StatusTimeout
-	case ctx.Err() != nil || errors.Is(err, context.Canceled):
+	case ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, hold.ErrInterrupted):
 		return hook.StatusCancelled
 	default:
 		return hook.StatusError

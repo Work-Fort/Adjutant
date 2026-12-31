@@ -7,8 +7,9 @@
 // An agent that sleeps has no runner, no history and no goroutine.
 //
 // Events are durable before anything else happens to them and stay so until a
-// turn that had them completed. An event is therefore handled at least once,
-// whatever happens to the session or the process in between.
+// turn that had them completed, or was cancelled by an emergency stop
+// (Options.Gate). Without such a stop an event is therefore handled at least
+// once, whatever happens to the session or the process in between.
 package sharedhost
 
 import (
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Adjutant/native/internal/config"
+	"github.com/Work-Fort/Adjutant/native/internal/hold"
 	"github.com/Work-Fort/Adjutant/native/internal/loop"
 )
 
@@ -64,6 +66,17 @@ type Options struct {
 	// doubles with each further one up to MaxRetryDelay (defaults 5 seconds and
 	// 15 minutes). A new event ends the wait.
 	RetryDelay, MaxRetryDelay time.Duration
+	// Gate, if set, returns the gate that Hive pauses the agent of key with, nil
+	// for none. It is called once per session, on its goroutine. Sessions may
+	// share a gate, but Hive counts the revisions per Fort, so the agents of
+	// different Forts need gates of their own unless one source pauses them
+	// all. Feed a gate with hold.Gate.SetHivePause.
+	//
+	// While the gate is closed no session wakes, starts a turn or falls asleep;
+	// events are stored and wait. An after-turn pause lets the running turn
+	// finish. An emergency stop cancels it at once and drops its events: the
+	// turn is not run again once the gate reopens.
+	Gate func(key SessionKey) *hold.Gate
 	// Logf receives one line per event of a session. Lines never hold the
 	// content of an event or a note.
 	Logf func(string, ...any)

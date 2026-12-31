@@ -27,6 +27,7 @@ import (
 // sends no parameter and Hive uses the profile's model.
 func fetchProvisioning(ctx context.Context, cfg config.Config, attempts int, q hive.ProvisioningQuery) (hive.ProvisioningResponse, error) {
 	prov, err := hive.FetchProvisioningFor(ctx, cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, attempts, cfg.HiveRetryInterval, q, cfg.ExpectedRuntimes...)
+	applyHivePause(ctx, prov)
 	if errors.Is(err, hive.ErrRuntimeMismatch) && (cfg.Dispatched || prov.Profile != nil && !cfg.ExpectedRuntimeSet) {
 		err = nil
 	}

@@ -18,6 +18,7 @@ import (
 	"github.com/Work-Fort/Adjutant/native/internal/gitauthor"
 	"github.com/Work-Fort/Adjutant/native/internal/guard"
 	"github.com/Work-Fort/Adjutant/native/internal/handinreport"
+	"github.com/Work-Fort/Adjutant/native/internal/hold"
 	"github.com/Work-Fort/Adjutant/native/internal/jobs"
 	"github.com/Work-Fort/Adjutant/native/internal/loop"
 	"github.com/Work-Fort/Adjutant/native/internal/spawn"
@@ -365,6 +366,10 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt, model
 		}
 	}
 	for reprompts := 0; ; {
+		// A pause: the turn starts after it, or not at all if the time is up.
+		if err := holdWait(workCtx, "worker turn"); errors.Is(err, hold.ErrReleased) && !errors.Is(err, hold.ErrResumed) {
+			return exit(1, "turn failed; work item %s was NOT handed in: %s", itemID, record.Filter(err.Error()))
+		}
 		if warner.Due() {
 			logf("80%% of the worker timeout (%s) passed; warning the agent", cfg.WorkerTimeout)
 		}
@@ -394,6 +399,13 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt, model
 			return finishLimit(nil)
 		case errors.As(err, &limit):
 			return finishLimit(limit)
+		case stoppedByHive(err):
+			logf("turn cancelled by an emergency stop; starting again once agents are resumed")
+			rotation.withdraw() // what the model has not seen is in prompt again
+			if !strings.HasPrefix(prompt, emergencyStopNotice) {
+				prompt = emergencyStopNotice + "\n\n" + prompt
+			}
+			continue
 		case failureReason(err) == drain.ReasonSignIn:
 			if again, ok := rotation.next(workCtx, cfg, prompt); ok {
 				prompt = again

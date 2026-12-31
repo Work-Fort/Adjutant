@@ -118,6 +118,13 @@ func decodeProvisioning(body []byte) (ProvisioningResponse, error) {
 		}
 	}
 	out.ToolBindings = toolBindings(in.GetToolBindings())
+	if st := in.GetAgentPause(); st != nil {
+		if err := checkPause(st); err != nil {
+			log.Printf("hive: provisioning: agent_pause left out: %v", err)
+		} else {
+			out.AgentPause = st
+		}
+	}
 	if h := in.GetHandoff(); h != nil {
 		out.Handoff = &HandoffNote{Content: h.GetContent(), UpdatedAt: rawStamp(legacy.Handoff, h.GetUpdatedAt()), Version: h.GetNoteVersion()}
 	}

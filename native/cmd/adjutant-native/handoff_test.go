@@ -35,8 +35,9 @@ type handoffHive struct {
 	prompt       string   // shutdown_handoff_prompt
 	legacy       bool     // no handoff fields or endpoints
 	refuseDelete bool
-	sticky       string // provisioning keeps returning this note
-	wakeable     bool   // provisioning says "wakeable": true
+	sticky       string     // provisioning keeps returning this note
+	wakeable     bool       // provisioning says "wakeable": true
+	pause        *fakePause // nil: a Hive without agent pauses
 	teamMemory   []map[string]string
 	memoryOff    bool   // provisioning says "memory_disabled": true
 	provStatus   int    // provisioning answers with this HTTP status if not 0
@@ -66,6 +67,9 @@ func newHandoffHive(t *testing.T, runtime string) *handoffHive {
 		if f.wakeable {
 			out["wakeable"] = true
 		}
+		if f.pause != nil {
+			out["agent_pause"] = f.pause.body()
+		}
 		if !f.legacy {
 			out["shutdown_handoff_prompt"] = f.prompt
 			out["handoff_context_ref"] = handoffProof
@@ -88,6 +92,7 @@ func newHandoffHive(t *testing.T, runtime string) *handoffHive {
 		}
 		http.Error(w, "refused", status)
 	})
+	mux.HandleFunc("GET /v1/agents/me/pause/watch", f.watchPause)
 	mux.HandleFunc("/v1/agents/me/handoff", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()

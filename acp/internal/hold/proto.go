@@ -8,6 +8,7 @@ import (
 	adjutantv1 "github.com/Work-Fort/Proto/gen/go/workfort/adjutant/v1"
 	commonv1 "github.com/Work-Fort/Proto/gen/go/workfort/common/v1"
 	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
+	hivev1 "github.com/Work-Fort/Proto/gen/go/workfort/hive/v1"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/Work-Fort/Adjutant/acp/internal/holdclient"
@@ -61,6 +62,32 @@ func heldProto(in *Interrupt) *flowv1.Hold {
 		return nil
 	}
 	return &flowv1.Hold{HoldId: in.HoldID, Generation: in.Generation, Attempt: in.Attempt.proto()}
+}
+
+// PauseFromProto is the agent's pause state from Hive as the Gate's type. Hive's
+// last_stop_revision is the LastEmergencyRevision. A mode that this runner does
+// not know stays unknown, and SetHivePause then pauses after the turn.
+func PauseFromProto(st *hivev1.AgentPauseState) HivePause {
+	p := HivePause{
+		Paused: st.GetPaused(), Revision: st.GetRevision(),
+		LastEmergencyRevision: st.GetLastStopRevision(), Reason: st.GetReason(),
+	}
+	if p.Paused {
+		switch st.GetMode() {
+		case hivev1.AgentPauseMode_AGENT_PAUSE_MODE_AFTER_TURN:
+			p.Mode = PauseAfterTurn
+		case hivev1.AgentPauseMode_AGENT_PAUSE_MODE_IMMEDIATE:
+			p.Mode = PauseImmediate
+		default:
+			p.Mode = PauseMode(st.GetMode().String())
+		}
+	}
+	return p
+}
+
+// TakeHivePause is SetHivePause for a state as Hive sends it.
+func (g *Gate) TakeHivePause(ctx context.Context, st *hivev1.AgentPauseState) {
+	g.SetHivePause(ctx, PauseFromProto(st))
 }
 
 // Handler returns the hold client's delivery callback. A hold whose attempt

@@ -12,6 +12,7 @@ import (
 
 	"github.com/Work-Fort/Adjutant/native/internal/drain"
 	"github.com/Work-Fort/Adjutant/native/internal/hive"
+	"github.com/Work-Fort/Adjutant/native/internal/hold"
 	"github.com/Work-Fort/Adjutant/native/internal/idle"
 	"github.com/Work-Fort/Adjutant/native/internal/loop"
 )
@@ -29,6 +30,7 @@ type session struct {
 	key    SessionKey
 	notify chan struct{} // an event was stored
 
+	gate        *hold.Gate // nil: never closed
 	ctl         *drain.Controller
 	runner      atomic.Pointer[loop.Runner] // nil before start and once asleep
 	sleepAfter  time.Duration
@@ -51,7 +53,13 @@ func (s *session) logf(format string, args ...any) {
 
 func (s *session) run() {
 	ctx := s.host.ctx
+	if s.host.opts.Gate != nil {
+		s.gate = s.host.opts.Gate(s.key)
+	}
 	for ctx.Err() == nil {
+		if s.paused(ctx) {
+			continue
+		}
 		err := s.start(ctx)
 		if err == nil {
 			if s.work(ctx) {
@@ -132,6 +140,10 @@ func (s *session) work(ctx context.Context) (asleep bool) {
 	gate := &idle.Gate{Drain: s.ctl}
 	timer := idle.Timer{Logf: s.logf}
 	for ctx.Err() == nil {
+		if s.paused(ctx) {
+			timer.Busy()
+			continue
+		}
 		// Cleared before the store is read: an event is stored before its
 		// signal, so a later signal is always about something unread.
 		select {
@@ -146,7 +158,9 @@ func (s *session) work(ctx context.Context) (asleep bool) {
 		}
 		if len(events) > 0 {
 			timer.Busy()
-			if err := s.turn(ctx, events); err != nil {
+			switch err := s.turn(ctx, events); {
+			case errors.Is(err, hold.ErrLatched): // paused since: the events wait
+			case err != nil:
 				s.backOff(ctx, "the turn", err)
 			}
 			continue
@@ -163,6 +177,20 @@ func (s *session) work(ctx context.Context) (asleep bool) {
 		s.wait(ctx, recheck)
 	}
 	return false
+}
+
+// paused waits while the gate is closed and reports whether it was.
+func (s *session) paused(ctx context.Context) bool {
+	if !s.gate.Closed() {
+		return false
+	}
+	s.logf("paused")
+	select {
+	case <-ctx.Done():
+	case <-s.gate.Released():
+		s.logf("resumed")
+	}
+	return true
 }
 
 // fallAsleep drains the session as a standalone runner does before it exits.
@@ -214,7 +242,11 @@ func (s *session) saveHandoff(ctx context.Context) {
 	}
 	sumCtx, cancel := context.WithTimeout(ctx, s.host.opts.HandoffTimeout)
 	defer cancel()
-	note, err := s.runner.Load().SummarizeForHandoff(sumCtx, hive.MaxHandoffBytes)
+	var note string
+	err := s.gate.TryTurn(sumCtx, "handoff summary", func(ctx context.Context) (err error) {
+		note, err = s.runner.Load().SummarizeForHandoff(ctx, hive.MaxHandoffBytes)
+		return err
+	})
 	if err == nil {
 		err = sumCtx.Err() // a cancelled drain stores nothing more
 	}
@@ -235,11 +267,43 @@ func (s *session) saveHandoff(ctx context.Context) {
 	}
 }
 
-// turn runs one turn with events and commits them when it completed.
+// turn runs one turn with events and commits them when it completed, or when an
+// emergency stop cancelled it: that turn is never run again, also not after the
+// resume. Only the turn itself is under the gate, not the commit.
 func (s *session) turn(ctx context.Context, events []Event) error {
-	bodies, ids := make([]string, len(events)), make([]string, len(events))
+	err := s.gate.TryTurn(ctx, "shared host turn", func(ctx context.Context) error {
+		return s.handle(ctx, events)
+	})
+	if errors.Is(err, hold.ErrInterrupted) {
+		s.logf("the turn was cancelled by an emergency stop; it is not resumed")
+	} else if err != nil {
+		return err
+	}
+	ids := make([]string, len(events))
 	for i, e := range events {
-		bodies[i], ids[i] = e.Body, e.ID
+		ids[i] = e.ID
+	}
+	s.interrupted, s.failures = false, 0
+	// The turn is over: its events are committed even if the host stops now,
+	// and never given to another turn because that failed.
+	for {
+		err := s.host.opts.Pending.Commit(context.WithoutCancel(ctx), s.key, ids...)
+		if err == nil {
+			s.failures = 0
+			return nil
+		}
+		s.backOff(ctx, "committing the handled events", err)
+		if ctx.Err() != nil {
+			return nil
+		}
+	}
+}
+
+// handle gives events to the model.
+func (s *session) handle(ctx context.Context, events []Event) error {
+	bodies := make([]string, len(events))
+	for i, e := range events {
+		bodies[i] = e.Body
 	}
 	fresh := strings.Join(bodies, "\n\n")
 	text := fresh
@@ -262,20 +326,7 @@ func (s *session) turn(ctx context.Context, events []Event) error {
 		s.runner.Load().Withdraw() // what the model has not seen is sent again
 		return err
 	}
-	s.interrupted, s.failures = false, 0
-	// The turn is done: its events are committed even if the host stops now,
-	// and never given to another turn because that failed.
-	for {
-		err := s.host.opts.Pending.Commit(context.WithoutCancel(ctx), s.key, ids...)
-		if err == nil {
-			s.failures = 0
-			return nil
-		}
-		s.backOff(ctx, "committing the handled events", err)
-		if ctx.Err() != nil {
-			return nil
-		}
-	}
+	return nil
 }
 
 // backOff logs err and waits before the next attempt.

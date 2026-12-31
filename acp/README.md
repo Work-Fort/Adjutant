@@ -48,7 +48,7 @@ Because `agy` (`antigravity-cli`) and `claude-agent-acp` (via `@anthropic-ai/cla
 | `ADJUTANT_GIT_TOKEN_FILE` | no | — | Mode `0600` token file wired via `GIT_ASKPASS` (never in URL/`argv`) |
 | `ADJUTANT_PROXY_FILE` | no | — | File with `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` for the runner and all programs it starts. See [Company proxy and extra certificates](../docs/deployment.md#company-proxy-and-extra-certificates) |
 | `ADJUTANT_EXTRA_CA_FILE` | no | — | PEM certificates that the runner and all programs it starts trust in addition to the normal ones |
-| `HIVE_URL` | no | — | Optional Hive URL (`/v1/agents/me/provisioning` with `/v1/agents/me` `403`/`404` fallback and 10×2s boot retry) |
+| `HIVE_URL` | no | — | Optional Hive URL, also for [pauses and emergency stops](#pause-and-emergency-stop-from-hive) (`/v1/agents/me/provisioning` with `/v1/agents/me` `403`/`404` fallback and 10×2s boot retry) |
 | `HIVE_TOKEN_FILE` / `HIVE_TOKEN` | no | — | Optional Hive Bearer token (`HIVE_CLIENT_CERT/KEY`, `HIVE_CA_CERT` for TLS 1.3 mTLS) |
 | `ADJUTANT_HIVE_MEMORY_MAX_BYTES` | no | `16384` | Max bytes of Hive memory documents hydrated inline on session start (`<= 0` for unlimited) |
 | `ADJUTANT_HIVE_TEAM_MEMORY_MAX_BYTES` | no | `8192` | Max bytes of Hive team memory documents hydrated inline on session start, separate from agent memory (`<= 0` for unlimited) |
@@ -368,13 +368,30 @@ A failure is logged and never keeps the runner from reaching `drained`. The turn
 
 An older Hive without these endpoints is logged once and the runner restarts without a note. Ephemeral Flow workers never use handoff notes.
 
+## Pause and emergency stop from Hive
+
+With `HIVE_URL` set, the runner follows the pause state of its agent in Hive (the Fort's, the team's and its own, combined by Hive): `agent_pause` of the provisioning at boot, then the long poll `GET /v1/agents/me/pause/watch?after_revision=<n>` (`workfort.hive.v1.AgentPauseState`). It needs no Flow: persistent agents and Flow workers do this with or without `FLOW_URL` and `FLOW_HOLD_TARGET`. There is nothing to configure.
+
+| State in Hive | What the runner does |
+|---|---|
+| Paused, `AGENT_PAUSE_MODE_AFTER_TURN` | The running turn finishes, with its tools. No other turn starts. The agent stays up; a turn that it [starts by itself](#self-started-turns) meanwhile is stopped, and it is told so after the resume. |
+| Paused, `AGENT_PAUSE_MODE_IMMEDIATE` (emergency stop) | At once cancels the running turn (`session/cancel`, then the agent is closed) and kills the agent's process tree with all its tools. No other turn starts. |
+| Running | Turns start again. |
+
+- **While paused:** messages, reminders and wakes are kept, `/livez` stays up, and a worker's hand-in is refused. A runner that boots while its agent is paused opens no session and starts no turn; it is not reported as ready until the agent is resumed.
+- **After an emergency stop:** the cancelled turn is not resumed or retried. The next message starts a new session. A worker starts again on its work item and is told that it was stopped. Its time limit goes on during a pause.
+- **A stop that the runner missed:** each turn notes the revision at which it started. When `last_stop_revision` is newer, the turn is cancelled even if the agent was resumed before the runner saw the stop.
+- **Flow holds** are separate: turns start only when neither a Flow hold nor a pause is in force, and ending one does not end the other.
+- **Hive is away:** the runner keeps the last state and tries again after 1 to 45 seconds. A paused agent stays paused, also over a restart (`hive-pause.json` in the state directory). With a Hive that has no pauses (`404`) the runner works as before.
+- **Safety:** the requests use the runner's Hive token and TLS settings, and redirects are refused.
+
 ## Sleep when idle
 
 `ADJUTANT_SLEEP_AFTER`, or `settings.sleep_after` of the Hive profile (a duration such as `"30m"`, or a number of minutes; `0` turns it off; it wins over the variable, and a value that cannot be read is logged and ignored, never a profile error), lets a persistent runner go to sleep by itself when it has nothing to do. Off by default. One-shot workers never sleep.
 
 **When it may sleep.** Only with `FLOW_URL` set (Flow keeps the [schedules](#schedules-in-flow-flow_url) and wakes the agent) and when Hive's provisioning says that it keeps a wake spec for the agent (`"wakeable": true`, at the top level or in `agent`). A Hive that does not say so means no. Otherwise the runner never sleeps and logs that once: `sleep: sleep_after is 30m, but the runner never sleeps: <reason>`.
 
-**Idle** means: no turn runs, nothing is queued (messages, reminders and Flow wakes, a self-started turn, a retry), no background task runs (that the agent reported), the runner does not wait for a sign-in and its agent has started, no drain is in progress and no Flow hold closed admission. Anything else resets the idle time. The runner logs one line when the idle time starts counting (`sleep: idle; the runner goes to sleep at <time> if nothing happens until then`).
+**Idle** means: no turn runs, nothing is queued (messages, reminders and Flow wakes, a self-started turn, a retry), no background task runs (that the agent reported), the runner does not wait for a sign-in and its agent has started, no drain is in progress, and no Flow hold or [pause](#pause-and-emergency-stop-from-hive) closed admission. Anything else resets the idle time. The runner logs one line when the idle time starts counting (`sleep: idle; the runner goes to sleep at <time> if nothing happens until then`).
 
 **Going to sleep.** After `sleep_after` of idle time it drains exactly as [`adjutant drain`](#graceful-drain-adjutant-drain) does, with the [handoff note](#handoff-note), and once drained:
 

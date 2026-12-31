@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	hivev1 "github.com/Work-Fort/Proto/gen/go/workfort/hive/v1"
+
 	"github.com/Work-Fort/Adjutant/acp/internal/hold"
 	"github.com/Work-Fort/Adjutant/acp/internal/holdclient"
 )
@@ -385,3 +387,58 @@ func TestUnwritablePauseStoreStillPauses(t *testing.T) {
 		t.Fatalf("closed=%t report %+v", g.Closed(), rep)
 	}
 }
+
+func TestInterruptedTurnAndResumedWaitAreNamed(t *testing.T) {
+	g := newGate(t)
+	_, ended := startTurn(t, g)
+	g.SetHivePause(context.Background(), running(3, 2)) // a missed stop: the gate is open again
+	if err := turnResult(t, ended); !errors.Is(err, hold.ErrInterrupted) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("turn ended with %v", err)
+	}
+	if err := g.Turn(context.Background(), "turn", func(context.Context) error { return errors.New("own") }); errors.Is(err, hold.ErrInterrupted) {
+		t.Fatalf("a turn that failed by itself: %v", err)
+	}
+
+	// Only a wait without a Flow hold ends with ErrResumed.
+	for _, flow := range []bool{false, true} {
+		g := newGate(t)
+		g.SetHivePause(context.Background(), paused(hold.PauseImmediate, 1, 1))
+		waited := make(chan error, 1)
+		go func() { waited <- g.Wait(context.Background(), "turn") }()
+		time.Sleep(50 * time.Millisecond)
+		if flow {
+			g.Latch(context.Background(), hold.InterruptFromProto(interrupt()))
+			g.Release(release("hld_1", 1))
+		}
+		g.SetHivePause(context.Background(), running(2, 1))
+		if err := turnResult(t, waited); !errors.Is(err, hold.ErrReleased) || errors.Is(err, hold.ErrResumed) == flow {
+			t.Fatalf("flow=%t: wait %v", flow, err)
+		}
+	}
+}
+
+func TestPauseFromProto(t *testing.T) {
+	for _, c := range []struct {
+		in   *hivev1.AgentPauseState
+		want hold.HivePause
+	}{
+		{nil, hold.HivePause{}},
+		{&hivev1.AgentPauseState{Revision: 43, LastStopRevision: 42, Reason: "test"}, running43},
+		{&hivev1.AgentPauseState{Paused: true, Mode: hivev1.AgentPauseMode_AGENT_PAUSE_MODE_AFTER_TURN, Revision: 4, LastStopRevision: 2, Reason: "test"},
+			paused(hold.PauseAfterTurn, 4, 2)},
+		{&hivev1.AgentPauseState{Paused: true, Mode: hivev1.AgentPauseMode_AGENT_PAUSE_MODE_IMMEDIATE, Revision: 5, LastStopRevision: 5, Reason: "test"},
+			paused(hold.PauseImmediate, 5, 5)},
+	} {
+		if got := hold.PauseFromProto(c.in); got != c.want {
+			t.Errorf("%v: %+v, want %+v", c.in, got, c.want)
+		}
+	}
+	// A mode of a newer Hive pauses after the turn.
+	g := newGate(t)
+	g.SetHivePause(context.Background(), hold.PauseFromProto(&hivev1.AgentPauseState{Paused: true, Mode: 9, Revision: 1}))
+	if p := g.HivePause(); !p.Paused || p.Mode != hold.PauseAfterTurn || g.Interrupting() || !g.Closed() {
+		t.Fatalf("pause %+v", p)
+	}
+}
+
+var running43 = hold.HivePause{Revision: 43, LastEmergencyRevision: 42, Reason: "test"}

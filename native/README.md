@@ -355,13 +355,32 @@ A failure is logged and never keeps the runner from reaching `drained`. The turn
 
 An older Hive without these endpoints is logged once and the runner restarts without a note. Ephemeral Flow workers and one-shot `--prompt-file` runs never use handoff notes.
 
+## Pause and emergency stop from Hive
+
+With `HIVE_URL` set, the runner follows the pause state of its agent in Hive (the Fort's, the team's and its own, combined by Hive): `agent_pause` of the provisioning at boot, then the long poll `GET /v1/agents/me/pause/watch?after_revision=<n>` (`workfort.hive.v1.AgentPauseState`). It needs no Flow: persistent agents and Flow workers do this with or without `FLOW_URL` and `FLOW_HOLD_TARGET`. There is nothing to configure.
+
+| State in Hive | What the runner does |
+|---|---|
+| Paused, `AGENT_PAUSE_MODE_AFTER_TURN` | The running turn finishes, with its tools. No other turn starts. Background jobs keep running. |
+| Paused, `AGENT_PAUSE_MODE_IMMEDIATE` (emergency stop) | At once cancels the running turn with its model request, and kills every tool process and background job with all their children. No other turn starts. |
+| Running | Turns start again. |
+
+- **While paused:** messages, reminders and wakes are kept, `/livez` stays up, and a worker's hand-in is refused. A runner that boots while its agent is paused opens no session and starts no turn.
+- **After an emergency stop:** the cancelled turn is not resumed or retried. The conversation goes on with the next message. A worker starts again on its work item and is told that it was stopped. Its time limit goes on during a pause.
+- **A stop that the runner missed:** each turn notes the revision at which it started. When `last_stop_revision` is newer, the turn is cancelled even if the agent was resumed before the runner saw the stop.
+- **Flow holds** are separate: turns start only when neither a Flow hold nor a pause is in force, and ending one does not end the other.
+- **Hive is away:** the runner keeps the last state and tries again after 1 to 45 seconds. A paused agent stays paused, also over a restart (`hive-pause.json` in the state directory). With a Hive that has no pauses (`404`) the runner works as before.
+- **Safety:** the requests use the runner's Hive token and TLS settings, and redirects are refused.
+
+**Shared host.** `internal/sharedhost` takes the gate of each session from `Options.Gate`. While it is closed no session wakes, starts a turn or falls asleep, and events are stored. An after-turn pause lets the running turn finish and commit its events. An emergency stop cancels it and drops its events: as in the standalone runner, the turn is not resumed or retried. Events that arrived during the pause go into a new turn after the resume. Hive counts revisions per Fort, so agents of different Forts need gates of their own unless one source pauses them all.
+
 ## Sleep when idle
 
 `ADJUTANT_SLEEP_AFTER`, or `settings.sleep_after` of the Hive profile (a duration such as `"30m"`, or a number of minutes; `0` turns it off; it wins over the variable, and a value that cannot be read is logged and ignored, never a profile error), lets a persistent runner go to sleep by itself when it has nothing to do. Off by default. One-shot workers never sleep.
 
 **When it may sleep.** Only with `FLOW_URL` set (Flow keeps the [schedules](#schedules-in-flow-flow_url) and wakes the agent) and when Hive's provisioning says that it keeps a wake spec for the agent (`"wakeable": true`, at the top level or in `agent`). A Hive that does not say so means no. Otherwise the runner never sleeps and logs that once: `sleep: sleep_after is 30m, but the runner never sleeps: <reason>`.
 
-**Idle** means: no turn runs, nothing is queued (messages, reminders and Flow wakes, a self-started turn, a retry), no background task runs (`adjutant bg`), the runner does not wait for a sign-in and its agent has started, no urgent mention waits to be steered into a turn, no drain is in progress and no Flow hold closed admission. Anything else resets the idle time. The runner logs one line when the idle time starts counting (`sleep: idle; the runner goes to sleep at <time> if nothing happens until then`).
+**Idle** means: no turn runs, nothing is queued (messages, reminders and Flow wakes, a self-started turn, a retry), no background task runs (`adjutant bg`), the runner does not wait for a sign-in and its agent has started, no urgent mention waits to be steered into a turn, no drain is in progress, and no Flow hold or [pause](#pause-and-emergency-stop-from-hive) closed admission. Anything else resets the idle time. The runner logs one line when the idle time starts counting (`sleep: idle; the runner goes to sleep at <time> if nothing happens until then`).
 
 **Going to sleep.** After `sleep_after` of idle time it drains exactly as [`adjutant drain`](#graceful-drain-adjutant-drain) does, with the [handoff note](#handoff-note), and once drained:
 

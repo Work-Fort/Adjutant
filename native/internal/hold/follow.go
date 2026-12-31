@@ -4,6 +4,7 @@ package hold
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	adjutantv1 "github.com/Work-Fort/Proto/gen/go/workfort/adjutant/v1"
@@ -159,14 +160,18 @@ func (g *Gate) TryTurn(ctx context.Context, what string, fn func(context.Context
 	return err
 }
 
-// tryTurn reports whether fn ran, with its error, or ErrLatched.
+// tryTurn reports whether fn ran, with its error, or ErrLatched. The error of a
+// turn that the gate cancelled is an ErrInterrupted, too.
 func (g *Gate) tryTurn(ctx context.Context, what string, fn func(context.Context) error) (bool, error) {
-	turnCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	end, err := g.beginTurn(what, cancel)
+	turnCtx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	end, err := g.beginTurn(what, func() { cancel(ErrInterrupted) })
 	if err != nil {
 		return false, err
 	}
 	defer end()
-	return true, fn(turnCtx)
+	if err = fn(turnCtx); err != nil && context.Cause(turnCtx) == ErrInterrupted {
+		err = fmt.Errorf("%w: %w", ErrInterrupted, err)
+	}
+	return true, err
 }
