@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -68,7 +69,12 @@ type Runner struct {
 	measured         measuredPrompt
 	turnUsage        llm.Usage
 	authRefresher    AuthorizationRefresher
-	preDispatchAuth  bool // refresh the authorization before each tool call
+	preDispatchAuth  bool          // verify the authorization at burst start and before each tool call
+	authFreshWindow  time.Duration // how long a refresh counts for preDispatchAuth
+	authFreshUntil   time.Time     // end of that window for the last refresh; zero if it failed
+	authUnused       bool          // refreshed since the last burst, which the next burst start may use
+	authInvalidated  atomic.Bool   // set by InvalidateAuthorization, on any goroutine
+	now              func() time.Time
 	steerFn          func() string
 	noticeFn         func(int) string
 	holdFn           func(command string) string
@@ -144,13 +150,13 @@ func (r *Runner) SetObserver(o Observer) {
 // never reports a revocation: see SetAuthorizationRefresher. nil removes it.
 func (r *Runner) SetSystemPromptRefresher(fn func(ctx context.Context) (string, error)) {
 	if fn == nil {
-		r.authRefresher = nil
+		r.SetAuthorizationRefresher(nil)
 		return
 	}
-	r.authRefresher = func(ctx context.Context) (Authorization, error) {
+	r.SetAuthorizationRefresher(func(ctx context.Context) (Authorization, error) {
 		prompt, err := fn(ctx)
 		return Authorization{SystemPrompt: prompt}, err
-	}
+	})
 }
 
 // Authorization is the result of refreshing what the agent may see before the
@@ -194,6 +200,7 @@ const notDispatched = "error: not executed: authorization could not be verified"
 // the history carries a stale or revoked system prompt. nil removes it.
 func (r *Runner) SetAuthorizationRefresher(fn AuthorizationRefresher) {
 	r.authRefresher = fn
+	r.authFreshUntil = time.Time{} // what another refresher said does not count
 }
 
 // AuthorizationRefresher returns the registered refresher (nil if none), for
@@ -202,16 +209,46 @@ func (r *Runner) AuthorizationRefresher() AuthorizationRefresher {
 	return r.authRefresher
 }
 
-// SetPreDispatchAuthorization makes the runner refresh the authorization right
-// before each tool call of a burst (on for NewSharedHostRunner, off for
-// NewRunner). A tool runs only if that succeeds without a revocation:
+// defaultAuthFreshWindow is how long a refreshed authorization lets tools run
+// without another refresh, unless InvalidateAuthorization is called.
+const defaultAuthFreshWindow = 30 * time.Second
+
+// maxAuthRefreshes bounds the refreshes of one check when the authorization is
+// invalidated again during each of them.
+const maxAuthRefreshes = 3
+
+// SetPreDispatchAuthorization makes the runner verify the authorization at the
+// start of a burst and before each of its tool calls (on for
+// NewSharedHostRunner, off for NewRunner). A burst start refreshes it, unless
+// the caller did so since the last burst. A tool call refreshes it only after
+// InvalidateAuthorization or when the last refresh is older than the window of
+// SetAuthorizationFreshWindow. The burst goes on only if that succeeds without
+// a revocation:
 //   - A revocation discards the history and ends the burst with
 //     ErrAuthorizationRevoked.
 //   - An error, or no AuthorizationRefresher at all, ends the burst with
 //     ErrAuthorizationUnverified. The history is kept, and the calls that did
 //     not run are answered as such.
+//
+// A burst that ends at its start has sent nothing, and its input is not in the
+// history.
 func (r *Runner) SetPreDispatchAuthorization(on bool) {
 	r.preDispatchAuth = on
+}
+
+// SetAuthorizationFreshWindow sets how long a refreshed authorization counts
+// for SetPreDispatchAuthorization (30 seconds by default). With d <= 0 every
+// tool call refreshes it.
+func (r *Runner) SetAuthorizationFreshWindow(d time.Duration) {
+	r.authFreshWindow = d
+	r.authFreshUntil = time.Time{}
+}
+
+// InvalidateAuthorization marks the authorization as stale, so that the next
+// check of SetPreDispatchAuthorization refreshes it. Unlike the other methods
+// it may be called on any goroutine, also during a burst.
+func (r *Runner) InvalidateAuthorization() {
+	r.authInvalidated.Store(true)
 }
 
 // RefreshAuthorization runs the AuthorizationRefresher (if any) and applies
@@ -224,6 +261,12 @@ func (r *Runner) RefreshAuthorization(ctx context.Context) (revoked bool, err er
 	if r.authRefresher == nil {
 		return false, nil
 	}
+	// Cleared first: an invalidation during the refresh may be about something
+	// the refresh did not see, so it has to survive it. The window also starts
+	// here. Until the refresh succeeded the authorization is stale.
+	r.authInvalidated.Store(false)
+	r.authFreshUntil, r.authUnused = time.Time{}, false
+	freshUntil := r.now().Add(r.authFreshWindow)
 	auth, err := r.authRefresher(ctx)
 	if err != nil {
 		return false, fmt.Errorf("%w: %w", ErrAuthorizationUnverified, err)
@@ -234,8 +277,10 @@ func (r *Runner) RefreshAuthorization(ctx context.Context) (revoked bool, err er
 			return false, errors.New("authorization refresh: revocation without a fresh system prompt")
 		}
 		r.discardHistory(auth.SystemPrompt)
+		r.authFreshUntil, r.authUnused = freshUntil, true
 		return true, nil
 	}
+	r.authFreshUntil, r.authUnused = freshUntil, true
 	if prompt && r.history[0].Content != auth.SystemPrompt {
 		// Copy first: earlier requests may still share the old backing array.
 		r.history = slices.Clone(r.history)
@@ -388,6 +433,10 @@ func NewRunner(client Completer, model, systemPrompt string, cfg config.Config, 
 		execBash:    customBash,
 		defaultBash: defaultBash,
 		registry:    localTools(),
+
+		authFreshWindow: defaultAuthFreshWindow,
+		now:             time.Now,
+
 		history: []llm.Message{
 			{Role: "system", Content: systemPrompt},
 		},
@@ -396,9 +445,10 @@ func NewRunner(client Completer, model, systemPrompt string, cfg config.Config, 
 
 // NewSharedHostRunner constructs a Runner for a process that hosts sessions of
 // several Forts. It has only the tools in registry, which is copied (nil means
-// NewToolRegistry), so no bash or view_image. Before each tool call it asks
-// authorize; see SetPreDispatchAuthorization. A nil authorize fails every tool
-// call until SetAuthorizationRefresher sets one.
+// NewToolRegistry), so no bash or view_image. It asks authorize at the start of
+// a burst and before a tool call when the answer is no longer fresh; see
+// SetPreDispatchAuthorization. A nil authorize fails every burst until
+// SetAuthorizationRefresher sets one.
 func NewSharedHostRunner(client Completer, model, systemPrompt string, cfg config.Config, registry *ToolRegistry, authorize AuthorizationRefresher) *Runner {
 	if registry == nil {
 		registry = NewToolRegistry()
@@ -410,6 +460,8 @@ func NewSharedHostRunner(client Completer, model, systemPrompt string, cfg confi
 		registry:        registry.clone(),
 		authRefresher:   authorize,
 		preDispatchAuth: true,
+		authFreshWindow: defaultAuthFreshWindow,
+		now:             time.Now,
 		history: []llm.Message{
 			{Role: "system", Content: systemPrompt},
 		},
@@ -479,6 +531,17 @@ func (r *Runner) HandleBurstWithRawInput(ctx context.Context, burstText, rawFres
 	r.turnUsage = llm.Usage{}
 	if strings.TrimSpace(burstText) == "" {
 		return "", nil
+	}
+	if r.preDispatchAuth {
+		// Before the input is added: a burst that fails here leaves nothing
+		// of it in the history, nor anything for Withdraw to remove.
+		r.unseen, r.active = 0, nil
+		defer func() { r.authUnused = false }()
+		if !r.authUnused || !r.authorizationFresh() {
+			if err := r.verifyAuthorization(ctx); err != nil {
+				return "", fmt.Errorf("burst start: %w", err)
+			}
+		}
 	}
 	// The fresh input is recorded before the turn-zero notice is appended.
 	rawFreshInput = strings.TrimSpace(rawFreshInput)
@@ -741,25 +804,45 @@ func (r *Runner) runToolCall(ctx context.Context, tc llm.ToolCall) llm.Message {
 }
 
 // authorizeDispatch is the pre-dispatch fence: with SetPreDispatchAuthorization
-// it refreshes the authorization and returns an error unless the next tool
-// call may run. A revocation has then discarded the history.
+// it returns an error unless the next tool call may run, and refreshes the
+// authorization for that if it is no longer fresh. A revocation has then
+// discarded the history.
 func (r *Runner) authorizeDispatch(ctx context.Context) error {
-	if !r.preDispatchAuth {
+	if !r.preDispatchAuth || r.authorizationFresh() {
 		return nil
 	}
-	if r.authRefresher == nil {
-		return fmt.Errorf("tool dispatch: %w: no authorization refresher", ErrAuthorizationUnverified)
-	}
-	revoked, err := r.RefreshAuthorization(ctx)
-	switch {
-	case errors.Is(err, ErrAuthorizationUnverified):
+	if err := r.verifyAuthorization(ctx); err != nil {
 		return fmt.Errorf("tool dispatch: %w", err)
-	case err != nil: // an unusable result, such as a revocation without a prompt
-		return fmt.Errorf("tool dispatch: %w: %w", ErrAuthorizationUnverified, err)
-	case revoked:
-		return ErrAuthorizationRevoked
 	}
 	return nil
+}
+
+// authorizationFresh reports whether the last refresh still counts.
+func (r *Runner) authorizationFresh() bool {
+	return r.authRefresher != nil && !r.authInvalidated.Load() && r.now().Before(r.authFreshUntil)
+}
+
+// verifyAuthorization refreshes the authorization, again if it was invalidated
+// meanwhile. Its error is always an ErrAuthorizationRevoked (the history was
+// discarded) or an ErrAuthorizationUnverified.
+func (r *Runner) verifyAuthorization(ctx context.Context) error {
+	if r.authRefresher == nil {
+		return fmt.Errorf("%w: no authorization refresher", ErrAuthorizationUnverified)
+	}
+	for range maxAuthRefreshes {
+		revoked, err := r.RefreshAuthorization(ctx)
+		switch {
+		case errors.Is(err, ErrAuthorizationUnverified):
+			return err
+		case err != nil: // an unusable result, such as a revocation without a prompt
+			return fmt.Errorf("%w: %w", ErrAuthorizationUnverified, err)
+		case revoked:
+			return ErrAuthorizationRevoked
+		case !r.authInvalidated.Load():
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: invalidated during every refresh", ErrAuthorizationUnverified)
 }
 
 // runBash returns the result of the bash tool.
