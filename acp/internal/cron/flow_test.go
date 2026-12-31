@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Adjutant/acp/internal/flowclient/flowtest"
+	"github.com/Work-Fort/Adjutant/acp/internal/toolsock"
 )
 
 func flowCLI(getenv func(string) string) func(args ...string) (int, string, string) {
@@ -112,7 +113,9 @@ func TestFlowCLI(t *testing.T) {
 // Without FLOW_URL the runner's own schedules (cron.json) stay in use.
 func TestFlowCLIFallsBackWithoutFlowURL(t *testing.T) {
 	f := open(t, nil)
-	getenv := func(k string) string { return map[string]string{"ADJUTANT_STATE_DIR": f.dir}[k] }
+	getenv := func(k string) string { // not the default socket, where the runner of the machine listens
+		return map[string]string{"ADJUTANT_STATE_DIR": f.dir, toolsock.EnvPath: filepath.Join(f.dir, "tools.sock")}[k]
+	}
 	if code, _, errOut := flowCLI(getenv)("list"); code != 1 || !strings.Contains(errOut, "unreachable") {
 		t.Fatalf("without a runner: %d %q", code, errOut)
 	}

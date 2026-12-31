@@ -7,10 +7,13 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/Work-Fort/Adjutant/native/internal/toolsock"
 )
 
 // runMainEnv makes the test binary run main instead of the tests.
@@ -86,8 +89,9 @@ func TestSkillsNeedNoConfiguration(t *testing.T) {
 
 // TestOtherCommands checks that the commands next to skills are still reached.
 func TestOtherCommands(t *testing.T) {
-	// Not the default, where the runner of the machine listens.
-	env := []string{"ADJUTANT_STATE_DIR=" + t.TempDir()}
+	// Not the defaults, where the runner of the machine listens.
+	dir := t.TempDir()
+	env := []string{"ADJUTANT_STATE_DIR=" + dir, toolsock.EnvPath + "=" + filepath.Join(dir, "tools.sock")}
 	for _, tc := range []struct {
 		args []string
 		code int

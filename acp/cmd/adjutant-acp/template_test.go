@@ -33,14 +33,15 @@ func TestMain(m *testing.M) {
 		os.Exit(run())
 	}
 	// What the worker running these tests has: the tests set their own.
-	for _, k := range []string{"ALLOT_ACCOUNT", "ALLOT_PROVIDER", "ADJUTANT_DISPATCH_PROFILE_JSON", "CLAUDE_CODE_AUTO_COMPACT_WINDOW", "SHARKFIN_SENDER_METADATA_FILE", "FLOW_HOLD_TARGET", "ADJUTANT_RUNTIME_SWITCH_FILE"} {
+	clearWorkerEnv()
+	for _, k := range []string{"ALLOT_ACCOUNT", "ALLOT_PROVIDER", "CLAUDE_CODE_AUTO_COMPACT_WINDOW"} {
 		_ = os.Unsetenv(k)
 	}
 	// Credentials of the host never reach the tests, and a test that does not
 	// set its own sign-in share, secrets or state folder gets an empty temp
 	// one instead of the host's (/run/workfort-auth, /run/secrets, /state or
 	// whatever the worker running the tests has set).
-	for _, k := range []string{"HIVE_TOKEN", "HIVE_TOKEN_FILE", "ANTHROPIC_API_KEY", "ANTHROPIC_API_KEY_FILE", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "COPILOT_GITHUB_TOKEN", "ADJUTANT_COPILOT_GITHUB_TOKEN_FILE", "GH_TOKEN", "GITHUB_TOKEN"} {
+	for _, k := range []string{"ANTHROPIC_API_KEY", "ANTHROPIC_API_KEY_FILE", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"} {
 		_ = os.Unsetenv(k)
 	}
 	root, err := os.MkdirTemp("", "adjutant-acp-test-")
