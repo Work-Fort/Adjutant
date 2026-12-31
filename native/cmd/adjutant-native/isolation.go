@@ -107,11 +107,13 @@ func setupIsolation() {
 	if filepath.Clean(oldState) == newState {
 		return
 	}
-	kept, err := privdrop.Migrate(privdrop.ToolReader(context.Background(), toolStarter, oldState), newState)
+	kept, ran, err := privdrop.MigrateOnce(privdrop.ToolReader(context.Background(), toolStarter, oldState), newState)
 	if err != nil {
 		log.Printf("adjutant-native: state migration: %v", err)
 	}
-	log.Printf("adjutant-native: state migration kept %d file(s)", len(kept))
+	if ran {
+		log.Printf("adjutant-native: state migration kept %d file(s)", len(kept))
+	}
 }
 
 // isolationError records a failed drop: from here on no program starts.

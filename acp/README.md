@@ -819,8 +819,9 @@ In the combined image, a runtime switch moves the state files to or from
 The runner's `HOME` is `/var/lib/adjutant` and `TMPDIR` is
 `/var/lib/adjutant/tmp`; tools keep `HOME=/home/agent`. Old state in
 `ADJUTANT_STATE_DIR` itself is read by a helper running as UID 1000 (`O_NOFOLLOW`,
-regular files, 1 MiB cap), only once for `.adjutant-state`: validated schedules and
-state values are kept, and a file that already exists in the runner's folder wins
+regular files, 1 MiB cap), only once per runner folder (`.migrated` in it records
+that; a folder that already holds state files is not migrated again): validated
+schedules and state values are kept, and a file that already exists in the runner's folder wins
 and is never overwritten; the trace
 queue, drain, handoff and wrapup markers and cached credentials are dropped.
 At exit a reaper running as UID 1000 sends `kill(-1, SIGKILL)` until `/proc`
