@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Work-Fort/Adjutant/native/internal/drain"
@@ -21,14 +22,15 @@ const (
 )
 
 // session is the life of an agent from a wake to its eviction. All fields but
-// notify belong to its goroutine (run).
+// notify and runner belong to its goroutine (run). Only that goroutine sets
+// runner; others may load it for invalidate.
 type session struct {
 	host   *Host
 	key    SessionKey
 	notify chan struct{} // an event was stored
 
 	ctl         *drain.Controller
-	runner      *loop.Runner
+	runner      atomic.Pointer[loop.Runner] // nil before start and once asleep
 	sleepAfter  time.Duration
 	note        string // the stored note, until the model saw it
 	unsaved     bool   // the conversation has something that no note covers
@@ -54,7 +56,7 @@ func (s *session) run() {
 		if err == nil {
 			if s.work(ctx) {
 				s.logf("evicted")
-				s.runner = nil
+				s.runner.Store(nil)
 				s.host.evict(s)
 				return
 			}
@@ -82,12 +84,22 @@ func (s *session) start(ctx context.Context) error {
 		return err
 	}
 	s.note, s.sleepAfter, s.failures = strings.TrimSpace(note), conf.SleepAfter, 0
-	s.runner = loop.NewSharedHostRunner(conf.Client, conf.Model, conf.SystemPrompt, conf.Config, conf.Tools, s.authorizer(conf.Authorize))
-	s.runner.SetAcceptedFunc(func() {
+	runner := loop.NewSharedHostRunner(conf.Client, conf.Model, conf.SystemPrompt, conf.Config, conf.Tools, s.authorizer(conf.Authorize))
+	runner.SetAcceptedFunc(func() {
 		s.note = "" // in the conversation now
 		s.unsaved, s.accepted = true, true
 	})
+	s.runner.Store(runner)
 	return nil
+}
+
+// invalidate marks the authorization of the session as stale. It may be called
+// on any goroutine. Without a runner there is nothing to mark: a new one
+// refreshes its authorization before it sends or runs anything.
+func (s *session) invalidate() {
+	if runner := s.runner.Load(); runner != nil {
+		runner.InvalidateAuthorization()
+	}
 }
 
 // authorizer wraps authorize so that a revocation also removes the stored
@@ -202,7 +214,7 @@ func (s *session) saveHandoff(ctx context.Context) {
 	}
 	sumCtx, cancel := context.WithTimeout(ctx, s.host.opts.HandoffTimeout)
 	defer cancel()
-	note, err := s.runner.SummarizeForHandoff(sumCtx, hive.MaxHandoffBytes)
+	note, err := s.runner.Load().SummarizeForHandoff(sumCtx, hive.MaxHandoffBytes)
 	if err == nil {
 		err = sumCtx.Err() // a cancelled drain stores nothing more
 	}
@@ -236,7 +248,7 @@ func (s *session) turn(ctx context.Context, events []Event) error {
 	}
 	if s.note != "" {
 		// The note was written with the permissions of an earlier session.
-		if _, err := s.runner.RefreshAuthorization(ctx); err != nil {
+		if _, err := s.runner.Load().RefreshAuthorization(ctx); err != nil {
 			return err
 		}
 	}
@@ -245,9 +257,9 @@ func (s *session) turn(ctx context.Context, events []Event) error {
 		text = resumePrompt + "\n\n<handoff_note>\n" + note + "\n</handoff_note>\n\n" + text
 	}
 	s.accepted = false
-	if _, err := s.runner.HandleBurstWithRawInput(ctx, text, fresh); err != nil {
+	if _, err := s.runner.Load().HandleBurstWithRawInput(ctx, text, fresh); err != nil {
 		s.interrupted = s.interrupted || s.accepted
-		s.runner.Withdraw() // what the model has not seen is sent again
+		s.runner.Load().Withdraw() // what the model has not seen is sent again
 		return err
 	}
 	s.interrupted, s.failures = false, 0

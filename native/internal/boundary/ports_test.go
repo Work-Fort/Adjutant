@@ -62,6 +62,11 @@ var rules = []rule{
 		packages: []string{"internal/anthropic"},
 	},
 	{
+		name:     "WebSocket",
+		imports:  []string{"github.com/coder/websocket"},
+		packages: []string{"internal/sharkfinwatch"},
+	},
+	{
 		name:     "age",
 		imports:  []string{"filippo.io/age"},
 		packages: []string{"internal/auth"},

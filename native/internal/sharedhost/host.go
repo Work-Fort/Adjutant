@@ -216,12 +216,33 @@ func (h *Host) evict(s *session) {
 	}
 }
 
+// InvalidateAuthorization tells the session of key that its authorization may
+// have changed, such as when Hive pushed that: its next tool call or turn
+// refreshes the authorization first, however fresh the last one is. It does
+// nothing for an agent that sleeps, which refreshes when it wakes. It may be
+// called on any goroutine and does not wait for the session.
+func (h *Host) InvalidateAuthorization(key SessionKey) {
+	h.mu.Lock()
+	s := h.sessions[key]
+	h.mu.Unlock()
+	if s != nil {
+		s.invalidate()
+	}
+}
+
+// WatcherStats returns the live watcher processes and connections, 0 without
+// Options.WatcherStats.
+func (h *Host) WatcherStats() (processes, connections int) {
+	if h.opts.WatcherStats == nil {
+		return 0, 0
+	}
+	return h.opts.WatcherStats()
+}
+
 // Stats returns the current numbers.
 func (h *Host) Stats() HostStats {
 	var stats HostStats
-	if h.opts.WatcherStats != nil {
-		stats.WatcherProcesses, stats.WatcherConnections = h.opts.WatcherStats()
-	}
+	stats.WatcherProcesses, stats.WatcherConnections = h.WatcherStats()
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	stats.ActiveSessions, stats.EvictedTotal = len(h.sessions), h.evicted
