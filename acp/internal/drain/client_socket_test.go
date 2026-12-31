@@ -51,7 +51,7 @@ func TestClientSocketPaths(t *testing.T) {
 	if got := ClientSocketPaths(env(map[string]string{"ADJUTANT_DRAIN_SOCKET": "/x.sock"})); !slices.Equal(got, []string{"/x.sock"}) {
 		t.Fatalf("explicit socket: %v", got)
 	}
-	if got := ClientSocketPaths(env(nil)); !slices.Equal(got, []string{isolated, "/state/run/adjutant-drain.sock"}) {
+	if got := ClientSocketPaths(env(nil)); !slices.Equal(got, []string{isolated, "/state/.adjutant-state/run/adjutant-drain.sock", "/state/run/adjutant-drain.sock"}) {
 		t.Fatalf("default: %v", got)
 	}
 	state := filepath.Dir(filepath.Dir(isolated))

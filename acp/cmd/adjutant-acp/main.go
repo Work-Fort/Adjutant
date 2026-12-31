@@ -146,7 +146,15 @@ func main() {
 	if code, handled := drain.Dispatch(os.Args, os.Getenv, os.Stdout, os.Stderr); handled {
 		os.Exit(code)
 	}
+	split := isolation.Dropped && isolation.Err == nil
+	stateDir := os.Getenv("ADJUTANT_STATE_DIR") // set by setupIsolation if split
+	if split {
+		takeSwitchedState(stateDir, privateStateDir())
+	}
 	code := run()
+	if split && code == runtimeswitch.ExitCode {
+		giveSwitchedState(stateDir, privateStateDir())
+	}
 	teardownIsolation()
 	os.Exit(code)
 }
@@ -407,7 +415,19 @@ func run() (exitCode int) {
 	// revokeHandoff drops a pending handoff note once Hive rejects the
 	// agent's authorization (set when the note keeper opens).
 	handoffRevoked := false
-	revokeHandoff := func() { handoffRevoked = true }
+	// sessions names the live session on disk, for the next boot to continue
+	// it; nil (does nothing) in worker mode.
+	sessions := newSessionStore(cfg, logf)
+	defer func() {
+		if exitCode == runtimeswitch.ExitCode {
+			sessions.clear("another runtime takes over") // and goes on without it
+		}
+	}()
+	const rejected = "Hive rejected the agent's authorization"
+	revokeHandoff := func() {
+		handoffRevoked = true
+		sessions.clear(rejected)
+	}
 	hookAgent := resolvePromptDoneAgent(cfg, prov)
 	if cfg.HiveURL != "" {
 		prov, err = fetchProvisioning(ctx, base, cfg.HiveRetryAttempts, hive.ProvisioningQuery{})
@@ -419,6 +439,9 @@ func run() (exitCode int) {
 			log.Printf("adjutant-acp: hive bootstrap failed: %v", err)
 			if errors.Is(err, hive.ErrRuntimeMismatch) {
 				return 2
+			}
+			if hive.AuthorizationRejected(err) {
+				sessions.clear(rejected)
 			}
 			return 1
 		}
@@ -582,6 +605,15 @@ func run() (exitCode int) {
 	var sessionID string
 	sentBootstrap := false
 	sessionStarts := 0
+	interruptedNotice := ""  // goes before the next prompt
+	var note *handoff.Keeper // nil (does nothing) without Hive and in worker mode
+	// noteSuperseded retires a pending handoff note once the conversation it
+	// sums up goes on.
+	noteSuperseded := func() {
+		if note.Superseded(ctx) {
+			interruptedNotice = handoff.ResumedNotice + interruptedNotice
+		}
+	}
 	// Hive learns which profile_revision runs here (fail-open, in the
 	// background). Workers run on what Flow dispatched and do not report.
 	var applied *hive.AppliedReporter
@@ -623,8 +655,16 @@ func run() (exitCode int) {
 			publishMetadata() // clear the old selection even if restarting fails
 		}
 	}
+	// resetSession is closeSession for a session that must not go on: the next
+	// one is new. After closeSession, the next start continues the conversation
+	// if the agent can.
+	resetSession := func(why string) {
+		sessions.clear(why)
+		closeSession()
+	}
 
-	startSession := func() error {
+	var startSession func() error
+	startSession = func() error {
 		if client != nil && sessionID != "" {
 			return nil
 		}
@@ -714,12 +754,46 @@ func run() (exitCode int) {
 			_ = c.Close()
 			return err
 		}
-		sid, err := callWithin(ctx, "session/new", startLimit, func(ctx context.Context) (string, error) {
-			return c.NewSession(ctx, cfg.Workspace)
-		})
-		if err != nil {
-			_ = c.Close()
-			return err
+		if sessionStarts == 0 && !cfg.WorkerMode() {
+			log.Printf("adjutant-acp: the agent's session capabilities: session/load=%t, session/resume=%t", c.SupportsLoadSession(), c.SupportsResumeSession())
+		}
+		sid, bootstrapped := "", false
+		if saved, ok := sessions.load(cfg); ok && !c.SupportsLoadSession() {
+			sessions.clear("the agent cannot load a session")
+		} else if ok {
+			_, err := callWithin(ctx, "session/load", startLimit, func(ctx context.Context) (struct{}, error) {
+				return struct{}{}, c.LoadSession(ctx, saved.SessionID, cfg.Workspace)
+			})
+			var answered *acpclient.CallError
+			switch {
+			case err == nil:
+				sid, bootstrapped = saved.SessionID, saved.Bootstrapped
+				log.Printf("adjutant-acp: resumed ACP session %s", sid)
+			case ctx.Err() != nil: // stopped meanwhile: the next boot tries again
+				_ = c.Close()
+				return err
+			default:
+				log.Printf("adjutant-acp: resuming ACP session %s failed; starting a new one: %s", saved.SessionID, profileboot.Sanitize(err))
+				// A sign-in or provider limit says nothing about the session. If
+				// a new one cannot start either, it is tried again.
+				if !errors.As(err, &answered) || !retry.Retryable(startFailureReason(err)) {
+					sessions.clear("it cannot be loaded")
+				}
+				if answered == nil { // the agent is stuck or gone
+					_ = c.Close()
+					return startSession()
+				}
+			}
+		}
+		resumed := sid != ""
+		if !resumed {
+			sid, err = callWithin(ctx, "session/new", startLimit, func(ctx context.Context) (string, error) {
+				return c.NewSession(ctx, cfg.Workspace)
+			})
+			if err != nil {
+				_ = c.Close()
+				return err
+			}
 		}
 		setHeldSession(sid)
 		requested := ""
@@ -738,6 +812,9 @@ func run() (exitCode int) {
 			})
 			if err != nil {
 				models.CallFailed(acpclient.ErrorKind(err))
+				if resumed && ctx.Err() == nil && !retry.Retryable(startFailureReason(err)) {
+					sessions.clear("it does not take the model")
+				}
 				_ = c.Close()
 				return err
 			}
@@ -791,7 +868,11 @@ func run() (exitCode int) {
 		c.SetModelChangeFunc(func() { publishSession(c, sid, harness, provider, who) })
 		liveClient.Store(&taskReporter{client: c, reports: clientCapabilities(cfg) != nil})
 		sessionID = sid
-		sentBootstrap = false
+		sentBootstrap = bootstrapped // a resumed conversation begins with it
+		sessions.save(cfg, sid, sentBootstrap)
+		if sentBootstrap {
+			noteSuperseded()
+		}
 		sessionStarts++
 		ctl.SetBoot(drain.Boot{ProfileRevision: cfg.ProfileRevision, Ready: true})
 		applied.Report(ctx, appliedProfile(cfg))
@@ -955,7 +1036,6 @@ func run() (exitCode int) {
 	}
 	log.Printf("adjutant-acp: bootstrapped as %s (bin=%s, mode=%s, workspace=%s)", agentName, cfg.ACPBin, cfg.ACPMode, cfg.Workspace)
 
-	var note *handoff.Keeper // nil (does nothing) without Hive and in worker mode
 	if cfg.HiveURL != "" && !cfg.WorkerMode() {
 		store, err := hive.NewHandoffClient(cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS, cfg.HiveRetryInterval, handoffContextRef)
 		if err != nil {
@@ -972,7 +1052,13 @@ func run() (exitCode int) {
 			if handoffRevoked {
 				note.Revoke()
 			}
-			revokeHandoff = note.Revoke
+			revokeHandoff = func() {
+				note.Revoke()
+				sessions.clear(rejected)
+			}
+			if sentBootstrap { // with a profile, the session runs already
+				noteSuperseded()
+			}
 		}
 	}
 
@@ -1050,17 +1136,17 @@ func run() (exitCode int) {
 		case client == nil || sessionID == "":
 		case claudeCodeVersionChanged(old, next):
 			log.Printf("adjutant-acp: Hive profile_revision %d changes the Claude Code version (%s to %s); restarting Claude Code between turns", next.ProfileRevision, claudeCodeVersionName(old), claudeCodeVersionName(next))
-			closeSession()
+			resetSession("the profile changed")
 		case !sameAgent(old, next) || !sameAccount(old, next):
 			log.Printf("adjutant-acp: Hive profile_revision %d changes the agent or its account; restarting the ACP session", next.ProfileRevision)
-			closeSession()
+			resetSession("the profile changed")
 		case old.ClaudeContextWindow != next.ClaudeContextWindow:
 			log.Printf("adjutant-acp: Hive profile_revision %d changes the context window (%d to %d; 0: Claude Code's default); restarting the ACP session", next.ProfileRevision, old.ClaudeContextWindow, next.ClaudeContextWindow)
-			closeSession()
+			resetSession("the profile changed")
 		case next.Model != old.Model && next.Harness() == config.HarnessAgy && next.Model == config.DefaultModel:
 			// The old named model would stay selected in a live session.
 			log.Printf("adjutant-acp: Hive profile_revision %d changes the model to %q (no model set); restarting the ACP session", next.ProfileRevision, next.Model)
-			closeSession()
+			resetSession("the profile changed")
 		case next.SetsModel() && next.Model != old.Model:
 			selected, err := callWithin(ctx, "the model setting", next.SessionStartTimeout, func(ctx context.Context) (string, error) {
 				return setModelWithRetry(ctx, modelRetryBackoff, sleepContext, func(ctx context.Context) (string, error) {
@@ -1070,7 +1156,7 @@ func run() (exitCode int) {
 			if err != nil {
 				models.CallFailed(acpclient.ErrorKind(err))
 				log.Printf("adjutant-acp: the live session did not take model %q (%s); restarting the ACP session", next.Model, profileboot.Sanitize(err))
-				closeSession()
+				resetSession("the profile changed")
 			} else {
 				modelSelected(models, client, next.Model)
 				log.Printf("adjutant-acp: the agent selected model %q for %q in the live session", selected, next.Model)
@@ -1159,6 +1245,7 @@ func run() (exitCode int) {
 		inbox.SetTurnActive(false)
 		runPromptDone(ctx, cfg, agentName, hookAgent, time.Since(started), acpTurnStatus(ctx, err, false), err)
 		if err == nil {
+			sessions.save(cfg, sessionID, sentBootstrap)
 			ctl.TurnCompleted() // a failed handoff turn does not count, the drain can have cut it off
 		}
 		if err != nil {
@@ -1288,8 +1375,6 @@ func run() (exitCode int) {
 		wg.Wait()
 	}()
 
-	interruptedNotice := ""
-
 	// promptFailed reports a failed prompt in the agent's health.
 	promptFailed := func(err error) {
 		ctl.PromptFailed(failureReason(err, drain.ReasonPromptFailed), healthDetail(cfg, err))
@@ -1327,6 +1412,7 @@ func run() (exitCode int) {
 		case err == nil && turn.Failed:
 			promptFailed(errors.New("the agent reported that a turn it started by itself failed"))
 		case err == nil:
+			sessions.save(cfg, sessionID, sentBootstrap)
 			ctl.TurnCompleted()
 		}
 		switch {
@@ -1335,11 +1421,11 @@ func run() (exitCode int) {
 			interruptedNotice = redirectedNotice
 		case preempted:
 			log.Printf("adjutant-acp: cancelling the self-started turn failed (resetting ACP session): %v", err)
-			closeSession()
+			resetSession("a turn could not be cancelled")
 			interruptedNotice = interruptedTurnNotice
 		default:
 			log.Printf("adjutant-acp: self-started turn error (resetting ACP session): %v", err)
-			closeSession()
+			resetSession("a turn failed")
 		}
 	}
 
@@ -1408,8 +1494,8 @@ func run() (exitCode int) {
 			live.Progress()
 			stopped, usable := selfTurns.finish(ctx)
 			selfTurns = nil
-			if !usable {
-				closeSession()
+			if !usable && ctx.Err() == nil {
+				resetSession("a turn could not be stopped")
 			}
 			if note.DrainEnded(ctx) && sentBootstrap {
 				interruptedNotice += handoff.CancelledNotice
@@ -1607,7 +1693,7 @@ func run() (exitCode int) {
 				// A hold cancelled the turn: it is never resumed or retried.
 				// After the release the next start is fresh.
 				log.Printf("adjutant-acp: turn cancelled by a Flow hold; it is not resumed")
-				closeSession()
+				resetSession("a Flow hold ended its turn")
 				break
 			}
 			// Fail-open, bounded, and detached from ctx so usage still flushes
@@ -1616,6 +1702,7 @@ func run() (exitCode int) {
 			if err == nil {
 				_ = guard.takePreempted()
 				sentBootstrap = true
+				sessions.save(cfg, activeSessionID, true)
 				completed = true
 				keep = ""
 				if activeClient.StopReason() != "cancelled" {
@@ -1629,13 +1716,14 @@ func run() (exitCode int) {
 			}
 			if errors.Is(err, acpclient.ErrPromptCancelled) && guard.takePreempted() {
 				sentBootstrap = true
+				sessions.save(cfg, activeSessionID, true)
 				redirected = true
 				keep = ""
 				log.Printf("adjutant-acp: turn redirected cleanly (preserving sessionId=%s); delivering queued user message", activeSessionID)
 				interruptedNotice = redirectedNotice
 				break
 			}
-			closeSession()
+			resetSession("a turn failed")
 
 			if !handed {
 				log.Printf("adjutant-acp: ACP session rejected the prompt (resetting session): %v", err)

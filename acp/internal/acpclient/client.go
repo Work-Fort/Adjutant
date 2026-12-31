@@ -66,6 +66,8 @@ type Client struct {
 	model         modelSetting // of the session opened last
 	sessionModels []KnownModel // offered in the session opened last
 	agentVersion  string       // from initialize; "" if not reported
+	loadSession   bool         // from initialize: the agent has session/load
+	resumeSession bool         // from initialize: the agent has session/resume
 	stopReason    string       // of the last successful PromptWithSent
 
 	stateMu       sync.Mutex
@@ -75,12 +77,14 @@ type Client struct {
 	calls         map[string]*pendingCall      // by request id
 	turns         turnTracker
 	session       sessionModel
+	loading       bool // session/load is replaying the conversation
 }
 
 // pendingCall is a request waiting for its response.
 type pendingCall struct {
 	selection modelSelection
 	method    string
+	load      string // session/load: the session
 	prompt    bool
 	onNotify  func(method string, params json.RawMessage) // runs on the reader goroutine
 	activity  chan struct{}
@@ -271,6 +275,9 @@ func (c *Client) dispatch(env rpcEnvelope) {
 		}
 	}
 	if env.Method != "" {
+		if c.loading {
+			return // history, not news
+		}
 		c.turns.observe(c, env.Method, env.Params)
 		if env.Method == "session/update" {
 			before := c.session
@@ -293,6 +300,9 @@ func (c *Client) dispatch(env rpcEnvelope) {
 	if call := c.calls[id]; call != nil {
 		c.forgetLocked(id)
 		call.response = env
+		if call.load != "" {
+			c.loading = false // in wire order: what follows is live again
+		}
 		if env.Error == nil {
 			// Apply an acknowledged selection in wire order, never overwriting
 			// a later fallback from the reader with a caller-side assignment.
@@ -304,6 +314,9 @@ func (c *Client) dispatch(env rpcEnvelope) {
 				}
 			}
 			c.session.observeResult(call.method, env.Result)
+			if call.load != "" {
+				c.session.id = call.load // not in the result
+			}
 		}
 		close(call.done)
 	}
@@ -368,8 +381,30 @@ func (c *Client) Initialize(ctx context.Context, capabilities map[string]any) er
 	}
 	_ = json.Unmarshal(raw, &out) // the version is optional
 	c.agentVersion = out.AgentInfo.Version
+	// Apart from the version, so that a value of an unknown shape in one does
+	// not hide the other.
+	var caps struct {
+		AgentCapabilities struct {
+			LoadSession json.RawMessage `json:"loadSession"`
+			Session     struct {
+				Resume json.RawMessage `json:"resume"`
+			} `json:"sessionCapabilities"`
+		} `json:"agentCapabilities"`
+	}
+	_ = json.Unmarshal(raw, &caps)
+	c.loadSession = string(caps.AgentCapabilities.LoadSession) == "true"
+	resume := string(caps.AgentCapabilities.Session.Resume)
+	c.resumeSession = resume != "" && resume != "null" && resume != "false"
 	return nil
 }
+
+// SupportsLoadSession reports whether the agent told Initialize that it can
+// load an earlier session (LoadSession).
+func (c *Client) SupportsLoadSession() bool { return c.loadSession }
+
+// SupportsResumeSession reports whether the agent told Initialize that it has
+// session/resume, which this client does not use.
+func (c *Client) SupportsResumeSession() bool { return c.resumeSession }
 
 // AgentVersion returns the version the agent reported to Initialize, or "".
 func (c *Client) AgentVersion() string { return c.agentVersion }
@@ -404,6 +439,30 @@ func (c *Client) NewSessionWithMeta(ctx context.Context, cwd string, meta map[st
 	c.model = parseModelSetting(raw)
 	c.sessionModels = parseSessionModels(raw)
 	return out.SessionID, nil
+}
+
+// loadSessionParams are the parameters of session/load.
+type loadSessionParams struct {
+	SessionID  string `json:"sessionId"`
+	Cwd        string `json:"cwd"`
+	MCPServers []any  `json:"mcpServers"`
+}
+
+// LoadSession continues the earlier session sessionID, rooted at cwd. The agent
+// replays the conversation before it answers: these updates start no turn and
+// reach none of the registered functions. After an error other than a *CallError
+// (the agent did not answer) the Client cannot be used any more.
+func (c *Client) LoadSession(ctx context.Context, sessionID, cwd string) error {
+	if strings.TrimSpace(sessionID) == "" {
+		return errors.New("session/load needs a session id")
+	}
+	raw, err := c.call(ctx, "session/load", loadSessionParams{SessionID: sessionID, Cwd: cwd, MCPServers: []any{}}, "", 0)
+	if err != nil {
+		return err
+	}
+	c.model = parseModelSetting(raw)
+	c.sessionModels = parseSessionModels(raw)
+	return nil
 }
 
 // Prompt sends a text prompt turn to sessionID and waits for completion.
@@ -586,8 +645,14 @@ func (c *Client) callSent(ctx context.Context, method string, params any, sessio
 		done:     make(chan struct{}),
 	}
 	call.selection, _ = params.(modelSelection)
+	if p, ok := params.(loadSessionParams); ok {
+		call.load = p.SessionID
+	}
 	c.stateMu.Lock()
 	c.calls[id] = call
+	if call.load != "" {
+		c.loading = true
+	}
 	if call.prompt {
 		c.turns.promptStarted()
 	}

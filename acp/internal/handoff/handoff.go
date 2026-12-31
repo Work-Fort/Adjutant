@@ -40,6 +40,9 @@ const (
 
 	// ResumePrompt starts the resume turn.
 	ResumePrompt = `[You were restarted. The handoff note you saved before the restart is in your instructions under "Handoff Note". Check the current state first, because the note may be out of date, then continue the unfinished work. If nothing is left to do, stop here.]`
+	// ResumedNotice tells a session that was told to write a note that the
+	// restart is over and it goes on.
+	ResumedNotice = "[You were restarted and this conversation was resumed, so your handoff note is not needed. Programs you had running in the background have ended. Check the current state, then carry on with any unfinished work.]\n\n"
 	// CancelledNotice tells a session that its announced restart is off.
 	CancelledNotice = "[The restart announced earlier was cancelled and your handoff note was removed; carry on as normal.]\n\n"
 
@@ -205,6 +208,18 @@ func (k *Keeper) End(ctx context.Context, ok bool) {
 	default:
 		k.logf("handoff: resume turn failed (attempt %d of %d); keeping the note", k.state.Attempts, MaxAttempts)
 	}
+}
+
+// Superseded removes the note to be resumed because the conversation it sums up
+// goes on. It reports whether there was one.
+func (k *Keeper) Superseded(ctx context.Context) bool {
+	if !k.Pending() {
+		return false
+	}
+	k.logf("handoff: the conversation itself was resumed; the note of %s is not needed", k.note.UpdatedAt)
+	k.note = nil
+	k.retire(ctx, savedNote{k.state.NoteVersion, k.state.UpdatedAt})
+	return true
 }
 
 // Postpone takes back the attempt of a turn that failed on the sign-in or a

@@ -137,7 +137,7 @@ func setAside(dir int, name string, uid int) error {
 		return err
 	}
 	old := fmt.Sprintf("%s.old-%d", name, time.Now().UnixNano())
-	log.Printf("adjutant-acp: claude backup: %s is not the runner's folder; it is kept as %s", name, old)
+	log.Printf("adjutant-acp: %s is not the runner's folder; it is kept as %s", name, old)
 	return unix.Renameat2(dir, name, dir, old, unix.RENAME_NOREPLACE)
 }
 

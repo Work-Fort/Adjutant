@@ -64,6 +64,7 @@ case "${suite}" in
     root_test acp ./internal/privdrop TestDropAllThreads
     root_test acp ./internal/privdrop TestDropAllForGood
     root_test acp ./cmd/adjutant-acp TestRootStartKeepsProviderFolders
+    root_test acp ./cmd/adjutant-acp TestRootStartStateDrive
     root_test acp ./cmd/adjutant-acp TestRootStartIdentity
     root_test acp ./cmd/adjutant-acp TestRootStartScansBothUsersRefs
     root_test acp ./cmd/adjutant-acp TestRootPromptDoneHookState
