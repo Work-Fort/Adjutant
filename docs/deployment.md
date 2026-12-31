@@ -59,6 +59,24 @@ FLOW_WORKER_OUTPUT=none
 
 The item's description or the agent's role instructions must then say how the result is delivered: the runner saves nothing from the VM, also not at the time limit. Invalid values end the worker with exit code `2` before its first turn. See "Other Flow templates" in `acp/README.md` and `native/README.md`.
 
+## Tool VM of a Flow Worker
+
+`adjutant-native` workers can run their tools in a VM of their own, which has no credentials: set `ADJUTANT_TOOL_BACKEND=nexus-exec`, or let Flow set `FLOW_TOOL_VM=1`. The default is `local`. `adjutant-acp` does not support it.
+
+| Variable | Needed | Meaning |
+|---|---|---|
+| `ADJUTANT_TOOL_BACKEND` | one of these two | `nexus-exec` or `local` |
+| `FLOW_TOOL_VM` | one of these two | `1` is the same as `nexus-exec` |
+| `FLOW_WORK_ITEM_ID`, `FLOW_SPAWN_ATTEMPT_ID`, `FLOW_URL` | yes | Set by Flow; the runner asks Flow for the tool VM of this attempt |
+| `NEXUS_CA_CERT` | with a private CA | CA of the Nexus node; `ADJUTANT_TLS_CA` if unset |
+
+- **Runner VM:** keeps the git credentials, client certificates and provider keys. It must reach Flow, the git remote and the Nexus node of the tool VM.
+- **Tool VM:** its image needs `bash`, `git` and the project's toolchain, and a `/workspace` that the exec user can write. Do not mount any secret or shared credential drive there.
+- **Nexus limits:** the exec limits for stdin and output must be larger than the repository's git bundle and the bundle of the changes. The runner takes at most 256 MiB back.
+- **Invalid configuration** ends the worker with exit code `2`. It never falls back to local tools.
+
+See [native/README.md](../native/README.md#tool-vm-nexus-exec).
+
 ## Time Limit of a Flow Worker
 
 Both variants handle `ADJUTANT_WORKER_TIMEOUT` (`45m`) the same way. A work item's `time_budget` field lowers it (to at least 5 minutes; `due_at` does not), and the first prompt and the warning say "Finish by <time>". Persistent agents can have a turn budget (`ADJUTANT_TURN_BUDGET` or Hive `settings.turn_budget`, off by default), with a warning at 80 % and a last turn of `ADJUTANT_TURN_WRAPUP` (`3m`), and can go to sleep when idle (`ADJUTANT_SLEEP_AFTER` or Hive `settings.sleep_after`, off by default; only with `FLOW_URL` and a Hive wake spec): after the idle time they drain with a handoff note and exit `75`, so that the VM stops with `restart_policy: none` until Flow wakes it. At 80 % the agent is warned once to commit and push. At the limit it gets one last turn of at most `ADJUTANT_WORKER_WRAPUP` (`5m`, on top of the limit, so plan for 50 minutes plus a minute for git) to push and say what is left, without handing in. Then the runner itself commits what is left (`git add -A`, respecting `.gitignore`) and pushes it to `wip/<item>` on the remote of the item's branch, never to the item's branch or `master` and never with force, and not at all if the record's secret filter matches the changes. The record says `wip pushed: ...` or `wip not pushed: <reason>`. The exit code stays `1`.

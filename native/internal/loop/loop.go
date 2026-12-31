@@ -52,6 +52,29 @@ type ServerCompactor interface {
 // BashExecutor runs a shell command inside the workspace and returns formatted output.
 type BashExecutor func(ctx context.Context, command string) string
 
+// ToolBackend runs the bash and view_image tools somewhere else than beside the
+// runner.
+type ToolBackend interface {
+	// Bash is a BashExecutor.
+	Bash(ctx context.Context, command string) string
+	// ReadFile reads the regular file at path, absolute or relative to the
+	// workspace. It returns at most max+1 bytes, and nothing but an error if it
+	// did not get all of them.
+	ReadFile(ctx context.Context, path string, max int64) ([]byte, error)
+}
+
+// SetToolBackend runs the tools on b instead of beside the runner. Call it
+// before the first turn.
+func (r *Runner) SetToolBackend(b ToolBackend) {
+	r.execBash, r.defaultBash = b.Bash, false
+	r.readFile = b.ReadFile
+}
+
+// LocalBash is the bash tool beside the runner, with extraEnv.
+func LocalBash(cfg config.Config, extraEnv []string) BashExecutor {
+	return defaultBashExecutor(cfg.Workspace, cfg.BashTimeout, cfg.BashMaxOutputBytes, extraEnv)
+}
+
 // Runner maintains conversation history and executes the Bash-first agent loop.
 type Runner struct {
 	client           Completer
@@ -59,6 +82,7 @@ type Runner struct {
 	cfg              config.Config
 	execBash         BashExecutor
 	defaultBash      bool          // execBash is defaultBashExecutor, rebuilt by Reconfigure
+	readFile         fileReader    // of view_image; nil: beside the runner
 	registry         *ToolRegistry // the tools advertised and dispatched; never shared with another Runner
 	history          []llm.Message
 	lastPromptTokens int

@@ -48,6 +48,7 @@ import (
 	"github.com/Work-Fort/Adjutant/native/internal/skills"
 	"github.com/Work-Fort/Adjutant/native/internal/spawn"
 	"github.com/Work-Fort/Adjutant/native/internal/toolsock"
+	"github.com/Work-Fort/Adjutant/native/internal/toolvm"
 	"github.com/Work-Fort/Adjutant/native/internal/usagelog"
 	"github.com/Work-Fort/Adjutant/native/internal/watch"
 	"github.com/Work-Fort/Adjutant/native/internal/webhook"
@@ -231,6 +232,11 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 	flowWorker := workItem != ""
 	fetchItem := flowWorker && *promptFile == "" // the work item is the prompt
 	oneShot := flowWorker || *promptFile != ""
+	toolVM, err := toolvm.FromEnv(os.Getenv, holdGate, logf)
+	if err != nil {
+		log.Printf("adjutant-native: tool VM configuration error: %v", err)
+		return 2
+	}
 	configCode := configExitCode
 	booting := true
 	if fetchItem {
@@ -473,6 +479,14 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		reporter = newHandInReporter(ctx, cfg, workItem)
 		bashEnv = append(bashEnv, reporter.Environ()...)
 	}
+	remoteTools := newWorkerToolVM(toolVM, cfg, bashEnv, author)
+	if remoteTools != nil {
+		log.Printf("adjutant-native: worker: tools run in a tool VM (%s)", toolvm.BackendEnv)
+		if err := remoteTools.prepare(ctx); err != nil {
+			log.Printf("adjutant-native: %v", err)
+			return 1
+		}
+	}
 	var senderMetadata *watch.MetadataFile // nil (does nothing) without a state directory
 	if cfg.StateDir != "" {
 		// The Sharkfin CLI puts this file's metadata on each message: workers
@@ -501,6 +515,13 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		Agent:   cfg.HiveMemoryMaxBytes,
 	}
 	systemPrompt := func() string {
+		if remoteTools != nil {
+			// Last, because it changes what the other instructions say.
+			if fetchItem {
+				return composeWorkerSystemPrompt(cfg.FlowTemplate.NoGit, promptName, promptProv, memoryBudget) + "\n\n" + toolvm.Prompt
+			}
+			return composeSystemPrompt(cfg.BootstrapFile, headlessDefault, promptName, promptProv, memoryBudget) + "\n\n" + toolvm.Prompt
+		}
 		if fetchItem {
 			return composeWorkerSystemPrompt(cfg.FlowTemplate.NoGit, promptName, promptProv, memoryBudget)
 		}
@@ -514,6 +535,9 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 	}
 
 	runner := loop.NewRunner(llmClient, model, systemPrompt(), cfg, bashEnv, nil)
+	if remoteTools != nil {
+		runner.SetToolBackend(toolvm.Tools{VM: toolVM, Local: loop.LocalBash(cfg, bashEnv), Timeout: cfg.BashTimeout, MaxOutputBytes: cfg.BashMaxOutputBytes})
+	}
 	usage := newUsageLog(cfg, model, logf)
 	turnSession.Store(&sessionInfo{id: usage.SessionID()})
 	attribution := usagelog.AttributionFromEnv(webhookRuntime, os.Getenv)
@@ -632,9 +656,9 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 			trace := flowclient.WorkerTrace(ctx, workItem, record.Secret)
 			defer trace.Close()
 			runner.SetObserver(&recordObserver{ctx: ctx, record: record, trace: trace, handIn: cfg.FlowTemplate.HandIn})
-			background := openWorkerJobs(cfg, bashEnv, record, logf)
+			background := openWorkerJobs(cfg, bashEnv, record, remoteTools, logf)
 			defer background.Close()
-			return runFlowWorker(ctx, cfg, workItem, oneShotPrompt, model, author, background, record, trace, reporter, rotation, turn, runner.SetNoticeFunc, runner.SetHoldFunc)
+			return runFlowWorker(ctx, cfg, workItem, oneShotPrompt, model, author, background, remoteTools, record, trace, reporter, rotation, turn, runner.SetNoticeFunc, runner.SetHoldFunc)
 		}
 		reply, err := turn(ctx, oneShotPrompt)
 		if err != nil {
