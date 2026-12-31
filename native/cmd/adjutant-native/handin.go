@@ -51,10 +51,10 @@ type workerJobs struct {
 }
 
 // openWorkerJobs makes background jobs available until Close. The control
-// socket refuses to drain a worker.
-func openWorkerJobs(cfg config.Config, env []string, record *workrecord.Recorder, logf func(string, ...any)) *workerJobs {
+// socket refuses to drain a worker. With remote, the commands run in the tool VM.
+func openWorkerJobs(cfg config.Config, env []string, record *workrecord.Recorder, remote *workerToolVM, logf func(string, ...any)) *workerJobs {
 	w := &workerJobs{notices: watch.OpenBurstInbox(filepath.Join(cfg.StateDir, watch.PendingJobsFile), logf)}
-	w.manager = jobs.Open(jobs.Options{
+	opts := jobs.Options{
 		StateDir:    cfg.StateDir,
 		Workspace:   cfg.Workspace,
 		Env:         env,
@@ -68,7 +68,11 @@ func openWorkerJobs(cfg config.Config, env []string, record *workrecord.Recorder
 		Logf:        logf,
 		// The agent chooses the names, and Flow keeps the log.
 		LogIDsOnly: true,
-	})
+	}
+	if remote != nil {
+		opts.Run, opts.Refuse = remote.Run, holdGate.Refusal
+	}
+	w.manager = jobs.Open(opts)
 	var err error
 	w.srv, err = serveToolSocket(cfg, map[string]toolsock.Handler{jobs.Action: w.manager.Handle})
 	if err != nil {
@@ -131,8 +135,9 @@ const maxWorkerReprompts = 5
 // setHold registers what refuses a bash command (a hand-in held for Sharkfin
 // messages). rotation waits for a replaced key file after a refused sign-in.
 // reporter delivers the hand-in report (nil: none). author is the
-// git author the runner saves the workspace as.
-func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt, model string, author gitauthor.Author, background *workerJobs, record *workrecord.Recorder, trace *flowclient.Trace, reporter *handinreport.Sender, rotation *signInRotation, turn func(context.Context, string) (string, error), setNotice func(func(int) string), setHold func(func(string) string)) int {
+// git author the runner saves the workspace as. remote is the VM of the tools
+// (nil: they run beside the runner).
+func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt, model string, author gitauthor.Author, background *workerJobs, remote *workerToolVM, record *workrecord.Recorder, trace *flowclient.Trace, reporter *handinreport.Sender, rotation *signInRotation, turn func(context.Context, string) (string, error), setNotice func(func(int) string), setHold func(func(string) string)) int {
 	logf := func(format string, args ...any) { log.Printf("adjutant-native: worker: "+format, args...) }
 	tpl := cfg.FlowTemplate
 	flowOpts := worker.Options{
@@ -144,6 +149,12 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt, model
 		Logf:       logf,
 	}
 	var startStep, itemBranch string
+	saveWork := wrapup.Save
+	// The current branch: itemBranch is written by the worker's goroutine.
+	pending := func() bool { return wrapup.Pending(context.Background(), cfg.Workspace, "", nil) }
+	if remote != nil {
+		saveWork, pending = remote.save, nil // only the tool VM knows
+	}
 	// A stop signal before the hand-in saves the work that is left, once the
 	// turn has ended, on a context of its own (shutdown).
 	saver := &stopSaver{
@@ -155,14 +166,13 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt, model
 		},
 		Prepare: background.Close, // no job may change the workspace while it is saved
 		Save: func(ctx context.Context, timeout time.Duration) wrapup.Result {
-			return wrapup.Save(ctx, wrapup.Options{Stop: true, Timeout: timeout, Dir: cfg.Workspace, ItemID: itemID, Branch: itemBranch, Secret: record.Secret, Name: author.Name, Email: author.Email})
+			return saveWork(ctx, wrapup.Options{Stop: true, Timeout: timeout, Dir: cfg.Workspace, ItemID: itemID, Branch: itemBranch, Secret: record.Secret, Name: author.Name, Email: author.Email})
 		},
 		Note: func(line string) {
 			logf("%s", record.Filter(line))
 			record.Note(line)
 		},
-		// The current branch: itemBranch is written by the worker's goroutine.
-		Pending: func() bool { return wrapup.Pending(context.Background(), cfg.Workspace, "", nil) },
+		Pending: pending,
 		Logf:    logf,
 	}
 	// Flow stops the worker right after the hand-in, usually in the middle of a
@@ -194,10 +204,16 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt, model
 	if reporter != nil {
 		allowed = func() { report("Hand-in report") }
 	}
-	if gate := watch.NewLatchedHandInGate(follower, holdGate.Refusal, logf, allowed); gate != nil {
+	handInCtx := ctx // the worker's time limit, once it runs
+	if gate := watch.NewLatchedHandInGate(follower, holdGate.Refusal, logf, allowed); gate != nil || remote != nil {
 		setHold(func(command string) string {
 			if !guard.RunsTransition(command, tpl.HandIn) {
 				return ""
+			}
+			if remote != nil {
+				if text := remote.handIn(handInCtx, flowOpts, record, logf); text != "" || gate == nil {
+					return text
+				}
 			}
 			return gate.Hold()
 		})
@@ -268,7 +284,7 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt, model
 		}
 		if cfg.WorkerWrapup > 0 && !tpl.NoGit {
 			background.Close() // no job may change the workspace while it is saved
-			res := wrapup.Save(ctx, wrapup.Options{TurnLimit: limit != nil, Dir: cfg.Workspace, ItemID: itemID, Branch: itemBranch, Secret: record.Secret, Name: author.Name, Email: author.Email})
+			res := saveWork(ctx, wrapup.Options{TurnLimit: limit != nil, Dir: cfg.Workspace, ItemID: itemID, Branch: itemBranch, Secret: record.Secret, Name: author.Name, Email: author.Email})
 			if ctx.Err() != nil {
 				return shutdown()
 			}
@@ -319,6 +335,7 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt, model
 	defer limits.Cancel()
 	workCtx, warnCtx, warner := limits.Work, limits.Warn, limits.Warner
 	warner.NoGit = tpl.NoGit
+	handInCtx = workCtx
 	prompt = strings.TrimRight(prompt, "\n") + "\n\n" + wrapup.DeadlineNote(warner.Deadline())
 	setNotice(func(completed int) string {
 		text := warner.Take()

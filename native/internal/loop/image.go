@@ -32,8 +32,8 @@ const (
 
 // viewImage returns the result of a view_image call, with the image if path
 // holds one.
-func viewImage(workspace, path string) llm.Message {
-	img, err := readImage(workspace, path)
+func viewImage(ctx context.Context, read fileReader, path string) llm.Message {
+	img, err := readImage(ctx, read, path)
 	if err != nil {
 		return llm.Message{Content: "error: " + err.Error()}
 	}
@@ -43,21 +43,32 @@ func viewImage(workspace, path string) llm.Message {
 	}
 }
 
-func readImage(workspace, path string) (llm.Image, error) {
+// fileReader is ToolBackend.ReadFile.
+type fileReader func(ctx context.Context, path string, max int64) ([]byte, error)
+
+// localFile reads files beside the runner, as the tool identity through a
+// spawn.Tool helper: the runner never opens a path a tool supplies (design
+// wi_b3fc4cb1 §4).
+func localFile(workspace string) fileReader {
+	return func(ctx context.Context, path string, max int64) ([]byte, error) {
+		file := path
+		if !filepath.IsAbs(file) {
+			file = filepath.Join(workspace, file)
+		}
+		data, err := spawn.ReadFile(ctx, workspace, file, max)
+		if errors.Is(err, spawn.ErrNotRegular) { // opening a pipe would block
+			return nil, fmt.Errorf("%s is not a regular file", path)
+		}
+		return data, err
+	}
+}
+
+func readImage(ctx context.Context, read fileReader, path string) (llm.Image, error) {
 	if strings.TrimSpace(path) == "" {
 		return llm.Image{}, errors.New("path must not be empty")
 	}
-	file := path
-	if !filepath.IsAbs(file) {
-		file = filepath.Join(workspace, file)
-	}
-	// The file is read as the tool identity by a spawn.Tool helper: the runner
-	// never opens a path a tool supplies (design wi_b3fc4cb1 §4).
-	data, err := spawn.ReadFile(context.Background(), workspace, file, maxImageBytes)
+	data, err := read(ctx, path, maxImageBytes)
 	if err != nil {
-		if errors.Is(err, spawn.ErrNotRegular) { // opening a pipe would block
-			return llm.Image{}, fmt.Errorf("%s is not a regular file", path)
-		}
 		return llm.Image{}, err
 	}
 	mediaType := http.DetectContentType(data) // the file name can be wrong

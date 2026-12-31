@@ -59,6 +59,10 @@ Minimal, container-native Go runtime (`CGO_ENABLED=0`) built on `registry.fedora
 | `FLOW_WORKING_STEP` | no | `stp_df_in_progress` | Workers only: the step in which the worker works. See [Other Flow templates](#other-flow-templates) |
 | `FLOW_HAND_IN_TRANSITION` | no | `trn_df_review` | Workers only: the transition that hands the item in. Required with `FLOW_WORKER_OUTPUT=none` |
 | `FLOW_WORKER_OUTPUT` | no | `git` | Workers only: `git` (the result is a pushed branch) or `none` (there is no git repository for the item) |
+| `ADJUTANT_TOOL_BACKEND` | no | `local` | Workers only: `nexus-exec` runs the tools in a [tool VM](#tool-vm-nexus-exec) without credentials; `local` runs them beside the runner |
+| `FLOW_TOOL_VM` | no | — | Workers only: `1`, set by Flow, is the same as `ADJUTANT_TOOL_BACKEND=nexus-exec` |
+| `FLOW_SPAWN_ATTEMPT_ID` | with a tool VM | — | Workers only: the attempt, set by Flow, whose tool VM the runner asks for |
+| `NEXUS_CA_CERT` | no | `ADJUTANT_TLS_CA` | CA file, in addition to the system roots, for the Nexus node of the tool VM |
 | `ADJUTANT_DISPATCH_PROFILE_JSON` | no | — | Workers only: the [dispatch profile](#dispatch-profile-workers) Flow chose for this work item, which replaces the Hive profile. Persistent runners ignore it |
 | `ADJUTANT_WORKER_TIMEOUT` | no | `45m` | Hard cap on all turns of a Flow worker together, lowered by the item's `time_budget` |
 | `ADJUTANT_TURN_BUDGET` | no | `0` (off) | Persistent runners: hard cap on each turn, with a warning at 80 % and a last turn (Hive `settings.turn_budget` overrides; an unusable value is ignored with a warning, `settings.turn_budget ignored: <reason>`, and this variable stays). See [Turn budget](#turn-budget-of-a-persistent-agent) |
@@ -785,6 +789,19 @@ The runner reads the item's current step after every turn. If the item is still 
 - Exit code `80`: the provider's rate limit, quota or capacity is used up (reason `provider_limit`: HTTP `429`/`529`, `resource_exhausted`, no credit; log: `the provider's rate limit or quota is used up`), after the client's bounded retries. Flow can give the item to a worker on another account.
 
 If the item was handed in before a `77` or `80`, the exit code is `0`. The last log line of `77` and `80` contains no provider output; the line before it has the provider's answer with secrets removed. The `prompt_done` hook and the `turn.finished` webhook of the failed turn run before the exit.
+
+### Tool VM (`nexus-exec`)
+
+With `ADJUTANT_TOOL_BACKEND=nexus-exec`, or `FLOW_TOOL_VM=1`, a Flow worker runs its tools in a second VM. The runner keeps the model, all credentials and every push. Without either variable nothing changes. A missing `FLOW_SPAWN_ATTEMPT_ID` or `FLOW_URL`, an unreadable CA file, an unknown value, or `ADJUTANT_TOOL_BACKEND=local` together with `FLOW_TOOL_VM=1` ends the worker with exit code `2`; it never falls back to local tools. If the VM cannot be used at the start, the exit code is `1`.
+
+- **VM:** Flow creates it for the attempt (`POST /v1/items/{id}/worker/tool-vm`) and returns a short-lived exec token, which the runner keeps in memory. It is replaced only while no command runs. A command that needs a new token while a background job uses the old one waits for the job, at most for its own timeout. Nexus also ends a command whose token expires, so the token must live as long as the longest background job.
+- **Needs in the VM:** `bash`, `git`, coreutils and a `/workspace` that the exec user owns or can create.
+- **Start:** the runner clones as usual, then sends `HEAD` and the branches of `origin` as a git bundle, which is checked out in `/workspace`. There is no remote, credential or git configuration in it except the author's name and email. Git LFS objects and submodules are not sent, in either direction.
+- **`bash`, `view_image` and `adjutant bg`** run in `/workspace` of the tool VM. The only variable they get from the runner is `GIT_TERMINAL_PROMPT=0`. The usual timeouts and output limits apply; output beyond Nexus's own limit is dropped and marked. An image that did not arrive completely is an error.
+- **`flow`, `sharkfin`, `hive`, `combine`, `adjutant` (`bg`, `cron`, `skills`) and `websearch`** run beside the runner, but only as one plain command: with pipes, redirections, variables, substitutions or globs, the call is refused, because the agent could otherwise run its own code there. A quoted heredoc works as stdin. They see the runner's files, not those of the tool VM, so an attachment downloaded with them cannot be opened with `view_image`.
+- **Hand-in:** before the hand-in command runs, the runner fetches the new commits of `HEAD` as a git bundle, applies its secret filter and pushes them to the item's `combine_branch`, never with force and never to the base branch. If the bundle is cut off, timed out, cancelled or fails, nothing is unpacked or pushed and the command is not run. The same goes for uncommitted changes in tracked files, a match of the filter, and a missing `combine_branch`. The agent gets the reason and can try again.
+- **Time limit and stop:** the save to `wip/<item>` works the same way and includes uncommitted changes.
+- **Hold and emergency stop:** both cancel all running commands in the tool VM and refuse new ones. While they last, the save to `wip/<item>` is refused too; the record says so.
 
 ### Other Flow templates
 

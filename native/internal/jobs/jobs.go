@@ -15,9 +15,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -85,6 +85,10 @@ type Options struct {
 
 	// Notify queues a notice for the agent.
 	Notify func(string)
+	// Run, if set, runs the commands instead of a local shell, such as in another
+	// VM. It returns once the command ended, for which it has at most timeout,
+	// and kills it when ctx ends. An error means that there is no Exit.
+	Run func(ctx context.Context, command string, timeout time.Duration, out io.Writer) (Exit, error)
 	// Refuse, if set, returns why no job may start now, or "".
 	Refuse func() string
 	// Started and Ended, if set, are told about each job. Ended runs when the
@@ -92,6 +96,20 @@ type Options struct {
 	Started, Ended func(Job)
 	Logf           func(string, ...any)
 	LogIDsOnly     bool // keep the names of jobs, which the agent chooses, out of the log
+}
+
+// Exit is how a command of Options.Run ended.
+type Exit struct {
+	Code     int
+	TimedOut bool
+}
+
+// ending is how the command of a job ended.
+type ending struct {
+	exited   bool // by itself
+	success  bool
+	timedOut bool
+	text     string // e.g. "exit status 1"
 }
 
 // Manager owns the background jobs. It is safe for concurrent use.
@@ -199,16 +217,18 @@ func (m *Manager) Start(name, command string, timeout time.Duration) (Job, error
 	if err != nil {
 		return Job{}, m.pathFree("start job: create the job log", err)
 	}
-	ctx, stop := context.WithTimeout(context.Background(), timeout)
+	run := m.local
+	if m.opts.Run != nil {
+		run = m.remote
+	}
+	start, stop := run(command, timeout, out)
 	e.stop = stop
-	cmd := shell.Command(ctx, m.opts.Workspace, m.opts.Env, command)
-	cmd.Stdout, cmd.Stderr = out, out
 
 	// Record the job first, so that no job can run without a boot knowing it.
 	m.jobs = append(m.jobs, e)
-	untrack := func() {}
+	var wait func() ending
 	if err = m.saveLocked(); err == nil {
-		untrack, err = shell.Start(cmd, "background job")
+		wait, err = start()
 	}
 	if err != nil {
 		stop()
@@ -223,13 +243,54 @@ func (m *Manager) Start(name, command string, timeout time.Duration) (Job, error
 		m.opts.Started(e.Job)
 	}
 	m.wg.Go(func() {
-		job := m.wait(ctx, e, cmd, out)
-		untrack()
+		job := m.wait(e, wait, out)
 		if m.opts.Ended != nil {
 			m.opts.Ended(job)
 		}
 	})
 	return e.Job, nil
+}
+
+// local returns how to start command in a shell beside the runner, and how to
+// kill it. The wait that start returns covers all of its processes.
+func (m *Manager) local(command string, timeout time.Duration, out io.Writer) (start func() (wait func() ending, err error), stop context.CancelFunc) {
+	ctx, stop := context.WithTimeout(context.Background(), timeout)
+	cmd := shell.Command(ctx, m.opts.Workspace, m.opts.Env, command)
+	cmd.Stdout, cmd.Stderr = out, out
+	return func() (func() ending, error) {
+		untrack, err := shell.Start(cmd, "background job")
+		if err != nil {
+			return nil, err
+		}
+		return func() ending {
+			defer untrack()
+			err := cmd.Wait()
+			end := ending{timedOut: errors.Is(ctx.Err(), context.DeadlineExceeded), text: fmt.Sprint(err)}
+			stop()
+			_ = shell.KillGroup(cmd) // processes the command left behind
+			if ps := cmd.ProcessState; ps != nil {
+				end.exited, end.success, end.text = ps.Exited(), ps.Success(), ps.String()
+			}
+			return end
+		}, nil
+	}, stop
+}
+
+// remote is local for Options.Run, which keeps to the timeout itself.
+func (m *Manager) remote(command string, timeout time.Duration, out io.Writer) (start func() (wait func() ending, err error), stop context.CancelFunc) {
+	ctx, stop := context.WithCancel(context.Background())
+	return func() (func() ending, error) {
+		return func() ending {
+			exit, err := m.opts.Run(ctx, command, timeout, out)
+			switch {
+			case err != nil:
+				return ending{timedOut: errors.Is(err, context.DeadlineExceeded), text: err.Error()}
+			case exit.TimedOut:
+				return ending{timedOut: true}
+			}
+			return ending{exited: true, success: exit.Code == 0, text: fmt.Sprintf("exit status %d", exit.Code)}
+		}, nil
+	}, stop
 }
 
 // pathFree logs err in full runner-side and returns what a tool may see: err
@@ -261,11 +322,9 @@ func (m *Manager) logLabel(j Job) string {
 }
 
 // wait records the end of e, queues its notice and returns the job.
-func (m *Manager) wait(ctx context.Context, e *entry, cmd *exec.Cmd, out *logFile) Job {
-	err := cmd.Wait()
-	timedOut := errors.Is(ctx.Err(), context.DeadlineExceeded)
+func (m *Manager) wait(e *entry, wait func() ending, out *logFile) Job {
+	end := wait()
 	e.stop()
-	_ = shell.KillGroup(cmd) // processes the command left behind
 	if logErr := out.Close(); logErr != nil {
 		m.opts.Logf("jobs: log of %s is incomplete: %v", e.ID, logErr)
 	}
@@ -273,24 +332,21 @@ func (m *Manager) wait(ctx context.Context, e *entry, cmd *exec.Cmd, out *logFil
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	e.EndedAt = time.Now()
-	ps := cmd.ProcessState
 	switch {
 	case e.ended == Cancelled:
 		e.State = Cancelled
 		e.Reported = true // the agent did it
-	case ps != nil && ps.Exited(): // by itself, even if a stop came right after
-		e.State, e.Exit = Failed, ps.String()
-		if ps.Success() {
+	case end.exited: // by itself, even if a stop came right after
+		e.State, e.Exit = Failed, end.text
+		if end.success {
 			e.State = Succeeded
 		}
 	case e.ended == Interrupted:
 		e.State = Interrupted // reported by the next boot
-	case timedOut:
+	case end.timedOut:
 		e.State = TimedOut
-	case ps != nil:
-		e.State, e.Exit = Failed, ps.String()
 	default:
-		e.State, e.Exit = Failed, fmt.Sprint(err)
+		e.State, e.Exit = Failed, end.text
 	}
 	m.opts.Logf("jobs: %s %s after %s", m.logLabel(e.Job), e.result(), e.duration())
 	m.saveLocked()

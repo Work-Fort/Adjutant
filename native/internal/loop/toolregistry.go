@@ -90,14 +90,18 @@ func (r *Runner) bash(ctx context.Context, arguments string) llm.Message {
 	return llm.Message{Content: r.runBash(ctx, arguments)}
 }
 
-func (r *Runner) viewImage(_ context.Context, arguments string) llm.Message {
+func (r *Runner) viewImage(ctx context.Context, arguments string) llm.Message {
 	var args struct {
 		Path string `json:"path"`
 	}
 	if err := json.Unmarshal([]byte(arguments), &args); err != nil {
 		return llm.Message{Content: fmt.Sprintf("error: invalid view_image arguments: %v", err)}
 	}
-	return viewImage(r.cfg.Workspace, args.Path)
+	read := r.readFile
+	if read == nil {
+		read = localFile(r.cfg.Workspace)
+	}
+	return viewImage(ctx, read, args.Path)
 }
 
 func (r *Runner) recordSummary(context.Context, string) llm.Message {
