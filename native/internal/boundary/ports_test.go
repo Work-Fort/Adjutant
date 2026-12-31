@@ -36,6 +36,8 @@ var rules = []rule{
 		name:    "Proto",
 		imports: []string{"github.com/Work-Fort/Proto", "google.golang.org/protobuf"},
 		packages: []string{
+			"internal/combineread",
+			"internal/computesubmit",
 			"internal/device",
 			"internal/flowclient",
 			"internal/hive",
