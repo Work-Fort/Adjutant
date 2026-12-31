@@ -130,15 +130,17 @@ func TestSharedHostRevocationBeforeDispatch(t *testing.T) {
 			var authA Authorization // changed by A's model reply, on A's goroutine
 			var authErrA error
 			requestsA, ranA, ranB := 0, 0, 0
+			var a *Runner
 			clientA := fakeCompleter{fn: func(context.Context, llm.ChatRequest) (llm.ChatResponse, error) {
 				requestsA++
 				authA, authErrA = tc.auth, tc.err
+				a.InvalidateAuthorization()
 				close(aReplied)
 				return llm.ChatResponse{Message: llm.Message{Role: "assistant", ToolCalls: []llm.ToolCall{
 					toolCall("a1", "act", nil), toolCall("a2", "act", nil),
 				}}}, nil
 			}}
-			a := NewSharedHostRunner(clientA, "m", "sys A", testConfig(),
+			a = NewSharedHostRunner(clientA, "m", "sys A", testConfig(),
 				registryWith(t, "act", func(context.Context, string) llm.Message { ranA++; return llm.Message{Content: "A"} }),
 				func(context.Context) (Authorization, error) { return authA, authErrA })
 			obsA := &commandObserver{}
@@ -198,16 +200,18 @@ func TestSharedHostRevocationBeforeDispatch(t *testing.T) {
 	}
 }
 
-// The fence runs before every call: one that finds a revocation after the
-// first tool stops the second.
+// The fence is before every call: a revocation pushed during the first tool
+// stops the second.
 func TestSharedHostRevocationBetweenToolCalls(t *testing.T) {
 	client, reqs := toolCallScript(toolCall("1", "act", nil), toolCall("2", "act", nil))
 	ran := 0
 	auth := Authorization{SystemPrompt: "sys"}
-	r := NewSharedHostRunner(client, "m", "sys", testConfig(),
+	var r *Runner
+	r = NewSharedHostRunner(client, "m", "sys", testConfig(),
 		registryWith(t, "act", func(context.Context, string) llm.Message {
 			ran++
 			auth.Revoked = true
+			r.InvalidateAuthorization()
 			return llm.Message{Content: revokedCanary}
 		}),
 		func(context.Context) (Authorization, error) { return auth, nil })
