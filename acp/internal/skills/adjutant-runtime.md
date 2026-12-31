@@ -34,6 +34,8 @@ You lose the conversation whenever a new session starts:
 
 A new session gets your instructions, with those from Hive, again. Files in the workspace stay as long as its disk does, so commit and push work that matters. Messages you did not get yet and schedules are kept in the state directory.
 
+**After a restart** with a new session, your first turn has a short list of recent messages. They are not new requests. Read more with `sharkfin history`.
+
 **Background tasks:** when one ends, it can start a turn of yours without a message. New messages wait until that turn ends. A restart does not wait for background tasks.
 
 ## Handoff notes

@@ -29,7 +29,7 @@ func TestFirstPromptMidTurnNotice(t *testing.T) {
 	const burst = "[#x#1] a (user): hi\n[dm:kaz#2] kaz (user): yo"
 	const header = "Incoming Sharkfin message burst:\n"
 
-	idle := firstPrompt("boot", false, burst, midTurnNotice(false, burst))
+	idle := firstPrompt("boot", false, "", burst, midTurnNotice(false, burst))
 	if strings.Contains(idle, "previous turn") {
 		t.Fatalf("idle-queued burst annotated:\n%s", idle)
 	}
@@ -38,7 +38,7 @@ func TestFirstPromptMidTurnNotice(t *testing.T) {
 	}
 
 	notice := midTurnNotice(true, burst)
-	fresh := firstPrompt("boot", false, burst, notice)
+	fresh := firstPrompt("boot", false, "", burst, notice)
 	if !strings.Contains(fresh, notice+"\n\n"+header+burst) {
 		t.Fatalf("notice not right before the burst:\n%s", fresh)
 	}
@@ -51,7 +51,7 @@ func TestFirstPromptMidTurnNotice(t *testing.T) {
 	if midTurnNotice(true, "") != "" {
 		t.Fatal("notice without a burst")
 	}
-	if got := firstPrompt("boot", false, "", midTurnNotice(true, burst)); strings.Contains(got, "previous turn") {
+	if got := firstPrompt("boot", false, "", "", midTurnNotice(true, burst)); strings.Contains(got, "previous turn") {
 		t.Fatalf("notice without burst text in prompt:\n%s", got)
 	}
 }

@@ -539,6 +539,23 @@ func TestScheduleLimits(t *testing.T) {
 	}
 }
 
+func TestRecentMessageLimits(t *testing.T) {
+	env := map[string]string{}
+	for _, c := range []struct {
+		max, bytes         string
+		wantMax, wantBytes int
+	}{{"", "", 20, 4096}, {"0", "100", 0, 100}, {"5", "-1", 5, -1}} {
+		env["ADJUTANT_RECENT_MESSAGES_MAX"], env["ADJUTANT_RECENT_MESSAGES_MAX_BYTES"] = c.max, c.bytes
+		cfg, err := LoadFromEnv(func(k string) string { return env[k] })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.RecentMessagesMax != c.wantMax || cfg.RecentMessagesMaxBytes != c.wantBytes {
+			t.Errorf("%q, %q: %d messages, %d bytes", c.max, c.bytes, cfg.RecentMessagesMax, cfg.RecentMessagesMaxBytes)
+		}
+	}
+}
+
 func TestWorkerTimeoutNonPositiveFallsBack(t *testing.T) {
 	var buf bytes.Buffer
 	log.SetOutput(&buf)
