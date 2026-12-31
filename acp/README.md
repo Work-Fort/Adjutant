@@ -25,7 +25,7 @@ Because `agy` (`antigravity-cli`) and `claude-agent-acp` (via `@anthropic-ai/cla
 | `ADJUTANT_CLAUDE_SETTINGS_JSON` | no | — | JSON object deep-merged into `$CLAUDE_CONFIG_DIR/settings.json` for Claude ACP modes (see [deployment](../docs/deployment.md#claude-code-settings-overlay)) |
 | `ADJUTANT_CLAUDE_SETTINGS_JSON_FILE` | no | — | File with such a JSON object; `ADJUTANT_CLAUDE_SETTINGS_JSON` takes precedence |
 | `ADJUTANT_PREEMPT_GRACE` | no | `15s` | Minimum active turn age before direct human `@mention` bursts issue `session/cancel` for a clean medium redirect (preserves the live `sessionId` when the cancel reply lands within grace, resetting the session only on timeout or exit) |
-| `ADJUTANT_STATE_DIR` | no | `/state` | Private writable directory for `/state/gemini`, `/state/claude`, `/state/copilot`, and `/state/sharkfin-watch.state` |
+| `ADJUTANT_STATE_DIR` | no | `/state` | Private writable directory for `/state/gemini`, `/state/claude`, `/state/copilot` and the runner's own state. After a root start, runner state is in a folder of its own: see [Privilege drop at startup](#privilege-drop-at-startup) |
 | `ADJUTANT_GEMINI_DIR` | no | `/state/gemini` | Writable persistent `--gemini-dir` passed to `agy acp` |
 | `ADJUTANT_GEMINI_TOKEN_FILE` | no | — | Opt-in shared Antigravity token file (e.g. `/run/workfort-auth/gemini/antigravity-oauth-token`) atomically copied (`0600`) into `ADJUTANT_GEMINI_DIR/antigravity-cli/antigravity-oauth-token` and used as the default `pending-auth` sentinel |
 | `ADJUTANT_CLAUDE_CONFIG_DIR` | no | `/state/claude` | `CLAUDE_CONFIG_DIR` passed to `claude-agent-acp` |
@@ -55,11 +55,11 @@ Because `agy` (`antigravity-cli`) and `claude-agent-acp` (via `@anthropic-ai/cla
 | `ADJUTANT_HIVE_ORG_MEMORY_MAX_BYTES` | no | `8192` | Max bytes of Hive organization memory documents hydrated inline on session start, a separate budget (`<= 0` for unlimited) |
 | `ADJUTANT_HIVE_PROJECT_MEMORY_MAX_BYTES` | no | `8192` | Max bytes of Hive project memory documents hydrated inline on session start, a separate budget (`<= 0` for unlimited) |
 | `ADJUTANT_DRAIN_IDLE_TIMEOUT` | no | `15m` | How long a [drained](#graceful-drain-adjutant-drain) runner waits to be stopped before it cancels the drain and resumes work (`<= 0` disables) |
-| `ADJUTANT_DRAIN_SOCKET` | no | `<state-dir>/run/adjutant-drain.sock` | Control socket used by `adjutant drain`. Keep it out of `ADJUTANT_WORKSPACE`; Unix limits the path to 107 bytes |
+| `ADJUTANT_DRAIN_SOCKET` | no | `<state-dir>/run/adjutant-drain.sock`, where `<state-dir>` is the [folder of runner state](#privilege-drop-at-startup) | Control socket used by `adjutant drain`, which finds the default one by itself. Keep it out of `ADJUTANT_WORKSPACE`; Unix limits the path to 107 bytes |
 | `ADJUTANT_TOOLS_SOCKET` | no | `/run/adjutant-tools/tools.sock` when the runner drops privileges itself, otherwise `<state-dir>/run/adjutant-tools.sock` | Tool-only socket used by `adjutant cron`. The runner exports the path to tools; clients dial only this socket and never fall back to the drain socket |
 | `ADJUTANT_HEALTH_ADDR` | no | — (off) | Listen address of the [`/livez` endpoint](#liveness-endpoint-livez), for example `:17990` |
 | `ADJUTANT_HANDOFF_TIMEOUT` | no | `2m` | Time limit for the turn that saves a [handoff note](#handoff-note) during a drain (`<= 0` disables that turn). Needs `HIVE_URL` |
-| `ADJUTANT_SESSION_START_TIMEOUT` | no | `90s` | Time limit for each step of an agent session start (`initialize`, `session/new`, the model setting), each on its own. A step that runs out fails with an error naming it, e.g. `session/new did not answer within 1m30s`. `<= 0` or unparsable falls back to `90s` |
+| `ADJUTANT_SESSION_START_TIMEOUT` | no | `90s` | Time limit for each step of an agent session start (`initialize`, `session/load`, `session/new`, the model setting), each on its own. A step that runs out fails with an error naming it, e.g. `session/new did not answer within 1m30s`. `<= 0` or unparsable falls back to `90s` |
 | `ADJUTANT_CRON_MAX_SCHEDULES` | no | `10` | [Schedules](#reminders-adjutant-cron) that may exist (`<= 0` disables them; saved ones are kept but do not fire) |
 | `ADJUTANT_CRON_MIN_INTERVAL` | no | `5m` | Shortest time allowed between two firings of a repeating schedule |
 | `ADJUTANT_CRON_MAX_PROMPT_BYTES` | no | `8192` | Highest size of a schedule's prompt |
@@ -335,6 +335,18 @@ What the agents do:
 
 **Usage:** ACP gives no token counts for a self-started turn. Claude's `usage_update` only has the context size and the total cost of the session. `prompt_done` therefore gets the status and duration as usual, and a hook must read tokens from the agent's own files, as it does for prompted turns. Without an end marker, the duration ends at the last output.
 
+## Resuming the session after a restart
+
+A persistent agent continues its ACP session after a restart, for example an image update, if the agent program reports `agentCapabilities.loadSession` (`claude-agent-acp` does). The runner logs at startup whether it does.
+
+- **Saved:** `session-state.json` in the [runner state folder](#privilege-drop-at-startup) (mode `0600`) names the session with its harness, account, workspace and context window. It is written when a session starts and after each completed turn. The conversation itself is in the provider's folder, for example `/state/claude`. Both must be on an attached drive.
+- **On boot:** once Hive has accepted the agent, and if the harness, account, workspace and context window are the same, the runner sends `session/load` instead of `session/new`, sets the model again and logs `resumed ACP session <id>`. The bootstrap prompt is not sent again, so changes to it (instructions, memory) since the session began reach the agent only with its next new session. If the session never completed a turn, the bootstrap is sent. The history that the agent replays during `session/load` starts no turn, runs no hook and changes no reported model.
+- **Handoff note:** a pending [handoff note](#handoff-note) is removed, because the conversation says more. No turn starts by itself; the next prompt begins with a short notice of the restart.
+- **If it fails** (no `loadSession`, the transcript is gone, no answer in time), the runner logs one line and opens a new session with the bootstrap and the handoff note.
+- **Forgotten:** the session is dropped, and the next one is new, when a profile change needs a new session (harness, account, context window, Claude Code version, a model the live session does not take), when Hive rejects the agent's authorization, when a failed turn or a Flow hold resets the session, and when another runtime takes over. A stop, a drain, sleep and a rotated sign-in keep it.
+
+Flow workers never save or resume a session.
+
 ## Handoff note
 
 With `HIVE_URL` set and a Hive that supports it, a drain also carries the agent's work over the restart. The note lives in Hive (`/v1/agents/me/handoff`). Its content is never logged.
@@ -347,7 +359,7 @@ With `HIVE_URL` set and a Hive that supports it, a drain also carries the agent'
 
 A failure is logged and never keeps the runner from reaching `drained`. The turn is skipped when the current ACP session has not completed a turn, while an [interrupted turn](#graceful-drain-adjutant-drain) waits for its retry, or when the last note has not been resumed yet. If the drain is cancelled or times out, the note is removed again, and cancelling also stops a handoff turn in progress.
 
-**On boot**, a note is put in the session bootstrap prompt under "Handoff Note", marked as the agent's own notes, and a resume turn starts without waiting for a message. Saved messages follow in the next turn.
+**On boot**, unless the [session itself is resumed](#resuming-the-session-after-a-restart), a note is put in the session bootstrap prompt under "Handoff Note", marked as the agent's own notes, and a resume turn starts without waiting for a message. Saved messages follow in the next turn.
 
 - **Success:** the note is deleted from Hive and left out of later prompts.
 - **Failure:** the note is kept, and the next turn or boot tries again. `handoff-resume.json` in `ADJUTANT_STATE_DIR` counts the attempts; after 3 the note is ignored, but it stays in Hive until the next handoff.
@@ -752,12 +764,30 @@ folder on the way to it and every symlink must belong to root and be writable by
 nobody else. The same goes for an absolute path in a setting such as
 `ADJUTANT_FLOW_BIN`. Tools keep the image's `PATH`.
 
-Runner state then lives in `/var/lib/adjutant/state` (the runner's `HOME` is
-`/var/lib/adjutant` and `TMPDIR` is `/var/lib/adjutant/tmp`; tools keep
-`HOME=/home/agent`). Old state in `ADJUTANT_STATE_DIR` (default
-`/state`) is read once by a helper running as UID 1000 (`O_NOFOLLOW`, regular
-files, 1 MiB cap): validated schedules and state values are kept, and a file
-that already exists in `/var/lib/adjutant/state` wins and is never overwritten; the trace
+**Runner state** then lives in one of two folders (999:999, 0700):
+
+- `/var/lib/adjutant/state` if a drive is mounted there (it is on another
+  filesystem than `/`), or if `ADJUTANT_STATE_DIR` is under `/var/lib/adjutant`.
+- Otherwise `.adjutant-state` in `ADJUTANT_STATE_DIR` (default `/state`), so one
+  state drive is enough to keep it across image updates. The runner makes the
+  folder while it is still root, without following a symlink. A folder there that
+  belongs to another user is kept as `.adjutant-state.old-<time>`. UID 999 must be
+  able to pass through the drive's own folder (0755, or 0711). If it cannot, the
+  runner logs `runner state is not kept across image updates` and uses
+  `/var/lib/adjutant/state`.
+
+Tools (UID 1000) cannot read or change what is in the folder. They own the state
+drive, though, so a tool can rename the folder; the runner then starts with an empty
+one at the next boot. Mount a drive at `/var/lib/adjutant/state` to rule that out.
+In the combined image, a runtime switch moves the state files to or from
+`/var/lib/adjutant/state`, where `adjutant-native` keeps them.
+
+The runner's `HOME` is `/var/lib/adjutant` and `TMPDIR` is
+`/var/lib/adjutant/tmp`; tools keep `HOME=/home/agent`. Old state in
+`ADJUTANT_STATE_DIR` itself is read by a helper running as UID 1000 (`O_NOFOLLOW`,
+regular files, 1 MiB cap), only once for `.adjutant-state`: validated schedules and
+state values are kept, and a file that already exists in the runner's folder wins
+and is never overwritten; the trace
 queue, drain, handoff and wrapup markers and cached credentials are dropped.
 At exit a reaper running as UID 1000 sends `kill(-1, SIGKILL)` until `/proc`
 shows no UID 1000 process (at most 10 passes) and logs only a count.

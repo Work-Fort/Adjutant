@@ -114,7 +114,7 @@ jobs:
           go test -c -o "$dir/privdrop.test" ./internal/privdrop
           sudo "$dir/privdrop.test" -test.run '^TestDropAllForGood$' -test.v
           go test -c -o "$dir/runner.test" ./cmd/adjutant-acp
-          sudo ADJUTANT_ROOT_TEST=1 "$dir/runner.test" -test.run '^TestRootStart(KeepsProviderFolders|Identity)$' -test.v
+          sudo ADJUTANT_ROOT_TEST=1 "$dir/runner.test" -test.run '^TestRootStart(KeepsProviderFolders|StateDrive|Identity)$' -test.v
 
       - name: Credential refs of both users after the drop (as root)
         run: |

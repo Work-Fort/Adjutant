@@ -70,26 +70,37 @@ func SocketPath(getenv func(string) string) string {
 	if stateDir == "" {
 		stateDir = "/state"
 	}
+	return SocketIn(stateDir)
+}
+
+// SocketIn returns the control socket of a runner whose state is in stateDir.
+func SocketIn(stateDir string) string {
 	return filepath.Join(stateDir, "run", "adjutant-drain.sock")
 }
 
-// IsolatedSocketPath is where a runner that dropped privileges itself listens:
-// run/adjutant-drain.sock under its own state dir, /var/lib/adjutant/state. A
-// variable so tests can point it elsewhere.
+// StateDriveDir is the folder that only the runner can use, on the state drive:
+// adjutant-acp keeps its state there after dropping privileges, unless a drive
+// is mounted at /var/lib/adjutant/state.
+const StateDriveDir = ".adjutant-state"
+
+// IsolatedSocketPath is where a runner that dropped privileges itself listens
+// if its state is in its home: run/adjutant-drain.sock under
+// /var/lib/adjutant/state. A variable so tests can point it elsewhere.
 var IsolatedSocketPath = "/var/lib/adjutant/state/run/adjutant-drain.sock"
 
 // ClientSocketPaths returns the sockets a control client tries, in order. An
 // explicit ADJUTANT_DRAIN_SOCKET is the only one. Otherwise the client cannot
 // tell whether the runner dropped privileges itself (it listens on
-// IsolatedSocketPath) or was started unprivileged (SocketPath), so it tries the
-// isolated socket first and SocketPath second. Clients never run the isolation
+// IsolatedSocketPath, or in StateDriveDir on the state drive) or was started
+// unprivileged (SocketPath), so it tries them in this order. Clients never run the isolation
 // setup themselves: a control call must not migrate state or write files.
 func ClientSocketPaths(getenv func(string) string) []string {
 	fallback := SocketPath(getenv)
 	if strings.TrimSpace(getenv("ADJUTANT_DRAIN_SOCKET")) != "" || filepath.Clean(fallback) == filepath.Clean(IsolatedSocketPath) {
 		return []string{fallback}
 	}
-	return []string{IsolatedSocketPath, fallback}
+	stateDir := filepath.Dir(filepath.Dir(fallback))
+	return []string{IsolatedSocketPath, SocketIn(filepath.Join(stateDir, StateDriveDir)), fallback}
 }
 
 // Server answers drain control requests on a unix socket.

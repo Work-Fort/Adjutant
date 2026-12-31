@@ -152,8 +152,9 @@ func isHelper(args []string) bool {
 
 // setupIsolation runs once at the start of the runner, before it starts
 // goroutines that do work. As root it drops to the runner identity, moves
-// runner state to /var/lib/adjutant and migrates the old state through the
-// tool-identity reader. After a failed drop or self-check no program starts.
+// runner state to a folder of its own (prepareRunnerStateDir) and migrates the
+// old state through the tool-identity reader. After a failed drop or self-check
+// no program starts.
 func setupIsolation() {
 	if os.Geteuid() != 0 {
 		return
@@ -164,11 +165,12 @@ func setupIsolation() {
 		return
 	}
 	selfExe = exe
-	backupState := strings.TrimSpace(os.Getenv("ADJUTANT_STATE_DIR"))
-	if backupState == "" {
-		backupState = "/state"
+	oldState := strings.TrimSpace(os.Getenv("ADJUTANT_STATE_DIR"))
+	if oldState == "" {
+		oldState = defaultToolStateDir
 	}
-	prepareClaudeBackupDir(backupState)
+	prepareClaudeBackupDir(oldState)
+	stateDir := prepareRunnerStateDir(oldState, privateStateDir(), privdrop.RunnerUID, privdrop.RunnerGID)
 	prepareToolSocketDir()
 	isolation = privdrop.Setup()
 	if isolation.Err != nil {
@@ -178,11 +180,8 @@ func setupIsolation() {
 	if !isolation.Capture {
 		log.Printf("adjutant-acp: trace capability absent or invalid; trace capture is off")
 	}
-	oldState := strings.TrimSpace(os.Getenv("ADJUTANT_STATE_DIR"))
-	if oldState == "" {
-		oldState = "/state"
-	}
-	newState := filepath.Join(privdrop.Home, "state")
+	stateDir = stateDir.afterDrop(privateStateDir())
+	newState := stateDir.path
 	toolStateDir = keepProviderDirs(oldState)
 	toolfs.Use(toolStarter)
 	if toolDirReady {
@@ -194,6 +193,9 @@ func setupIsolation() {
 	for k, v := range map[string]string{"HOME": privdrop.Home, "TMPDIR": privdrop.TmpDir, "ADJUTANT_STATE_DIR": newState} {
 		os.Setenv(k, v)
 	}
+	if sock := shortDrainSocket(newState); sock != "" && strings.TrimSpace(os.Getenv("ADJUTANT_DRAIN_SOCKET")) == "" {
+		os.Setenv("ADJUTANT_DRAIN_SOCKET", sock)
+	}
 	if err := os.MkdirAll(newState, 0o700); err != nil {
 		log.Printf("adjutant-acp: runner state directory: %v", err)
 		return
@@ -201,11 +203,7 @@ func setupIsolation() {
 	if filepath.Clean(oldState) == newState {
 		return
 	}
-	kept, err := privdrop.Migrate(privdrop.ToolReader(context.Background(), toolStarter, oldState), newState)
-	if err != nil {
-		log.Printf("adjutant-acp: state migration: %v", err)
-	}
-	log.Printf("adjutant-acp: state migration kept %d file(s)", len(kept))
+	stateDir.migrate(privdrop.ToolReader(context.Background(), toolStarter, oldState))
 }
 
 // isolationError records a failed drop: from here on no program starts.

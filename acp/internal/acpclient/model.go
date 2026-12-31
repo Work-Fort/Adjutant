@@ -66,7 +66,8 @@ type sessionModel struct {
 }
 
 func (s *sessionModel) observeResult(method string, result json.RawMessage) {
-	if method != "session/new" && method != "session/set_config_option" {
+	opened := method == "session/new" || method == "session/load"
+	if !opened && method != "session/set_config_option" {
 		return
 	}
 	var r struct {
@@ -75,7 +76,7 @@ func (s *sessionModel) observeResult(method string, result json.RawMessage) {
 	}
 	_ = json.Unmarshal(result, &r)
 	model := currentModel(r.ConfigOptions)
-	if method == "session/new" {
+	if opened {
 		if model == "" { // agents with the older session/set_model
 			var legacy struct {
 				Models struct {

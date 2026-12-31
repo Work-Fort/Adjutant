@@ -4,13 +4,16 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/Work-Fort/Adjutant/acp/internal/auth"
 	"github.com/Work-Fort/Adjutant/acp/internal/claudebackup"
@@ -79,6 +82,92 @@ func TestRootStartKeepsProviderFolders(t *testing.T) {
 	t.Logf("%s", out)
 }
 
+// TestRootStartStateDrive starts twice as root with one state drive: runner state
+// is in a folder there that the tool user cannot enter, survives the restart, and
+// `adjutant drain` run as root finds the socket. Same conditions as
+// TestRootStartKeepsProviderFolders.
+func TestRootStartStateDrive(t *testing.T) {
+	if state := os.Getenv(rootStartChildEnv); state != "" {
+		rootStateDriveChild(t, state)
+		return
+	}
+	if os.Geteuid() != 0 || os.Getenv("ADJUTANT_ROOT_TEST") != "1" {
+		t.Skip("needs root and ADJUTANT_ROOT_TEST=1 on a disposable machine")
+	}
+	state, err := os.MkdirTemp("/tmp", "adjutant-root-state-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(state) })
+	old := filepath.Join(state, "sharkfin-watch.state")
+	if err := errors.Join(os.Chmod(state, 0o755), os.WriteFile(old, []byte("1\n"), 0o600),
+		os.Chown(state, spawn.ToolUID, spawn.ToolGID), os.Chown(old, spawn.ToolUID, spawn.ToolGID)); err != nil {
+		t.Fatal(err)
+	}
+	for _, boot := range []string{"first", "second"} {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestRootStartStateDrive$", "-test.v")
+		cmd.Env = append(os.Environ(), rootStartChildEnv+"="+state, "ADJUTANT_STATE_DIR="+state, "ADJUTANT_DRAIN_SOCKET=", "ROOT_STATE_BOOT="+boot)
+		stdin, err := cmd.StdinPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &out, &out
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		// The child serves the socket until its stdin ends.
+		t.Setenv("ADJUTANT_STATE_DIR", state)
+		t.Setenv("ADJUTANT_DRAIN_SOCKET", "")
+		found := false
+		for end := time.Now().Add(20 * time.Second); !found && time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+			code, status, _ := drainCLI("--status")
+			found = code == 0 && status == "running"
+		}
+		_ = stdin.Close()
+		if err := cmd.Wait(); err != nil || !found {
+			t.Fatalf("%s boot: %v, drain found the runner: %v\n%s", boot, err, found, out.String())
+		}
+	}
+}
+
+func rootStateDriveChild(t *testing.T, state string) {
+	t.Setenv("ADJUTANT_STATE_DIR", state) // TestMain replaced it
+	setupIsolation()
+	dir := filepath.Join(state, drain.StateDriveDir)
+	if !isolation.Dropped || isolation.Err != nil || os.Getenv("ADJUTANT_STATE_DIR") != dir {
+		t.Fatalf("%+v, state in %s", isolation, os.Getenv("ADJUTANT_STATE_DIR"))
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st := info.Sys().(*syscall.Stat_t); st.Uid != privdrop.RunnerUID || st.Gid != privdrop.RunnerGID || info.Mode().Perm() != 0o700 {
+		t.Errorf("%d:%d %v", st.Uid, st.Gid, info.Mode())
+	}
+	cursor, want := filepath.Join(dir, "sharkfin-watch.state"), "1\n" // migrated
+	if os.Getenv("ROOT_STATE_BOOT") == "second" {
+		want = "2\n" // of the first boot
+	}
+	if got, err := os.ReadFile(cursor); err != nil || string(got) != want {
+		t.Errorf("cursor %q %v, want %q", got, err, want)
+	}
+	if err := os.WriteFile(cursor, []byte("2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srv, err := drain.Serve(drain.SocketPath(os.Getenv), drain.NewController(drain.Options{AuthShareDir: "/none", SecretsDir: "/none"}), "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	for _, script := range []string{`ls "$D"`, `cat "$D/sharkfin-watch.state"`, `echo x > "$D/x"`, `rm -rf "$D"; test ! -e "$D"`} {
+		if out, err := spawn.Tool(t.Context(), "/bin/sh", []string{"-c", script}, spawn.Options{Dir: "/", Env: []string{"D=" + dir}}).CombinedOutput(); err == nil {
+			t.Errorf("the tool user can: %s: %s", script, out)
+		}
+	}
+	_, _ = io.Copy(io.Discard, os.Stdin)
+}
+
 func rootStartChild(t *testing.T) {
 	state := os.Getenv(rootStartChildEnv)
 	for _, k := range []string{"ADJUTANT_CLAUDE_CONFIG_DIR", "ADJUTANT_GEMINI_DIR", "ADJUTANT_COPILOT_CONFIG_DIR", toolsock.EnvPath} {
@@ -95,7 +184,7 @@ func rootStartChild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.ClaudeConfigDir != filepath.Join(state, "claude") || cfg.StateDir != filepath.Join(privdrop.Home, "state") {
+	if cfg.ClaudeConfigDir != filepath.Join(state, "claude") || cfg.StateDir != filepath.Join(state, drain.StateDriveDir) {
 		t.Fatalf("claude %s, state %s", cfg.ClaudeConfigDir, cfg.StateDir)
 	}
 	if got, err := os.ReadFile(filepath.Join(cfg.StateDir, "sharkfin-watch.state")); err != nil || string(got) != "4711\n" {
