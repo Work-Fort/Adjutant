@@ -35,6 +35,12 @@ on:
         type: string
   workflow_dispatch:
 
+# Called from release.yml, the github context is the caller's: the tag keeps a
+# release build in its own group, where it is never cancelled.
+concurrency:
+  group: build-image-${{ inputs.tag || github.ref }}
+  cancel-in-progress: ${{ inputs.tag == '' }}
+
 permissions:
   contents: read
   packages: write

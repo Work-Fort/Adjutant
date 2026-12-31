@@ -7,6 +7,12 @@ on:
     paths-ignore:
       - 'docs/**'
 
+# A running release finishes; of the runs waiting behind it only the latest is
+# kept, and it releases every commit since the last tag.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 permissions:
   contents: write
   packages: write
