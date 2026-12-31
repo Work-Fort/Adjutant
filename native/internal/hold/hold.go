@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package hold latches the runner shut and cancels its work when Flow opens a
-// hold on the runner's own attempt (part 2 of the runner interrupt).
+// hold on the runner's own attempt (part 2 of the runner interrupt), or when
+// Hive pauses all agents (pause.go).
+//
+// The two sources are independent: admission is closed while either holds, and
+// ending one never ends the other, also across restarts.
 //
 // On a hold the Gate first closes admission, at once and before anything is
 // cancelled: the inbox, cron, retries, profile reloads, warmup, background
@@ -33,7 +37,7 @@ import (
 const DefaultDeadline = 5 * time.Second
 
 // ErrLatched is returned for anything asked of a latched Gate.
-var ErrLatched = errors.New("hold: admission is closed by a Flow hold")
+var ErrLatched = errors.New("hold: admission is closed")
 
 // Kinds of an Attempt.
 const (
@@ -79,24 +83,51 @@ type Canceller func(ctx context.Context) error
 
 // Gate is the runner's admission latch. The zero value is not usable: use New.
 type Gate struct {
-	mu        sync.Mutex
-	closed    bool
+	mu sync.Mutex
+
+	// The Flow hold.
+	flowHeld  bool
 	interrupt *Interrupt
-	latched   chan struct{}
-	released  chan struct{} // closed when a matching release reopens the gate
-	unknown   bool          // latched by a corrupt state file: no hold known yet
-	store     *Store
-	procs     map[int]string // tracked root pid -> name
-	cancels   map[uint64]named
-	next      uint64
+	unknown   bool // latched by a corrupt state file: no hold known yet
+
+	// The Hive pause (pause.go).
+	pause        HivePause
+	pauseSeen    bool // pause was delivered or restored
+	pauseUnknown bool // latched by a corrupt pause file: no state known yet
+
+	shut    *closure // the last closing of admission, nil before the first
+	latched chan struct{}
+	store   *Store
+	procs   map[uint64]proc
+	cancels map[uint64]named
+	turns   int // turns running (tryTurn)
+	next    uint64
+
+	// cleaning lets one cleanup run at a time.
+	cleaning sync.Mutex
 
 	deadline time.Duration
 	logf     func(string, ...any)
 }
 
+// closure is one period of closed admission.
+type closure struct {
+	released chan struct{} // closed when admission reopens
+	// interrupted is set when work was cancelled in it: what waits is then
+	// dropped, not resumed.
+	interrupted bool
+}
+
 type named struct {
-	name string
-	fn   Canceller
+	name  string
+	fn    Canceller
+	since uint64 // the Hive revision known when it was registered
+}
+
+// proc is a tracked root process.
+type proc struct {
+	pid   int
+	since uint64 // the Hive revision known when it was tracked
 }
 
 // Options set up a Gate.
@@ -118,12 +149,53 @@ func New(opts Options) *Gate {
 	}
 	return &Gate{
 		latched:  make(chan struct{}),
-		released: make(chan struct{}),
 		store:    opts.Store,
-		procs:    map[int]string{},
+		procs:    map[uint64]proc{},
 		cancels:  map[uint64]named{},
 		deadline: opts.Deadline,
 		logf:     opts.Logf,
+	}
+}
+
+// closedLocked reports whether a source keeps admission closed.
+func (g *Gate) closedLocked() bool {
+	return g.flowHeld || g.pause.Paused || g.pauseUnknown
+}
+
+// interruptingLocked reports whether a source that cancels work keeps
+// admission closed, as opposed to an after-turn pause alone.
+func (g *Gate) interruptingLocked() bool {
+	return g.flowHeld || g.pauseUnknown || (g.pause.Paused && g.pause.Mode == PauseImmediate)
+}
+
+// refusesLocked reports whether work that belongs to a running turn (its
+// tools) is refused: an after-turn pause lets a running turn finish.
+func (g *Gate) refusesLocked() bool {
+	return g.interruptingLocked() || (g.closedLocked() && g.turns == 0)
+}
+
+// settleLocked opens or closes admission after a source changed.
+func (g *Gate) settleLocked() {
+	closed, was := g.closedLocked(), g.shut != nil && !isClosed(g.shut.released)
+	switch {
+	case closed && !was:
+		g.shut = &closure{released: make(chan struct{})}
+		close(g.latched)
+	case !closed && was:
+		g.latched = make(chan struct{})
+		close(g.shut.released)
+	}
+	if g.interruptingLocked() {
+		g.shut.interrupted = true
+	}
+}
+
+func isClosed(c <-chan struct{}) bool {
+	select {
+	case <-c:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -135,7 +207,7 @@ func (g *Gate) Admit(what string) error {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.closed {
+	if g.closedLocked() {
 		g.logf("hold: refused %s: admission is closed", what)
 		return ErrLatched
 	}
@@ -149,7 +221,7 @@ func (g *Gate) Closed() bool {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return g.closed
+	return g.closedLocked()
 }
 
 // Latched is closed once the gate latches. A nil Gate never latches.
@@ -162,7 +234,7 @@ func (g *Gate) Latched() <-chan struct{} {
 	return g.latched
 }
 
-// Interrupt is the hold that latched the gate, or nil.
+// Interrupt is the Flow hold that latched the gate, or nil.
 func (g *Gate) Interrupt() *Interrupt {
 	if g == nil {
 		return nil
@@ -178,7 +250,8 @@ func (g *Gate) Interrupt() *Interrupt {
 
 // Start starts cmd in a process group of its own and tracks it until done is
 // called (after Wait). It refuses, without starting, once the gate is latched;
-// the check and the start are atomic with the latch.
+// the check and the start are atomic with the latch. In an after-turn pause a
+// running turn may still start its tools.
 func (g *Gate) Start(cmd *exec.Cmd, name string) (done func(), err error) {
 	if g == nil {
 		return func() {}, cmd.Start()
@@ -191,78 +264,106 @@ func (g *Gate) Start(cmd *exec.Cmd, name string) (done func(), err error) {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.closed {
+	if g.refusesLocked() {
 		g.logf("hold: refused to start %s: admission is closed", name)
 		return func() {}, ErrLatched
 	}
 	if err := cmd.Start(); err != nil {
 		return func() {}, err
 	}
-	return g.trackLocked(cmd.Process.Pid, name), nil
+	return g.trackLocked(cmd.Process.Pid), nil
 }
 
 // Track tracks a process the runner already started (in a group of its own)
 // until done is called. Once latched it kills the process at once and returns
-// ErrLatched.
+// ErrLatched, except for a running turn in an after-turn pause.
 func (g *Gate) Track(pid int, name string) (done func(), err error) {
 	if g == nil || pid <= 0 {
 		return func() {}, nil
 	}
 	g.mu.Lock()
-	if g.closed {
+	if g.refusesLocked() {
 		g.mu.Unlock()
+		g.logf("hold: stopping %s: admission is closed", name)
 		killTrees(context.Background(), []int{pid}, g.deadline)
 		return func() {}, ErrLatched
 	}
 	defer g.mu.Unlock()
-	return g.trackLocked(pid, name), nil
+	return g.trackLocked(pid), nil
 }
 
-func (g *Gate) trackLocked(pid int, name string) func() {
-	g.procs[pid] = name
-	var once sync.Once
+func (g *Gate) trackLocked(pid int) func() {
+	g.next++
+	id := g.next
+	g.procs[id] = proc{pid, g.pause.Revision}
 	return func() {
-		once.Do(func() {
-			g.mu.Lock()
-			delete(g.procs, pid)
-			g.mu.Unlock()
-		})
+		g.mu.Lock()
+		delete(g.procs, id)
+		g.mu.Unlock()
 	}
 }
 
-// OnCancel registers fn to run when the gate latches, until remove is called.
-// Registered on a latched gate, fn runs at once (in the background) and
-// ErrLatched is returned.
+// OnCancel registers fn to run when the gate latches (an after-turn pause runs
+// none), until remove is called. Registered on a latched gate, fn runs at once
+// (in the background) and ErrLatched is returned, except for a running turn in
+// an after-turn pause. A canceller that failed runs again if another source
+// interrupts the runner before it is removed.
 func (g *Gate) OnCancel(name string, fn Canceller) (remove func(), err error) {
 	if g == nil {
 		return func() {}, nil
 	}
 	g.mu.Lock()
-	if g.closed {
+	if g.refusesLocked() {
 		g.mu.Unlock()
-		go g.runCanceller(context.Background(), named{name, fn})
+		go g.runCanceller(context.Background(), named{name: name, fn: fn})
 		return func() {}, ErrLatched
 	}
 	defer g.mu.Unlock()
+	return g.registerLocked(name, fn), nil
+}
+
+func (g *Gate) registerLocked(name string, fn Canceller) (remove func()) {
 	g.next++
 	id := g.next
-	g.cancels[id] = named{name, fn}
+	g.cancels[id] = named{name, fn, g.pause.Revision}
 	return func() {
 		g.mu.Lock()
 		delete(g.cancels, id)
+		g.mu.Unlock()
+	}
+}
+
+// beginTurn registers cancel for one turn, or returns ErrLatched. While a turn
+// runs, an after-turn pause admits its tools.
+func (g *Gate) beginTurn(name string, cancel func()) (end func(), err error) {
+	if g == nil {
+		return func() {}, nil
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.closedLocked() {
+		return nil, ErrLatched
+	}
+	remove := g.registerLocked(name, func(context.Context) error { cancel(); return nil })
+	g.turns++
+	return func() {
+		remove()
+		g.mu.Lock()
+		g.turns--
 		g.mu.Unlock()
 	}, nil
 }
 
 // Report is what one Latch did.
 type Report struct {
-	// Latched is false when the gate was already latched (nothing was redone).
+	// Latched is false when the source already latched the gate (nothing was
+	// redone).
 	Latched bool
 	// Failed names cancellers that failed or missed their deadline.
 	Failed []string
 	// Survivors are pids still alive after the kill deadline.
 	Survivors []int
-	// Restored is set when Restore latched the gate from the stored hold.
+	// Restored is set when Restore latched the gate from the stored state.
 	Restored bool
 	// Reason is the partial reason, if any (ReasonCorruptState).
 	Reason string
@@ -273,13 +374,25 @@ func (r Report) Partial() bool { return len(r.Failed) > 0 || len(r.Survivors) > 
 
 // Latch closes admission at once, then runs every canceller together, each
 // within the deadline, and then kills the tracked process trees within the
-// deadline: at most twice the deadline in all. A second Latch does nothing.
+// deadline: at most twice the deadline in all, after a cleanup that already
+// runs. A second Latch does nothing. A Hive pause does not matter to it: a
+// hold on a paused runner is stored and cancels what is left.
 func (g *Gate) Latch(ctx context.Context, in *Interrupt) Report {
+	return g.latch(ctx, in, nil)
+}
+
+// latch is Latch; onClosed, if set, runs once the hold is taken and admission
+// is closed, before the cancels start; it must not block.
+func (g *Gate) latch(ctx context.Context, in *Interrupt, onClosed func()) Report {
 	id, gen := in.ref()
+	if onClosed == nil {
+		onClosed = func() {}
+	}
 	g.mu.Lock()
-	if g.closed {
+	if g.flowHeld {
 		g.adoptLocked(in)
 		g.mu.Unlock()
+		onClosed()
 		return Report{}
 	}
 	// Stored first, before anything acts on the hold: a restart from here on
@@ -290,44 +403,81 @@ func (g *Gate) Latch(ctx context.Context, in *Interrupt) Report {
 	}
 	// brokenLatch is the test-only broken latch (build tag holdbrokenlatch):
 	// it reports latched but never closes admission.
-	g.closed = !brokenLatch
-	g.released = make(chan struct{})
+	g.flowHeld = !brokenLatch
 	if in != nil {
 		held := *in
 		g.interrupt = &held
 	}
-	close(g.latched)
-	cancels := make([]named, 0, len(g.cancels))
-	for _, c := range g.cancels {
-		cancels = append(cancels, c)
-	}
-	g.cancels = map[uint64]named{}
-	pids := make([]int, 0, len(g.procs))
-	for pid := range g.procs {
-		pids = append(pids, pid)
-	}
+	g.settleLocked()
+	work := g.inFlightLocked(0)
 	g.mu.Unlock()
 	g.logf("hold: admission closed (hold %s generation %d); cancelling %d task(s) and %d process group(s)",
-		id, gen, len(cancels), len(pids))
-
-	// Note the trees now: closing an agent orphans tools that left its
-	// process group, and an orphan is no longer a descendant.
-	pids = descendants(pids)
+		id, gen, len(work.cancels), len(work.procs))
+	onClosed()
 
 	rep := Report{Latched: true}
 	if stateErr != nil {
 		g.logf("hold: could not store hold %s: %v", id, stateErr)
 		rep.Failed = append(rep.Failed, "hold state")
 	}
-	var mu sync.Mutex
+	g.clean(ctx, work, &rep)
+	return rep
+}
+
+// inFlight names registered cancellers and tracked processes.
+type inFlight struct{ cancels, procs []uint64 }
+
+// inFlightLocked is the work in flight: all of it for before 0, else what
+// began at a Hive revision older than before.
+func (g *Gate) inFlightLocked(before uint64) (w inFlight) {
+	for id, c := range g.cancels {
+		if before == 0 || c.since < before {
+			w.cancels = append(w.cancels, id)
+		}
+	}
+	for id, p := range g.procs {
+		if before == 0 || p.since < before {
+			w.procs = append(w.procs, id)
+		}
+	}
+	return w
+}
+
+// clean cancels and kills what is still left of work and adds the outcome to
+// rep. Work that began after work was noted is never touched.
+func (g *Gate) clean(ctx context.Context, work inFlight, rep *Report) {
+	g.cleaning.Lock()
+	defer g.cleaning.Unlock()
+	cancels := map[uint64]named{}
+	var pids []int
+	g.mu.Lock()
+	for _, id := range work.cancels {
+		if c, ok := g.cancels[id]; ok {
+			cancels[id] = c
+		}
+	}
+	for _, id := range work.procs {
+		if p, ok := g.procs[id]; ok {
+			pids = append(pids, p.pid)
+		}
+	}
+	g.mu.Unlock()
+
+	// Note the trees now: closing an agent orphans tools that left its
+	// process group, and an orphan is no longer a descendant.
+	pids = descendants(pids)
+
 	var wg sync.WaitGroup
-	for _, c := range cancels {
+	for id, c := range cancels {
 		wg.Go(func() {
-			if err := g.runCanceller(ctx, c); err != nil {
-				mu.Lock()
+			err := g.runCanceller(ctx, c)
+			g.mu.Lock()
+			defer g.mu.Unlock()
+			if err != nil {
 				rep.Failed = append(rep.Failed, c.name)
-				mu.Unlock()
+				return
 			}
+			delete(g.cancels, id)
 		})
 	}
 	wg.Wait()
@@ -336,7 +486,6 @@ func (g *Gate) Latch(ctx context.Context, in *Interrupt) Report {
 	if rep.Partial() {
 		g.logf("hold: cleanup partial: %d canceller(s) failed, %d process(es) left", len(rep.Failed), len(rep.Survivors))
 	}
-	return rep
 }
 
 func (g *Gate) runCanceller(ctx context.Context, c named) error {
@@ -493,10 +642,18 @@ func isAlive(pid int) bool {
 
 // Refusal is the hand-in refusal of a latched gate, "" while open.
 func (g *Gate) Refusal() string {
-	if !g.Closed() {
+	if g == nil {
 		return ""
 	}
-	return "a Flow hold closed admission on this runner; wait for Flow to release or stop it"
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	switch {
+	case g.flowHeld:
+		return "a Flow hold closed admission on this runner; wait for Flow to release or stop it"
+	case g.closedLocked():
+		return "all agents are paused in Hive; end your turn now and continue after they are resumed"
+	}
+	return ""
 }
 
 // adoptLocked takes in as the hold of an already latched gate when it differs
@@ -520,42 +677,53 @@ func (g *Gate) adoptLocked(in *Interrupt) {
 }
 
 // Restore latches the gate at boot, before anything is admitted, when the
-// store holds a hold, whatever attempt it was for: a restart (a new
-// incarnation) does not end a hold. A state file that cannot be read latches
-// as held too, with the report partial; the next hold Flow delivers becomes
-// its hold. Without a stored hold the gate stays open.
+// store holds a hold, whatever attempt it was for, or a Hive pause: a restart
+// (a new incarnation) ends neither. A state file that cannot be read latches as
+// held too, with the report partial; the next hold Flow delivers, or the next
+// state Hive delivers, replaces it. With nothing stored the gate stays open.
 func (g *Gate) Restore() Report {
 	st, err := g.store.Load()
-	if st == nil && err == nil {
-		return Report{}
-	}
+	pause, pauseErr := g.store.LoadPause()
 	g.mu.Lock()
-	if g.closed {
-		g.mu.Unlock()
+	defer g.mu.Unlock()
+	if g.closedLocked() {
 		return Report{}
 	}
-	g.closed = true
-	g.released = make(chan struct{})
-	rep := Report{Latched: true, Restored: true}
-	if err != nil {
-		g.unknown = true
-		rep.Failed = []string{"hold state"}
-		rep.Reason = ReasonCorruptState
+	var rep Report
+	switch {
+	case err != nil:
+		g.flowHeld, g.unknown = true, true
+		rep.Failed = append(rep.Failed, "hold state")
 		g.logf("hold: %s: %v; holding until Flow names the hold and releases it", g.store.Path(), err)
-	} else {
-		g.interrupt = st
+	case st != nil:
+		g.flowHeld, g.interrupt = true, st
 		g.logf("hold: stored hold %s generation %d latched at boot", st.HoldID, st.Generation)
 	}
-	close(g.latched)
-	g.mu.Unlock()
+	switch {
+	case pauseErr != nil:
+		g.pauseUnknown = true
+		rep.Failed = append(rep.Failed, "hive pause state")
+		g.logf("hold: %s: %v; paused until Hive names the pause state", g.store.PausePath(), pauseErr)
+	case pause != nil:
+		g.pause, g.pauseSeen = *pause, true
+		if pause.Paused {
+			g.logf("hold: stored Hive pause (%s, revision %d) latched at boot", pause.Mode, pause.Revision)
+		}
+	}
+	if rep.Partial() {
+		rep.Reason = ReasonCorruptState
+	}
+	g.settleLocked()
+	rep.Latched = g.closedLocked()
+	rep.Restored = rep.Latched
 	return rep
 }
 
-// Release reopens a latched gate for a release whose hold_id and generation
-// match the hold, whatever its attempt (a restarted runner is a new
-// incarnation). Anything else is ignored. It clears the stored hold. The
-// interrupted turn is never resumed: waiters get ErrReleased and the next
-// start is fresh.
+// Release ends the Flow hold for a release whose hold_id and generation match
+// it, whatever its attempt (a restarted runner is a new incarnation), and
+// reports whether it did. Anything else is ignored. It clears the stored hold.
+// Admission reopens unless Hive pauses the runner. The interrupted turn is
+// never resumed: waiters get ErrReleased and the next start is fresh.
 func (g *Gate) Release(rel *Release) bool {
 	if g == nil || rel == nil {
 		return false
@@ -564,7 +732,7 @@ func (g *Gate) Release(rel *Release) bool {
 	defer g.mu.Unlock()
 	cur := g.interrupt
 	switch {
-	case !g.closed:
+	case !g.flowHeld:
 		return false
 	case g.unknown || cur == nil:
 		g.logf("hold: ignored release of %s generation %d: the hold is not known", rel.HoldID, rel.Generation)
@@ -578,12 +746,22 @@ func (g *Gate) Release(rel *Release) bool {
 		// A restart latches again; Flow's release then reopens it again.
 		g.logf("hold: could not clear the stored hold: %v", err)
 	}
-	g.closed = false
+	g.flowHeld = false
 	g.interrupt = nil
-	g.latched = make(chan struct{})
-	close(g.released)
-	g.logf("hold: released hold %s generation %d; admission is open", rel.HoldID, rel.Generation)
+	g.settleLocked()
+	g.logf("hold: released hold %s generation %d; %s", rel.HoldID, rel.Generation, g.admissionLocked())
 	return true
+}
+
+// admissionLocked is the state of admission for the log.
+func (g *Gate) admissionLocked() string {
+	switch {
+	case g.flowHeld:
+		return "admission stays closed by a Flow hold"
+	case g.closedLocked():
+		return "admission stays closed by a Hive pause"
+	}
+	return "admission is open"
 }
 
 // ErrReleased is returned by Wait when a release reopened the gate: what was
@@ -591,14 +769,15 @@ func (g *Gate) Release(rel *Release) bool {
 var ErrReleased = errors.New("hold: released; the interrupted work is not resumed")
 
 // Wait returns nil while admission is open. Latched, it waits until ctx ends
-// (its error) or a release reopens the gate (ErrReleased). Timeouts, drains
-// and reloads end only the wait, never the hold.
+// (its error) or the gate reopens: ErrReleased if a hold or an emergency stop
+// closed it, nil if only an after-turn pause did, which interrupted nothing.
+// Timeouts, drains and reloads end only the wait, never the hold.
 func (g *Gate) Wait(ctx context.Context, what string) error {
 	if g == nil {
 		return nil
 	}
 	g.mu.Lock()
-	closed, released := g.closed, g.released
+	closed, shut := g.closedLocked(), g.shut
 	g.mu.Unlock()
 	if !closed {
 		return nil
@@ -607,22 +786,31 @@ func (g *Gate) Wait(ctx context.Context, what string) error {
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
-	case <-released:
+	case <-shut.released:
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if shut.interrupted {
 		return ErrReleased
 	}
+	return nil
 }
 
-// Released is closed once a release reopens the gate latched now.
+// Released is closed once the gate latched now reopens. nil, which never is,
+// before the first latch.
 func (g *Gate) Released() <-chan struct{} {
 	if g == nil {
 		return nil
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return g.released
+	if g.shut == nil {
+		return nil
+	}
+	return g.shut.released
 }
 
-// Held is the hold that latched the gate, for the hold client to follow its
+// Held is the Flow hold that latched the gate, for the hold client to follow its
 // release after a restart; nil when open or the hold is not known.
 func (g *Gate) Held() *Interrupt {
 	if g == nil {
@@ -630,18 +818,18 @@ func (g *Gate) Held() *Interrupt {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if !g.closed || g.unknown || g.interrupt == nil {
+	if !g.flowHeld || g.unknown || g.interrupt == nil {
 		return nil
 	}
 	in := *g.interrupt
 	return &in
 }
 
-// holding reports whether the gate is latched by hold id, or by a hold not
+// holding reports whether the gate is latched by Flow hold id, or by one not
 // known yet.
 func (g *Gate) holding(id string) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	held, _ := g.interrupt.ref()
-	return g.closed && (g.unknown || held == id)
+	return g.flowHeld && (g.unknown || held == id)
 }

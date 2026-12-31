@@ -3,9 +3,11 @@
 package hold
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 
 	adjutantv1 "github.com/Work-Fort/Proto/gen/go/workfort/adjutant/v1"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -16,6 +18,9 @@ import (
 
 // StateFile is the hold's file in the runner's state directory.
 const StateFile = "hold.json"
+
+// PauseFile is the Hive pause's file, beside the hold's.
+const PauseFile = "hive-pause.json"
 
 // StateHolding is the stored state of a hold that latches the runner.
 const StateHolding = "holding"
@@ -29,7 +34,9 @@ var ErrCorrupt = errors.New("hold: state file is corrupt")
 
 // Store keeps the runner's hold (hold_id, generation, attempt and state) in a
 // file, as a workfort.adjutant.v1.RunnerControlStatus, so that a hold survives
-// restarts of the runner and the VM until Flow releases it.
+// restarts of the runner and the VM until Flow releases it. The Hive pause is a
+// file of its own beside it (PauseFile): each is replaced atomically, neither
+// can change or damage the other, and older runners still read the hold.
 type Store struct{ path string }
 
 // NewStore returns a Store at path. An empty path keeps nothing.
@@ -98,4 +105,51 @@ func (s *Store) Clear() error {
 		return err
 	}
 	return nil
+}
+
+// PausePath is the file of the Hive pause.
+func (s *Store) PausePath() string {
+	if s == nil {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(s.path), PauseFile)
+}
+
+// LoadPause returns the stored Hive pause state, nil when there is none. A
+// file that cannot be parsed, or names no state, is ErrCorrupt.
+func (s *Store) LoadPause() (*HivePause, error) {
+	if s == nil {
+		return nil, nil
+	}
+	b, err := os.ReadFile(s.PausePath())
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrCorrupt, err)
+	}
+	var st struct {
+		Paused *bool `json:"paused"`
+	}
+	var p HivePause
+	if err := errors.Join(json.Unmarshal(b, &st), json.Unmarshal(b, &p)); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrCorrupt, err)
+	}
+	if st.Paused == nil || (p.Paused && !p.Mode.known()) {
+		return nil, fmt.Errorf("%w: no pause state in it", ErrCorrupt)
+	}
+	return &p, nil
+}
+
+// SavePause stores p, durably, before the runner acts on it. A running state is
+// stored too: its revisions tell an old emergency stop from a new one.
+func (s *Store) SavePause(p HivePause) error {
+	if s == nil {
+		return nil
+	}
+	b, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	return statefile.Write(s.PausePath(), b)
 }
