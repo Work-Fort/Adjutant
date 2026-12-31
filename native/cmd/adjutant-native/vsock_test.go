@@ -5,7 +5,11 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -200,6 +204,52 @@ func TestVsockRequiresOutputCap(t *testing.T) {
 			var stdout bytes.Buffer
 			if code := run([]string{"--prompt-file", prompt}, strings.NewReader(""), &stdout); code != 2 {
 				t.Errorf("exit %d, want 2", code)
+			}
+		})
+	}
+}
+
+// TestMaxOutputTokensBelowDefaultOmitsReasoningBudget runs a standalone prompt
+// with a cap of 256 and no ADJUTANT_REASONING_BUDGET_TOKENS, and checks the
+// HTTP request on the wire: the default budget (4096) must not be on it, and no
+// token field may exceed the cap.
+func TestMaxOutputTokensBelowDefaultOmitsReasoningBudget(t *testing.T) {
+	for harness, want := range map[string]struct{ path, limit, reply string }{
+		config.HarnessOpenAILoop: {"/v1/chat/completions", "max_tokens",
+			`{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"done"}}]}`},
+		config.HarnessResponsesLoop: {"/v1/responses", "max_output_tokens",
+			`{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}]}`},
+	} {
+		t.Run(harness, func(t *testing.T) {
+			prompt := isolatedVsockEnv(t)
+			t.Setenv("ADJUTANT_MAX_OUTPUT_TOKENS", "256")
+			t.Setenv("ADJUTANT_HARNESS", harness)
+			var path string
+			var body map[string]any
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				path = r.URL.Path
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Error(err)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, want.reply)
+			}))
+			defer srv.Close()
+			stubVsockCompleter(t, func(cfg config.Config) (loop.Completer, error) {
+				cfg.OpenAIBaseURL = srv.URL + "/v1" // the real client, over TCP
+				return newCompleter(cfg)
+			})
+			var stdout bytes.Buffer
+			if code := run([]string{"--prompt-file", prompt}, strings.NewReader(""), &stdout); code != 0 {
+				t.Fatalf("exit %d", code)
+			}
+			if path != want.path || body[want.limit] != 256.0 {
+				t.Errorf("%s got %s=%v, want 256", path, want.limit, body[want.limit])
+			}
+			for k, v := range body {
+				if n, ok := v.(float64); ok && n > 256 || strings.Contains(k, "reasoning") {
+					t.Errorf("%s = %v in a request capped at 256", k, v)
+				}
 			}
 		})
 	}

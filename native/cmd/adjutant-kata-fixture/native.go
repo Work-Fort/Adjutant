@@ -31,6 +31,8 @@ func (f fixture) nativeEnv(o options, port uint32) []string {
 		"ADJUTANT_NATIVE_BASE_URL=" + network.CanonicalVsockURL(port),
 		"ADJUTANT_NATIVE_MODEL=" + o.model,
 		"ADJUTANT_MAX_OUTPUT_TOKENS=" + strconv.Itoa(o.maxOutputTokens),
+		// No reasoning budget: the grant caps every token field of the request.
+		"ADJUTANT_REASONING_BUDGET_TOKENS=0",
 		"ADJUTANT_HARNESS=" + o.harness,
 		// One turn and no retries: the run is one inference request.
 		"ADJUTANT_MAX_TURNS=1",

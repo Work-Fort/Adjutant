@@ -20,6 +20,8 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Adjutant/native/internal/config"
+	"github.com/Work-Fort/Adjutant/native/internal/llm"
+	"github.com/Work-Fort/Adjutant/native/internal/loop"
 	"github.com/Work-Fort/Adjutant/native/internal/network"
 )
 
@@ -208,7 +210,7 @@ func TestChildEnvironment(t *testing.T) {
 			want := []string{
 				"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" + f.home, "TMPDIR=" + f.tmpDir, "ADJUTANT_WORKSPACE=" + f.workspace,
 				"ADJUTANT_NATIVE_BASE_URL=vsock://2:5000/v1", "ADJUTANT_NATIVE_MODEL=org/model-1",
-				"ADJUTANT_MAX_OUTPUT_TOKENS=256", "ADJUTANT_HARNESS=" + harness,
+				"ADJUTANT_MAX_OUTPUT_TOKENS=256", "ADJUTANT_REASONING_BUDGET_TOKENS=0", "ADJUTANT_HARNESS=" + harness,
 				"ADJUTANT_MAX_TURNS=1", "ADJUTANT_LLM_MAX_RETRIES=0",
 			}
 			// os/exec adds PWD for cmd.Dir.
@@ -226,6 +228,72 @@ func TestChildEnvironment(t *testing.T) {
 			}
 			if got.Prompt != bakedPrompt {
 				t.Errorf("prompt %q", got.Prompt)
+			}
+		})
+	}
+}
+
+// TestKataFixtureNativeEnvOmitsReasoningBudget checks that the environment of
+// adjutant-native turns the reasoning budget off, passes the vsock guard, and
+// makes a request with no token field above the grant's cap.
+func TestKataFixtureNativeEnvOmitsReasoningBudget(t *testing.T) {
+	for harness, want := range map[string]struct{ path, limit, reply string }{
+		config.HarnessOpenAILoop: {"/v1/chat/completions", "max_tokens",
+			`{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"done"}}]}`},
+		config.HarnessResponsesLoop: {"/v1/responses", "max_output_tokens",
+			`{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}]}`},
+	} {
+		t.Run(harness, func(t *testing.T) {
+			f := newTestFixture(t, "ok")
+			env := f.nativeEnv(options{model: "org/model-1", maxOutputTokens: 256, harness: harness}, testPort)
+			if !slices.Contains(env, "ADJUTANT_REASONING_BUDGET_TOKENS=0") {
+				t.Errorf("the reasoning budget is not turned off in %q", env)
+			}
+			if err := config.CheckVsockRun(env, true); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := config.LoadFromLookup(func(name string) (string, bool) {
+				for _, kv := range env {
+					if k, v, _ := strings.Cut(kv, "="); k == name {
+						return v, true
+					}
+				}
+				return "", false
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var path string
+			var body map[string]any
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				path = r.URL.Path
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Error(err)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, want.reply)
+			}))
+			defer srv.Close()
+			var client loop.Completer
+			if harness == config.HarnessResponsesLoop {
+				client, err = llm.NewResponsesClient(llm.ResponsesOptions{BaseURL: srv.URL + "/v1"})
+			} else {
+				client, err = llm.NewClient(srv.URL+"/v1", "", config.TLSConfig{})
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out, err := loop.NewRunner(client, cfg.OpenAIModel, "sys", cfg, nil, nil).HandleBurst(context.Background(), bakedPrompt); err != nil || out != "done" {
+				t.Fatalf("out=%q err=%v", out, err)
+			}
+			if path != want.path || body[want.limit] != 256.0 {
+				t.Errorf("%s got %s=%v, want 256", path, want.limit, body[want.limit])
+			}
+			for k, v := range body {
+				if n, ok := v.(float64); ok && n > 256 || strings.Contains(k, "reasoning") {
+					t.Errorf("%s = %v in a request capped at 256", k, v)
+				}
 			}
 		})
 	}

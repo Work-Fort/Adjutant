@@ -93,6 +93,18 @@ func (r *Runner) outputLimit(promptTokens int) int {
 	return min(limit, max(room, floor))
 }
 
+// reasoningBudgetWithin returns budget, or 0 (not sent) when it is not below
+// maxOut, the output limit of the same request (0 = unset). Reasoning counts
+// as output, so such a budget leaves no room for a reply, and endpoints that
+// cap the output refuse it. It is dropped rather than lowered: a lowered budget
+// could still use up the output or be below the provider's minimum.
+func reasoningBudgetWithin(budget, maxOut int) int {
+	if maxOut > 0 && budget >= maxOut {
+		return 0
+	}
+	return budget
+}
+
 // promptTokensUpper estimates msgs at 3 bytes per token. For proactive compaction,
 // use this only on the unmeasured tail, never the full history.
 func promptTokensUpper(msgs []llm.Message) int {
