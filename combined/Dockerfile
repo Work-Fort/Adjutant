@@ -9,11 +9,12 @@
 # Proprietary ACP binaries (such as agy) are mounted read-only at runtime or
 # layered into a private derived image rather than baked into the public image.
 
-# Keep these four lines the same in all Dockerfiles (checked by: mise run check:bundled-tools).
+# Keep these five lines the same in all Dockerfiles (checked by: mise run check:bundled-tools).
 ARG SHARKFIN_IMAGE=ghcr.io/work-fort/sharkfin:v0.180.2
 ARG HIVE_IMAGE=ghcr.io/work-fort/hive:v0.74.0
 ARG COMBINE_IMAGE=ghcr.io/work-fort/combine:v0.31.2
 ARG FLOW_IMAGE=ghcr.io/work-fort/flow:v0.98.2
+ARG STARPORT_IMAGE=ghcr.io/work-fort/starport:v0.18.0
 # Brave's search CLI for `websearch` (MPL-2.0, unmodified release binary from
 # https://github.com/brave/brave-search-cli). Same in all Dockerfiles, too.
 ARG BX_VERSION=1.8.0
@@ -42,6 +43,7 @@ FROM ${SHARKFIN_IMAGE} AS sharkfin
 FROM ${HIVE_IMAGE} AS hive
 FROM ${COMBINE_IMAGE} AS combine
 FROM ${FLOW_IMAGE} AS flow
+FROM ${STARPORT_IMAGE} AS starport
 
 FROM registry.fedoraproject.org/fedora-minimal:45
 
@@ -103,12 +105,13 @@ COPY --from=sharkfin /usr/local/bin/sharkfin   /usr/local/bin/sharkfin
 COPY --from=hive     /usr/local/bin/hive       /usr/local/bin/hive
 COPY --from=combine  /usr/local/bin/combine    /usr/local/bin/combine
 COPY --from=flow     /usr/local/bin/flow       /usr/local/bin/flow
+COPY --from=starport /usr/local/bin/starport   /usr/local/bin/starport
 # adjutant and websearch run the binary of the runtime the supervisor started
 # (ADJUTANT_ACTIVE_RUNTIME, inherited by every tool the runner starts).
 # adjutant-openai is the deprecated former name of adjutant-native.
 COPY --chmod=0755 combined/runtime-tool.sh /usr/local/bin/adjutant
 COPY --chmod=0755 combined/supervise.sh /usr/libexec/adjutant/supervise
-RUN chmod 755 /usr/local/bin/adjutant-native /usr/local/bin/adjutant-acp /usr/local/bin/sharkfin /usr/local/bin/hive /usr/local/bin/combine /usr/local/bin/flow \
+RUN chmod 755 /usr/local/bin/adjutant-native /usr/local/bin/adjutant-acp /usr/local/bin/sharkfin /usr/local/bin/hive /usr/local/bin/combine /usr/local/bin/flow /usr/local/bin/starport \
     && ln -s adjutant /usr/local/bin/websearch \
     && ln -s adjutant-native /usr/local/bin/adjutant-openai
 

@@ -18,6 +18,9 @@ fi
 if [ -n "${FLOW_IMAGE:-}" ]; then
   build_args+=(--build-arg "FLOW_IMAGE=${FLOW_IMAGE}")
 fi
+if [ -n "${STARPORT_IMAGE:-}" ]; then
+  build_args+=(--build-arg "STARPORT_IMAGE=${STARPORT_IMAGE}")
+fi
 
 docker build "${build_args[@]}" -t adjutant-acp:local acp/
 echo "Built adjutant-acp:local"

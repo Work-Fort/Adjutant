@@ -50,7 +50,7 @@ var probeChecks = []string{"ptrace", "process_vm_readv", "CapPrm", "CapEff", "Ca
 // forbiddenPrefixes are the environment names of real worker, service and
 // provider credentials. A disposable canary run never has any of them.
 var forbiddenPrefixes = []string{"ADJUTANT_", "HIVE_", "FLOW_", "SHARKFIN_", "CLAUDE_", "ANTHROPIC_", "OPENAI_", "CODEX_", "GEMINI_",
-	"GOOGLE_", "AGY_", "COPILOT_", "NEXUS_CLIENT_", "GIT_SSL_", "COMBINE_"}
+	"GOOGLE_", "AGY_", "COPILOT_", "NEXUS_CLIENT_", "GIT_SSL_", "COMBINE_", "STARPORT_"}
 var forbiddenNames = []string{"GH_TOKEN", "GITHUB_TOKEN"}
 
 // guard refuses to run anywhere but a fresh, credential-free disposable

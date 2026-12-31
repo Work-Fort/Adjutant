@@ -70,7 +70,7 @@ mise run native:build          # build adjutant-native:local
 mise run native:build-kata-fixture   # build adjutant-kata-fixture:local (test-only, see native/README.md)
 mise run acp:test              # run acp unit tests
 mise run acp:build             # build adjutant-acp:local
-mise run check:bundled-tools   # check that all images bundle the same Sharkfin, Hive, Combine, Flow and bx
+mise run check:bundled-tools   # check that all images bundle the same Sharkfin, Hive, Combine, Flow, Starport and bx
 mise run check:image -- adjutant-acp:local   # print the bundled versions and test the state folders of a built image
 mise run check:kata-fixture adjutant-kata-fixture:local adjutant-native:local   # check the Kata fixture image
 mise run check:no-vendor-tools -- adjutant-acp:local   # fail if any layer of a built image contains Claude Code, agy or Copilot
@@ -84,13 +84,14 @@ mise run job:test -- native    # run one suite the way a Nexus test job does (se
 `anthropic-sdk-go` with default parallelism can run a 2 GB VM out of memory. Existing `GOFLAGS`/`GOGC` values win;
 `ADJUTANT_LOW_RAM=1` forces the low-RAM settings and `ADJUTANT_LOW_RAM=0` turns them off.
 
-Runtime variants pull the Sharkfin, Hive, Combine, and Flow binaries directly from their GHCR release images during `docker build` on top of `registry.fedoraproject.org/fedora-minimal:45`. The versions are the `ARG` lines at the top of `acp/Dockerfile` and `openai/Dockerfile`; change them in both together (CI fails if they differ). Override any source image if needed:
+Runtime variants pull the Sharkfin, Hive, Combine, Flow, and Starport binaries directly from their GHCR release images during `docker build` on top of `registry.fedoraproject.org/fedora-minimal:45`. The versions are the `ARG` lines at the top of `acp/Dockerfile`, `native/Dockerfile` and `combined/Dockerfile`; change them in all three together (CI fails if they differ). Override any source image if needed:
 
 ```sh
 SHARKFIN_IMAGE=ghcr.io/work-fort/sharkfin:v0.180.2 \
 HIVE_IMAGE=ghcr.io/work-fort/hive:v0.74.0 \
 COMBINE_IMAGE=ghcr.io/work-fort/combine:v0.31.2 \
 FLOW_IMAGE=ghcr.io/work-fort/flow:v0.98.2 \
+STARPORT_IMAGE=ghcr.io/work-fort/starport:v0.18.0 \
 mise run acp:build
 ```
 

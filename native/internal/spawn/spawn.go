@@ -118,7 +118,12 @@ var (
 		"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "no_proxy", "all_proxy",
 		"SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE", "ADJUTANT_TOOLS_DIR",
 		// the runner's tool-only socket (`adjutant cron`, `adjutant bg`)
-		"ADJUTANT_TOOLS_SOCKET")
+		"ADJUTANT_TOOLS_SOCKET",
+		// The agent's own Starport address and sign-in. By name, not by prefix: the
+		// other STARPORT_* are settings of the Starport service, not of its CLI.
+		"STARPORT_URL", "STARPORT_PYLON_URL", "STARPORT_CATALOG_URL", "STARPORT_CATALOG_ID",
+		"STARPORT_TOKEN", "STARPORT_TOKEN_FILE", "STARPORT_CREDENTIALS_FILE",
+		"STARPORT_CA_CERT", "STARPORT_CLIENT_CERT", "STARPORT_CLIENT_KEY")
 	toolPrefixes = []string{"MISE_", "LC_", "SHARKFIN_", "FLOW_", "COMBINE_", "HIVE_", "NEXUS_",
 		"GIT_SSL_", "GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_", "GIT_AUTHOR_", "GIT_COMMITTER_"}
 
@@ -130,6 +135,18 @@ var (
 	// is denied even under the allowed HIVE_ prefix.
 	denied = set("DBUS_SESSION_BUS_ADDRESS", "ADJUTANT_WORKER_TRACE_JSON", "XDG_RUNTIME_DIR", "HIVE_HANDOFF_CONTEXT_REF")
 )
+
+// senderMetadataEnv names the file with the agent's own metadata that the runner
+// writes for the sharkfin CLI.
+const senderMetadataEnv = "SHARKFIN_SENDER_METADATA_FILE"
+
+// senderOverride reports whether name would make a CLI act as somebody else,
+// such as the sender of a chat message. An agent only ever acts as itself, so no
+// child gets one. senderMetadataEnv describes the agent itself, but only as an
+// explicit value of the runner: an inherited one is dropped, too.
+func senderOverride(name string, inherited bool) bool {
+	return strings.HasPrefix(name, "SHARKFIN_SENDER_") && (inherited || name != senderMetadataEnv)
+}
 
 // testPrefixes are extra inherited prefixes for both kinds, set only by tests
 // whose fake helpers read their own variables (AllowEnvPrefixForTest).
@@ -152,6 +169,9 @@ func set(keys ...string) map[string]struct{} {
 }
 
 func allowed(k string, keys map[string]struct{}, prefixes []string) bool {
+	if senderOverride(k, true) {
+		return false
+	}
 	if _, ok := keys[k]; ok {
 		return true
 	}
@@ -174,7 +194,7 @@ func deniedKey(k string, runner bool) bool {
 	if _, ok := denied[k]; ok {
 		return true
 	}
-	if strings.HasPrefix(k, "LD_") {
+	if strings.HasPrefix(k, "LD_") || senderOverride(k, false) {
 		return true
 	}
 	return runner && strings.HasPrefix(k, "GIT_")

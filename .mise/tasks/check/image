@@ -11,7 +11,7 @@ here="$(cd "$(dirname "$0")/../../.." && pwd)"
 script='
   set -euo pipefail
   adb version
-  for tool in sharkfin hive combine flow; do
+  for tool in sharkfin hive combine flow starport; do
     "$tool" --version
   done
   sharkfin card action --help >/dev/null

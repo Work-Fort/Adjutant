@@ -4,6 +4,7 @@ package skills
 
 import (
 	"bytes"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -75,6 +76,30 @@ func TestParseRefusesIncompleteFrontmatter(t *testing.T) {
 	} {
 		if s, err := parse(content); err == nil {
 			t.Errorf("%q: no error, got %+v", content, s)
+		}
+	}
+}
+
+// The rules for starport (#workfort#3939) are in the skill and the bootstrap.
+func TestStarportRules(t *testing.T) {
+	_, skill, _ := run("show", "adjutant-runtime")
+	data, err := os.ReadFile(filepath.Join("..", "..", "bootstrap.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bootstrap := string(data)
+	if !strings.Contains(bootstrap, "`flow`, `starport`, `git`") {
+		t.Error("the bootstrap does not list starport with the other CLIs")
+	}
+	for name, text := range map[string]string{"skill": skill, "bootstrap": bootstrap} {
+		for _, want := range []string{
+			"`starport`", "own scoped rights", "borrow their identity or credentials",
+			"starport install <app-id> --project <id> --json", "operation ID", "actual readiness",
+			`Never report "installed"`, "`202 Accepted`",
+		} {
+			if !strings.Contains(text, want) {
+				t.Errorf("%s: missing %q", name, want)
+			}
 		}
 	}
 }

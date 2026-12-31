@@ -4,7 +4,7 @@ Image: `ghcr.io/work-fort/adjutant-acp`
 
 Thin Go supervisor (`CGO_ENABLED=0`) that runs stdio Agent Client Protocol (ACP) coding agents (`agy acp` first, `claude-agent-acp` or generic stdio ACP binaries next) inside containers/VMs with zero inner `bwrap`, `sharkfin watch --once --burst 3s` wake-ups, and persistent `/state` credential storage.
 
-Because `agy` (`antigravity-cli`) and `claude-agent-acp` (via `@anthropic-ai/claude-agent-sdk`) depend on proprietary binaries/SDKs, the public `adjutant-acp` image ships only the open-source `registry.fedoraproject.org/fedora-minimal:45` runtime + Node.js 22 (`nodejs`/`nodejs-npm`) + WorkFort CLIs (`sharkfin`, `hive`, `combine`, `flow`) + standardized Bash tools (`rg`, `fd`, `jq`, `yq`, `git-lfs`, `ps`, `lsof`, `ip`, `zstd`, `unzip`, `patch`, `mise`) + `adjutant-acp` supervisor; mount `/opt/workfort/tools` read-only (populated by `adjutant-tools-updater`, checked first at `$ADJUTANT_TOOLS_DIR/bin/agy` or `$ADJUTANT_TOOLS_DIR/bin/claude-agent-acp`), mount binaries read-only, or point `ADJUTANT_ACP_BIN` to a custom binary path.
+Because `agy` (`antigravity-cli`) and `claude-agent-acp` (via `@anthropic-ai/claude-agent-sdk`) depend on proprietary binaries/SDKs, the public `adjutant-acp` image ships only the open-source `registry.fedoraproject.org/fedora-minimal:45` runtime + Node.js 22 (`nodejs`/`nodejs-npm`) + WorkFort CLIs (`sharkfin`, `hive`, `combine`, `flow`, `starport`) + standardized Bash tools (`rg`, `fd`, `jq`, `yq`, `git-lfs`, `ps`, `lsof`, `ip`, `zstd`, `unzip`, `patch`, `mise`) + `adjutant-acp` supervisor; mount `/opt/workfort/tools` read-only (populated by `adjutant-tools-updater`, checked first at `$ADJUTANT_TOOLS_DIR/bin/agy` or `$ADJUTANT_TOOLS_DIR/bin/claude-agent-acp`), mount binaries read-only, or point `ADJUTANT_ACP_BIN` to a custom binary path.
 
 ## Environment Variables
 
@@ -100,7 +100,7 @@ The ACP agent, hooks and every tool they run start from an allowlist of the runn
 
 - **Basics:** `PATH`, `USER`, `LOGNAME`, `LANG`, `LANGUAGE`, `TERM`, `SHELL`, `TZ`, `LC_*`, `MISE_*`, `XDG_*` (base directories; not `XDG_RUNTIME_DIR`, which is the runner's). `HOME` is the tool user's home.
 - **Git:** `GIT_TERMINAL_PROMPT`, `GIT_CONFIG_NOSYSTEM`, `GIT_EDITOR`, `GIT_PAGER`, `EDITOR`, `VISUAL`, `GIT_AUTHOR_*`, `GIT_COMMITTER_*`, and git's mTLS to Combine: `GIT_SSL_*`, `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_*`, `GIT_CONFIG_VALUE_*`. Other `GIT_*` (such as `GIT_DIR`) are dropped.
-- **WorkFort CLIs:** `SHARKFIN_*`, `FLOW_*`, `COMBINE_*`, `HIVE_*`, `NEXUS_*` (the Nexus CLI's URL, CA, client certificate and key, VM ID and device lease).
+- **WorkFort CLIs:** `SHARKFIN_*`, `FLOW_*`, `COMBINE_*`, `HIVE_*`, `NEXUS_*` (the Nexus CLI's URL, CA, client certificate and key, VM ID and device lease). For `starport`, only the address and the agent's own sign-in: `STARPORT_URL`, `STARPORT_PYLON_URL`, `STARPORT_CATALOG_URL`, `STARPORT_CATALOG_ID`, `STARPORT_TOKEN`, `STARPORT_TOKEN_FILE`, `STARPORT_CREDENTIALS_FILE`, `STARPORT_CA_CERT`, `STARPORT_CLIENT_CERT`, `STARPORT_CLIENT_KEY`. `SHARKFIN_SENDER_*` is never inherited: an agent acts as itself, not as the sender of a message.
 - **Tool caches and settings:** `GOCACHE`, `GOPATH`, `GOFLAGS`, `GOMODCACHE`, `GOPROXY`, `GOPRIVATE`, `GONOSUMDB`, `GONOPROXY`, `GOMEMLIMIT`, `GOTOOLCHAIN`, `COREPACK_HOME`, `COREPACK_ENABLE_AUTO_PIN`, `CHROME_BIN`.
 - **Network:** `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `ALL_PROXY` (and lower case), `SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE`.
 - **Providers and devices:** `ANTHROPIC_*`, `CLAUDE_*`, `GEMINI_*`, `GOOGLE_*`, `AGY_*`, `COPILOT_*`, `OPENAI_*`, `CODEX_*`, `GH_TOKEN`, `GITHUB_TOKEN`, `ANDROID_SERIAL` (account variables a profile replaces are left out, see [Hive profile](#hive-profile)).
@@ -846,7 +846,7 @@ UID 1000. A tool can still read the provider sign-in and edit the guard hooks; s
 `adjutant-acp models` started as root become 1000:1000 for good instead, with no
 capabilities, and keep their state in `ADJUTANT_STATE_DIR`. The provider CLIs they
 start do not get the settings of the WorkFort services (`HIVE_*`, `FLOW_*`,
-`SHARKFIN_*`, `COMBINE_*`, `NEXUS_*`). If the drop fails, or the mode turns out to
+`SHARKFIN_*`, `COMBINE_*`, `NEXUS_*`, `STARPORT_*`). If the drop fails, or the mode turns out to
 be another one once the configuration is read, the process exits.
 
 A runner started as any other user skips all of this and behaves as before.

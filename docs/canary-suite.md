@@ -24,7 +24,7 @@ create the tool workspace, drop privileges or reap UID 1000), unless all of thes
 - no credential-like variable is set (`ADJUTANT_*`, `HIVE_*`, `FLOW_*`,
   `SHARKFIN_*`, `CLAUDE_*`, `ANTHROPIC_*`, `OPENAI_*`, `CODEX_*`, `GEMINI_*`,
   `GOOGLE_*`, `AGY_*`, `COPILOT_*`, `NEXUS_CLIENT_*`, `GIT_SSL_*`, `COMBINE_*`,
-  `GH_TOKEN`, `GITHUB_TOKEN`). Only names are printed, never values;
+  `STARPORT_*`, `GH_TOKEN`, `GITHUB_TOKEN`). Only names are printed, never values;
 - `/run/nexus/secrets/flow-trace-capability` is absent or holds a canary marker;
 - UID 1000 has no processes.
 

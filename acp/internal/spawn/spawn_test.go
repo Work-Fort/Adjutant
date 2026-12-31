@@ -358,7 +358,7 @@ func TestHandoffProofReachesNoChild(t *testing.T) {
 }
 
 func TestWithholdServices(t *testing.T) {
-	parent := []string{"HIVE_TOKEN=x", "FLOW_TOKEN=x", "SHARKFIN_CLIENT_KEY=x", "NEXUS_CLIENT_KEY=x", "COMBINE_TOKEN=x", "PATH=/bin"}
+	parent := []string{"HIVE_TOKEN=x", "FLOW_TOKEN=x", "SHARKFIN_CLIENT_KEY=x", "NEXUS_CLIENT_KEY=x", "COMBINE_TOKEN=x", "STARPORT_TOKEN=x", "PATH=/bin"}
 	if got := ToolInherited(parent); len(got) != len(parent) {
 		t.Fatalf("a tool lost settings: %v", got)
 	}
@@ -366,5 +366,68 @@ func TestWithholdServices(t *testing.T) {
 	WithholdServices()
 	if got := ToolInherited(parent); len(got) != 1 || got[0] != "PATH=/bin" {
 		t.Fatalf("a keeper's child got %v", got)
+	}
+}
+
+// starportOwn are the agent's own Starport address and sign-in.
+var starportOwn = []string{
+	"STARPORT_URL", "STARPORT_PYLON_URL", "STARPORT_CATALOG_URL", "STARPORT_CATALOG_ID",
+	"STARPORT_TOKEN", "STARPORT_TOKEN_FILE", "STARPORT_CREDENTIALS_FILE",
+	"STARPORT_CA_CERT", "STARPORT_CLIENT_CERT", "STARPORT_CLIENT_KEY",
+}
+
+// starportNever are settings that must not reach a tool from the runner's
+// environment: runner-only secrets, settings of the Starport service, and
+// anything that names the sender of a chat message as the caller.
+var starportNever = []string{
+	"ADJUTANT_TLS_KEY", "ADJUTANT_NATIVE_API_KEY", "ADJUTANT_WORKER_TRACE_JSON", "HIVE_HANDOFF_CONTEXT_REF",
+	"STARPORT_DB", "STARPORT_DATABASE_USER", "STARPORT_SENDER", "STARPORT_ON_BEHALF_OF",
+	"SHARKFIN_SENDER_ID", "SHARKFIN_SENDER_USERNAME", "SHARKFIN_SENDER_TOKEN", "SHARKFIN_SENDER_METADATA_FILE",
+}
+
+// starport gets the agent's own sign-in, but no runner secret and no identity of
+// a chat sender, whichever way the environment is built.
+func TestToolEnvStarport(t *testing.T) {
+	const senderFile = "SHARKFIN_SENDER_METADATA_FILE"
+	parent := []string{"PATH=/bin", "HOME=/root"}
+	for _, name := range slices.Concat(starportOwn, starportNever) {
+		parent = append(parent, name+"=vm-"+name)
+	}
+	for _, split := range []bool{false, true} {
+		withSplit(t, split)
+		for kind, env := range map[string][]string{
+			"inherited": ToolEnv(parent, Options{}),
+			"base":      ToolEnv(parent, Options{Base: parent}),
+		} {
+			for _, name := range starportOwn {
+				if v, _ := get(env, name); v != "vm-"+name {
+					t.Errorf("split=%v, %s: %s=%q, want the VM's value", split, kind, name, v)
+				}
+			}
+			for _, name := range starportNever {
+				if _, ok := get(env, name); ok {
+					t.Errorf("split=%v, %s: %s reaches the tool", split, kind, name)
+				}
+			}
+		}
+
+		// The runner's own metadata file passes as an explicit value only; a
+		// sender's identity does not even then.
+		explicit := []string{senderFile + "=/state/own.json", "SHARKFIN_SENDER_USERNAME=kaz"}
+		for kind, env := range map[string][]string{
+			"env":    ToolEnv(parent, Options{Env: explicit}),
+			"base":   ToolEnv(parent, Options{Base: explicit}),
+			"whole":  ToolEnv(parent, Options{Environ: explicit}),
+			"runner": RunnerEnv(parent, Options{Env: explicit}),
+		} {
+			if v, _ := get(env, senderFile); v != "/state/own.json" {
+				t.Errorf("split=%v, %s: %s=%q, want the runner's value", split, kind, senderFile, v)
+			}
+			for _, name := range []string{"SHARKFIN_SENDER_ID", "SHARKFIN_SENDER_USERNAME", "SHARKFIN_SENDER_TOKEN"} {
+				if _, ok := get(env, name); ok {
+					t.Errorf("split=%v, %s: %s reaches the child", split, kind, name)
+				}
+			}
+		}
 	}
 }

@@ -617,7 +617,7 @@ SHARKFIN_ARCH=amd64 "${SHARKFIN_SH}" "${tools_plain}"
 [ -L "${tools_plain}/bin/sharkfin" ]
 [ "$("${tools_plain}/bin/sharkfin" --version)" = "sharkfin version v0.59.0 (amd64)" ]
 
-# 7d. hive / flow / combine (.xz) and nexus (.tar.xz) from work-fort releases,
+# 7d. hive / flow / combine / starport (.xz) and nexus (.tar.xz) from work-fort releases,
 # allot and allot-push (.xz) from KazW/allot releases
 make_workfort_release() {
   # $1 tool, $2 version
@@ -644,7 +644,7 @@ make_workfort_release() {
   printf '{"tag_name":"v%s"}\n' "${ver}" > "${rel}/latest.json"
 }
 
-for wf_tool in hive flow combine nexus allot allot-push; do
+for wf_tool in hive flow combine starport nexus allot allot-push; do
   wf_sh="${SCRIPT_DIR}/tools/${wf_tool}.sh"
   wf_up=$(printf '%s' "${wf_tool}" | tr '[:lower:]-' '[:upper:]_')
   wf_rel="${WORK}/rel_${wf_tool}"
@@ -723,20 +723,21 @@ done
 tools_wf="${WORK}/tools_wf"
 ADJUTANT_TOOLS_DIR="${tools_wf}" \
   TOOLS_HANDLERS_DIR="${SCRIPT_DIR}/tools" \
-  TOOLS_ENABLED="hive,flow,combine,nexus,allot" \
+  TOOLS_ENABLED="hive,flow,combine,starport,nexus,allot" \
   UPDATE_INTERVAL=0 \
-  HIVE_ARCH=amd64 FLOW_ARCH=amd64 COMBINE_ARCH=amd64 NEXUS_ARCH=amd64 ALLOT_ARCH=amd64 \
-  HIVE_VERSION=1.1.0 FLOW_VERSION=1.1.0 COMBINE_VERSION=v1.1.0 NEXUS_VERSION=1.1.0 ALLOT_VERSION=v1.1.0 \
+  HIVE_ARCH=amd64 FLOW_ARCH=amd64 COMBINE_ARCH=amd64 STARPORT_ARCH=amd64 NEXUS_ARCH=amd64 ALLOT_ARCH=amd64 \
+  HIVE_VERSION=1.1.0 FLOW_VERSION=1.1.0 COMBINE_VERSION=v1.1.0 STARPORT_VERSION=1.1.0 NEXUS_VERSION=1.1.0 ALLOT_VERSION=v1.1.0 \
   "${ENTRYPOINT}"
 [ "$("${tools_wf}/bin/hive" --version)" = "hive version v1.1.0 (amd64)" ]
 [ "$("${tools_wf}/bin/flow" --version)" = "flow version v1.1.0 (amd64)" ]
 [ "$("${tools_wf}/bin/combine" --version)" = "combine version v1.1.0 (amd64)" ]
+[ "$("${tools_wf}/bin/starport" --version)" = "starport version v1.1.0 (amd64)" ]
 [ "$("${tools_wf}/bin/nexus" --version)" = "nexus 1.1.0 (amd64)" ]
 [ "$("${tools_wf}/bin/allot" --version)" = "allot version v1.1.0 (amd64)" ]
 [ ! -e "${tools_wf}/bin/allot-push" ]
-wf_states=$(jq -r '[.tools[] | select(.name == ("hive", "flow", "combine", "nexus", "allot")) | "\(.name)=\(.state)=\(.version)"] | join(",")' \
+wf_states=$(jq -r '[.tools[] | select(.name == ("hive", "flow", "combine", "starport", "nexus", "allot")) | "\(.name)=\(.state)=\(.version)"] | join(",")' \
   "${tools_wf}/tools-updater-result.json")
-if [ "${wf_states}" != "hive=installed=1.1.0,flow=installed=1.1.0,combine=installed=1.1.0,nexus=installed=1.1.0,allot=installed=1.1.0" ]; then
+if [ "${wf_states}" != "hive=installed=1.1.0,flow=installed=1.1.0,combine=installed=1.1.0,starport=installed=1.1.0,nexus=installed=1.1.0,allot=installed=1.1.0" ]; then
   echo "FAIL: unexpected work-fort tool results: ${wf_states}" >&2
   exit 1
 fi
