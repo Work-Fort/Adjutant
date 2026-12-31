@@ -353,7 +353,9 @@ func (w *watcher) due(addr string) bool {
 }
 
 // updateEnv selects the phone when exactly one is lent and connected, and
-// clears the selection otherwise. On demand it need not be connected.
+// clears the selection otherwise. On demand it need not be connected, and
+// ANDROID_SERIAL stays unset: the proxy finds the one phone without it, and a
+// running program would keep the old address when the phone changes its port.
 func (w *watcher) updateEnv() {
 	selected := ""
 	if len(w.want) == 1 {
@@ -364,9 +366,13 @@ func (w *watcher) updateEnv() {
 		}
 	}
 	w.setenv(AddrEnv, selected)
-	if !w.keepSerial {
-		w.setenv(SerialEnv, selected)
+	if w.keepSerial {
+		return
 	}
+	if w.front != nil {
+		selected = ""
+	}
+	w.setenv(SerialEnv, selected)
 }
 
 // guestKinds are the kinds the runner selects through a variable only: it
