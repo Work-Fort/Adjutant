@@ -36,7 +36,7 @@ type Follower struct {
 	gate    *Gate
 	client  *holdclient.Client
 	rep     *holdclient.Reporter
-	handle  func(context.Context, holdclient.Event)
+	attempt *commonv1.AgentAttempt
 	onLatch func(*Interrupt, Report)
 	done    chan struct{}
 }
@@ -75,7 +75,7 @@ func Start(ctx context.Context, g *Gate, opts FollowOptions) *Follower {
 		logf("holds: off: %s", err.Error())
 		return nil
 	}
-	f.handle = g.Handler(cfg.Attempt, f.latched)
+	f.attempt = cfg.Attempt
 	// A hold stored before a restart: follow its release straight away.
 	f.client.Resume(heldProto(g.Held()))
 	go func() {
@@ -107,17 +107,12 @@ func (f *Follower) Deliver(ctx context.Context, ev holdclient.Event) {
 		if !latch && !f.heldAfterRestart(in) {
 			return
 		}
-		id, gen := in.GetHoldId(), in.GetGeneration()
-		// Cancellers run once admission is closed: report holding from there.
-		remove, _ := f.gate.OnCancel("report holding", func(context.Context) error {
-			f.rep.Holding(id, gen)
-			return nil
-		})
-		f.handle(ctx, ev)
-		remove()
+		f.gate.handle(ctx, ev, f.attempt, func() {
+			f.rep.Holding(in.GetHoldId(), in.GetGeneration())
+		}, f.latched)
 	case ev.Kind == holdclient.KindRelease && ev.Release != nil:
 		f.rep.Release(ev.Release)
-		f.handle(ctx, ev)
+		f.gate.handle(ctx, ev, f.attempt, nil, f.latched)
 	}
 }
 
@@ -143,16 +138,18 @@ func (f *Follower) heldAfterRestart(in *adjutantv1.RunnerInterrupt) bool {
 }
 
 // Turn runs one turn that a hold cancels, as the runners do. While latched it
-// runs nothing and waits for ctx or the release (ErrReleased), so the control
-// loop never spins.
+// runs nothing and waits for ctx or the release (see Wait), so the control loop
+// never spins. A turn that waited only for an after-turn pause runs after it.
 func (g *Gate) Turn(ctx context.Context, what string, fn func(context.Context) error) error {
-	if err := g.Wait(ctx, what); err != nil {
-		return err
+	for {
+		if err := g.Wait(ctx, what); err != nil {
+			return err
+		}
+		// Not run when the gate latched since the wait: wait again.
+		if ran, err := g.tryTurn(ctx, what, fn); ran {
+			return err
+		}
 	}
-	if ran, err := g.tryTurn(ctx, what, fn); ran {
-		return err
-	}
-	return g.Wait(ctx, what)
 }
 
 // TryTurn runs fn as one turn the hold cancels; latched, it runs nothing and
@@ -166,10 +163,10 @@ func (g *Gate) TryTurn(ctx context.Context, what string, fn func(context.Context
 func (g *Gate) tryTurn(ctx context.Context, what string, fn func(context.Context) error) (bool, error) {
 	turnCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	remove, err := g.OnCancel(what, func(context.Context) error { cancel(); return nil })
-	defer remove()
+	end, err := g.beginTurn(what, cancel)
 	if err != nil {
 		return false, err
 	}
+	defer end()
 	return true, fn(turnCtx)
 }

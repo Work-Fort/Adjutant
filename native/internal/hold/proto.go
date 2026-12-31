@@ -70,22 +70,26 @@ func heldProto(in *Interrupt) *flowv1.Hold {
 // alone. A release reopens the gate only when its hold_id and generation
 // match (Release). onLatch, if set, receives the report.
 func (g *Gate) Handler(own *commonv1.AgentAttempt, onLatch func(*Interrupt, Report)) func(context.Context, holdclient.Event) {
-	return func(ctx context.Context, ev holdclient.Event) {
-		switch {
-		case ev.Kind == holdclient.KindRelease && ev.Release != nil:
-			g.Release(releaseFromProto(ev.Release))
-			return
-		case ev.Kind != holdclient.KindHold || ev.Interrupt == nil:
-			return
-		}
-		if !proto.Equal(ev.Interrupt.GetAttempt(), own) && !g.holding(ev.Interrupt.GetHoldId()) {
-			g.logf("hold: ignored hold %s: not for this attempt", ev.Interrupt.GetHoldId())
-			return
-		}
-		in := InterruptFromProto(ev.Interrupt)
-		rep := g.Latch(ctx, in)
-		if rep.Latched && onLatch != nil {
-			onLatch(in, rep)
-		}
+	return func(ctx context.Context, ev holdclient.Event) { g.handle(ctx, ev, own, nil, onLatch) }
+}
+
+// handle is Handler for one event; onClosed, if set, runs once admission is
+// closed by the hold, before the cancels end.
+func (g *Gate) handle(ctx context.Context, ev holdclient.Event, own *commonv1.AgentAttempt, onClosed func(), onLatch func(*Interrupt, Report)) {
+	switch {
+	case ev.Kind == holdclient.KindRelease && ev.Release != nil:
+		g.Release(releaseFromProto(ev.Release))
+		return
+	case ev.Kind != holdclient.KindHold || ev.Interrupt == nil:
+		return
+	}
+	if !proto.Equal(ev.Interrupt.GetAttempt(), own) && !g.holding(ev.Interrupt.GetHoldId()) {
+		g.logf("hold: ignored hold %s: not for this attempt", ev.Interrupt.GetHoldId())
+		return
+	}
+	in := InterruptFromProto(ev.Interrupt)
+	rep := g.latch(ctx, in, onClosed)
+	if rep.Latched && onLatch != nil {
+		onLatch(in, rep)
 	}
 }
