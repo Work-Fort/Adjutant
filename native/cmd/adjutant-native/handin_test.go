@@ -25,6 +25,7 @@ import (
 // TestMain keeps the tests independent of a Flow worker they may run in, and
 // its real Sharkfin identity out of them.
 func TestMain(m *testing.M) {
+	startDevices = noDevices
 	spawn.RunHelper(os.Args)
 	privdrop.RunHelper(os.Args) // after a real drop (refs_root_test.go)
 	drain.RunHelper(os.Args)

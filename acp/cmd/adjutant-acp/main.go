@@ -299,11 +299,14 @@ func run() (exitCode int) {
 	if !cfg.WorkerMode() {
 		defer livez.Serve(cfg.HealthAddr, &live, logf).Close()
 	}
-	// Phones Nexus lends to the VM: connect adb before the agent starts,
+	// Phones Nexus lends to the VM: offer them to adb before the agent starts,
 	// which then inherits NEXUS_DEVICE_ADB, ANDROID_SERIAL,
 	// NEXUS_DEVICE_SERIAL and NEXUS_DEVICE_BROWSER.
 	// Phones lent or taken back later are followed in the background.
-	device.Start(ctx, device.Options{Logf: logf})
+	// adb connects a phone only when a command uses it. A persistent runner
+	// disconnects it again between turns, a worker when it exits.
+	deviceCtl := startDevices(ctx, device.Options{Logf: logf, OnDemand: true})
+	defer deviceCtl.Close()
 
 	asleep.Store(false) // set only by this run going to sleep
 	webhooks = startWebhooks(cfg, logf)
@@ -1349,6 +1352,11 @@ func run() (exitCode int) {
 	sleeper := idle.Timer{Logf: logf}
 	idleWait, sleeping := false, false
 	var sleptAfter time.Duration
+	// Called whenever the loop is about to wait without a turn.
+	releaseIdleDevices := func() {
+		_, tasks, _ := ctl.BackgroundTasks()
+		releaseDevices(deviceCtl, tasks)
+	}
 	for {
 		live.Progress()
 		if !idleWait {
@@ -1362,6 +1370,9 @@ func run() (exitCode int) {
 		}
 		// A Flow hold latched admission: the inbox, cron notices, retries,
 		// profile reloads and session starts all wait; health stays up.
+		if holdGate.Closed() {
+			releaseIdleDevices()
+		}
 		if holdIdle(ctx, &live) {
 			continue
 		}
@@ -1377,6 +1388,7 @@ func run() (exitCode int) {
 			ctl.Hold(holdCtx, func() error {
 				live.Progress()
 				err := errors.Join(inbox.Flush(), noticeInbox.Flush(), kept.Flush())
+				releaseIdleDevices()
 				if err == nil {
 					live.Idle() // drained
 				}
@@ -1437,6 +1449,7 @@ func run() (exitCode int) {
 			if startAgain == nil {
 				retryDue = time.After(wait)
 			}
+			releaseIdleDevices()
 			live.Idle()
 			select {
 			case <-ctx.Done():
@@ -1467,6 +1480,9 @@ func run() (exitCode int) {
 			idleWait = true
 			boot := ctl.Boot()
 			_, tasks, _ := ctl.BackgroundTasks()
+			if !client.SelfTurnPending() {
+				releaseDevices(deviceCtl, tasks)
+			}
 			due, recheck := sleeper.Observe(idle.Activity{
 				Queued:          client.SelfTurnPending(),
 				BackgroundTasks: tasks,
@@ -1478,6 +1494,9 @@ func run() (exitCode int) {
 				wakeGate.Open()
 				ctl.Request()
 				continue
+			}
+			if tasks > 0 {
+				recheck = deviceRecheck // their end may come without a signal
 			}
 			var look <-chan time.Time
 			if recheck > 0 {

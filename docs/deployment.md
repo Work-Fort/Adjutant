@@ -145,23 +145,28 @@ Both images ship `adb` (Fedora `android-tools`). Nexus can lend a phone to a VM 
 
 **Snapshot file:** Nexus keeps the phones lent to the VM in `/run/nexus/remote-devices/endpoints.json` (Proto `workfort.nexus.v1.RemoteDeviceEndpointSnapshot`). The runner reads it at startup, every 2 seconds, and when a lease expires. It then:
 
-- runs `adb connect` for each lent phone, and tries again later (at most a minute apart) if that fails;
-- runs `adb disconnect` when a phone is no longer lent. It never disconnects an address that you connected yourself;
-- sets `NEXUS_DEVICE_ADB` and `ANDROID_SERIAL` when exactly one phone is lent and connected, and removes them otherwise. An `ANDROID_SERIAL` you set yourself is kept.
+- lists each lent phone in `adb devices`, connected or not;
+- ends the connection of a phone that is no longer lent. It never disconnects an address that you connected yourself;
+- sets `NEXUS_DEVICE_ADB` and `ANDROID_SERIAL` when exactly one phone is lent, and removes them otherwise. An `ANDROID_SERIAL` you set yourself is kept.
+
+**Connections:** a phone can be lent to several VMs, but only one at a time can be connected. The runner therefore connects a phone when a command first uses it (`adb shell`, `adb install`), without any extra step for the agent:
+
+- A persistent agent keeps the phone until its turn has ended and no background task runs. A command that still uses the phone then keeps it until it ends.
+- An ephemeral Flow worker keeps the phone until the worker exits, also between its turns.
 
 A missing or invalid snapshot means that no phone is lent. One bad `adb` entry makes the whole snapshot invalid; entries of other kinds and unknown fields are ignored, so a newer Nexus can add fields. `ADJUTANT_REMOTE_DEVICES_FILE` changes the path, for tests.
 
-**VMs without the snapshot file:** the runner connects once at startup to the phone in `NEXUS_DEVICE_ADB=<gateway>:<port>` (10 seconds per attempt, at most 3 attempts). As soon as a snapshot file appears, only the snapshot counts.
+**VMs without the snapshot file:** the runner offers the phone in `NEXUS_DEVICE_ADB=<gateway>:<port>` in the same way. As soon as a snapshot file appears, only the snapshot counts.
 
-**Key:** Nexus shares the agent's persistent ADB key pair read-only as `/run/workfort-adb/adbkey` and `/run/workfort-adb/adbkey.pub`, so a phone is approved only once per agent. It is the only key the runner's `adb` uses: the runner links it as the default key in a private `HOME` (`/var/lib/adjutant` with the UID split) and ignores `ADB_VENDOR_KEYS`, which tools do not get either. If one of the files is missing, empty or unreadable, the runner logs `deferring managed attach`, does not run `adb`, and attaches the phones as soon as both can be read.
+**Key:** Nexus shares the agent's persistent ADB key pair read-only as `/run/workfort-adb/adbkey` and `/run/workfort-adb/adbkey.pub`, so a phone is approved only once per agent. It is the only key the runner's `adb` uses: the runner links it as the default key in a private `HOME` (`/var/lib/adjutant` with the UID split) and ignores `ADB_VENDOR_KEYS`, which tools do not get either. If one of the files is missing, empty or unreadable, the runner logs `deferring managed attach`, starts no `adb` server, and commands that need a phone fail until both can be read.
 
-**Server:** while a phone is lent, the `adb` server must be one the runner started with this key. The runner restarts it and connects every lent phone again when the server is gone, was started by someone else (also before the first phone was lent), lost a connected phone, or loaded another key. A restart also drops connections you made yourself. A phone that waits for approval (`unauthorized`) does not cause a restart.
+**Server:** tools reach a proxy of the runner on port 5037 of the VM's loopback address. It speaks the `adb` server protocol, lists the lent phones and connects one when a command needs it. The real `adb` server, which the runner starts with this key when a phone is first used, listens on another loopback port. The runner starts it again when a command needs a phone and that server is gone, was replaced, or loaded another key. If port 5037 is taken when the runner starts, it stops the `adb` server there and tries again until the port is free.
 
-**Tools and the key:** with the UID split, tools (UID 1000) can use the server and the lent phones, but not read the key: the share must be `999:999` with mode `0500` for the folder and `0400` for both files. `TestRootADBKeyIsolation` (job suites `native-root` and `acp-root`) checks this with a synthetic key. Because tools may talk to the server, they can also stop it or take its port. The runner replaces a server that a tool started. It does not kill a program that holds port 5037 and ignores `adb kill-server`: no phone is connected or selected until that program is gone, and the key stays unreadable.
+**Tools and the key:** with the UID split, tools (UID 1000) can use the server and the lent phones, but not read the key: the share must be `999:999` with mode `0500` for the folder and `0400` for both files. `TestRootADBKeyIsolation` (job suites `native-root` and `acp-root`) checks this with a synthetic key.
 
-**Running processes:** a program gets the variables when it starts. `adjutant-native` starts each command with the current values. In `adjutant-acp` the coding agent keeps the values from its own start until its next restart, but the `adb` server is shared, so `adb devices` always shows the current phones.
+**Running processes:** a program gets the variables when it starts. `adjutant-native` starts each command with the current values. In `adjutant-acp` the coding agent keeps the values from its own start until its next restart, but the proxy is shared, so `adb devices` always shows the current phones.
 
-The `adb` server listens on the VM's loopback address only. A failed connect is not fatal. Leasing, the tunnel and authorization belong to Nexus, Scope and Hive.
+A failed connect is not fatal. Leasing, the tunnel and authorization belong to Nexus, Scope and Hive.
 
 ## Rolling Updates (`adjutant drain`)
 
