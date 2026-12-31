@@ -95,6 +95,7 @@ const (
 	redirectedNotice      = "[Your previous turn was redirected mid-turn by an urgent user message (earlier session context preserved); address it promptly and report current status. " + redirectRecovery + "]\n\n"
 	interruptedTurnNotice = "[Your previous turn was interrupted by an urgent user message; address it promptly and report current status. " + redirectRecovery + "]\n\n"
 	stoppedSelfTurnNotice = "[A turn you started by yourself, for example because a background task ended, was stopped because of a restart that did not happen; check your background tasks and carry on.]\n\n"
+	pausedSelfTurnNotice  = "[A turn you started by yourself, for example because a background task ended, was stopped because all work was paused; check your background tasks and carry on.]\n\n"
 )
 
 func main() {
@@ -295,12 +296,15 @@ func run() (exitCode int) {
 
 	logf := func(format string, args ...any) { log.Printf("adjutant-acp: "+format, args...) }
 	// A Flow hold on this runner's own attempt latches admission shut and
-	// cancels the turn, the agent and its tools; the control loop stays up.
-	// A hold stored before a restart latches here, before anything is
-	// admitted, and stays until Flow releases it.
+	// cancels the turn, the agent and its tools; the control loop stays up. A
+	// pause of the agent in Hive latches it too (watchHivePause), and cancels
+	// only if it is an emergency stop.
+	// A hold or pause stored before a restart latches here, before anything is
+	// admitted, and stays until Flow releases it or Hive resumes the agent.
 	holdGate = hold.New(hold.Options{Logf: logf, Store: holdStore(cfg.StateDir)})
 	holdGate.Restore()
 	hold.Follow(ctx, holdGate, os.Getenv, logf, nil)
+	watchHivePause(ctx, cfg, logf)
 	backup := newClaudeBackup(cfg, logf)
 	go backup.loop(ctx)
 	var live livez.Monitor
@@ -669,8 +673,17 @@ func run() (exitCode int) {
 		closeSession()
 	}
 
+	// dropStopped forgets the session of an agent that a hold or an emergency
+	// stop ended.
+	dropStopped := func() {
+		if sessionStopped.Swap(false) {
+			resetSession("a hold or an emergency stop ended it")
+		}
+	}
+
 	var startSession func() error
 	startSession = func() error {
+		dropStopped()
 		if client != nil && sessionID != "" {
 			return nil
 		}
@@ -941,7 +954,18 @@ func run() (exitCode int) {
 				log.Printf("adjutant-acp: shutting down")
 				return 0
 			}
-			if err = ensureSession(); err == nil {
+			// A runner that boots in a hold or pause waits here.
+			for {
+				_ = holdWait(ctx, "agent session start")
+				if ctx.Err() != nil {
+					log.Printf("adjutant-acp: shutting down")
+					return 0
+				}
+				if err = ensureSession(); !startStopped(err) {
+					break
+				}
+			}
+			if err == nil {
 				dropInactiveCopies(cfg, base)
 				log.Printf("adjutant-acp: applied Hive profile (account=%s, harness=%s, model=%s, profile_revision=%d)",
 					cfg.Account, cfg.ACPMode, cfg.Model, cfg.ProfileRevision)
@@ -1077,6 +1101,26 @@ func run() (exitCode int) {
 		}
 	}
 
+	// quietAgent runs wait. In an after-turn pause the agent stays up: a turn
+	// that it starts by itself meanwhile is stopped, as in a drain. It reports
+	// whether one was.
+	quietAgent := func(wait func()) bool {
+		if !holdGate.Closed() || holdGate.Interrupting() || client == nil {
+			wait()
+			return false
+		}
+		stopper := stopSelfTurns(ctx, client, sessionID, func(d time.Duration, status string) {
+			log.Printf("adjutant-acp: the agent started a turn by itself while paused; ended it (%s)", status)
+			runPromptDone(ctx, cfg, agentName, hookAgent, d, status)
+		})
+		wait()
+		stopped, usable := stopper.finish(ctx)
+		if !usable && ctx.Err() == nil {
+			resetSession("a turn could not be stopped")
+		}
+		return stopped
+	}
+
 	if cfg.WorkerMode() {
 		// Ephemeral worker: no Sharkfin handle claim and no watch loop, only
 		// the working state. The control socket only explains that workers cannot
@@ -1100,6 +1144,12 @@ func run() (exitCode int) {
 				return ensureSession()
 			},
 			close: closeSession,
+			resumed: func(ctx context.Context) (err error) {
+				quietAgent(func() { err = holdWait(ctx, "worker turn") })
+				dropStopped()
+				return err
+			},
+			live: func() bool { return client != nil },
 			prompt: func(turnCtx context.Context, text string, idle time.Duration) error {
 				return holdTurn(turnCtx, "worker turn", func(turnCtx context.Context) error {
 					state.Begin()
@@ -1112,7 +1162,7 @@ func run() (exitCode int) {
 			},
 			client: func() *acpclient.Client { return client },
 			follow: func(turnCtx context.Context, idle time.Duration) (st acpclient.SelfTurn, err error) {
-				err = holdTurn(turnCtx, "worker self turn", func(turnCtx context.Context) error {
+				err = holdGate.TryTurn(turnCtx, "worker self turn", func(turnCtx context.Context) error {
 					state.Begin()
 					defer state.End()
 					models.TurnStarted()
@@ -1250,15 +1300,23 @@ func run() (exitCode int) {
 		started := time.Now()
 		prompt += backgroundTaskNotice(client.BackgroundTasks())
 		publishMetadata()
-		inbox.SetTurnActive(true)
-		state.Begin()
-		live.Progress()
-		models.TurnStarted()
-		text, err := client.PromptForText(turnCtx, sessionID, prompt, cfg.IdleTurnTimeout)
-		modelTurnEnded(models, client, err)
-		live.Progress()
-		state.End()
-		inbox.SetTurnActive(false)
+		var text string
+		err = holdGate.TryTurn(turnCtx, "handoff turn", func(turnCtx context.Context) (err error) {
+			inbox.SetTurnActive(true)
+			state.Begin()
+			live.Progress()
+			models.TurnStarted()
+			text, err = client.PromptForText(turnCtx, sessionID, prompt, cfg.IdleTurnTimeout)
+			modelTurnEnded(models, client, err)
+			live.Progress()
+			state.End()
+			inbox.SetTurnActive(false)
+			return err
+		})
+		if errors.Is(err, hold.ErrLatched) { // since the check before the drain
+			log.Printf("adjutant-acp: admission is closed by a hold or pause; skipping the handoff turn")
+			return func(context.Context) (string, error) { return "", err }
+		}
 		runPromptDone(ctx, cfg, agentName, hookAgent, time.Since(started), acpTurnStatus(ctx, err, false), err)
 		if err == nil {
 			sessions.save(cfg, sessionID, sentBootstrap)
@@ -1266,7 +1324,10 @@ func run() (exitCode int) {
 		}
 		if err != nil {
 			log.Printf("adjutant-acp: handoff turn failed: %v", err)
-			if !errors.Is(err, acpclient.ErrPromptCancelled) {
+			switch {
+			case errors.Is(err, hold.ErrInterrupted) || holdGate.Interrupting():
+				resetSession("a hold or an emergency stop ended its turn")
+			case !errors.Is(err, acpclient.ErrPromptCancelled):
 				closeSession()
 			}
 		}
@@ -1293,7 +1354,7 @@ func run() (exitCode int) {
 			return
 		}
 		if holdGate.Closed() {
-			log.Printf("adjutant-acp: a Flow hold closed admission; skipping the handoff turn")
+			log.Printf("adjutant-acp: admission is closed by a hold or pause; skipping the handoff turn")
 			return
 		}
 		// sentBootstrap: the live session has completed a turn.
@@ -1419,17 +1480,24 @@ func run() (exitCode int) {
 		log.Printf("adjutant-acp: the agent started a turn by itself")
 		publishMetadata()
 		turnCtx, cancel := context.WithTimeout(ctx, cfg.PromptTimeout)
-		guard.begin(cancel)
-		inbox.SetTurnActive(true)
-		state.Begin()
-		live.Progress()
-		models.TurnStarted()
-		turn, err := client.FollowSelfTurn(turnCtx, sessionID, cfg.IdleTurnTimeout)
-		live.Progress()
-		state.End()
-		inbox.SetTurnActive(false)
-		guard.end()
-		cancel()
+		defer cancel()
+		var turn acpclient.SelfTurn
+		err := holdGate.TryTurn(turnCtx, "self-started turn", func(turnCtx context.Context) (err error) {
+			guard.begin(cancel)
+			inbox.SetTurnActive(true)
+			state.Begin()
+			live.Progress()
+			models.TurnStarted()
+			turn, err = client.FollowSelfTurn(turnCtx, sessionID, cfg.IdleTurnTimeout)
+			live.Progress()
+			state.End()
+			inbox.SetTurnActive(false)
+			guard.end()
+			return err
+		})
+		if errors.Is(err, hold.ErrLatched) {
+			return // latched since: the turn is stopped while the runner waits
+		}
 		preempted := guard.takePreempted()
 		status := acpTurnStatus(ctx, err, preempted)
 		if err == nil && turn.Failed {
@@ -1437,6 +1505,10 @@ func run() (exitCode int) {
 		}
 		runPromptDone(ctx, cfg, agentName, hookAgent, turn.Ended.Sub(turn.Started), status, err)
 		log.Printf("adjutant-acp: self-started turn ended (%s)", status)
+		if err != nil && (errors.Is(err, hold.ErrInterrupted) || holdGate.Interrupting()) {
+			resetSession("a hold or an emergency stop ended its turn")
+			return
+		}
 		switch failure := turnFailure(turnCtx, err, cfg.PromptTimeout); {
 		case ctx.Err() != nil || preempted:
 		case failure != nil:
@@ -1486,12 +1558,17 @@ func run() (exitCode int) {
 			log.Printf("adjutant-acp: shutting down")
 			return 0
 		}
-		// A Flow hold latched admission: the inbox, cron notices, retries,
+		// A Flow hold or a Hive pause latched admission: the inbox, cron notices, retries,
 		// profile reloads and session starts all wait; health stays up.
 		if holdGate.Closed() {
 			releaseIdleDevices()
 		}
-		if holdIdle(ctx, &live) {
+		waited := false
+		if stopped := quietAgent(func() { waited = holdIdle(ctx, &live) }); stopped && sentBootstrap &&
+			!strings.Contains(interruptedNotice, pausedSelfTurnNotice) {
+			interruptedNotice += pausedSelfTurnNotice
+		}
+		if waited {
 			continue
 		}
 		if client.SelfTurnPending() {
@@ -1545,7 +1622,7 @@ func run() (exitCode int) {
 				if reloader.Check(ctx); reloader.Switched() {
 					return runtimeswitch.ExitCode
 				}
-				if err := ensureSession(); err != nil && ctx.Err() == nil {
+				if err := ensureSession(); err != nil && ctx.Err() == nil && !startStopped(err) {
 					log.Printf("adjutant-acp: session start failed (next attempt in %s): %v", sessionRetryInterval, err)
 					ctl.SetBoot(drain.Boot{
 						Error:  profileboot.Sanitize(fmt.Errorf("the agent did not start: %w", err)),
@@ -1679,6 +1756,9 @@ func run() (exitCode int) {
 				if ctx.Err() != nil {
 					return 0
 				}
+				if startStopped(err) {
+					break // latched since: the messages wait for the resume
+				}
 				log.Printf("adjutant-acp: session start failed: %v", err)
 				reason := startFailureReason(err)
 				ctl.StartFailed(reason, healthDetail(cfg, fmt.Errorf("the agent session did not start: %w", err)))
@@ -1699,35 +1779,37 @@ func run() (exitCode int) {
 			turnCtx, cancel := context.WithTimeout(ctx, cfg.PromptTimeout)
 			activeClient := client
 			activeSessionID := sessionID
-			removeHold, holdErr := holdGate.OnCancel("turn", func(context.Context) error { cancel(); return nil })
-			if holdErr != nil {
-				cancel()
-				removeHold()
-				break // latched: the burst stays for after the release
-			}
-			guard.begin(cancel)
 			turnStarted := time.Now()
-			inbox.SetTurnActive(true)
-			state.Begin()
-			live.Progress()
-			models.TurnStarted()
-			sent := onSent // the warning and the last turn of the budget go after the burst
-			err = turnBudget(cfg).Run(turnCtx, promptText, func(ctx context.Context, text string) error {
-				defer func() { sent = nil }()
-				return activeClient.PromptWithSent(ctx, activeSessionID, text, cfg.IdleTurnTimeout, sent)
+			err = holdGate.TryTurn(turnCtx, "turn", func(turnCtx context.Context) error {
+				guard.begin(cancel)
+				inbox.SetTurnActive(true)
+				state.Begin()
+				live.Progress()
+				models.TurnStarted()
+				sent := onSent // the warning and the last turn of the budget go after the burst
+				err := turnBudget(cfg).Run(turnCtx, promptText, func(ctx context.Context, text string) error {
+					defer func() { sent = nil }()
+					return activeClient.PromptWithSent(ctx, activeSessionID, text, cfg.IdleTurnTimeout, sent)
+				})
+				modelTurnEnded(models, activeClient, err)
+				live.Progress()
+				state.End()
+				inbox.SetTurnActive(false)
+				guard.end()
+				return err
 			})
-			modelTurnEnded(models, activeClient, err)
-			live.Progress()
-			state.End()
-			inbox.SetTurnActive(false)
-			guard.end()
-			removeHold()
 			cancel()
-			if err != nil && holdGate.Closed() {
-				// A hold cancelled the turn: it is never resumed or retried.
-				// After the release the next start is fresh.
-				log.Printf("adjutant-acp: turn cancelled by a Flow hold; it is not resumed")
-				resetSession("a Flow hold ended its turn")
+			if errors.Is(err, hold.ErrLatched) {
+				break // the burst stays for after the release
+			}
+			if err != nil && (errors.Is(err, hold.ErrInterrupted) || holdGate.Interrupting()) {
+				// A hold or an emergency stop cancelled the turn: it is never
+				// resumed or retried, also if the agent runs again by now. The
+				// next start is fresh.
+				log.Printf("adjutant-acp: turn cancelled by a hold or an emergency stop; it is not resumed")
+				runPromptDone(ctx, cfg, agentName, hookAgent, time.Since(turnStarted), hook.StatusCancelled, err)
+				resetSession("a hold or an emergency stop ended its turn")
+				keep = ""
 				break
 			}
 			// Fail-open, bounded, and detached from ctx so usage still flushes
@@ -2044,9 +2126,12 @@ type workerSession struct {
 	rotation  *signInRotation
 	record    *workrecord.Recorder
 	author    gitauthor.Author // the workspace commits are made as
-	ensure    func() error
-	close     func()
-	prompt    func(ctx context.Context, text string, idle time.Duration) error
+	// resumed waits while a hold or pause keeps admission closed (holdWait).
+	resumed func(context.Context) error
+	live    func() bool // there is a session
+	ensure  func() error
+	close   func()
+	prompt  func(ctx context.Context, text string, idle time.Duration) error
 	// client returns the live client, or nil without a session.
 	client func() *acpclient.Client
 	// follow waits for the end of a turn the agent started by itself.
@@ -2337,9 +2422,26 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 	newSession := true   // the session does not know the work item yet
 	credRetried := false // since the last reminder
 	for {
+		// A pause: the turn starts after it, or not at all if the time is up.
+		if err := s.resumed(workCtx); err != nil {
+			switch {
+			case ctx.Err() != nil:
+				return shutdown()
+			case workCtx.Err() != nil:
+				return timeUp(false)
+			case !errors.Is(err, hold.ErrResumed):
+				return exit(1, "session start failed: %s", record.Filter(err.Error()))
+			}
+		}
+		newSession = newSession || !s.live()
 		if err := s.ensure(); err != nil {
 			if ctx.Err() != nil {
 				return shutdown()
+			}
+			if startStopped(err) {
+				s.close()
+				newSession = true
+				continue // paused since: wait again
 			}
 			if errors.Is(err, drain.ErrNoSignIn) {
 				// Copilot reads its token directly at session start, not via sync.
@@ -2408,7 +2510,7 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 		record.TurnStarted()
 		err := s.prompt(turnCtx(), promptText, cfg.IdleTurnTimeout)
 		record.TurnEnded(err == nil)
-		if sessionKept(err) {
+		if sessionKept(err) && !stoppedByHive(err) {
 			messages = "" // the agent has them; else they go with the next prompt
 		}
 		// Flush usage after every turn, including on SIGTERM (hook is detached from ctx).
@@ -2454,6 +2556,10 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 			}
 			var turn acpclient.SelfTurn
 			turn, err = s.follow(turnCtx(), cfg.IdleTurnTimeout)
+			if errors.Is(err, hold.ErrLatched) {
+				err = nil // paused since: the turn is stopped while the worker waits
+				break
+			}
 			record.TurnEnded(err == nil && !turn.Failed)
 			status := workerTurnStatus(ctx, workCtx, err)
 			if err == nil && turn.Failed {
@@ -2463,6 +2569,16 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 		}
 		if ctx.Err() != nil {
 			return shutdown()
+		}
+		if stoppedByHive(err) {
+			s.close()
+			newSession = true
+			if workCtx.Err() != nil {
+				return timeUp(false)
+			}
+			log.Printf("adjutant-acp: worker: turn cancelled by an emergency stop; starting again once agents are resumed")
+			reminder = emergencyStopNotice
+			continue
 		}
 		// Not handed in, and no retry helps: Flow can give the work item to a
 		// worker on another account.
@@ -2671,7 +2787,7 @@ func acpTurnStatus(ctx context.Context, err error, preempted bool) string {
 	switch {
 	case err == nil:
 		return hook.StatusOK
-	case ctx.Err() != nil, preempted, errors.Is(err, acpclient.ErrPromptCancelled):
+	case ctx.Err() != nil, preempted, errors.Is(err, acpclient.ErrPromptCancelled), errors.Is(err, hold.ErrInterrupted):
 		return hook.StatusCancelled
 	case errors.Is(err, acpclient.ErrIdleTimeout), errors.Is(err, context.DeadlineExceeded):
 		return hook.StatusTimeout

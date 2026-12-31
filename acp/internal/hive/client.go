@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 
+	hivev1 "github.com/Work-Fort/Proto/gen/go/workfort/hive/v1"
+
 	"github.com/Work-Fort/Adjutant/acp/internal/config"
 )
 
@@ -149,6 +151,9 @@ type ProvisioningResponse struct {
 	// or any child's environment, a URL, an argument, a log, a prompt or a
 	// note. Empty from an older Hive.
 	HandoffContextRef string `json:"-"`
+	// AgentPause is the agent's pause state at boot, nil from an older Hive and
+	// without the provisioning scope. PauseWatcher follows it from there.
+	AgentPause *hivev1.AgentPauseState `json:"-"`
 	// ShutdownHandoffPrompt asks the agent to write that note.
 	ShutdownHandoffPrompt string `json:"shutdown_handoff_prompt,omitempty"`
 	// Wakeable is true when Hive keeps a wake spec for the agent (see CanWake).

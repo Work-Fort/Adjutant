@@ -131,6 +131,10 @@ func TestWorkerOnAnthropic(t *testing.T) {
 func TestWorkerWithHive(t *testing.T) {
 	hive := func(t *testing.T, profile string) string {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/v1/agents/me/pause/watch" {
+				http.NotFound(w, r) // a Hive without agent pauses
+				return
+			}
 			if r.URL.Path != "/v1/agents/me/provisioning" {
 				t.Errorf("hive request %s %s", r.Method, r.URL.Path)
 			}
