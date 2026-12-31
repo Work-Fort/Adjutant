@@ -59,6 +59,8 @@ Because `agy` (`antigravity-cli`) and `claude-agent-acp` (via `@anthropic-ai/cla
 | `ADJUTANT_TOOLS_SOCKET` | no | `/run/adjutant-tools/tools.sock` when the runner drops privileges itself, otherwise `<state-dir>/run/adjutant-tools.sock` | Tool-only socket used by `adjutant cron`. The runner exports the path to tools; clients dial only this socket and never fall back to the drain socket |
 | `ADJUTANT_HEALTH_ADDR` | no | — (off) | Listen address of the [`/livez` endpoint](#liveness-endpoint-livez), for example `:17990` |
 | `ADJUTANT_HANDOFF_TIMEOUT` | no | `2m` | Time limit for the turn that saves a [handoff note](#handoff-note) during a drain (`<= 0` disables that turn). Needs `HIVE_URL` |
+| `ADJUTANT_RECENT_MESSAGES_MAX` | no | `20` | Most messages in the list of [recent messages](#recent-messages-after-a-restart) (`<= 0` switches the list off) |
+| `ADJUTANT_RECENT_MESSAGES_MAX_BYTES` | no | `4096` | Highest size of that list, including its introduction (`<= 0` switches it off) |
 | `ADJUTANT_SESSION_START_TIMEOUT` | no | `90s` | Time limit for each step of an agent session start (`initialize`, `session/load`, `session/new`, the model setting), each on its own. A step that runs out fails with an error naming it, e.g. `session/new did not answer within 1m30s`. `<= 0` or unparsable falls back to `90s` |
 | `ADJUTANT_CRON_MAX_SCHEDULES` | no | `10` | [Schedules](#reminders-adjutant-cron) that may exist (`<= 0` disables them; saved ones are kept but do not fire) |
 | `ADJUTANT_CRON_MIN_INTERVAL` | no | `5m` | Shortest time allowed between two firings of a repeating schedule |
@@ -342,7 +344,7 @@ A persistent agent continues its ACP session after a restart, for example an ima
 - **Saved:** `session-state.json` in the [runner state folder](#privilege-drop-at-startup) (mode `0600`) names the session with its harness, account, workspace and context window. It is written when a session starts and after each completed turn. The conversation itself is in the provider's folder, for example `/state/claude`. Both must be on an attached drive.
 - **On boot:** once Hive has accepted the agent, and if the harness, account, workspace and context window are the same, the runner sends `session/load` instead of `session/new`, sets the model again and logs `resumed ACP session <id>`. The bootstrap prompt is not sent again, so changes to it (instructions, memory) since the session began reach the agent only with its next new session. If the session never completed a turn, the bootstrap is sent. The history that the agent replays during `session/load` starts no turn, runs no hook and changes no reported model.
 - **Handoff note:** a pending [handoff note](#handoff-note) is removed, because the conversation says more. No turn starts by itself; the next prompt begins with a short notice of the restart.
-- **If it fails** (no `loadSession`, the transcript is gone, no answer in time), the runner logs one line and opens a new session with the bootstrap and the handoff note.
+- **If it fails** (no `loadSession`, the transcript is gone, no answer in time), the runner logs one line and opens a new session with the bootstrap, the handoff note and the [recent messages](#recent-messages-after-a-restart).
 - **Forgotten:** the session is dropped, and the next one is new, when a profile change needs a new session (harness, account, context window, Claude Code version, a model the live session does not take), when Hive rejects the agent's authorization, when a failed turn or a Flow hold resets the session, and when another runtime takes over. A stop, a drain, sleep and a rotated sign-in keep it.
 
 Flow workers never save or resume a session.
@@ -390,6 +392,21 @@ An older Hive without these endpoints is logged once and the runner restarts wit
 | `0` | Stopped by `SIGTERM`/`SIGINT` (a VM stop, a rolling update) |
 | `1`, `2` | It could not boot: a configuration error, or the Hive agent record is for another runtime (the log says which) |
 | `75` | It [went to sleep](#sleep-when-idle) after its idle time; not a failure. A wake starts it again |
+
+## Recent messages after a restart
+
+When a persistent agent starts with a new session (`session/new`), its first turn has a short list of earlier Sharkfin messages, so that the agent knows which conversations it was in. This happens when the agent program cannot load sessions, `session/load` failed, or the harness or account changed. With a [handoff note](#handoff-note) the list is added to the resume turn. Without one, for example after a crash, it waits for the first message or reminder: the list never starts a turn. A [resumed session](#resuming-the-session-after-a-restart) gets no list, and Sharkfin is not asked for one.
+
+Each line has the message's `#channel#seq`, sender, timestamp and first 120 characters, never the full text. The list says that these are not new requests, and ends with the `sharkfin history` command for reading more. It comes after the bootstrap and before the new messages.
+
+- **Which messages:** the agent's own, and those that mention it or a role handle it holds, from the channels in `sharkfin watch list` except those at level `none`. All direct messages count, too. The last 200 messages of each channel are searched. There is no maximum age. Messages from service accounts, such as CI and release notices, are left out.
+- **Limits:** the newest `ADJUTANT_RECENT_MESSAGES_MAX` messages that fit in `ADJUTANT_RECENT_MESSAGES_MAX_BYTES`, oldest first.
+- **New messages are not listed:** neither those saved for a turn nor those Sharkfin had yet to deliver at boot. The runner recognises the latter by the cursor in `sharkfin-watch.state`. Reading the history moves no cursor.
+- **Direct messages and channels that are not watched:** Sharkfin also delivers direct messages, and mentions from public channels the agent does not watch. `sharkfin watch list` shows neither, so the runner finds them by replaying what Sharkfin delivered in the last 1000 message IDs (of all channels together) up to the cursor, with `sharkfin watch --once --no-state --since <id>`. This takes at most 2.5 seconds, changes no cursor and takes no messages away from the agent. Conversations that had no delivery in that range are left out, as are all of these without a saved cursor.
+- **Failed first turn:** it ends its session, so the next session gets the same list again, until a turn completes. New sessions later on, for example after a failed turn or a profile change, get none.
+- **Failures:** all calls together may take 5 seconds. Channels that fail are left out and logged, without message contents. If the replay fails, that is logged too, and the watched channels are still listed. In every case the runner starts as usual.
+
+Ephemeral Flow workers get no list. The runner does not save the list.
 
 ## Turn state in Sharkfin
 

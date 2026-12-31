@@ -23,6 +23,10 @@ import (
 // until SIGTERM. Each message gets the next global ID, saved in the state file
 // before it is printed. A replay without a state file has nothing to return.
 const fakeSharkfin = `#!/usr/bin/env bash
+case "$1 $2" in
+  "watch list" | "handle list") cat "$FAKE_RECENT/$1-list.json" 2>/dev/null || echo '[]'; exit 0 ;;
+  "history "*) echo "$*" >> "$FAKE_RECENT/calls"; cat "$FAKE_RECENT/$2.json"; exit ;;
+esac
 if [ "$1" = handle ]; then echo "$2 $3" >> "$FAKE_HANDLE_LOG"; echo '{}'; exit 0; fi
 if [ "$1" = set-state ]; then shift; echo "$*" >> "$FAKE_STATE_LOG"; exit 0; fi
 if [ "$1" = metadata ]; then echo "$4" >> "$FAKE_STATE_LOG.metadata"; [ ! -e "$FAKE_STATE_LOG.fail" ]; exit; fi
@@ -99,6 +103,7 @@ done
 type daemonHarness struct {
 	t                                                *testing.T
 	root, state, spool, handleLog, hookLog, stateLog string
+	recent                                           string // what the fake sharkfin lists
 	exit                                             chan int
 }
 
@@ -109,12 +114,15 @@ func newDaemon(t *testing.T, extraEnv map[string]string) *daemonHarness {
 		t: t, root: w.root,
 		state:     filepath.Join(w.root, "state"),
 		spool:     filepath.Join(w.root, "spool"),
+		recent:    filepath.Join(w.root, "recent"),
 		handleLog: filepath.Join(w.root, "handles.log"),
 		hookLog:   filepath.Join(w.root, "daemon-hook.log"),
 		stateLog:  filepath.Join(w.root, "states.log"),
 	}
-	if err := os.Mkdir(h.spool, 0o700); err != nil {
-		t.Fatal(err)
+	for _, dir := range []string{h.spool, h.recent} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for name, body := range map[string]string{
 		"sharkfin": fakeSharkfin,
@@ -127,6 +135,7 @@ func newDaemon(t *testing.T, extraEnv map[string]string) *daemonHarness {
 	}
 	t.Setenv("FAKE_DIR", w.root)
 	t.Setenv("FAKE_SPOOL", h.spool)
+	t.Setenv("FAKE_RECENT", h.recent)
 	t.Setenv("FAKE_HANDLE_LOG", h.handleLog)
 	t.Setenv("FAKE_STATE_LOG", h.stateLog)
 	t.Setenv("ADJUTANT_SHARKFIN_HANDLE", "tester")

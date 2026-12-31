@@ -423,9 +423,15 @@ func run() (exitCode int) {
 			sessions.clear("another runtime takes over") // and goes on without it
 		}
 	}()
+	// recent is the list of recent messages for the first turn after a boot
+	// that opened a new session (coldBoot): nil (empty) in worker mode, for a
+	// session that was resumed, and once a turn had it.
+	var recent *watch.Recent
+	coldBoot := false
 	const rejected = "Hive rejected the agent's authorization"
 	revokeHandoff := func() {
 		handoffRevoked = true
+		recent = nil
 		sessions.clear(rejected)
 	}
 	hookAgent := resolvePromptDoneAgent(cfg, prov)
@@ -873,6 +879,14 @@ func run() (exitCode int) {
 		if sentBootstrap {
 			noteSuperseded()
 		}
+		if sessionStarts == 0 {
+			coldBoot = !resumed
+			if coldBoot {
+				recent.Start(ctx)
+			} else {
+				recent = nil // the conversation has them
+			}
+		}
 		sessionStarts++
 		ctl.SetBoot(drain.Boot{ProfileRevision: cfg.ProfileRevision, Ready: true})
 		applied.Report(ctx, appliedProfile(cfg))
@@ -1054,6 +1068,7 @@ func run() (exitCode int) {
 			}
 			revokeHandoff = func() {
 				note.Revoke()
+				recent = nil
 				sessions.clear(rejected)
 			}
 			if sentBootstrap { // with a profile, the session runs already
@@ -1110,8 +1125,9 @@ func run() (exitCode int) {
 	}
 
 	sharkfinHandle := watch.ResolveHandle(agentName, cfg.SharkfinHandle, cfg.SharkfinHandleSet)
-	if ctx.Err() == nil {
-		watch.ClaimHandle(ctx, cfg.SharkfinBin, sharkfinHandle, log.Printf)
+	heldHandle := ""
+	if ctx.Err() == nil && watch.ClaimHandle(ctx, cfg.SharkfinBin, sharkfinHandle, log.Printf) {
+		heldHandle = sharkfinHandle
 	}
 
 	// reloadProfile applies a profile saved in Hive with apply_immediately:
@@ -1340,6 +1356,22 @@ func run() (exitCode int) {
 	// Read now: a profile reload replaces cfg while the watch runs. A Hive
 	// profile does not change these settings.
 	sharkfinBin, watchBurst, stateDir, preemptGrace := cfg.SharkfinBin, cfg.WatchBurst, cfg.StateDir, cfg.PreemptGrace
+	// With a Hive profile the session runs already; else it starts below, after
+	// the watch loop moved the cursor.
+	if sessionStarts == 0 || coldBoot {
+		recent = watch.NewRecent(watch.RecentOptions{
+			SharkfinBin: sharkfinBin,
+			StateDir:    stateDir,
+			Names:       []string{agentName, prov.Agent.ID},
+			Handle:      heldHandle,
+			MaxMessages: cfg.RecentMessagesMax,
+			MaxBytes:    cfg.RecentMessagesMaxBytes,
+			Logf:        logf,
+		})
+	}
+	if coldBoot {
+		recent.Start(ctx)
+	}
 	var watchWG sync.WaitGroup
 	watchWG.Add(1)
 	go func() {
@@ -1659,7 +1691,9 @@ func run() (exitCode int) {
 
 			promptText := turnBurst
 			if !sentBootstrap {
-				promptText = firstPrompt(note.Extend(bootstrap), note.Pending(), turnBurst, midTurnNotice(midTurn, burst))
+				// Again after a failed turn: its session, which had the list, is gone.
+				list := recent.Text(burst + "\n" + kept.Messages() + "\n" + inbox.Pending())
+				promptText = firstPrompt(note.Extend(bootstrap), note.Pending(), list, turnBurst, midTurnNotice(midTurn, burst))
 			}
 
 			turnCtx, cancel := context.WithTimeout(ctx, cfg.PromptTimeout)
@@ -1701,7 +1735,7 @@ func run() (exitCode int) {
 			runPromptDone(ctx, cfg, agentName, hookAgent, time.Since(turnStarted), acpTurnStatus(ctx, err, guard.preempted.Load()), err)
 			if err == nil {
 				_ = guard.takePreempted()
-				sentBootstrap = true
+				sentBootstrap, recent = true, nil
 				sessions.save(cfg, activeSessionID, true)
 				completed = true
 				keep = ""
@@ -1715,7 +1749,7 @@ func run() (exitCode int) {
 				return 0
 			}
 			if errors.Is(err, acpclient.ErrPromptCancelled) && guard.takePreempted() {
-				sentBootstrap = true
+				sentBootstrap, recent = true, nil
 				sessions.save(cfg, activeSessionID, true)
 				redirected = true
 				keep = ""
@@ -1900,12 +1934,16 @@ func clientCapabilities(cfg config.Config) map[string]any {
 }
 
 // firstPrompt builds the prompt opening a session: the bootstrap, then the
-// resume instruction (while a handoff note is pending) and any messages,
-// preceded by notice (see midTurnNotice) when it is not "".
-func firstPrompt(bootstrap string, resume bool, burst, notice string) string {
+// resume instruction (while a handoff note is pending), the list of recent
+// messages and any new messages, preceded by notice (see midTurnNotice) when it
+// is not "".
+func firstPrompt(bootstrap string, resume bool, recent, burst, notice string) string {
 	out := bootstrap + "\n\n---"
 	if resume {
 		out += "\n\n" + handoff.ResumePrompt
+	}
+	if recent != "" {
+		out += "\n\n" + recent
 	}
 	if burst != "" {
 		if notice != "" {

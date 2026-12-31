@@ -210,6 +210,12 @@ type Config struct {
 	CronMinInterval    time.Duration
 	CronMaxPromptBytes int
 
+	// RecentMessagesMax and RecentMessagesMaxBytes limit the list of recent
+	// Sharkfin messages in the first turn of a new session after a restart
+	// (<= 0 disables it).
+	RecentMessagesMax      int
+	RecentMessagesMaxBytes int
+
 	GitRepo       string
 	GitBranch     string
 	GitSSHKeyFile string
@@ -461,6 +467,9 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		CronMaxSchedules:   envInt(getenv, "ADJUTANT_CRON_MAX_SCHEDULES", 10),
 		CronMinInterval:    envPositiveDuration(getenv, "ADJUTANT_CRON_MIN_INTERVAL", 5*time.Minute),
 		CronMaxPromptBytes: envInt(getenv, "ADJUTANT_CRON_MAX_PROMPT_BYTES", 8<<10),
+
+		RecentMessagesMax:      envInt(getenv, "ADJUTANT_RECENT_MESSAGES_MAX", 20),
+		RecentMessagesMaxBytes: envInt(getenv, "ADJUTANT_RECENT_MESSAGES_MAX_BYTES", 4096),
 
 		GitRepo:       strings.TrimSpace(getenv("ADJUTANT_GIT_REPO")),
 		GitBranch:     strings.TrimSpace(getenv("ADJUTANT_GIT_BRANCH")),
