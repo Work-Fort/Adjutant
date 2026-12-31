@@ -437,6 +437,7 @@ func run() (exitCode int) {
 	}
 
 	var signIn *signInWait
+	var rotation *signInRotation
 	// creds remembers the shared credentials copied for this runner, so that an
 	// agent's own rewrite of its copy (agy refreshes its token on every run) is
 	// not taken for a new shared sign-in.
@@ -445,6 +446,7 @@ func run() (exitCode int) {
 	var record *workrecord.Recorder // nil (does nothing) unless this is a worker
 	if cfg.WorkerMode() {
 		signIn = &signInWait{left: workerSignInWait}
+		rotation = &signInRotation{}
 		record = newWorkRecord(cfg)
 		if sink := flowclient.WorkerTrace(ctx, cfg.FlowWorkItemID, record.Secret); sink != nil {
 			trace = &sessionTrace{sink: sink, handIn: cfg.FlowTemplate.HandIn}
@@ -647,6 +649,7 @@ func run() (exitCode int) {
 			hookAgent = resolvePromptDoneAgent(cfg, refreshed)
 			bootstrap = compose(refName, refreshed)
 		}
+		rotation.sessionStarting(cfg)
 		if _, err := syncWorkerCredentials(cfg, creds); err != nil {
 			return fmt.Errorf("sync shared credentials: %w", err)
 		}
@@ -866,8 +869,19 @@ func run() (exitCode int) {
 			return exitLimitReached(record, cfg, err)
 		}
 		// A worker does not wait for another sign-in once the provider refused
-		// this one. Shared credentials are synced again for one more attempt.
+		// this one, only for its file to be replaced. Without that wait, shared
+		// credentials are synced again for one more attempt.
 		if refused := cfg.WorkerMode() && startFailureReason(err) == drain.ReasonSignIn; ctx.Err() == nil && refused {
+			if rotation.waits(cfg) {
+				if rotation.next(ctx, cfg) {
+					continue
+				}
+				if ctx.Err() != nil {
+					log.Printf("adjutant-acp: shutting down")
+					return 0
+				}
+				return exitSignInRefused(record, cfg, err)
+			}
 			if startRefused || !hasSharedCredentials(cfg) {
 				return exitSignInRefused(record, cfg, err)
 			}
@@ -967,6 +981,7 @@ func run() (exitCode int) {
 		return runWorker(ctx, cfg, agentName, workerSession{
 			hookAgent: hookAgent,
 			signIn:    signIn,
+			rotation:  rotation,
 			creds:     creds,
 			record:    record,
 			trace:     trace,
@@ -1881,6 +1896,7 @@ type workerSession struct {
 	hookAgent promptDoneAgent // the prompt_done hook's agent slug, display name and ID
 	bootstrap func() string
 	signIn    *signInWait
+	rotation  *signInRotation
 	record    *workrecord.Recorder
 	author    gitauthor.Author // the workspace commits are made as
 	ensure    func() error
@@ -2207,6 +2223,15 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 				return exitLimitReached(record, cfg, err)
 			}
 			if startFailureReason(err) == drain.ReasonSignIn {
+				if s.rotation.waits(cfg) {
+					if s.rotation.next(workCtx, cfg) {
+						continue
+					}
+					if ctx.Err() != nil {
+						return shutdown()
+					}
+					return exitSignInRefused(record, cfg, err)
+				}
 				if credRetried || !hasSharedCredentials(cfg) {
 					return exitSignInRefused(record, cfg, err)
 				}
@@ -2327,11 +2352,26 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 			}
 			reprompts++
 			credRetried = false
+			s.rotation.turnCompleted()
 			reminder = tpl.ContinuePrompt(itemID, step, reprompts, maxWorkerReprompts, runningTasks(s.client()))
 			log.Printf("adjutant-acp: worker: turn ended but work item %s is still at step %s; prompting the agent to continue (%d/%d)", itemID, step, reprompts, maxWorkerReprompts)
 			continue
 		}
 
+		if s.rotation.waits(cfg) && failureReason(err, drain.ReasonPromptFailed) == drain.ReasonSignIn {
+			if s.rotation.spent() {
+				record.Finish() // this is the end, and closing the session can take a while
+			}
+			s.close()
+			newSession = true
+			if s.rotation.next(workCtx, cfg) {
+				continue
+			}
+			if ctx.Err() != nil {
+				return shutdown()
+			}
+			return exitSignInRefused(record, cfg, err)
+		}
 		if errors.Is(err, acpclient.ErrIdleTimeout) || credRetried || !retrySharedPrompt(cfg, err) {
 			record.Finish() // this is the end, and closing the session can take a while
 		}

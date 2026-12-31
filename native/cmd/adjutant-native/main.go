@@ -599,7 +599,10 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 	skippedHandoff := func(context.Context) (string, error) { return "", errHandoffSkipped }
 	if oneShot {
 		log.Printf("adjutant-native: running one-shot prompt as %s (provider=%s, harness=%s, model=%s, workspace=%s, bytes=%d)", agentName, cfg.Provider, cfg.Harness, model, cfg.Workspace, len(oneShotPrompt))
+		rotation := &signInRotation{withdraw: runner.Withdraw}
+		runner.SetAcceptedFunc(func() { rotation.accepted(cfg) })
 		turn := func(turnCtx context.Context, prompt string) (string, error) {
+			rotation.turnStarting(cfg)
 			started := time.Now()
 			var reply string
 			var err error
@@ -625,7 +628,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 			runner.SetObserver(&recordObserver{ctx: ctx, record: record, trace: trace, handIn: cfg.FlowTemplate.HandIn})
 			background := openWorkerJobs(cfg, bashEnv, record, logf)
 			defer background.Close()
-			return runFlowWorker(ctx, cfg, workItem, oneShotPrompt, model, author, background, record, trace, reporter, turn, runner.SetNoticeFunc, runner.SetHoldFunc)
+			return runFlowWorker(ctx, cfg, workItem, oneShotPrompt, model, author, background, record, trace, reporter, rotation, turn, runner.SetNoticeFunc, runner.SetHoldFunc)
 		}
 		reply, err := turn(ctx, oneShotPrompt)
 		if err != nil {

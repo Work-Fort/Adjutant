@@ -422,6 +422,9 @@ type Config struct {
 	WebhookErr     error
 	WorkerTimeout  time.Duration
 	WorkerTaskWait time.Duration // for background jobs after a turn
+	// WorkerAuthRetryWait is how long a worker whose sign-in was refused waits
+	// for its credential file to be replaced; 0: it does not wait.
+	WorkerAuthRetryWait time.Duration
 	// WorkerWrapup is the last turn after WorkerTimeout, to save the work;
 	// 0 turns it and the runner's own save off.
 	WorkerWrapup time.Duration
@@ -722,18 +725,19 @@ func parse(lookup func(string) (string, bool)) (Config, error) {
 		BgMaxTimeout:  envPositiveDuration(getenv, "ADJUTANT_BG_MAX_TIMEOUT", 2*time.Hour),
 		BgLogMaxBytes: envInt(getenv, "ADJUTANT_BG_LOG_MAX_BYTES", 10<<20),
 
-		FlowInstanceID:    strings.TrimSpace(getenv("FLOW_INSTANCE_ID")),
-		FlowBin:           envString(getenv, "ADJUTANT_FLOW_BIN", "flow"),
-		FlowRetryAttempts: envInt(getenv, "ADJUTANT_FLOW_RETRY_ATTEMPTS", 5),
-		FlowRetryInterval: envDuration(getenv, "ADJUTANT_FLOW_RETRY_INTERVAL", 2*time.Second),
-		WorkerTimeout:     envDuration(getenv, "ADJUTANT_WORKER_TIMEOUT", 45*time.Minute),
-		WorkerTaskWait:    envDuration(getenv, "ADJUTANT_WORKER_TASK_WAIT", 10*time.Minute),
-		WorkerWrapup:      max(0, envDuration(getenv, "ADJUTANT_WORKER_WRAPUP", 5*time.Minute)),
-		TurnBudget:        max(0, envDuration(getenv, "ADJUTANT_TURN_BUDGET", 0)),
-		TurnWrapup:        max(0, envDuration(getenv, "ADJUTANT_TURN_WRAPUP", 3*time.Minute)),
-		SleepAfter:        max(0, envDuration(getenv, "ADJUTANT_SLEEP_AFTER", 0)),
-		StopSaveTimeout:   max(0, envDuration(getenv, "ADJUTANT_STOP_SAVE_TIMEOUT", 45*time.Second)),
-		WorkerRecord:      workrecord.Enabled(getenv(workrecord.EnvName)),
+		FlowInstanceID:      strings.TrimSpace(getenv("FLOW_INSTANCE_ID")),
+		FlowBin:             envString(getenv, "ADJUTANT_FLOW_BIN", "flow"),
+		FlowRetryAttempts:   envInt(getenv, "ADJUTANT_FLOW_RETRY_ATTEMPTS", 5),
+		FlowRetryInterval:   envDuration(getenv, "ADJUTANT_FLOW_RETRY_INTERVAL", 2*time.Second),
+		WorkerTimeout:       envDuration(getenv, "ADJUTANT_WORKER_TIMEOUT", 45*time.Minute),
+		WorkerTaskWait:      envDuration(getenv, "ADJUTANT_WORKER_TASK_WAIT", 10*time.Minute),
+		WorkerAuthRetryWait: max(0, envDuration(getenv, "ADJUTANT_WORKER_AUTH_RETRY_WAIT", 30*time.Second)),
+		WorkerWrapup:        max(0, envDuration(getenv, "ADJUTANT_WORKER_WRAPUP", 5*time.Minute)),
+		TurnBudget:          max(0, envDuration(getenv, "ADJUTANT_TURN_BUDGET", 0)),
+		TurnWrapup:          max(0, envDuration(getenv, "ADJUTANT_TURN_WRAPUP", 3*time.Minute)),
+		SleepAfter:          max(0, envDuration(getenv, "ADJUTANT_SLEEP_AFTER", 0)),
+		StopSaveTimeout:     max(0, envDuration(getenv, "ADJUTANT_STOP_SAVE_TIMEOUT", 45*time.Second)),
+		WorkerRecord:        workrecord.Enabled(getenv(workrecord.EnvName)),
 
 		CronMaxSchedules:   envInt(getenv, "ADJUTANT_CRON_MAX_SCHEDULES", 10),
 		CronMinInterval:    envPositiveDuration(getenv, "ADJUTANT_CRON_MIN_INTERVAL", 5*time.Minute),

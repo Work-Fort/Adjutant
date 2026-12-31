@@ -128,9 +128,10 @@ const maxWorkerReprompts = 5
 // is only in the record: Flow also keeps stdout, where nothing would filter it.
 // setNotice registers what the agent is told before its next model call.
 // setHold registers what refuses a bash command (a hand-in held for Sharkfin
-// messages). reporter delivers the hand-in report (nil: none). author is the
+// messages). rotation waits for a replaced key file after a refused sign-in.
+// reporter delivers the hand-in report (nil: none). author is the
 // git author the runner saves the workspace as.
-func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt, model string, author gitauthor.Author, background *workerJobs, record *workrecord.Recorder, trace *flowclient.Trace, reporter *handinreport.Sender, turn func(context.Context, string) (string, error), setNotice func(func(int) string), setHold func(func(string) string)) int {
+func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt, model string, author gitauthor.Author, background *workerJobs, record *workrecord.Recorder, trace *flowclient.Trace, reporter *handinreport.Sender, rotation *signInRotation, turn func(context.Context, string) (string, error), setNotice func(func(int) string), setHold func(func(string) string)) int {
 	logf := func(format string, args ...any) { log.Printf("adjutant-native: worker: "+format, args...) }
 	tpl := cfg.FlowTemplate
 	flowOpts := worker.Options{
@@ -368,7 +369,7 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt, model
 			logf("80%% of the worker timeout (%s) passed; warning the agent", cfg.WorkerTimeout)
 		}
 		prompt = warner.Add(strings.TrimSpace(takeMessages(false) + "\n\n" + prompt))
-		messages = "" // a failed turn ends the worker
+		messages = "" // a failed turn ends the worker, or is retried with the same prompt
 		record.TurnStarted()
 		answer, err := turn(workCtx, prompt)
 		record.TurnEnded(err == nil)
@@ -394,6 +395,13 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt, model
 		case errors.As(err, &limit):
 			return finishLimit(limit)
 		case failureReason(err) == drain.ReasonSignIn:
+			if again, ok := rotation.next(workCtx, cfg, prompt); ok {
+				prompt = again
+				continue
+			}
+			if ctx.Err() != nil {
+				return shutdown()
+			}
 			record.Finish()
 			// The last line has no provider output.
 			logf("the provider answered: %s", record.Filter(healthDetail(cfg, err)))
