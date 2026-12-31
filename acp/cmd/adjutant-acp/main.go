@@ -312,8 +312,8 @@ func run() (exitCode int) {
 		defer livez.Serve(cfg.HealthAddr, &live, logf).Close()
 	}
 	// Phones Nexus lends to the VM: offer them to adb before the agent starts,
-	// which then inherits NEXUS_DEVICE_ADB, ANDROID_SERIAL,
-	// NEXUS_DEVICE_SERIAL and NEXUS_DEVICE_BROWSER.
+	// which then inherits NEXUS_DEVICE_ADB, NEXUS_DEVICE_SERIAL and
+	// NEXUS_DEVICE_BROWSER, but no ANDROID_SERIAL: it would go stale.
 	// Phones lent or taken back later are followed in the background.
 	// adb connects a phone only when a command uses it. A persistent runner
 	// disconnects it again between turns, a worker when it exits.

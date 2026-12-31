@@ -165,7 +165,8 @@ Both images ship `adb` (Fedora `android-tools`). Nexus can lend a phone to a VM 
 
 - lists each lent phone in `adb devices`, connected or not;
 - ends the connection of a phone that is no longer lent. It never disconnects an address that you connected yourself;
-- sets `NEXUS_DEVICE_ADB` and `ANDROID_SERIAL` when exactly one phone is lent, and removes them otherwise. An `ANDROID_SERIAL` you set yourself is kept.
+- sets `NEXUS_DEVICE_ADB` when exactly one phone is lent, and removes it otherwise;
+- leaves `ANDROID_SERIAL` unset, and removes one that equals `NEXUS_DEVICE_ADB` at startup. `adb` finds a single lent phone without it, also after the phone comes back on another port. An `ANDROID_SERIAL` you set yourself is kept.
 
 **Connections:** a phone can be lent to several VMs, but only one at a time can be connected. The runner therefore connects a phone when a command first uses it (`adb shell`, `adb install`), without any extra step for the agent:
 
@@ -182,7 +183,7 @@ A missing or invalid snapshot means that no phone is lent. One bad `adb` entry m
 
 **Tools and the key:** with the UID split, tools (UID 1000) can use the server and the lent phones, but not read the key: the share must be `999:999` with mode `0500` for the folder and `0400` for both files. `TestRootADBKeyIsolation` (job suites `native-root` and `acp-root`) checks this with a synthetic key.
 
-**Running processes:** a program gets the variables when it starts. `adjutant-native` starts each command with the current values. In `adjutant-acp` the coding agent keeps the values from its own start until its next restart, but the proxy is shared, so `adb devices` always shows the current phones.
+**Running processes:** a program gets the variables when it starts. `adjutant-native` starts each command with the current values. In `adjutant-acp` the coding agent keeps the values from its own start until its next restart, but the proxy is shared, so `adb devices` always shows the current phones, and `adb shell` reaches a single lent phone even if its port has changed.
 
 A failed connect is not fatal. Leasing, the tunnel and authorization belong to Nexus, Scope and Hive.
 

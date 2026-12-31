@@ -347,8 +347,8 @@ func TestOnDemandADBListingDoesNotConnect(t *testing.T) {
 	if got := v.ask("host:kill"); !strings.HasPrefix(got, "FAIL ") {
 		t.Fatalf("host:kill: %q", got)
 	}
-	// Tools select the phone, and the serial port, without a connection.
-	v.wantEnv(SerialEnv, p.addr)
+	// Tools find the phone, and the serial port, without a connection.
+	v.wantEnv(SerialEnv, "")
 	v.wantEnv(AddrEnv, p.addr)
 	v.wantEnv(SerialAddrEnv, serialA)
 
@@ -583,7 +583,8 @@ func TestOnDemandADBWithoutKey(t *testing.T) {
 func TestOnDemandADBNewLease(t *testing.T) {
 	p := newLentPhone(t)
 	v := newVM(t, map[string]string{AddrEnv: p.addr}, "") // no snapshot yet
-	v.wantEnv(SerialEnv, p.addr)
+	v.wantEnv(SerialEnv, "")
+	v.wantEnv(AddrEnv, p.addr)
 	c, r := v.open("host:transport:" + p.addr)
 	v.write(snap(1, lent(p.addr)))
 	v.eventually("the snapshot is read", func() bool {
@@ -596,6 +597,62 @@ func TestOnDemandADBNewLease(t *testing.T) {
 	wantEOF(t, c, r)
 	v.eventually("the old connection ends", func() bool { return v.count("disconnect") == 1 })
 	v.open("host:transport:" + p.addr)
+}
+
+// A program keeps the variables of its start, so none may name the port of a
+// phone that comes back on another one.
+func TestOnDemandADBFollowsPortChangeWithoutAndroidSerial(t *testing.T) {
+	// use opens a shell the way adb does without ANDROID_SERIAL.
+	use := func(t *testing.T, v *vm, p *lentPhone) {
+		t.Helper()
+		c, _ := v.open("host:transport-any")
+		if p.connections() != 1 || v.count("connect "+p.addr) != 1 {
+			t.Fatalf("%d connections to %s, calls %q", p.connections(), p.addr, readCalls(t, v.calls))
+		}
+		c.Close()
+	}
+	for _, tc := range []struct {
+		name      string
+		inherited bool // the container has both variables for port A
+		snapshot  bool // there is a snapshot at boot
+		serial    string
+	}{
+		{name: "snapshot", snapshot: true},
+		{name: "inherited", inherited: true},
+		{name: "inherited with snapshot", inherited: true, snapshot: true},
+		{name: "external serial", snapshot: true, serial: "mine"},
+		{name: "external serial, inherited address", inherited: true, serial: "mine"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, b := newLentPhone(t), newLentPhone(t)
+			vars := map[string]string{}
+			if tc.inherited {
+				vars[AddrEnv], vars[SerialEnv] = a.addr, a.addr
+			}
+			if tc.serial != "" {
+				vars[SerialEnv] = tc.serial
+			}
+			first := ""
+			if tc.snapshot {
+				first = snap(1, lent(a.addr))
+			}
+			v := newVM(t, vars, first)
+			v.wantEnv(SerialEnv, tc.serial)
+			v.wantEnv(AddrEnv, a.addr)
+			use(t, v, a)
+
+			v.write(snap(2, lent(b.addr)))
+			v.eventually("the phone moves", func() bool { return v.front.isLent(b.addr) && !v.front.isLent(a.addr) })
+			v.wantEnv(SerialEnv, tc.serial)
+			v.wantEnv(AddrEnv, b.addr)
+			use(t, v, b)
+
+			v.write(snap(3))
+			v.eventually("the phone is taken back", func() bool { return len(v.front.lent()) == 0 })
+			v.wantEnv(SerialEnv, tc.serial)
+			v.wantEnv(AddrEnv, "")
+		})
+	}
 }
 
 func TestOnDemandADBCloseLeaksNothing(t *testing.T) {
