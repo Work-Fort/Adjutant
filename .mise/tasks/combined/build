@@ -6,7 +6,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../../.."
 
 build_args=(--build-arg "ADJUTANT_VERSION=${ADJUTANT_VERSION:-$(git describe --tags --always --dirty 2>/dev/null || true)}")
-for arg in SHARKFIN_IMAGE HIVE_IMAGE COMBINE_IMAGE FLOW_IMAGE; do
+for arg in SHARKFIN_IMAGE HIVE_IMAGE COMBINE_IMAGE FLOW_IMAGE STARPORT_IMAGE; do
   if [ -n "${!arg:-}" ]; then
     build_args+=(--build-arg "${arg}=${!arg}")
   fi

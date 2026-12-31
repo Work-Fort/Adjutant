@@ -243,7 +243,7 @@ var streamErrorCodes = []string{
 
 // Names (in upper case) of variables that never go to the VM.
 var (
-	secretEnvPrefixes = []string{"ADJUTANT_", "ALLOT_", "COMBINE_", "FLOW_", "HIVE_", "NEXUS_", "SHARKFIN_"}
+	secretEnvPrefixes = []string{"ADJUTANT_", "ALLOT_", "COMBINE_", "FLOW_", "HIVE_", "NEXUS_", "SHARKFIN_", "STARPORT_"}
 	secretEnvSuffixes = []string{
 		"_API_KEY", "_API_KEY_FILE", "_TOKEN", "_TOKEN_FILE", "_CREDENTIALS_FILE", "_PASSWORD", "_SECRET", "_PRIVATE_KEY",
 	}

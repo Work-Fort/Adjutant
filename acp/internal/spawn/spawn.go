@@ -128,6 +128,11 @@ var toolAllow = []string{
 	"SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE",
 	// the runner's tool-only socket (`adjutant cron`)
 	"ADJUTANT_TOOLS_SOCKET",
+	// The agent's own Starport address and sign-in. By name, not by prefix: the
+	// other STARPORT_* are settings of the Starport service, not of its CLI.
+	"STARPORT_URL", "STARPORT_PYLON_URL", "STARPORT_CATALOG_URL", "STARPORT_CATALOG_ID",
+	"STARPORT_TOKEN", "STARPORT_TOKEN_FILE", "STARPORT_CREDENTIALS_FILE",
+	"STARPORT_CA_CERT", "STARPORT_CLIENT_CERT", "STARPORT_CLIENT_KEY",
 	// Devices a tool may drive (NEXUS_DEVICE_ADB, NEXUS_DEVICE_SERIAL and
 	// NEXUS_DEVICE_BROWSER are covered by NEXUS_). The ADB
 	// key stays with the runner, whose adb server the tools use.
@@ -175,6 +180,18 @@ var toolNoInherit = []string{
 	"XDG_RUNTIME_DIR",
 }
 
+// senderMetadataEnv names the file with the agent's own metadata that the runner
+// writes for the sharkfin CLI.
+const senderMetadataEnv = "SHARKFIN_SENDER_METADATA_FILE"
+
+// senderOverride reports whether name would make a CLI act as somebody else,
+// such as the sender of a chat message. An agent only ever acts as itself, so no
+// child gets one. senderMetadataEnv describes the agent itself, but only as an
+// explicit value of the runner: an inherited one is dropped, too.
+func senderOverride(name string, inherited bool) bool {
+	return strings.HasPrefix(name, "SHARKFIN_SENDER_") && (inherited || name != senderMetadataEnv)
+}
+
 // noBus points every tool away from a session bus, so headless tools never
 // block on a keyring and never see the runner's bus.
 const noBus = "DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent"
@@ -191,8 +208,9 @@ func AllowPrefixForTesting(prefixes ...string) (restore func()) {
 	return func() { testPrefixes = old }
 }
 
-// serviceSettings are the WorkFort services' variables among toolAllowPrefix.
-var serviceSettings = []string{"SHARKFIN_", "FLOW_", "COMBINE_", "HIVE_", "NEXUS_"}
+// serviceSettings are the WorkFort services' variables among toolAllow and
+// toolAllowPrefix.
+var serviceSettings = []string{"SHARKFIN_", "FLOW_", "COMBINE_", "HIVE_", "NEXUS_", "STARPORT_"}
 
 var withholdServices atomic.Bool
 
@@ -203,7 +221,7 @@ func WithholdServices() { withholdServices.Store(true) }
 
 // ToolAllowed reports whether an inherited variable reaches a tool.
 func ToolAllowed(name string) bool {
-	if slices.Contains(toolDeny, name) || slices.Contains(toolNoInherit, name) {
+	if slices.Contains(toolDeny, name) || slices.Contains(toolNoInherit, name) || senderOverride(name, true) {
 		return false
 	}
 	if withholdServices.Load() && slices.ContainsFunc(serviceSettings, func(p string) bool { return strings.HasPrefix(name, p) }) {
@@ -236,7 +254,7 @@ func ToolInherited(parent []string, drop ...string) []string {
 // ToolEnv is the whole environment of a tool child built from parent.
 func ToolEnv(parent []string, opts Options) []string {
 	if opts.Environ != nil {
-		return append(withoutNames(opts.Environ, toolDeny), noBus)
+		return append(withoutDenied(opts.Environ), noBus)
 	}
 	// With a Base, the inherited part comes from Base alone (below), so a name
 	// the caller removed from its copy of os.Environ() stays out even when it
@@ -252,7 +270,7 @@ func ToolEnv(parent []string, opts Options) []string {
 		for _, kv := range parent {
 			inherited[kv] = true
 		}
-		for _, kv := range withoutNames(opts.Base, toolDeny) {
+		for _, kv := range withoutDenied(opts.Base) {
 			name, _, _ := strings.Cut(kv, "=")
 			if name == "HOME" && inherited[kv] {
 				continue
@@ -262,7 +280,7 @@ func ToolEnv(parent []string, opts Options) []string {
 			}
 		}
 	}
-	env = append(env, withoutNames(opts.Env, toolDeny)...)
+	env = append(env, withoutDenied(opts.Env)...)
 	env = append(env, noBus)
 	return dedup(env)
 }
@@ -302,9 +320,9 @@ func RunnerEnv(parent []string, opts Options) []string {
 	if opts.Environ != nil {
 		src = opts.Environ
 	}
-	keep := func(kv string) bool {
+	keep := func(kv string, inherited bool) bool {
 		name, _, _ := strings.Cut(kv, "=")
-		if strings.HasPrefix(name, "LD_") || strings.HasPrefix(name, "GIT_") || name == "PATH" || name == HandoffProofEnv {
+		if strings.HasPrefix(name, "LD_") || strings.HasPrefix(name, "GIT_") || name == "PATH" || name == HandoffProofEnv || senderOverride(name, inherited) {
 			return false
 		}
 		if split && (name == "HOME" || strings.HasPrefix(name, "XDG_") || name == "TMPDIR") {
@@ -314,7 +332,7 @@ func RunnerEnv(parent []string, opts Options) []string {
 	}
 	var env []string
 	for _, kv := range src {
-		if keep(kv) {
+		if keep(kv, true) {
 			env = append(env, kv)
 		}
 	}
@@ -331,7 +349,7 @@ func RunnerEnv(parent []string, opts Options) []string {
 	}
 	if opts.Environ == nil {
 		for _, kv := range opts.Env {
-			if keep(kv) {
+			if keep(kv, false) {
 				env = append(env, kv)
 			}
 		}
@@ -384,10 +402,10 @@ func lookup(env []string, name string) string {
 	return ""
 }
 
-func withoutNames(env, names []string) []string {
+func withoutDenied(env []string) []string {
 	return slices.DeleteFunc(slices.Clone(env), func(kv string) bool {
 		name, _, _ := strings.Cut(kv, "=")
-		return slices.Contains(names, name)
+		return slices.Contains(toolDeny, name) || senderOverride(name, false)
 	})
 }
 

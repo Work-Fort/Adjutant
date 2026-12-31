@@ -121,6 +121,8 @@ func TestSetupProxyVariables(t *testing.T) {
 		t.Setenv("FLOW_URL", "https://FLOW.internal")
 		t.Setenv("COMBINE_URL", "http://[fd00::1]:23234")
 		t.Setenv("SHARKFIN_DAEMON", "sharkfin.internal:16443")
+		t.Setenv("STARPORT_URL", "https://starport.internal:17500")
+		t.Setenv("STARPORT_PYLON_URL", "https://pylon.internal")
 		t.Setenv("all_proxy", "http://old.example")
 		t.Setenv("http_proxy", "http://old.example")
 		t.Setenv("NO_PROXY", "old.example")
@@ -133,7 +135,7 @@ func TestSetupProxyVariables(t *testing.T) {
 		}
 
 		setup("HTTPS_PROXY=" + proxy + "\nNO_PROXY= .corp.example, flow.internal,,10.0.0.0/8\n")
-		const noProxy = ".corp.example,flow.internal,10.0.0.0/8,localhost,127.0.0.1,::1,host.docker.internal,host.containers.internal,hive.internal,fd00::1,sharkfin.internal"
+		const noProxy = ".corp.example,flow.internal,10.0.0.0/8,localhost,127.0.0.1,::1,host.docker.internal,host.containers.internal,hive.internal,fd00::1,sharkfin.internal,starport.internal,pylon.internal"
 		requireEnv(t, map[string]string{
 			"HTTPS_PROXY": proxy, "https_proxy": proxy,
 			"HTTP_PROXY": "", "http_proxy": "", "ALL_PROXY": "", "all_proxy": "",

@@ -2,7 +2,7 @@
 
 # adjutant-tools-updater
 
-`ghcr.io/work-fort/adjutant-tools-updater` (built on `registry.fedoraproject.org/fedora-minimal:45` + Node.js 22) installs and updates external agent CLIs (`claude`, `agy`, `claude-agent-acp`, `voidable` and `sharkfin`; opt-in `copilot`, `hive`, `flow`, `combine`, `nexus`, `allot` and `allot-push`) into a shared volume (`ADJUTANT_TOOLS_DIR`, default `/opt/workfort/tools`) so the public Adjutant runtime images (`adjutant-acp`, `adjutant-native`) stay 100% free of proprietary binaries.
+`ghcr.io/work-fort/adjutant-tools-updater` (built on `registry.fedoraproject.org/fedora-minimal:45` + Node.js 22) installs and updates external agent CLIs (`claude`, `agy`, `claude-agent-acp`, `voidable` and `sharkfin`; opt-in `copilot`, `hive`, `flow`, `combine`, `starport`, `nexus`, `allot` and `allot-push`) into a shared volume (`ADJUTANT_TOOLS_DIR`, default `/opt/workfort/tools`) so the public Adjutant runtime images (`adjutant-acp`, `adjutant-native`) stay 100% free of proprietary binaries.
 
 ## Layout & Atomic Updates
 
@@ -19,6 +19,7 @@
 │   ├── hive             -> ../hive/current/hive           (opt-in)
 │   ├── flow             -> ../flow/current/flow           (opt-in)
 │   ├── combine          -> ../combine/current/combine     (opt-in)
+│   ├── starport         -> ../starport/current/starport   (opt-in)
 │   ├── nexus            -> ../nexus/current/nexus         (opt-in)
 │   ├── allot            -> ../allot/current/allot         (opt-in)
 │   └── allot-push       -> ../allot-push/current/allot-push   (opt-in)
@@ -53,6 +54,9 @@
 ├── combine/
 │   ├── current -> versions/<ver>
 │   └── versions/<ver>/combine
+├── starport/
+│   ├── current -> versions/<ver>
+│   └── versions/<ver>/starport
 ├── nexus/
 │   ├── current -> versions/<ver>
 │   └── versions/<ver>/nexus
@@ -131,6 +135,12 @@
 | `COMBINE_RELEASES_URL` | `https://github.com/work-fort/combine/releases` | Release download base |
 | `COMBINE_API_URL` | `https://api.github.com/repos/work-fort/combine/releases?per_page=50` | Latest-release lookup: first non-draft, non-prerelease entry whose tag matches `v<version>`. A single release object (e.g. a `releases/latest` URL) uses its `.tag_name` |
 | `COMBINE_ARCH` | `uname -m` | Architecture override |
+| `STARPORT_VERSION` | `""` (latest) | Pin a release (`0.18.0` or `v0.18.0`); unset resolves the newest published `v*` release |
+| `STARPORT_DOWNLOAD_URL` | `""` | Override artifact URL (`.xz`, tarball or raw binary); requires `STARPORT_DOWNLOAD_SHA256` |
+| `STARPORT_DOWNLOAD_SHA256` | `""` | Expected SHA-256 for `STARPORT_DOWNLOAD_URL` |
+| `STARPORT_RELEASES_URL` | `https://github.com/work-fort/starport/releases` | Release download base |
+| `STARPORT_API_URL` | `https://api.github.com/repos/work-fort/starport/releases?per_page=50` | Latest-release lookup: first non-draft, non-prerelease entry whose tag matches `v<version>`. A single release object (e.g. a `releases/latest` URL) uses its `.tag_name` |
+| `STARPORT_ARCH` | `uname -m` | Architecture override |
 | `NEXUS_VERSION` | `""` (latest) | Pin a release (`0.42.0` or `v0.42.0`); unset resolves the newest published `v*` release |
 | `NEXUS_DOWNLOAD_URL` | `""` | Override artifact URL (tarball, `.xz` or raw binary); requires `NEXUS_DOWNLOAD_SHA256` |
 | `NEXUS_DOWNLOAD_SHA256` | `""` | Expected SHA-256 for `NEXUS_DOWNLOAD_URL` |
@@ -212,9 +222,9 @@ podman run --rm --user 0:0 \
 
 With [`TOOLS_KEEP_VERSIONS`](#old-versions), a version staged in the same run is never pruned in that run, even with `TOOLS_KEEP_VERSIONS=1`. Later runs count it like any other version, so use `2` or more to keep a rollback target next to a staged version.
 
-### `voidable`, `sharkfin`, `hive`, `flow`, `combine`, `nexus` and `allot`
+### `voidable`, `sharkfin`, `hive`, `flow`, `combine`, `starport`, `nexus` and `allot`
 
-`tools/voidable.sh`, `tools/sharkfin.sh`, `tools/hive.sh`, `tools/flow.sh`, `tools/combine.sh`, `tools/nexus.sh` and `tools/allot.sh` install the latest (or pinned) GitHub release for `linux/amd64` or `linux/arm64` (chosen by `uname -m`):
+`tools/voidable.sh`, `tools/sharkfin.sh`, `tools/hive.sh`, `tools/flow.sh`, `tools/combine.sh`, `tools/starport.sh`, `tools/nexus.sh` and `tools/allot.sh` install the latest (or pinned) GitHub release for `linux/amd64` or `linux/arm64` (chosen by `uname -m`):
 
 | Tool | Release | Asset | Checksums |
 |---|---|---|---|
@@ -223,16 +233,17 @@ With [`TOOLS_KEEP_VERSIONS`](#old-versions), a version staged in the same run is
 | `hive` (opt-in) | `work-fort/hive` | `hive-linux-<arch>.xz` | `SHA256SUMS` |
 | `flow` (opt-in) | `work-fort/flow` | `flow-linux-<arch>.xz` | `SHA256SUMS` |
 | `combine` (opt-in) | `work-fort/combine` | `combine-linux-<arch>.xz` | `SHA256SUMS` |
+| `starport` (opt-in) | `work-fort/starport` | `starport-linux-<arch>.xz` | `SHA256SUMS` |
 | `nexus` (opt-in) | `work-fort/nexus` | `nexus-linux-<arch>.tar.xz` | `SHA256SUMS` |
 | `allot` (opt-in) | `KazW/allot` | `allot-linux-<arch>.xz` | `SHA256SUMS` |
 
 The asset's SHA-256 must match its entry in the release checksum file; a mismatch or missing entry aborts without touching `current`. With `<TOOL>_DOWNLOAD_URL`, `<TOOL>_DOWNLOAD_SHA256` is mandatory. When the resolved version equals the installed `current`, the handler exits 0 without downloading. Version directories use the release tag without the leading `v` (or the binary's `--version` for URL overrides). The latest-release lookup reads the newest 50 releases (one unauthenticated GitHub API call, 60 requests/hour per IP) and takes the first published, non-prerelease release tagged `v<version>`, so submodule releases such as `client/go/v0.17.0` are skipped even when GitHub marks them latest; a `<TOOL>_API_URL` returning a single release object (`releases/latest`) still works. A resolved tag that is not a valid version fails the run without touching `current`; pin `<TOOL>_VERSION` or keep `UPDATE_INTERVAL` long on shared egress.
 
-`hive`, `flow`, `combine`, `nexus` and `allot` are not in the default `TOOLS_ENABLED`; opt in by listing them, for example at image build time with pinned versions:
+`hive`, `flow`, `combine`, `starport`, `nexus` and `allot` are not in the default `TOOLS_ENABLED`; opt in by listing them, for example at image build time with pinned versions:
 
 ```sh
-TOOLS_ENABLED=hive,flow,combine,nexus HIVE_VERSION=0.28.0 FLOW_VERSION=0.41.3 \
-  COMBINE_VERSION=0.13.0 NEXUS_VERSION=0.42.0 adjutant-tools-updater
+TOOLS_ENABLED=hive,flow,combine,starport,nexus HIVE_VERSION=0.28.0 FLOW_VERSION=0.41.3 \
+  COMBINE_VERSION=0.13.0 STARPORT_VERSION=0.18.0 NEXUS_VERSION=0.42.0 adjutant-tools-updater
 ```
 
 The `nexus` tarball also contains the `nexus-*` host helpers and `nexus.service`; only the `nexus` binary is installed.
@@ -319,7 +330,7 @@ By default every version stays in `<tool>/versions/`. With `TOOLS_KEEP_VERSIONS=
 4. for `claude-agent-acp`, every version paired with a staged Claude Code version (`versions/<ver>/claude-agent-acp`);
 5. then the most recently installed others (by the modification time of their folder, not by version number).
 
-This applies to every tool with the `<tool>/current -> versions/<ver>` layout (`agy`, `claude-agent-acp`, `copilot`, `voidable`, `sharkfin`, `hive`, `flow`, `combine`, `nexus`, `allot`, `allot-push`), and to Claude Code's `<TOOLS_DIR>/versions/` once `bin/claude` points into it (current: the version of `bin/claude`). The updater does not know which versions Hive profiles pin: keep `n` large enough for them, or a pinned agent falls back to the default after its version is pruned. A self-updating `claude` (in `<TOOLS_DIR>/claude`) manages its own versions and is never pruned; nor is a tool whose `current` link is missing or does not point into `versions/`. Entries starting with `.` are left alone. Pruning happens under the [lock](#one-run-per-folder); a version that cannot be deleted only causes a warning in the log. A program already running from a deleted version keeps the files it has open, but can fail when it loads more (such as `claude-agent-acp`'s Node.js modules), and `TOOLS_KEEP_VERSIONS=1` leaves nothing to roll back to; prefer `2` or more. A value that is not a whole number stops the updater with exit code `2` before anything runs.
+This applies to every tool with the `<tool>/current -> versions/<ver>` layout (`agy`, `claude-agent-acp`, `copilot`, `voidable`, `sharkfin`, `hive`, `flow`, `combine`, `starport`, `nexus`, `allot`, `allot-push`), and to Claude Code's `<TOOLS_DIR>/versions/` once `bin/claude` points into it (current: the version of `bin/claude`). The updater does not know which versions Hive profiles pin: keep `n` large enough for them, or a pinned agent falls back to the default after its version is pruned. A self-updating `claude` (in `<TOOLS_DIR>/claude`) manages its own versions and is never pruned; nor is a tool whose `current` link is missing or does not point into `versions/`. Entries starting with `.` are left alone. Pruning happens under the [lock](#one-run-per-folder); a version that cannot be deleted only causes a warning in the log. A program already running from a deleted version keeps the files it has open, but can fail when it loads more (such as `claude-agent-acp`'s Node.js modules), and `TOOLS_KEEP_VERSIONS=1` leaves nothing to roll back to; prefer `2` or more. A value that is not a whole number stops the updater with exit code `2` before anything runs.
 
 ## Usage
 

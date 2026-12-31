@@ -34,7 +34,7 @@ const (
 
 // serviceVars hold the URLs of the WorkFort services, which are always reached
 // directly and keep their own CA settings.
-var serviceVars = []string{"HIVE_URL", "FLOW_URL", "COMBINE_URL", "COMBINE_SERVER_URL", "SHARKFIN_DAEMON", "SHARKFIN_URL", "NEXUS_URL"}
+var serviceVars = []string{"HIVE_URL", "FLOW_URL", "COMBINE_URL", "COMBINE_SERVER_URL", "SHARKFIN_DAEMON", "SHARKFIN_URL", "NEXUS_URL", "STARPORT_URL", "STARPORT_PYLON_URL"}
 
 // systemCAFiles is where the normal certificates can be. The first is used.
 var systemCAFiles = []string{

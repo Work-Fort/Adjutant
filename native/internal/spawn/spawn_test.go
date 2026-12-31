@@ -370,3 +370,66 @@ func TestToolEnvDeniesHandoffProof(t *testing.T) {
 		}
 	}
 }
+
+// starportOwn are the agent's own Starport address and sign-in.
+var starportOwn = []string{
+	"STARPORT_URL", "STARPORT_PYLON_URL", "STARPORT_CATALOG_URL", "STARPORT_CATALOG_ID",
+	"STARPORT_TOKEN", "STARPORT_TOKEN_FILE", "STARPORT_CREDENTIALS_FILE",
+	"STARPORT_CA_CERT", "STARPORT_CLIENT_CERT", "STARPORT_CLIENT_KEY",
+}
+
+// starportNever are settings that must not reach a tool from the runner's
+// environment: runner-only secrets, settings of the Starport service, and
+// anything that names the sender of a chat message as the caller.
+var starportNever = []string{
+	"ADJUTANT_TLS_KEY", "ADJUTANT_NATIVE_API_KEY", "ADJUTANT_WORKER_TRACE_JSON", "HIVE_HANDOFF_CONTEXT_REF",
+	"STARPORT_DB", "STARPORT_DATABASE_USER", "STARPORT_SENDER", "STARPORT_ON_BEHALF_OF",
+	"SHARKFIN_SENDER_ID", "SHARKFIN_SENDER_USERNAME", "SHARKFIN_SENDER_TOKEN", "SHARKFIN_SENDER_METADATA_FILE",
+}
+
+// starport gets the agent's own sign-in, but no runner secret and no identity of
+// a chat sender.
+func TestToolEnvStarport(t *testing.T) {
+	const senderFile = "SHARKFIN_SENDER_METADATA_FILE"
+	environ := []string{"PATH=/bin", "HOME=/root"}
+	for _, name := range append(append([]string{}, starportOwn...), starportNever...) {
+		environ = append(environ, name+"=vm-"+name)
+	}
+	// The runner's own metadata file passes as an explicit value only; a sender's
+	// identity does not even then.
+	explicit := []string{senderFile + "=/state/own.json", "SHARKFIN_SENDER_USERNAME=kaz"}
+	senders := []string{"SHARKFIN_SENDER_ID", "SHARKFIN_SENDER_USERNAME", "SHARKFIN_SENDER_TOKEN"}
+	for _, split := range []bool{false, true} {
+		withPrivileged(t, split)
+		env := envMap(toolEnv(environ, nil))
+		for _, name := range starportOwn {
+			if env[name] != "vm-"+name {
+				t.Errorf("split=%v: %s=%q, want the VM's value", split, name, env[name])
+			}
+		}
+		for _, name := range starportNever {
+			if _, ok := env[name]; ok {
+				t.Errorf("split=%v: %s reaches the tool", split, name)
+			}
+		}
+		for kind, env := range map[string]map[string]string{
+			"tool":   envMap(toolEnv(environ, explicit)),
+			"runner": envMap(runnerEnv(environ, explicit)),
+		} {
+			if env[senderFile] != "/state/own.json" {
+				t.Errorf("split=%v, %s: %s=%q, want the runner's value", split, kind, senderFile, env[senderFile])
+			}
+			for _, name := range senders {
+				if _, ok := env[name]; ok {
+					t.Errorf("split=%v, %s: %s reaches the child", split, kind, name)
+				}
+			}
+		}
+	}
+
+	// Tool filters an environment a caller built itself, too.
+	withPrivileged(t, false)
+	if env := runEnv(t, Tool(context.Background(), t.TempDir(), append(ToolEnv(), explicit...), "env")); env["SHARKFIN_SENDER_USERNAME"] != "" || env[senderFile] != "/state/own.json" {
+		t.Errorf("a started tool sees the sender %q and the metadata file %q", env["SHARKFIN_SENDER_USERNAME"], env[senderFile])
+	}
+}

@@ -83,7 +83,7 @@ var (
 // forbiddenEnv are name prefixes (and exact names) of real worker, service or
 // provider credentials. A disposable canary environment never has them.
 var (
-	forbiddenPrefixes = []string{"ADJUTANT_", "HIVE_", "FLOW_", "SHARKFIN_", "CLAUDE_", "ANTHROPIC_", "OPENAI_", "CODEX_", "GEMINI_", "GOOGLE_", "AGY_", "COPILOT_", "NEXUS_CLIENT_", "GIT_SSL_", "COMBINE_"}
+	forbiddenPrefixes = []string{"ADJUTANT_", "HIVE_", "FLOW_", "SHARKFIN_", "CLAUDE_", "ANTHROPIC_", "OPENAI_", "CODEX_", "GEMINI_", "GOOGLE_", "AGY_", "COPILOT_", "NEXUS_CLIENT_", "GIT_SSL_", "COMBINE_", "STARPORT_"}
 	forbiddenNames    = []string{"GH_TOKEN", "GITHUB_TOKEN"}
 )
 

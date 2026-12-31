@@ -1,6 +1,6 @@
 ---
 name: adjutant-runtime
-description: How the runner gives you messages, restarts and handoff notes, what adjutant drain --status --json means, profile changes, the provider test and the environment.
+description: How the runner gives you messages, restarts and handoff notes, what adjutant drain --status --json means, profile changes, the provider test, installing apps with starport and the environment.
 ---
 
 # Your runner
@@ -113,6 +113,11 @@ It sends one tiny prompt with the runner's configuration and prints one JSON lin
 | 81 | `tool_missing` (only in `adjutant-acp`) |
 | 82 | `timeout` |
 
+## Installing apps: `starport`
+
+- **Your own rights:** `starport` finds, installs and shows apps on the Fort under your own scoped rights. Never impersonate the chat sender or borrow their identity or credentials. If Starport refuses, report that.
+- **Accepted is not installed:** `starport install <app-id> --project <id> --json` returns an accepted operation (`202 Accepted`). Report its operation ID. Then check the actual readiness with `starport operations get <installation-id> <operation-id> --project <id>` and `starport installations status <installation-id> --project <id>`, and report that. Never report "installed" on `202 Accepted`. If it is not ready yet, say so and check again later instead of polling.
+
 ## Environment
 
 Variables you can meet. Changing one in your shell does not change the runner. An unset one has its default.
@@ -124,6 +129,7 @@ Variables you can meet. Changing one in your shell does not change the runner. A
 | `ADJUTANT_PROVIDER` | The model provider you run on |
 | `HIVE_URL` | Hive is there: instructions, memory, handoff notes |
 | `FLOW_URL` | Flow is there and keeps your schedules |
+| `STARPORT_URL` | Starport is there: `starport` uses it with your own credentials |
 | `FLOW_WORK_ITEM_ID` | You are a one-shot worker: `adjutant skills show adjutant-flow-worker` |
 | `SHARKFIN_SENDER_METADATA_FILE` | In workers: the `sharkfin` CLI reads it by itself |
 | `GIT_ASKPASS`, `GIT_SSH_COMMAND` | Git signs in with them. Do not replace them |
