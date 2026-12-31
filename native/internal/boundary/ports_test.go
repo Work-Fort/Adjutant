@@ -42,6 +42,7 @@ var rules = []rule{
 			"internal/flowclient",
 			"internal/hive",
 			"internal/holdclient",
+			"internal/nexusexec",
 			"internal/protoread",
 			"internal/watch",
 			"internal/webhook",
@@ -64,7 +65,7 @@ var rules = []rule{
 	{
 		name:     "WebSocket",
 		imports:  []string{"github.com/coder/websocket"},
-		packages: []string{"internal/sharkfinwatch"},
+		packages: []string{"internal/nexusexec", "internal/sharkfinwatch"},
 	},
 	{
 		name:     "age",
