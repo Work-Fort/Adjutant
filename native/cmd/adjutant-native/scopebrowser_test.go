@@ -28,16 +28,17 @@ import (
 	"github.com/Work-Fort/Adjutant/native/internal/device"
 )
 
-// requireScopeBrowserEnv makes a missing scope-browser of the bundled release a
-// failure instead of a skipped test. CI sets it.
-const requireScopeBrowserEnv = "ADJUTANT_REQUIRE_PACKAGED_SCOPE_BROWSER"
+// requireScopeBrowser makes a missing scope-browser of the bundled release a
+// failure instead of a skipped test. CI sets the variable. It is read here because
+// TestMain clears the ADJUTANT_* variables.
+var requireScopeBrowser = os.Getenv("ADJUTANT_REQUIRE_PACKAGED_SCOPE_BROWSER") != ""
 
 // packagedScopeBrowser returns the scope-browser on PATH. It must be the release
 // that the image bundles, not a build from source or an older one.
 func packagedScopeBrowser(t *testing.T) string {
 	t.Helper()
 	unusable := t.Skipf
-	if os.Getenv(requireScopeBrowserEnv) != "" {
+	if requireScopeBrowser {
 		unusable = t.Fatalf
 	}
 	dockerfile, err := os.ReadFile(filepath.Join("..", "..", "Dockerfile"))

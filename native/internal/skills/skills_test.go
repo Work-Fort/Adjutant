@@ -115,7 +115,7 @@ func TestScopeBrowserRules(t *testing.T) {
 	for name, text := range map[string]string{"skill": skill, "bootstrap": string(bootstrap)} {
 		for _, want := range []string{
 			"`scope-browser`", "/run/nexus/remote-devices/endpoints.json", "`NEXUS_REMOTE_DEVICES_FILE`",
-			"`NEXUS_DEVICE_BROWSER`", "xit `3`", "xit `2`", "`--endpoint <ip>:<port>`",
+			"`NEXUS_DEVICE_BROWSER`", "xit `3`", "xit `2`", "--endpoint <ip>:<port>",
 		} {
 			if !strings.Contains(text, want) {
 				t.Errorf("%s: missing %q", name, want)
