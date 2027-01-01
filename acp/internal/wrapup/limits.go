@@ -15,10 +15,15 @@ type Limits struct {
 	Cancel context.CancelFunc // releases both contexts
 }
 
-// StartLimits starts the time limit of a worker now.
+// StartLimits starts the time limit of a worker now. Without one (0), both
+// contexts end only with ctx or Cancel.
 func StartLimits(ctx context.Context, limit time.Duration) Limits {
 	start := time.Now()
 	warner := NewWarner(start, limit)
+	if limit <= 0 {
+		work, cancel := context.WithCancel(ctx)
+		return Limits{Work: work, Warn: work, Warner: warner, Cancel: cancel}
+	}
 	work, cancel := context.WithDeadline(ctx, start.Add(limit))
 	warn, cancelWarn := context.WithDeadline(work, warner.At())
 	return Limits{Work: work, Warn: warn, Warner: warner, Cancel: func() {

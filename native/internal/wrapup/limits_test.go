@@ -37,6 +37,30 @@ func TestStartLimits(t *testing.T) {
 	})
 }
 
+// Without a limit nothing ends the worker or warns it, however long it runs.
+func TestStartLimitsUnlimited(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		l := StartLimits(ctx, 0)
+		defer l.Cancel()
+		for _, c := range []context.Context{l.Work, l.Warn} {
+			if at, ok := c.Deadline(); ok {
+				t.Fatalf("deadline %v", at)
+			}
+		}
+		time.Sleep(1000 * time.Hour)
+		synctest.Wait()
+		if l.Work.Err() != nil || l.Warn.Err() != nil || l.Warner.Due() || l.Warner.Take() != "" {
+			t.Fatalf("work %v, warn %v, due %t", l.Work.Err(), l.Warn.Err(), l.Warner.Due())
+		}
+		cancel()
+		if !errors.Is(l.Work.Err(), context.Canceled) || !errors.Is(l.Warn.Err(), context.Canceled) {
+			t.Fatalf("after a shutdown: work %v, warn %v", l.Work.Err(), l.Warn.Err())
+		}
+	})
+}
+
 func TestLimitsCancel(t *testing.T) {
 	l := StartLimits(t.Context(), time.Hour)
 	l.Cancel()

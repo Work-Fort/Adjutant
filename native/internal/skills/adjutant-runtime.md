@@ -29,7 +29,7 @@ You lose the conversation when the runner is restarted or replaced. Files in the
 
 - **After a restart,** your first turn starts with a short list of recent messages. They are not new requests. Read more with `sharkfin history`.
 - **Compaction:** when the conversation fills about 75 % of the context window (`ADJUTANT_COMPACT_THRESHOLD`), a summary replaces it and your instructions are fetched again. Images are not kept: open the file again if you need it.
-- **Limits of a turn:** a `bash` call may take 120 seconds (`ADJUTANT_BASH_TIMEOUT`), and its output is cut at 32 KiB (`ADJUTANT_BASH_MAX_OUTPUT_BYTES`). A turn ends with an error after 50 steps (`ADJUTANT_MAX_TURNS`).
+- **Limits of a turn:** a `bash` call may take 120 seconds (`ADJUTANT_BASH_TIMEOUT`), and its output is cut at 32 KiB (`ADJUTANT_BASH_MAX_OUTPUT_BYTES`). A turn ends with an error after 50 steps (`ADJUTANT_MAX_TURNS`; `0`: unlimited).
 - **Longer commands:** use `adjutant bg`, see `adjutant skills show adjutant-background-jobs`. A restart stops running jobs.
 
 ## Handoff notes

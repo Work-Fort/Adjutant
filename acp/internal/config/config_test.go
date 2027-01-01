@@ -420,7 +420,7 @@ func TestFlowWorkerConfig(t *testing.T) {
 	if cfg.WorkerMode() || cfg.FlowWorkItemID != "" || cfg.FlowInstanceID != "" {
 		t.Fatalf("worker mode must be off by default: work_item=%q instance=%q", cfg.FlowWorkItemID, cfg.FlowInstanceID)
 	}
-	if cfg.FlowBin != "flow" || cfg.WorkerTimeout != 45*time.Minute || cfg.PromptTimeout != 15*time.Minute ||
+	if cfg.FlowBin != "flow" || cfg.WorkerTimeout != 2*time.Hour || cfg.PromptTimeout != 15*time.Minute ||
 		cfg.IdleTurnTimeout != 5*time.Minute || cfg.FlowRetryAttempts != 5 || cfg.FlowRetryInterval != 2*time.Second ||
 		cfg.WorkerWrapup != 5*time.Minute {
 		t.Fatalf("unexpected worker defaults: bin=%q worker=%v prompt=%v idle=%v attempts=%d interval=%v wrapup=%v", cfg.FlowBin, cfg.WorkerTimeout, cfg.PromptTimeout, cfg.IdleTurnTimeout, cfg.FlowRetryAttempts, cfg.FlowRetryInterval, cfg.WorkerWrapup)
@@ -556,42 +556,43 @@ func TestRecentMessageLimits(t *testing.T) {
 	}
 }
 
-func TestWorkerTimeoutNonPositiveFallsBack(t *testing.T) {
+func TestWorkerTimeoutDefault2hAndUnlimitedZero(t *testing.T) {
 	var buf bytes.Buffer
 	log.SetOutput(&buf)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 
-	for _, v := range []string{"0", "0s", "-5m"} {
+	for _, tc := range []struct {
+		value string
+		want  time.Duration
+		warns bool
+	}{
+		{"", 2 * time.Hour, false},
+		{" ", 2 * time.Hour, false},
+		{"soon", 2 * time.Hour, true},
+		{"90", 2 * time.Hour, true},
+		{"0", 0, false},
+		{"0s", 0, false},
+		{"0m", 0, false},
+		{"0h", 0, false},
+		{"unlimited", 0, false},
+		{"Unlimited", 0, false},
+		{" NONE ", 0, false},
+		{"none", 0, false},
+		{"90m", 90 * time.Minute, false},
+		{"-5m", 2 * time.Hour, true},
+	} {
 		buf.Reset()
-		cfg, err := LoadFromEnv(func(k string) string {
-			if k == "ADJUTANT_WORKER_TIMEOUT" {
-				return v
-			}
-			return ""
-		})
+		env := map[string]string{"ADJUTANT_WORKER_TIMEOUT": tc.value}
+		cfg, err := LoadFromEnv(func(k string) string { return env[k] })
 		if err != nil {
 			t.Fatal(err)
 		}
-		if cfg.WorkerTimeout != DefaultWorkerTimeout {
-			t.Fatalf("ADJUTANT_WORKER_TIMEOUT=%q: WorkerTimeout = %s, want %s", v, cfg.WorkerTimeout, DefaultWorkerTimeout)
+		if cfg.WorkerTimeout != tc.want {
+			t.Errorf("ADJUTANT_WORKER_TIMEOUT=%q: got %s, want %s", tc.value, cfg.WorkerTimeout, tc.want)
 		}
-		if !strings.Contains(buf.String(), "ADJUTANT_WORKER_TIMEOUT") || !strings.Contains(buf.String(), "warning") {
-			t.Fatalf("ADJUTANT_WORKER_TIMEOUT=%q: no warning logged: %q", v, buf.String())
+		if got := strings.Contains(buf.String(), "warning: ADJUTANT_WORKER_TIMEOUT"); got != tc.warns {
+			t.Errorf("ADJUTANT_WORKER_TIMEOUT=%q: warned %t, want %t: %q", tc.value, got, tc.warns, buf.String())
 		}
-	}
-
-	buf.Reset()
-	cfg, err := LoadFromEnv(func(k string) string {
-		if k == "ADJUTANT_WORKER_TIMEOUT" {
-			return "30m"
-		}
-		return ""
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.WorkerTimeout != 30*time.Minute || strings.Contains(buf.String(), "ADJUTANT_WORKER_TIMEOUT") {
-		t.Fatalf("positive timeout: got %s, log %q", cfg.WorkerTimeout, buf.String())
 	}
 }
 

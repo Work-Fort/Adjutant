@@ -511,3 +511,23 @@ func TestTurnLimitError(t *testing.T) {
 		t.Fatalf("calls %d, error %v", calls, err)
 	}
 }
+
+// ADJUTANT_MAX_TURNS=0 is no limit: the burst goes on until the model is done.
+func TestMaxTurnsZeroIsUnlimited(t *testing.T) {
+	const toolTurns = 120 // more than the default limit of 50
+	cfg := testConfig()
+	cfg.MaxTurns = 0
+	calls := 0
+	client := fakeCompleter{fn: func(context.Context, llm.ChatRequest) (llm.ChatResponse, error) {
+		calls++
+		if calls > toolTurns {
+			return llm.ChatResponse{Message: llm.Message{Content: "done"}}, nil
+		}
+		return llm.ChatResponse{Message: llm.Message{ToolCalls: []llm.ToolCall{{ID: "tool", Type: "function", Function: llm.FunctionCall{Name: "bash", Arguments: `{"command":"true"}`}}}}}, nil
+	}}
+	runner := NewRunner(client, "m", "sys", cfg, nil, func(context.Context, string) string { return "ok" })
+	answer, err := runner.HandleBurst(context.Background(), "start")
+	if err != nil || answer != "done" || calls != toolTurns+1 {
+		t.Fatalf("answer %q after %d calls, error %v", answer, calls, err)
+	}
+}

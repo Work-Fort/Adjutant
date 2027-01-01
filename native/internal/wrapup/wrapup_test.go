@@ -312,10 +312,34 @@ func TestLimit(t *testing.T) {
 		{"near deadline", 45 * time.Minute, start.Add(time.Minute), MinItemLimit},
 		{"past deadline", 45 * time.Minute, start.Add(-time.Hour), MinItemLimit},
 		{"short env limit", 2 * time.Minute, start.Add(time.Minute), 2 * time.Minute},
+		{"unlimited", 0, time.Time{}, 0},
+		{"unlimited with a deadline", 0, start.Add(3 * time.Hour), 3 * time.Hour},
+		{"unlimited with a near deadline", 0, start.Add(time.Minute), MinItemLimit},
 	} {
 		if got := Limit(tc.limit, start, tc.deadline); got != tc.want {
 			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+func TestLimitText(t *testing.T) {
+	for limit, want := range map[time.Duration]string{0: "unlimited", 2 * time.Hour: "2h0m0s"} {
+		if got := LimitText(limit); got != want {
+			t.Errorf("LimitText(%d) = %q, want %q", limit, got, want)
+		}
+	}
+}
+
+// Without a time limit there is no deadline and never a warning.
+func TestWarnerUnlimited(t *testing.T) {
+	start := time.Date(2026, 12, 23, 4, 0, 0, 0, time.UTC)
+	w := NewWarner(start, 0)
+	w.Now = func() time.Time { return start.Add(1000 * time.Hour) }
+	if !w.Deadline().IsZero() || !w.At().IsZero() || !w.Sent() || w.Due() {
+		t.Fatalf("deadline %v, at %v, sent %t, due %t", w.Deadline(), w.At(), w.Sent(), w.Due())
+	}
+	if got := w.Add("go on"); got != "go on" || w.Take() != "" {
+		t.Fatalf("warned: %q", got)
 	}
 }
 

@@ -2270,7 +2270,7 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 	cfg.WorkerTimeout = itemTimeout(cfg.WorkerTimeout, wc.Item, time.Now(), func(format string, args ...any) {
 		log.Printf("adjutant-acp: worker: "+format, args...)
 	})
-	log.Printf("adjutant-acp: worker: executing work item %s (instance=%s, step=%s, timeout=%s)", itemID, wc.Item.InstanceID, startStep, cfg.WorkerTimeout)
+	log.Printf("adjutant-acp: worker: executing work item %s (instance=%s, step=%s, timeout=%s)", itemID, wc.Item.InstanceID, startStep, wrapup.LimitText(cfg.WorkerTimeout))
 	if follower != nil {
 		itemPrompt = watch.FollowerNote(follower.Identity()) + "\n\n" + itemPrompt
 	}
@@ -2371,14 +2371,16 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 		return true
 	}
 
-	// One time limit for the whole worker, however many turns it takes.
+	// One time limit for the whole worker, however many turns it takes, or none.
 	// The agent is warned before the limit. A turn that is still running then
 	// is cancelled, and the session is prompted again with the warning.
 	limits := startLimits(ctx, cfg.WorkerTimeout)
 	defer limits.Cancel()
 	workCtx, warnCtx, warner := limits.Work, limits.Warn, limits.Warner
 	warner.NoGit = tpl.NoGit
-	itemPrompt = strings.TrimRight(itemPrompt, "\n") + "\n\n" + wrapup.DeadlineNote(warner.Deadline())
+	if deadline := warner.Deadline(); !deadline.IsZero() {
+		itemPrompt = strings.TrimRight(itemPrompt, "\n") + "\n\n" + wrapup.DeadlineNote(deadline)
+	}
 	turnCtx := func() context.Context {
 		if warner.Sent() {
 			return workCtx
