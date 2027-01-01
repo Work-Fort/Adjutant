@@ -8,4 +8,4 @@
 # Go toolchain for the native and acp runtimes (`mise run native:test`,
 # `acp:test`, `native:smoke-*`). Keep in step with the go.mod files
 # and the Dockerfile builder images.
-go = "1.26.12"
+go = "1.27.5"

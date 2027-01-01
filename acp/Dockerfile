@@ -5,11 +5,11 @@
 # layered into a private derived image rather than baked into the public image.
 
 # Keep these five lines the same in all Dockerfiles (checked by: mise run check:bundled-tools).
-ARG SHARKFIN_IMAGE=ghcr.io/work-fort/sharkfin:v0.180.2
-ARG HIVE_IMAGE=ghcr.io/work-fort/hive:v0.74.0
-ARG COMBINE_IMAGE=ghcr.io/work-fort/combine:v0.31.2
-ARG FLOW_IMAGE=ghcr.io/work-fort/flow:v0.98.2
-ARG STARPORT_IMAGE=ghcr.io/work-fort/starport:v0.18.0
+ARG SHARKFIN_IMAGE=ghcr.io/work-fort/sharkfin:v0.214.0
+ARG HIVE_IMAGE=ghcr.io/work-fort/hive:v0.155.0
+ARG COMBINE_IMAGE=ghcr.io/work-fort/combine:v0.122.0
+ARG FLOW_IMAGE=ghcr.io/work-fort/flow:v0.201.1
+ARG STARPORT_IMAGE=ghcr.io/work-fort/starport:v0.20.0
 # Brave's search CLI for `websearch` (MPL-2.0, unmodified release binary from
 # https://github.com/brave/brave-search-cli). Same in all Dockerfiles, too.
 ARG BX_VERSION=1.8.0
@@ -17,11 +17,11 @@ ARG BX_SHA256_AMD64=212305787630a519506cfe7d4d33648c7f2b577cc58f2b3f6a702e852d62
 ARG BX_SHA256_ARM64=1534cc2dc0ca0ef9b8b0e8fbf2f4aa912d5845ff6db2e6f6056b402cae6d3dee
 # Scope's CLI for a browser that a user lends to the agent (static release binary
 # from https://github.com/Work-Fort/Scope). Same in all Dockerfiles, too.
-ARG SCOPE_BROWSER_VERSION=0.185.0
-ARG SCOPE_BROWSER_SHA256_AMD64=c2e13b84bda3679c31ac3897ecb525efcfc685fb297c0dba2abb968fc1aeff8e
-ARG SCOPE_BROWSER_SHA256_ARM64=3c6281b0b8e374692a1c43eafd665d3da78d1cbcdc4b01280a59bbf400c79781
+ARG SCOPE_BROWSER_VERSION=0.192.0
+ARG SCOPE_BROWSER_SHA256_AMD64=c965e9377b74b9ae8d3719f68b98d925a65a67039443aa4c2d9621f9ddfc1248
+ARG SCOPE_BROWSER_SHA256_ARM64=f7b32b911cded737878568677dcdeb01ba77be418e041fb709f10eee8da91db1
 
-FROM --platform=$BUILDPLATFORM golang:1.26-bookworm AS build
+FROM --platform=$BUILDPLATFORM golang:1.27-trixie AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
