@@ -88,7 +88,7 @@ func TestStarportRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	bootstrap := string(data)
-	if !strings.Contains(bootstrap, "`flow`, `starport`, `git`") {
+	if !strings.Contains(bootstrap, "`flow`, `starport`, `scope-browser`, `git`") {
 		t.Error("the bootstrap does not list starport with the other CLIs")
 	}
 	for name, text := range map[string]string{"skill": skill, "bootstrap": bootstrap} {
@@ -96,6 +96,26 @@ func TestStarportRules(t *testing.T) {
 			"`starport`", "own scoped rights", "borrow their identity or credentials",
 			"starport install <app-id> --project <id> --json", "operation ID", "actual readiness",
 			`Never report "installed"`, "`202 Accepted`",
+		} {
+			if !strings.Contains(text, want) {
+				t.Errorf("%s: missing %q", name, want)
+			}
+		}
+	}
+}
+
+// Agents find lent browsers through scope-browser, never through a variable that
+// was set when they started (#scope#6203).
+func TestScopeBrowserRules(t *testing.T) {
+	_, skill, _ := run("show", "adjutant-runtime")
+	bootstrap, err := os.ReadFile(filepath.Join("..", "..", "bootstrap.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range map[string]string{"skill": skill, "bootstrap": string(bootstrap)} {
+		for _, want := range []string{
+			"`scope-browser`", "/run/nexus/remote-devices/endpoints.json", "`NEXUS_REMOTE_DEVICES_FILE`",
+			"`NEXUS_DEVICE_BROWSER`", "xit `3`", "xit `2`", "--endpoint <ip>:<port>",
 		} {
 			if !strings.Contains(text, want) {
 				t.Errorf("%s: missing %q", name, want)

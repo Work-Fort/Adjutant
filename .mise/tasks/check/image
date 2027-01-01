@@ -16,6 +16,7 @@ script='
   done
   sharkfin card action --help >/dev/null
   bx --version
+  scope-browser --version
   # websearch is the runner under another name; without a key it fails
   # before it starts bx, with exit code 77.
   websearch --help >/dev/null

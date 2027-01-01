@@ -4,7 +4,7 @@ Image: `ghcr.io/work-fort/adjutant-native`
 
 `adjutant-native` was called `adjutant-openai` until it also spoke Google Gemini, Anthropic Messages (`anthropic-loop`) and the ChatGPT/Responses API. During the transition the old names keep working: the image is also published as `ghcr.io/work-fort/adjutant-openai` (same build), `/usr/local/bin/adjutant-openai` links to `adjutant-native`, the Hive runtimes `adjutant-native`, `native`, `adjutant-openai` and `openai` are all accepted (profiles, dispatch profiles, and the agent record when `ADJUTANT_EXPECTED_RUNTIME` is unset), and the `ADJUTANT_OPENAI_*` endpoint variables remain fallbacks of `ADJUTANT_NATIVE_*`. Sharkfin metadata and webhooks report `runtime` `adjutant-native`.
 
-Minimal, container-native Go runtime (`CGO_ENABLED=0`) built on `registry.fedoraproject.org/fedora-minimal:45` that connects OpenAI-compatible inference endpoints to Sharkfin and Git repositories using `bash` as the primary tool interface, with KV-cache-preserving client-side self-compaction, WorkFort CLIs (`sharkfin`, `hive`, `combine`, `flow`, `starport`), and the standardized Bash CLI toolset (`rg`, `fd`, `jq`, `yq`, `git-lfs`, `ps`, `lsof`, `ip`, `zstd`, `unzip`, `patch`, `mise`).
+Minimal, container-native Go runtime (`CGO_ENABLED=0`) built on `registry.fedoraproject.org/fedora-minimal:45` that connects OpenAI-compatible inference endpoints to Sharkfin and Git repositories using `bash` as the primary tool interface, with KV-cache-preserving client-side self-compaction, WorkFort CLIs (`sharkfin`, `hive`, `combine`, `flow`, `starport`, `scope-browser`), and the standardized Bash CLI toolset (`rg`, `fd`, `jq`, `yq`, `git-lfs`, `ps`, `lsof`, `ip`, `zstd`, `unzip`, `patch`, `mise`).
 
 ## Environment Variables
 

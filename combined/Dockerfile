@@ -20,6 +20,11 @@ ARG STARPORT_IMAGE=ghcr.io/work-fort/starport:v0.18.0
 ARG BX_VERSION=1.8.0
 ARG BX_SHA256_AMD64=212305787630a519506cfe7d4d33648c7f2b577cc58f2b3f6a702e852d621ea8
 ARG BX_SHA256_ARM64=1534cc2dc0ca0ef9b8b0e8fbf2f4aa912d5845ff6db2e6f6056b402cae6d3dee
+# Scope's CLI for a browser that a user lends to the agent (static release binary
+# from https://github.com/Work-Fort/Scope). Same in all Dockerfiles, too.
+ARG SCOPE_BROWSER_VERSION=0.185.0
+ARG SCOPE_BROWSER_SHA256_AMD64=c2e13b84bda3679c31ac3897ecb525efcfc685fb297c0dba2abb968fc1aeff8e
+ARG SCOPE_BROWSER_SHA256_ARM64=3c6281b0b8e374692a1c43eafd665d3da78d1cbcdc4b01280a59bbf400c79781
 
 FROM --platform=$BUILDPLATFORM golang:1.26-bookworm AS build
 ARG TARGETOS
@@ -128,6 +133,22 @@ RUN set -eu; \
     curl -fsSL -o /usr/local/bin/bx "https://github.com/brave/brave-search-cli/releases/download/v${BX_VERSION}/bx-${BX_VERSION}-linux-${TARGETARCH}"; \
     echo "${sum}  /usr/local/bin/bx" | sha256sum -c -; \
     chmod 755 /usr/local/bin/bx
+
+ARG SCOPE_BROWSER_VERSION
+ARG SCOPE_BROWSER_SHA256_AMD64
+ARG SCOPE_BROWSER_SHA256_ARM64
+RUN set -eu; \
+    case "${TARGETARCH}" in \
+      amd64) sum="${SCOPE_BROWSER_SHA256_AMD64}" ;; \
+      arm64) sum="${SCOPE_BROWSER_SHA256_ARM64}" ;; \
+      *) echo "no scope-browser release for ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    name="scope-browser-linux-${TARGETARCH}"; \
+    curl -fsSL -o /tmp/scope-browser.tar.xz "https://github.com/Work-Fort/Scope/releases/download/v${SCOPE_BROWSER_VERSION}/${name}.tar.xz"; \
+    echo "${sum}  /tmp/scope-browser.tar.xz" | sha256sum -c -; \
+    tar -xJf /tmp/scope-browser.tar.xz -C /usr/local/bin --no-same-owner --strip-components=1 "${name}/scope-browser"; \
+    rm /tmp/scope-browser.tar.xz; \
+    chmod 755 /usr/local/bin/scope-browser
 
 # Two users (design wi_b3fc4cb1): adjutant 999:999 for the runner, HOME
 # /var/lib/adjutant (0700), and agent 1000:1000 for every tool. agent is in no
