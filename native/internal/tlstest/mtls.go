@@ -203,7 +203,14 @@ func CheckClientCertReload(t *testing.T, build func(certFile, keyFile, caFile st
 		if err != nil {
 			t.Fatalf("%s: %v", step, err)
 		}
+		// Read to EOF, so the connection is idle when Close returns. Since Go 1.27
+		// Close drains an unread body in the background, and the connection could
+		// become idle after the next CloseIdleConnections and be used again.
+		_, err = io.Copy(io.Discard, resp.Body)
 		resp.Body.Close()
+		if err != nil {
+			t.Fatalf("%s: read body: %v", step, err)
+		}
 		if got := srv.LastSerial(); got != want {
 			t.Fatalf("%s: server saw serial %d, want %d", step, got, want)
 		}
