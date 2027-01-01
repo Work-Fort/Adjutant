@@ -173,7 +173,7 @@ Both images ship `adb` (Fedora `android-tools`). Nexus can lend a phone to a VM 
 - A persistent agent keeps the phone until its turn has ended and no background task runs. A command that still uses the phone then keeps it until it ends.
 - An ephemeral Flow worker keeps the phone until the worker exits, also between its turns.
 
-A missing or invalid snapshot means that no phone is lent. One bad `adb` entry makes the whole snapshot invalid; entries of other kinds and unknown fields are ignored, so a newer Nexus can add fields. `ADJUTANT_REMOTE_DEVICES_FILE` changes the path, for tests.
+A missing or invalid snapshot means that no phone is lent. One bad `adb` entry makes the whole snapshot invalid; entries of other kinds and unknown fields are ignored, so a newer Nexus can add fields. `ADJUTANT_REMOTE_DEVICES_FILE` changes the path; the runner then gives tools the same path in `NEXUS_REMOTE_DEVICES_FILE`.
 
 **VMs without the snapshot file:** the runner offers the phone in `NEXUS_DEVICE_ADB=<gateway>:<port>` in the same way. As soon as a snapshot file appears, only the snapshot counts.
 
@@ -186,6 +186,15 @@ A missing or invalid snapshot means that no phone is lent. One bad `adb` entry m
 **Running processes:** a program gets the variables when it starts. `adjutant-native` starts each command with the current values. In `adjutant-acp` the coding agent keeps the values from its own start until its next restart, but the proxy is shared, so `adb devices` always shows the current phones, and `adb shell` reaches a single lent phone even if its port has changed.
 
 A failed connect is not fatal. Leasing, the tunnel and authorization belong to Nexus, Scope and Hive.
+
+## Lent Browsers (`scope-browser`)
+
+Both images ship `scope-browser`, Scope's CLI for a browser tab that a user lends to the agent (Proto `workfort.scope.v1`). Nexus lists the lent browsers in the same snapshot file as the phones.
+
+- **Found live:** every run of `scope-browser` reads the snapshot again: the file in `NEXUS_REMOTE_DEVICES_FILE`, else `/run/nexus/remote-devices/endpoints.json`. A browser that is lent, taken back or moved to another port while the agent runs needs no restart.
+- **No variable:** the runner sets no `NEXUS_DEVICE_BROWSER` and removes one that it was started with. A running program would keep the old address, and `scope-browser` prefers the variable to the snapshot. To choose a browser, use `--endpoint`.
+- **None or several:** without a lent browser the exit code is `3`. With several it is `2`, and the output lists the `lease_id` and `endpoint` of each.
+- **Access:** the tool user (UID 1000) must be able to read the snapshot file.
 
 ## Rolling Updates (`adjutant drain`)
 

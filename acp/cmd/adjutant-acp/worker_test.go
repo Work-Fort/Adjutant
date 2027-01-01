@@ -23,8 +23,9 @@ import (
 // fail), work (report some work, then hand in), stubborn (the same with a push that does not
 // end, then SIGTERM the runner and ignore everything), signout (remove $FAKE_SIGN_IN like a sign-out in another container, and
 // say so like Claude Code), flowdown (end the turn, after which flow fails), bgtask (end the turn
-// with a background task; its end starts a turn that hands in) and bghang (the
-// same with a task that never ends; hand in on the second prompt). meta reports
+// with a background task; its end starts a turn that hands in), bghang (the
+// same with a task that never ends; hand in on the second prompt) and waitfile
+// (hand in once $FAKE_WAIT_FILE exists). meta reports
 // a version and model, logs the sender metadata file at initialize and each
 // prompt, changes the model in the first turn and hands in on the second. The
 // first $FAKE_ACP_REFUSED_STARTS sessions are refused for their sign-in, and
@@ -120,6 +121,7 @@ while IFS= read -r line; do
           echo "permission $perm" >> "$FAKE_FLOW_LOG"
           hand_in; end_turn ;;
         never) end_turn ;;
+        waitfile) until [ -e "$FAKE_WAIT_FILE" ]; do sleep 0.05; done; hand_in; end_turn ;;
         meta)
           meta_log "prompt$count"
           if [ "$count" -eq 1 ]; then

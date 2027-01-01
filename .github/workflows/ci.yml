@@ -94,7 +94,22 @@ jobs:
         with:
           go-version: '1.26'
 
+      # The release that the image bundles, for TestBrowserClientFromPackagedRuntime.
+      - name: Install the packaged scope-browser
+        run: |
+          pin() { sed -n "s/^ARG SCOPE_BROWSER_$1=//p" Dockerfile; }
+          name=scope-browser-linux-amd64
+          dir="$(mktemp -d)"
+          curl -fsSL --retry 3 -o "$dir/$name.tar.xz" \
+            "https://github.com/Work-Fort/Scope/releases/download/v$(pin VERSION)/$name.tar.xz"
+          echo "$(pin SHA256_AMD64)  $dir/$name.tar.xz" | sha256sum -c -
+          tar -xJf "$dir/$name.tar.xz" -C "$dir"
+          "$dir/$name/scope-browser" --version
+          echo "$dir/$name" >> "$GITHUB_PATH"
+
       - name: Vet and test
+        env:
+          ADJUTANT_REQUIRE_PACKAGED_SCOPE_BROWSER: '1'
         run: |
           go vet ./...
           go test -race ./...

@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -26,8 +27,11 @@ const (
 	// SnapshotFile is the RemoteDeviceEndpointSnapshot (ProtoJSON) that Nexus
 	// keeps current in a running VM.
 	SnapshotFile = "/run/nexus/remote-devices/endpoints.json"
-	// SnapshotFileEnv overrides SnapshotFile, for tests.
+	// SnapshotFileEnv overrides SnapshotFile.
 	SnapshotFileEnv = "ADJUTANT_REMOTE_DEVICES_FILE"
+	// ToolSnapshotFileEnv tells tools such as scope-browser where the snapshot
+	// is. The runner sets it when SnapshotFileEnv is set, which tools don't get.
+	ToolSnapshotFileEnv = "NEXUS_REMOTE_DEVICES_FILE"
 	// DefaultPoll is how often the snapshot is read again. A rename on the host
 	// raises no inotify event in the VM (Kata virtiofs), so it is polled.
 	DefaultPoll = 2 * time.Second
@@ -35,8 +39,10 @@ const (
 	// SerialAddrEnv is the literal <ip>:<port> of the one RFC 2217 serial port
 	// lent to this VM (rfc2217://<ip>:<port>); unset with none or several.
 	SerialAddrEnv = "NEXUS_DEVICE_SERIAL"
-	// BrowserAddrEnv is the literal <ip>:<port> of the one workfort.scope.v1
-	// browser lent to this VM; unset with none or several.
+	// BrowserAddrEnv is the address of a workfort.scope.v1 browser. The runner
+	// only ever removes it: a program that runs for long would keep the address
+	// of a browser that is gone, and scope-browser prefers it to the snapshot,
+	// which it reads again on every run.
 	BrowserAddrEnv = "NEXUS_DEVICE_BROWSER"
 
 	kindADB         = "adb"
@@ -114,7 +120,23 @@ func newWatcher(o Options) *watcher {
 	}
 	serial := o.Getenv(SerialEnv)
 	w.keepSerial = serial != "" && serial != strings.TrimSpace(o.Getenv(AddrEnv))
+	w.shareSnapshotPath()
 	return w
+}
+
+// shareSnapshotPath points tools to the snapshot this runner follows when it is
+// not the default one. The path is absolute: tools run in other folders.
+func (w *watcher) shareSnapshotPath() {
+	path := w.o.Getenv(SnapshotFileEnv)
+	if path == "" {
+		return
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		w.o.Logf("device: cannot tell tools where the device snapshot is: %v", err)
+		return
+	}
+	w.setenv(ToolSnapshotFileEnv, abs)
 }
 
 // boot does the first reconcile, with a few tries for phones that do not
@@ -125,7 +147,7 @@ func (w *watcher) boot(ctx context.Context) {
 		return
 	}
 	if _, err := os.Stat(w.o.File); errors.Is(err, fs.ErrNotExist) {
-		w.updateGuests(&snapshot{}) // only a snapshot selects serial and browser
+		w.updateGuests(&snapshot{}) // only a snapshot selects a serial port
 		w.attachEnv(ctx)
 		return
 	}
@@ -375,16 +397,19 @@ func (w *watcher) updateEnv() {
 	w.setenv(SerialEnv, selected)
 }
 
-// guestKinds are the kinds the runner selects through a variable only: it
-// connects to none of them, and they never touch adb.
+// guestKinds are the kinds the runner never connects to, and they never touch
+// adb. It selects a serial port through a variable. Browsers have none: tools
+// find them in the snapshot, and the runner only logs them.
 var guestKinds = []struct{ kind, env string }{
 	{kindSerial, SerialAddrEnv},
-	{kindBrowser, BrowserAddrEnv},
+	{kindBrowser, ""},
 }
 
-// updateGuests selects the serial port and the browser when exactly one of
-// its kind is lent, and clears the selection otherwise.
+// updateGuests follows the serial port and the browser when exactly one of its
+// kind is lent, and none otherwise. It sets the variable of the serial port and
+// removes an inherited one of a browser.
 func (w *watcher) updateGuests(snap *snapshot) {
+	w.setenv(BrowserAddrEnv, "")
 	for _, g := range guestKinds {
 		selected, lease := "", ""
 		if len(snap.guests[g.kind]) == 1 {
@@ -394,6 +419,8 @@ func (w *watcher) updateGuests(snap *snapshot) {
 		}
 		if prev := w.guests[g.kind]; prev != selected+" "+lease {
 			switch {
+			case selected != "" && g.env == "":
+				w.o.Logf("device: %s %s is lent (lease %s); tools find it in the snapshot", g.kind, selected, lease)
 			case selected != "":
 				w.o.Logf("device: %s %s is lent (lease %s); %s selects it", g.kind, selected, lease, g.env)
 			case prev != "":
@@ -405,7 +432,9 @@ func (w *watcher) updateGuests(snap *snapshot) {
 		} else {
 			w.guests[g.kind] = selected + " " + lease
 		}
-		w.setenv(g.env, selected)
+		if g.env != "" {
+			w.setenv(g.env, selected)
+		}
 	}
 }
 

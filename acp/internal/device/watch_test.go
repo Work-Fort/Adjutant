@@ -26,6 +26,7 @@ type lab struct {
 	env   map[string]string
 	logs  []string
 	now   time.Time // zero: real time
+	w     *watcher  // made by boot
 }
 
 const (
@@ -186,9 +187,9 @@ func snap(revision int, endpoints ...string) string {
 }
 
 func (l *lab) boot() *watcher {
-	w := newWatcher(l.o)
-	w.boot(context.Background())
-	return w
+	l.w = newWatcher(l.o)
+	l.w.boot(context.Background())
+	return l.w
 }
 
 // steps runs enough steps to connect all phones of a test.
@@ -608,10 +609,15 @@ func guest(kind, addr, lease string, untilRevoked bool, expiry string) string {
 func serial(addr string) string  { return guest(kindSerial, addr, "lease-"+addr, true, "") }
 func browser(addr string) string { return guest(kindBrowser, addr, "lease-"+addr, true, "") }
 
+// wantGuests checks the selected serial port and the one browser that the runner
+// sees. No variable ever names a browser.
 func (l *lab) wantGuests(serial, browser string) {
 	l.t.Helper()
 	l.wantEnv(SerialAddrEnv, serial)
-	l.wantEnv(BrowserAddrEnv, browser)
+	l.wantEnv(BrowserAddrEnv, "")
+	if got, _, _ := strings.Cut(l.w.guests[kindBrowser], " "); got != browser {
+		l.t.Fatalf("the browser is %q, want %q; logs %q", got, browser, l.logs)
+	}
 }
 
 // ADB, serial and browser come and go on their own: lending or revoking a
@@ -715,6 +721,67 @@ func TestGuestExpiry(t *testing.T) {
 	l.wantGuests("", "")
 }
 
+// logged reports whether a log line has the text.
+func (l *lab) logged(text string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.ContainsFunc(l.logs, func(s string) bool { return strings.Contains(s, text) })
+}
+
+// A tool that the runner starts while one browser is lent must not inherit its
+// address: it would keep it when the browser comes back on another port.
+func TestBrowserAddressIsNeverInherited(t *testing.T) {
+	for name, onDemand := range map[string]bool{"connect at once": false, "on demand": true} {
+		t.Run(name, func(t *testing.T) {
+			l := newLab(t, map[string]string{BrowserAddrEnv: browserB})
+			if onDemand {
+				l.o.OnDemand, l.o.ServerPort = true, -1
+			}
+			l.write(snap(1, browser(browserA)))
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			c := StartController(ctx, l.o)
+			defer c.Close()
+			l.wantEnv(BrowserAddrEnv, "")
+			if !l.logged("browser " + browserA + " is lent") {
+				t.Fatalf("the lent browser is not logged: %q", l.logs)
+			}
+			l.write(snap(2, browser(browserB)))
+			l.eventually("the new browser is seen", func() bool { return l.logged("browser " + browserB + " is lent") })
+			l.wantEnv(BrowserAddrEnv, "")
+		})
+	}
+}
+
+// Tools don't get ADJUTANT_REMOTE_DEVICES_FILE, so a custom path reaches them as
+// NEXUS_REMOTE_DEVICES_FILE, over an inherited one that names another file.
+func TestCustomSnapshotPathReachesTools(t *testing.T) {
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct{ custom, inherited, want string }{
+		"default":           {"", "", ""},
+		"default inherited": {"", "/other.json", "/other.json"},
+		"custom":            {"/custom/endpoints.json", "", "/custom/endpoints.json"},
+		"custom wins":       {"/custom/endpoints.json", "/other.json", "/custom/endpoints.json"},
+		"relative":          {"endpoints.json", "", filepath.Join(wd, "endpoints.json")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			vars := map[string]string{}
+			if tc.custom != "" {
+				vars[SnapshotFileEnv] = tc.custom
+			}
+			if tc.inherited != "" {
+				vars[ToolSnapshotFileEnv] = tc.inherited
+			}
+			l := newLab(t, vars)
+			l.boot()
+			l.wantEnv(ToolSnapshotFileEnv, tc.want)
+		})
+	}
+}
+
 // The expiry of a browser alone wakes the background loop.
 func TestGuestExpiryWakesTheLoop(t *testing.T) {
 	l := newLab(t, nil)
@@ -723,8 +790,10 @@ func TestGuestExpiryWakesTheLoop(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	Start(ctx, l.o)
-	l.wantGuests("", browserA)
-	l.eventually("the expired browser is unselected", func() bool { return l.o.Getenv(BrowserAddrEnv) == "" })
+	if !l.logged("browser " + browserA + " is lent") {
+		t.Fatalf("the lent browser is not logged: %q", l.logs)
+	}
+	l.eventually("the expired browser is gone", func() bool { return l.logged("browser " + browserA + " is no longer selected") })
 }
 
 // A bad serial or browser entry drops its kind only; the phones stay.

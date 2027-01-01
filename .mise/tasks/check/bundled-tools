@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-#MISE description="Fail if the runtime images bundle different Sharkfin, Hive, Combine, Flow, Starport or bx versions"
+#MISE description="Fail if the runtime images bundle different Sharkfin, Hive, Combine, Flow, Starport, bx or scope-browser versions"
 set -euo pipefail
 
 cd "$(dirname "$0")/../../.."
 
 failed=0
-for tool in SHARKFIN_IMAGE HIVE_IMAGE COMBINE_IMAGE FLOW_IMAGE STARPORT_IMAGE BX_VERSION BX_SHA256_AMD64 BX_SHA256_ARM64; do
+for tool in SHARKFIN_IMAGE HIVE_IMAGE COMBINE_IMAGE FLOW_IMAGE STARPORT_IMAGE BX_VERSION BX_SHA256_AMD64 BX_SHA256_ARM64 SCOPE_BROWSER_VERSION SCOPE_BROWSER_SHA256_AMD64 SCOPE_BROWSER_SHA256_ARM64; do
   expected=""
   for file in acp/Dockerfile native/Dockerfile combined/Dockerfile; do
     image="$(sed -n "s/^ARG ${tool}=//p" "$file")"

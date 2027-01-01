@@ -70,7 +70,7 @@ mise run native:build          # build adjutant-native:local
 mise run native:build-kata-fixture   # build adjutant-kata-fixture:local (test-only, see native/README.md)
 mise run acp:test              # run acp unit tests
 mise run acp:build             # build adjutant-acp:local
-mise run check:bundled-tools   # check that all images bundle the same Sharkfin, Hive, Combine, Flow, Starport and bx
+mise run check:bundled-tools   # check that all images bundle the same Sharkfin, Hive, Combine, Flow, Starport, bx and scope-browser
 mise run check:image -- adjutant-acp:local   # print the bundled versions and test the state folders of a built image
 mise run check:kata-fixture adjutant-kata-fixture:local adjutant-native:local   # check the Kata fixture image
 mise run check:no-vendor-tools -- adjutant-acp:local   # fail if any layer of a built image contains Claude Code, agy or Copilot
@@ -94,6 +94,8 @@ FLOW_IMAGE=ghcr.io/work-fort/flow:v0.98.2 \
 STARPORT_IMAGE=ghcr.io/work-fort/starport:v0.18.0 \
 mise run acp:build
 ```
+
+`bx` and `scope-browser` are release binaries that the build downloads from GitHub and checks against the pinned `BX_*` and `SCOPE_BROWSER_*` checksums. `scope-browser` is Scope's CLI for a browser that a user lends to the agent; it finds the lent browsers live in `/run/nexus/remote-devices/endpoints.json` (`NEXUS_REMOTE_DEVICES_FILE`), see [Lent Browsers](docs/deployment.md#lent-browsers-scope-browser). `TestBrowserClientFromPackagedRuntime` runs the pinned release; without it on `PATH` the test is skipped, except in CI (`ADJUTANT_REQUIRE_PACKAGED_SCOPE_BROWSER=1`).
 
 ## Test jobs
 

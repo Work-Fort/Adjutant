@@ -133,9 +133,9 @@ var toolAllow = []string{
 	"STARPORT_URL", "STARPORT_PYLON_URL", "STARPORT_CATALOG_URL", "STARPORT_CATALOG_ID",
 	"STARPORT_TOKEN", "STARPORT_TOKEN_FILE", "STARPORT_CREDENTIALS_FILE",
 	"STARPORT_CA_CERT", "STARPORT_CLIENT_CERT", "STARPORT_CLIENT_KEY",
-	// Devices a tool may drive (NEXUS_DEVICE_ADB, NEXUS_DEVICE_SERIAL and
-	// NEXUS_DEVICE_BROWSER are covered by NEXUS_). The ADB
-	// key stays with the runner, whose adb server the tools use.
+	// Devices a tool may drive (NEXUS_DEVICE_* and NEXUS_REMOTE_DEVICES_FILE are
+	// covered by NEXUS_). The ADB key stays with the runner, whose adb server the
+	// tools use.
 	"ANDROID_SERIAL",
 	// Provider sign-ins that are tool-owned (out of scope of the threat model).
 	"GH_TOKEN", "GITHUB_TOKEN",
