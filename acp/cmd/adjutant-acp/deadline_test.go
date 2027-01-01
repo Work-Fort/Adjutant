@@ -57,6 +57,44 @@ func TestWorkerDueAtIsNotADeadline(t *testing.T) {
 	}
 }
 
+// ADJUTANT_WORKER_TIMEOUT=0 has no time limit: no deadline in the prompt, and
+// no warning with the reminders.
+func TestWorkerTimeoutUnlimited(t *testing.T) {
+	h := newWorkerHarness(t, "never", map[string]string{"ADJUTANT_WORKER_TIMEOUT": "0"})
+	_, prompts, logs := runWorkerE2E(t, h)
+	if len(prompts) != 6 || !strings.Contains(logs, "still at step") {
+		t.Fatalf("%d prompts, want the first and 5 reminders; log:\n%s", len(prompts), logs)
+	}
+	all := strings.Join(prompts, "\n")
+	for _, bad := range []string{"## Deadline", "Finish by ", "before this worker is stopped", "Time is up"} {
+		if strings.Contains(all, bad) {
+			t.Errorf("a prompt has %q:\n%s", bad, all)
+		}
+	}
+	if !strings.Contains(logs, "timeout=unlimited)") || strings.Contains(logs, "of the worker timeout") || strings.Contains(logs, "worker timeout (") {
+		t.Errorf("log:\n%s", logs)
+	}
+}
+
+// The item's time_budget applies also when the environment sets no limit.
+func TestWorkerTimeoutUnlimitedWithTimeBudget(t *testing.T) {
+	h := newWorkerHarness(t, "ok", map[string]string{
+		"ADJUTANT_WORKER_TIMEOUT": "0",
+		"FAKE_FLOW_ITEM_EXTRA":    `,"fields":{"time_budget":"3h"}`,
+	})
+	limits := fakeWorkerLimits(t)
+	code, prompts, logs := runWorkerE2E(t, h)
+	if code != 0 || len(prompts) != 1 || limits.limit != 3*time.Hour {
+		t.Fatalf("exit code %d with %d prompts, limit %s; log:\n%s", code, len(prompts), limits.limit, logs)
+	}
+	if !strings.Contains(logs, ": the worker timeout is 3h0m0s instead of unlimited") || !strings.Contains(logs, "timeout=3h0m0s)") {
+		t.Errorf("log:\n%s", logs)
+	}
+	if finish := "Finish by " + limits.start.Add(3*time.Hour).UTC().Format(time.RFC3339) + "."; !strings.Contains(prompts[0], finish) {
+		t.Fatalf("first prompt without %q:\n%s", finish, prompts[0])
+	}
+}
+
 // Without a time_budget the timeout of the environment applies, and
 // the first prompt still says when the worker is stopped.
 func TestWorkerDeadlineFromEnv(t *testing.T) {

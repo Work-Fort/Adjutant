@@ -3,8 +3,10 @@
 package config
 
 import (
+	"bytes"
 	"crypto/tls"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -343,6 +345,40 @@ func TestRecentMessageLimits(t *testing.T) {
 	env["ADJUTANT_RECENT_MESSAGES_MAX"], env["ADJUTANT_RECENT_MESSAGES_MAX_BYTES"] = "0", "100"
 	if cfg := load(); cfg.RecentMessagesMax != 0 || cfg.RecentMessagesMaxBytes != 100 {
 		t.Fatalf("overrides: %d messages, %d bytes", cfg.RecentMessagesMax, cfg.RecentMessagesMaxBytes)
+	}
+}
+
+func TestWorkerTimeout(t *testing.T) {
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+	for _, tc := range []struct {
+		value string
+		want  time.Duration
+		warns bool
+	}{
+		{"", 2 * time.Hour, false},
+		{"soon", 2 * time.Hour, false},
+		{"0", 0, false},
+		{"0s", 0, false},
+		{"0m", 0, false},
+		{"0h", 0, false},
+		{"90m", 90 * time.Minute, false},
+		{"-5m", 2 * time.Hour, true},
+	} {
+		buf.Reset()
+		env := map[string]string{"ADJUTANT_OPENAI_BASE_URL": "http://localhost/v1", "ADJUTANT_OPENAI_MODEL": "m", "ADJUTANT_WORKER_TIMEOUT": tc.value}
+		cfg, err := LoadFromEnv(func(k string) string { return env[k] })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.WorkerTimeout != tc.want {
+			t.Errorf("ADJUTANT_WORKER_TIMEOUT=%q: got %s, want %s", tc.value, cfg.WorkerTimeout, tc.want)
+		}
+		if got := strings.Contains(buf.String(), "warning: ADJUTANT_WORKER_TIMEOUT"); got != tc.warns {
+			t.Errorf("ADJUTANT_WORKER_TIMEOUT=%q: warned %t, want %t: %q", tc.value, got, tc.warns, buf.String())
+		}
 	}
 }
 

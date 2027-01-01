@@ -3,6 +3,7 @@
 package main
 
 import (
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -55,6 +56,49 @@ func TestWorkerDueAtIsNotADeadline(t *testing.T) {
 	finish := "Finish by " + limits.start.Add(45*time.Minute).UTC().Format(time.RFC3339) + "."
 	if !strings.Contains(w.prompts[0], finish) || !strings.Contains(w.prompts[0], "**Due at:** `"+due+"`") {
 		t.Fatalf("first prompt without %q or the due date:\n%s", finish, w.prompts[0])
+	}
+}
+
+// ADJUTANT_WORKER_TIMEOUT=0 has no time limit: no deadline in the prompt, and
+// no warning during a turn or with a reminder.
+func TestWorkerTimeoutUnlimited(t *testing.T) {
+	w, code, _, logs := runItemWorker(t, map[string]string{"ADJUTANT_WORKER_TIMEOUT": "0"}, func(n int, setStep func(string), rw http.ResponseWriter, _ *http.Request) {
+		switch n {
+		case 1:
+			toolCall(rw)
+		case 3:
+			setStep("stp_df_local_review")
+		}
+	})
+	if code != 0 || len(w.prompts) != 3 || !strings.Contains(w.prompts[2], "reminder 1 of 5") {
+		t.Fatalf("exit code %d, prompts %q; log:\n%s", code, w.prompts, logs)
+	}
+	all := strings.Join(w.prompts, "\n")
+	for _, bad := range []string{"## Deadline", "Finish by ", "before this worker is stopped", "Time is up"} {
+		if strings.Contains(all, bad) {
+			t.Errorf("a prompt has %q:\n%s", bad, all)
+		}
+	}
+	if !strings.Contains(logs, "timeout=unlimited)") || strings.Contains(logs, "of the worker timeout") || strings.Contains(logs, "worker timeout (") {
+		t.Errorf("log:\n%s", logs)
+	}
+}
+
+// The item's time_budget applies also when the environment sets no limit.
+func TestWorkerTimeoutUnlimitedWithTimeBudget(t *testing.T) {
+	limits := fakeWorkerLimits(t)
+	w, code, _, logs := runItemWorker(t, map[string]string{
+		"ADJUTANT_WORKER_TIMEOUT": "0",
+		"FAKE_FLOW_ITEM_EXTRA":    `,"fields":{"time_budget":"3h"}`,
+	}, handInOn(1))
+	if code != 0 || len(w.prompts) != 1 || limits.limit != 3*time.Hour {
+		t.Fatalf("exit code %d after %d requests, limit %s; log:\n%s", code, len(w.prompts), limits.limit, logs)
+	}
+	if !strings.Contains(logs, ": the worker timeout is 3h0m0s instead of unlimited") || !strings.Contains(logs, "timeout=3h0m0s)") {
+		t.Errorf("log:\n%s", logs)
+	}
+	if finish := "Finish by " + limits.start.Add(3*time.Hour).UTC().Format(time.RFC3339) + "."; !strings.Contains(w.prompts[0], finish) {
+		t.Fatalf("first prompt without %q:\n%s", finish, w.prompts[0])
 	}
 }
 

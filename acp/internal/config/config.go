@@ -261,7 +261,7 @@ type Config struct {
 	// persistent runners ignore both.
 	FlowTemplateErr error
 	FlowBin         string
-	WorkerTimeout   time.Duration
+	WorkerTimeout   time.Duration // 0: unlimited
 	WorkerTaskWait  time.Duration
 	// WorkerAuthRetryWait is how long a worker whose sign-in was refused waits
 	// for its credential file to be replaced; 0: it does not wait.
@@ -881,15 +881,15 @@ func envPositiveDuration(getenv func(string) string, key string, def time.Durati
 const DefaultSessionStartTimeout = 90 * time.Second
 
 // DefaultWorkerTimeout bounds a one-shot worker when ADJUTANT_WORKER_TIMEOUT
-// is unset, unparsable or not positive.
-const DefaultWorkerTimeout = 45 * time.Minute
+// is unset, unparsable or negative.
+const DefaultWorkerTimeout = 2 * time.Hour
 
-// workerTimeout reads ADJUTANT_WORKER_TIMEOUT. A value <= 0 would end the
-// worker at once, so it falls back to DefaultWorkerTimeout with a warning.
+// workerTimeout reads ADJUTANT_WORKER_TIMEOUT. 0 means unlimited. A negative
+// value falls back to DefaultWorkerTimeout with a warning.
 func workerTimeout(getenv func(string) string) time.Duration {
 	d := envDuration(getenv, "ADJUTANT_WORKER_TIMEOUT", DefaultWorkerTimeout)
-	if d <= 0 {
-		log.Printf("adjutant-acp: warning: ADJUTANT_WORKER_TIMEOUT=%s is not positive; using the default %s", d, DefaultWorkerTimeout)
+	if d < 0 {
+		log.Printf("adjutant-acp: warning: ADJUTANT_WORKER_TIMEOUT=%s is negative; using the default %s", d, DefaultWorkerTimeout)
 		return DefaultWorkerTimeout
 	}
 	return d

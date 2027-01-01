@@ -323,12 +323,12 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt, model
 	if err != nil {
 		return exit(1, "fetch work item %s failed: %v", itemID, err)
 	}
-	logf("executing work item %s (step=%s, timeout=%s)", itemID, startStep, cfg.WorkerTimeout)
+	logf("executing work item %s (step=%s, timeout=%s)", itemID, startStep, wrapup.LimitText(cfg.WorkerTimeout))
 	if follower != nil {
 		prompt = watch.FollowerNote(follower.Identity()) + "\n\n" + prompt
 	}
 
-	// One time limit for the whole worker, however many turns it takes.
+	// One time limit for the whole worker, however many turns it takes, or none.
 	// The agent is warned before the limit: before its next model call, or
 	// with its next prompt.
 	limits := startLimits(ctx, cfg.WorkerTimeout)
@@ -336,7 +336,9 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt, model
 	workCtx, warnCtx, warner := limits.Work, limits.Warn, limits.Warner
 	warner.NoGit = tpl.NoGit
 	handInCtx = workCtx
-	prompt = strings.TrimRight(prompt, "\n") + "\n\n" + wrapup.DeadlineNote(warner.Deadline())
+	if deadline := warner.Deadline(); !deadline.IsZero() {
+		prompt = strings.TrimRight(prompt, "\n") + "\n\n" + wrapup.DeadlineNote(deadline)
+	}
 	setNotice(func(completed int) string {
 		text := warner.Take()
 		if text != "" {

@@ -76,14 +76,26 @@ func DeadlineNote(deadline time.Time) string {
 // work item is shorter.
 const MinItemLimit = 5 * time.Minute
 
-// Limit is the time limit of a worker that starts at start: limit, or less if
-// the deadline of its work item comes earlier (zero: none), but at least
-// MinItemLimit unless limit is less.
+// Limit is the time limit of a worker that starts at start: limit (0:
+// unlimited), or less if the deadline of its work item comes earlier (zero:
+// none), but at least MinItemLimit unless limit is less.
 func Limit(limit time.Duration, start, deadline time.Time) time.Duration {
 	if deadline.IsZero() {
 		return limit
 	}
-	return min(limit, max(deadline.Sub(start), MinItemLimit))
+	item := max(deadline.Sub(start), MinItemLimit)
+	if limit <= 0 {
+		return item
+	}
+	return min(limit, item)
+}
+
+// LimitText is a time limit for the log: "unlimited" if there is none.
+func LimitText(limit time.Duration) string {
+	if limit <= 0 {
+		return "unlimited"
+	}
+	return limit.String()
 }
 
 // Warner gives the warning once, as soon as it is due. It is safe for
@@ -100,12 +112,16 @@ type Warner struct {
 	sent bool
 }
 
-// NewWarner warns at WarnShare of limit from start. limit is the time limit.
+// NewWarner warns at WarnShare of limit from start. limit is the time limit;
+// without one (0) the Warner never warns, and its Deadline is zero.
 func NewWarner(start time.Time, limit time.Duration) *Warner {
+	if limit <= 0 {
+		return &Warner{Now: time.Now, sent: true}
+	}
 	return &Warner{Now: time.Now, at: start.Add(time.Duration(float64(limit) * WarnShare)), deadline: start.Add(limit)}
 }
 
-// At is when the warning is due.
+// At is when the warning is due, zero without a time limit.
 func (w *Warner) At() time.Time { return w.at }
 
 // Due tells whether the warning is due and was not given yet.
@@ -133,10 +149,11 @@ func (w *Warner) Take() string {
 	return Warning(w.deadline.Sub(now)) + " " + FinishBy(w.deadline)
 }
 
-// Deadline is when the worker is stopped.
+// Deadline is when the worker is stopped, zero without a time limit.
 func (w *Warner) Deadline() time.Time { return w.deadline }
 
-// Sent tells whether the warning was given.
+// Sent tells whether the warning was given, or never will be as there is no time
+// limit.
 func (w *Warner) Sent() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"slices"
@@ -420,7 +421,7 @@ type Config struct {
 	Webhook webhook.Config
 	// WebhookErr says why ADJUTANT_WEBHOOK_* is invalid; Webhook is then disabled.
 	WebhookErr     error
-	WorkerTimeout  time.Duration
+	WorkerTimeout  time.Duration // 0: unlimited
 	WorkerTaskWait time.Duration // for background jobs after a turn
 	// WorkerAuthRetryWait is how long a worker whose sign-in was refused waits
 	// for its credential file to be replaced; 0: it does not wait.
@@ -729,7 +730,7 @@ func parse(lookup func(string) (string, bool)) (Config, error) {
 		FlowBin:             envString(getenv, "ADJUTANT_FLOW_BIN", "flow"),
 		FlowRetryAttempts:   envInt(getenv, "ADJUTANT_FLOW_RETRY_ATTEMPTS", 5),
 		FlowRetryInterval:   envDuration(getenv, "ADJUTANT_FLOW_RETRY_INTERVAL", 2*time.Second),
-		WorkerTimeout:       envDuration(getenv, "ADJUTANT_WORKER_TIMEOUT", 45*time.Minute),
+		WorkerTimeout:       workerTimeout(getenv),
 		WorkerTaskWait:      envDuration(getenv, "ADJUTANT_WORKER_TASK_WAIT", 10*time.Minute),
 		WorkerAuthRetryWait: max(0, envDuration(getenv, "ADJUTANT_WORKER_AUTH_RETRY_WAIT", 30*time.Second)),
 		WorkerWrapup:        max(0, envDuration(getenv, "ADJUTANT_WORKER_WRAPUP", 5*time.Minute)),
@@ -1071,6 +1072,21 @@ func envFloat(getenv func(string) string, key string, def float64) float64 {
 		return def
 	}
 	return f
+}
+
+// DefaultWorkerTimeout bounds a one-shot worker when ADJUTANT_WORKER_TIMEOUT
+// is unset, unparsable or negative.
+const DefaultWorkerTimeout = 2 * time.Hour
+
+// workerTimeout reads ADJUTANT_WORKER_TIMEOUT. 0 means unlimited. A negative
+// value falls back to DefaultWorkerTimeout with a warning.
+func workerTimeout(getenv func(string) string) time.Duration {
+	d := envDuration(getenv, "ADJUTANT_WORKER_TIMEOUT", DefaultWorkerTimeout)
+	if d < 0 {
+		log.Printf("adjutant-native: warning: ADJUTANT_WORKER_TIMEOUT=%s is negative; using the default %s", d, DefaultWorkerTimeout)
+		return DefaultWorkerTimeout
+	}
+	return d
 }
 
 func envDuration(getenv func(string) string, key string, def time.Duration) time.Duration {
