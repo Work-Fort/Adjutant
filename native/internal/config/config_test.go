@@ -348,7 +348,7 @@ func TestRecentMessageLimits(t *testing.T) {
 	}
 }
 
-func TestWorkerTimeout(t *testing.T) {
+func TestWorkerTimeoutDefault2hAndUnlimitedZero(t *testing.T) {
 	var buf bytes.Buffer
 	log.SetOutput(&buf)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
@@ -359,11 +359,17 @@ func TestWorkerTimeout(t *testing.T) {
 		warns bool
 	}{
 		{"", 2 * time.Hour, false},
-		{"soon", 2 * time.Hour, false},
+		{" ", 2 * time.Hour, false},
+		{"soon", 2 * time.Hour, true},
+		{"90", 2 * time.Hour, true},
 		{"0", 0, false},
 		{"0s", 0, false},
 		{"0m", 0, false},
 		{"0h", 0, false},
+		{"unlimited", 0, false},
+		{"Unlimited", 0, false},
+		{" NONE ", 0, false},
+		{"none", 0, false},
 		{"90m", 90 * time.Minute, false},
 		{"-5m", 2 * time.Hour, true},
 	} {

@@ -624,7 +624,7 @@ func (r *Runner) HandleBurstWithRawInput(ctx context.Context, burstText, rawFres
 		return r.complete(ctx, false, rebuild, r.turnRequest())
 	}
 
-	for turn := 0; turn < r.cfg.MaxTurns; turn++ {
+	for turn := 0; r.cfg.MaxTurns <= 0 || turn < r.cfg.MaxTurns; turn++ {
 		if turn > 0 {
 			r.appendPendingSteer()
 			if text := r.notice(turn); text != "" {

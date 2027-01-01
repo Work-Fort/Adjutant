@@ -78,7 +78,7 @@ Because `agy` (`antigravity-cli`) and `claude-agent-acp` (via `@anthropic-ai/cla
 | `FLOW_HAND_IN_TRANSITION` | no | `trn_df_review` | Workers only: the transition that hands the item in. Required with `FLOW_WORKER_OUTPUT=none` |
 | `FLOW_WORKER_OUTPUT` | no | `git` | Workers only: `git` (the result is a pushed branch) or `none` (there is no git repository for the item) |
 | `ADJUTANT_DISPATCH_PROFILE_JSON` | no | — | Workers only: the [dispatch profile](#dispatch-profile-workers) Flow chose for this work item, which replaces the Hive profile. Persistent agents ignore it |
-| `ADJUTANT_WORKER_TIMEOUT` | no | `2h` | Hard cap on all turns of a worker together, lowered by the item's `time_budget`; `0`: unlimited, unless the item sets `time_budget` (replaces `ADJUTANT_PROMPT_TIMEOUT`; `ADJUTANT_IDLE_TURN_TIMEOUT` still applies to each turn) |
+| `ADJUTANT_WORKER_TIMEOUT` | no | `2h` | Hard cap on all turns of a worker together, lowered by the item's `time_budget`; `0`, `unlimited` or `none`: unlimited, unless the item sets `time_budget` (replaces `ADJUTANT_PROMPT_TIMEOUT`; `ADJUTANT_IDLE_TURN_TIMEOUT` still applies to each turn) |
 | `ADJUTANT_WORKER_TASK_WAIT` | no | `10m` | How long a worker whose turn ended waits for the agent's background tasks before it reminds the agent to continue |
 | `ADJUTANT_WORKER_AUTH_RETRY_WAIT` | no | `30s` | How long a worker whose sign-in was refused waits for its mounted credential file (Claude, Antigravity or Copilot) to be replaced, before it retries once or exits `77`. `0`: no wait. See [worker mode](#ephemeral-flow-worker-mode---work-item) |
 | `ADJUTANT_WORKER_WRAPUP` | no | `5m` | Last turn after `ADJUTANT_WORKER_TIMEOUT`, after which the runner pushes what is left to `wip/<item>`; `0` turns both off (the warning at 80 % stays). See [Time limit](#time-limit-warning-last-turn-and-saved-work) |
@@ -593,7 +593,7 @@ A worker is reachable on Sharkfin while it runs, under the Sharkfin identity its
 
 ### Time limit: warning, last turn and saved work
 
-`ADJUTANT_WORKER_TIMEOUT` (`2h`) is shared by all turns of a worker. `0` means unlimited: no hard cap, no warning and no `## Deadline` section, unless the work item sets `time_budget`. A negative value is ignored with a warning, and the default applies. Before and at the limit:
+`ADJUTANT_WORKER_TIMEOUT` (`2h`) is shared by all turns of a worker. `0`, `unlimited` or `none` means unlimited: no hard cap, no warning and no `## Deadline` section, unless the work item sets `time_budget`. A negative value, or one that is not a duration, is ignored with a warning, and the default applies. Before and at the limit:
 
 A work item with a `time_budget` field (a duration such as `90m`, or a number of minutes, counted from the start of the worker) gets less time when that is shorter: the limit is the shorter of `ADJUTANT_WORKER_TIMEOUT` and the budget, but at least 5 minutes (log: `work item <id> has a time budget until <time>: the worker timeout is <limit> instead of <env>`). With `ADJUTANT_WORKER_TIMEOUT=0` the budget alone is the limit. The item's `due_at` is its release date, not a time limit: it is shown in the prompt (`Due at`) for context and does not change the timeout. A `time_budget` that cannot be read is logged and ignored. The first prompt ends with a `## Deadline` section, "Finish by <ISO 8601 time in UTC>.", and the warning at 80 % ends with the same "Finish by …".
 

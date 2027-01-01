@@ -389,7 +389,7 @@ type Config struct {
 	// LLMRetryMaxDelay caps each retry wait (and the honoured Retry-After).
 	LLMRetryMaxDelay   time.Duration
 	CompactMaxBytes    int
-	MaxTurns           int
+	MaxTurns           int // 0: unlimited
 	BashTimeout        time.Duration
 	BashMaxOutputBytes int
 
@@ -1078,10 +1078,22 @@ func envFloat(getenv func(string) string, key string, def float64) float64 {
 // is unset, unparsable or negative.
 const DefaultWorkerTimeout = 2 * time.Hour
 
-// workerTimeout reads ADJUTANT_WORKER_TIMEOUT. 0 means unlimited. A negative
-// value falls back to DefaultWorkerTimeout with a warning.
+// workerTimeout reads ADJUTANT_WORKER_TIMEOUT. 0, "unlimited" and "none" (in
+// any case) mean unlimited, returned as 0. A negative value, or one that is not
+// a duration, falls back to DefaultWorkerTimeout with a warning.
 func workerTimeout(getenv func(string) string) time.Duration {
-	d := envDuration(getenv, "ADJUTANT_WORKER_TIMEOUT", DefaultWorkerTimeout)
+	v := strings.TrimSpace(getenv("ADJUTANT_WORKER_TIMEOUT"))
+	switch strings.ToLower(v) {
+	case "":
+		return DefaultWorkerTimeout
+	case "unlimited", "none":
+		return 0
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil {
+		log.Printf("adjutant-native: warning: ADJUTANT_WORKER_TIMEOUT=%q is not a duration; using the default %s", v, DefaultWorkerTimeout)
+		return DefaultWorkerTimeout
+	}
 	if d < 0 {
 		log.Printf("adjutant-native: warning: ADJUTANT_WORKER_TIMEOUT=%s is negative; using the default %s", d, DefaultWorkerTimeout)
 		return DefaultWorkerTimeout

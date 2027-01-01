@@ -884,10 +884,22 @@ const DefaultSessionStartTimeout = 90 * time.Second
 // is unset, unparsable or negative.
 const DefaultWorkerTimeout = 2 * time.Hour
 
-// workerTimeout reads ADJUTANT_WORKER_TIMEOUT. 0 means unlimited. A negative
-// value falls back to DefaultWorkerTimeout with a warning.
+// workerTimeout reads ADJUTANT_WORKER_TIMEOUT. 0, "unlimited" and "none" (in
+// any case) mean unlimited, returned as 0. A negative value, or one that is not
+// a duration, falls back to DefaultWorkerTimeout with a warning.
 func workerTimeout(getenv func(string) string) time.Duration {
-	d := envDuration(getenv, "ADJUTANT_WORKER_TIMEOUT", DefaultWorkerTimeout)
+	v := strings.TrimSpace(getenv("ADJUTANT_WORKER_TIMEOUT"))
+	switch strings.ToLower(v) {
+	case "":
+		return DefaultWorkerTimeout
+	case "unlimited", "none":
+		return 0
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil {
+		log.Printf("adjutant-acp: warning: ADJUTANT_WORKER_TIMEOUT=%q is not a duration; using the default %s", v, DefaultWorkerTimeout)
+		return DefaultWorkerTimeout
+	}
 	if d < 0 {
 		log.Printf("adjutant-acp: warning: ADJUTANT_WORKER_TIMEOUT=%s is negative; using the default %s", d, DefaultWorkerTimeout)
 		return DefaultWorkerTimeout
