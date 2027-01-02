@@ -197,6 +197,7 @@ func reloadConfig(base config.Config, p *config.Profile, model string) (config.C
 	nextModel := next.OpenAIModel
 	if nextModel == "" {
 		nextModel = model
+		next.ApplyModelDefaults(model)
 	}
 	client, err := newCompleter(next)
 	if err != nil {

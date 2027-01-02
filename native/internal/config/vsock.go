@@ -56,7 +56,7 @@ func VsockEnvForbidden(name string) bool {
 }
 
 // baseURLEnv are the variables that can hold the inference base URL.
-var baseURLEnv = []string{"ADJUTANT_NATIVE_BASE_URL", "ADJUTANT_OPENAI_BASE_URL", "ADJUTANT_ANTHROPIC_BASE_URL", "ADJUTANT_GOOGLE_BASE_URL"}
+var baseURLEnv = []string{"ADJUTANT_NATIVE_BASE_URL", "ADJUTANT_OPENAI_BASE_URL", "ADJUTANT_ANTHROPIC_BASE_URL", "ADJUTANT_GOOGLE_BASE_URL", "ADJUTANT_XAI_BASE_URL"}
 
 // environLookup looks names up in an os.Environ-style list; the last entry of
 // a name wins, as with os.Getenv.

@@ -31,6 +31,16 @@ type apiError struct {
 	ResetsInSeconds json.RawMessage `json:"resets_in_seconds"`
 }
 
+// UnmarshalJSON also takes a bare string, xAI's form: {"code":"…","error":"…"}.
+func (e *apiError) UnmarshalJSON(data []byte) error {
+	if len(data) > 0 && data[0] == '"' {
+		*e = apiError{}
+		return json.Unmarshal(data, &e.Message)
+	}
+	type plain apiError
+	return json.Unmarshal(data, (*plain)(e))
+}
+
 // providerError is a classified non-overflow error from the endpoint.
 type providerError struct {
 	api        string // API named in the message ("" = chat completion)
@@ -199,9 +209,10 @@ func (e *providerError) unauthorized() bool {
 	case "401", "invalid_api_key", "subscription_sharing_invalid_user":
 		return true
 	}
-	// Gemini answers a wrong key with 400 INVALID_ARGUMENT.
+	// Gemini and xAI answer a wrong key with 400.
 	lower := strings.ToLower(e.message)
-	return strings.Contains(lower, "api key not valid") || strings.Contains(lower, "api key expired")
+	return strings.Contains(lower, "api key not valid") || strings.Contains(lower, "api key expired") ||
+		strings.Contains(lower, "incorrect api key provided")
 }
 
 // extractAPIError finds an error object in body, accepting both the OpenAI
@@ -212,6 +223,7 @@ func extractAPIError(body []byte) *apiError {
 		return nil
 	}
 	type wrapper struct {
+		Code  any       `json:"code"` // xAI, beside a string error
 		Error *apiError `json:"error"`
 	}
 	if strings.HasPrefix(trimmed, "[") {
@@ -230,6 +242,9 @@ func extractAPIError(body []byte) *apiError {
 	}
 	var w wrapper
 	if err := json.Unmarshal([]byte(trimmed), &w); err == nil && w.Error != nil {
+		if w.Error.Code == nil {
+			w.Error.Code = w.Code
+		}
 		return w.Error
 	}
 	return nil
@@ -275,6 +290,8 @@ func classifyErrorMessage(status int, code, errType, apiStatus, msg string, retr
 		strings.Contains(lower, "context window") ||
 		strings.Contains(lower, "too many tokens") ||
 		strings.Contains(lower, "prompt is too long") ||
+		// xAI: "This model's maximum prompt length is N but the request contains M tokens."
+		strings.Contains(lower, "maximum prompt length") ||
 		// Gemini: "The input token count (N) exceeds the maximum number of tokens allowed (M)."
 		strings.Contains(lower, "exceeds the maximum number of tokens") {
 		return fmt.Errorf("%w: HTTP %d: %s", ErrContextOverflow, status, msg)

@@ -58,6 +58,12 @@ func isOpenAI(baseURL string) bool {
 	return host == "api.openai.com" || strings.HasSuffix(host, ".api.openai.com")
 }
 
+// IsXAI reports whether baseURL is xAI itself, including regional hosts.
+func IsXAI(baseURL string) bool {
+	host := urlHost(baseURL)
+	return host == "api.x.ai" || strings.HasSuffix(host, ".api.x.ai") || host == "api.grok.com"
+}
+
 func urlHost(rawURL string) string {
 	u, err := url.Parse(rawURL)
 	if err != nil {

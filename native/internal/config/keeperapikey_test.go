@@ -12,11 +12,11 @@ import (
 	"github.com/Work-Fort/Adjutant/native/internal/drain"
 )
 
-// TestKeeperAPIKeyCredentialRef: for the three API key providers a folder
+// TestKeeperAPIKeyCredentialRef: for the API key providers a folder
 // <AuthShareDir>/<ref> of the keeper holds the only key that counts; without
 // the folder the key comes from the secrets directory as before.
 func TestKeeperAPIKeyCredentialRef(t *testing.T) {
-	for _, provider := range []string{ProviderAnthropic, ProviderGoogle, ProviderOpenAICompatible} {
+	for _, provider := range []string{ProviderAnthropic, ProviderGoogle, ProviderOpenAICompatible, ProviderXAI} {
 		apply := func(t *testing.T, secrets, share string) (Config, error) {
 			t.Helper()
 			cfg := Config{SecretsDir: secrets, AuthShareDir: share, Provider: provider, OpenAIBaseURL: "http://x/v1"}

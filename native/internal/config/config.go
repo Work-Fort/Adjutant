@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Work-Fort/Adjutant/native/internal/catalog"
 	"github.com/Work-Fort/Adjutant/native/internal/clientcert"
 	"github.com/Work-Fort/Adjutant/native/internal/drain"
 	"github.com/Work-Fort/Adjutant/native/internal/hook"
@@ -107,7 +108,7 @@ func buildTLSConfig(t TLSConfig, pool *x509.CertPool) (*tls.Config, error) {
 
 // Provider identifiers accepted by ADJUTANT_PROVIDER. They match the Sharkfin
 // agent metadata `provider` contract (anthropic | google | openai-compatible |
-// github-copilot).
+// github-copilot), to which xai is an addition.
 const (
 	ProviderOpenAICompatible = "openai-compatible"
 	ProviderGoogle           = "google"
@@ -118,6 +119,9 @@ const (
 	// only the official endpoint, only the responses-loop harness, and only
 	// a ChatGPT access token, never an API key.
 	ProviderOpenAIChatGPT = "openai-chatgpt"
+	// ProviderXAI serves Grok models with a pay-as-you-go xAI API key. It
+	// pins XAIBaseURL, so that the key never goes to another host.
+	ProviderXAI = "xai"
 )
 
 // OpenAIChatGPTBaseURL is the only base URL of ADJUTANT_PROVIDER=openai-chatgpt:
@@ -126,6 +130,10 @@ const OpenAIChatGPTBaseURL = "https://api.openai.com/v1"
 
 // GoogleOpenAIBaseURL is the default base URL for ADJUTANT_PROVIDER=google.
 const GoogleOpenAIBaseURL = "https://generativelanguage.googleapis.com/v1beta/openai"
+
+// XAIBaseURL is the only base URL of ADJUTANT_PROVIDER=xai: any other one is
+// refused. Gateways use openai-compatible.
+const XAIBaseURL = "https://api.x.ai/v1"
 
 // ErrInvalidProvider marks an unknown or not-yet-supported ADJUTANT_PROVIDER;
 // the runner exits 2 (configuration error, do not restart-loop).
@@ -145,8 +153,9 @@ func (e keyError) Is(target error) bool { return target == ErrNoKey }
 const AnthropicBaseURL = "https://api.anthropic.com"
 
 // Harness identifiers (Hive profile `harness`): the wire protocol of the
-// agent loop. openai-loop speaks Chat Completions (openai-compatible, google);
-// responses-loop speaks the OpenAI Responses API (openai-compatible);
+// agent loop. openai-loop speaks Chat Completions (openai-compatible, google, xai);
+// responses-loop speaks the OpenAI Responses API (openai-compatible,
+// openai-chatgpt, xai);
 // anthropic-loop speaks the Anthropic Messages API.
 const (
 	HarnessOpenAILoop    = "openai-loop"
@@ -168,8 +177,8 @@ func IsRuntimeAlias(runtime string) bool {
 }
 
 // ParseProvider normalizes ADJUTANT_PROVIDER. Empty, "openai-compatible" and
-// the alias "openai" yield openai-compatible; "openai-chatgpt", "google" and
-// "anthropic" yield themselves. "github-copilot" is reserved (Copilot runs as an ACP mode).
+// the alias "openai" yield openai-compatible; "openai-chatgpt", "google",
+// "anthropic" and "xai" yield themselves. "github-copilot" is reserved (Copilot runs as an ACP mode).
 func ParseProvider(raw string) (string, error) {
 	switch v := strings.ToLower(strings.TrimSpace(raw)); v {
 	case "", ProviderOpenAICompatible, "openai":
@@ -180,10 +189,12 @@ func ParseProvider(raw string) (string, error) {
 		return ProviderAnthropic, nil
 	case ProviderOpenAIChatGPT:
 		return ProviderOpenAIChatGPT, nil
+	case ProviderXAI:
+		return ProviderXAI, nil
 	case ProviderGitHubCopilot:
-		return "", fmt.Errorf("%w: %q is reserved and is not supported by adjutant-native (use openai-compatible, openai-chatgpt, google or anthropic)", ErrInvalidProvider, v)
+		return "", fmt.Errorf("%w: %q is reserved and is not supported by adjutant-native (use openai-compatible, openai-chatgpt, google, anthropic or xai)", ErrInvalidProvider, v)
 	default:
-		return "", fmt.Errorf("%w: unknown provider %q (valid: openai-compatible, openai, openai-chatgpt, google, anthropic)", ErrInvalidProvider, raw)
+		return "", fmt.Errorf("%w: unknown provider %q (valid: openai-compatible, openai, openai-chatgpt, google, anthropic, xai)", ErrInvalidProvider, raw)
 	}
 }
 
@@ -199,8 +210,8 @@ func ParseHarness(raw, provider string) (string, error) {
 		}
 		return v, nil
 	case HarnessResponsesLoop:
-		if provider != ProviderOpenAICompatible && provider != ProviderOpenAIChatGPT {
-			return "", fmt.Errorf("%w: harness %q requires provider openai-compatible or openai-chatgpt, got %q", ErrInvalidProvider, v, provider)
+		if provider != ProviderOpenAICompatible && provider != ProviderOpenAIChatGPT && provider != ProviderXAI {
+			return "", fmt.Errorf("%w: harness %q requires provider openai-compatible, openai-chatgpt or xai, got %q", ErrInvalidProvider, v, provider)
 		}
 		return v, nil
 	case HarnessAnthropicLoop:
@@ -220,7 +231,7 @@ func defaultHarness(provider, baseURL string) string {
 	if provider == ProviderAnthropic {
 		return HarnessAnthropicLoop
 	}
-	if provider == ProviderOpenAIChatGPT {
+	if provider == ProviderOpenAIChatGPT || provider == ProviderXAI {
 		return HarnessResponsesLoop
 	}
 	if provider == ProviderOpenAICompatible && isOpenAI(baseURL) {
@@ -235,7 +246,7 @@ func defaultHarness(provider, baseURL string) string {
 // harness (for anthropic they are filled from ADJUTANT_ANTHROPIC_*).
 type Config struct {
 	// Provider is the canonical ADJUTANT_PROVIDER value (openai-compatible,
-	// openai-chatgpt, google or anthropic).
+	// openai-chatgpt, google, anthropic or xai).
 	Provider string
 	// Harness is the loop wire protocol (openai-loop, responses-loop or
 	// anthropic-loop). Before Finalize, "" means that none is configured.
@@ -552,6 +563,11 @@ func parse(lookup func(string) (string, bool)) (Config, error) {
 		if err != nil {
 			return Config{}, err
 		}
+	case ProviderXAI:
+		openAIKey, openAIKeyFile, err = resolveXAIKey(getenv)
+		if err != nil {
+			return Config{}, err
+		}
 	default:
 		openAIKeyFile = strings.TrimSpace(NativeEnv(getenv, provider, "API_KEY_FILE"))
 		openAIKey, err = resolveSecret(openAIKeyFile, NativeEnv(getenv, provider, "API_KEY"))
@@ -773,8 +789,14 @@ func parse(lookup func(string) (string, bool)) (Config, error) {
 // (optional) Hive profile has been applied.
 func (c *Config) Finalize() error {
 	c.applyDefaultReasoningBudget()
+	c.ApplyModelDefaults(c.OpenAIModel)
 	if c.Provider == ProviderOpenAIChatGPT {
 		if err := c.finalizeChatGPT(); err != nil {
+			return err
+		}
+	}
+	if c.Provider == ProviderXAI {
+		if err := c.finalizeXAI(); err != nil {
 			return err
 		}
 	}
@@ -842,6 +864,23 @@ func (c *Config) applyDefaultReasoningBudget() {
 	c.ReasoningBudgetTokens = defaultReasoningBudgetTokens
 	if c.MaxOutputTokens > 0 && c.MaxOutputTokens <= defaultReasoningBudgetTokens {
 		c.ReasoningBudgetTokens = 0
+	}
+}
+
+// ApplyModelDefaults sets the context window for model where none is
+// configured, and lowers a configured one that is larger than the model's.
+// Finalize calls it for OpenAIModel; call it again if the model comes from
+// elsewhere (Hive's agent record).
+func (c *Config) ApplyModelDefaults(model string) {
+	if !c.ContextWindowSet {
+		if catalog.IsGrok5(model) {
+			c.ContextWindow = catalog.Grok5DefaultWindow
+		}
+		return
+	}
+	if limit := catalog.MaxWindow(model); limit > 0 && c.ContextWindow > limit {
+		log.Printf("adjutant-native: warning: context window %d is larger than that of %s; using %d", c.ContextWindow, model, limit)
+		c.ContextWindow = limit
 	}
 }
 
@@ -919,6 +958,19 @@ func (c *Config) finalizeChatGPT() error {
 	return nil
 }
 
+// finalizeXAI pins provider xai to the official endpoint and requires a key.
+// There is no other source for it, such as the sign-in of the Grok CLI.
+func (c *Config) finalizeXAI() error {
+	if c.OpenAIBaseURL != "" && strings.TrimRight(c.OpenAIBaseURL, "/") != XAIBaseURL {
+		return fmt.Errorf("%w: ADJUTANT_PROVIDER=%s only uses %s; no *_BASE_URL variable can override it (use openai-compatible for another endpoint)", ErrInvalidProvider, c.Provider, XAIBaseURL)
+	}
+	c.OpenAIBaseURL = XAIBaseURL
+	if c.OpenAIAPIKey == "" {
+		return keyError{errors.New("ADJUTANT_PROVIDER=xai requires XAI_API_KEY_FILE or XAI_API_KEY (or a credential_ref)")}
+	}
+	return nil
+}
+
 // expectedRuntimes returns the Hive agent runtimes accepted for raw, the value
 // of ADJUTANT_EXPECTED_RUNTIME: exactly raw when set, else RuntimeAliases.
 func expectedRuntimes(raw string) []string {
@@ -931,8 +983,8 @@ func expectedRuntimes(raw string) []string {
 // NativeEnvNames lists, in precedence order, the variables that set the
 // endpoint setting suffix (BASE_URL, MODEL, API_KEY, API_KEY_FILE, TLS_CA,
 // TLS_CERT, TLS_KEY) for provider: the unified ADJUTANT_NATIVE_<suffix> first,
-// then the provider-specific compat variable (ADJUTANT_ANTHROPIC_<suffix>, or
-// ADJUTANT_GOOGLE_API_KEY_FILE), then ADJUTANT_OPENAI_<suffix>.
+// then the provider-specific compat variable (ADJUTANT_ANTHROPIC_<suffix>,
+// ADJUTANT_XAI_<suffix>, or ADJUTANT_GOOGLE_API_KEY_FILE), then ADJUTANT_OPENAI_<suffix>.
 func NativeEnvNames(provider, suffix string) []string {
 	names := []string{"ADJUTANT_NATIVE_" + suffix}
 	switch provider {
@@ -942,6 +994,8 @@ func NativeEnvNames(provider, suffix string) []string {
 		if suffix == "API_KEY_FILE" {
 			names = append(names, "ADJUTANT_GOOGLE_API_KEY_FILE")
 		}
+	case ProviderXAI:
+		names = append(names, "ADJUTANT_XAI_"+suffix)
 	}
 	return append(names, "ADJUTANT_OPENAI_"+suffix)
 }
@@ -981,6 +1035,33 @@ func resolveChatGPTKey(getenv func(string) string) (key, path string, err error)
 		return "", "", keyError{fmt.Errorf("chatgpt access token: %w: %w", drain.ErrNoSignIn, err)}
 	}
 	return key, path, nil
+}
+
+// resolveXAIKey reads the API key for ADJUTANT_PROVIDER=xai. A file wins over
+// a value, but ADJUTANT_OPENAI_* counts only if no other variable names a key:
+// an OpenAI key file must not replace XAI_API_KEY and go to xAI.
+func resolveXAIKey(getenv func(string) string) (key, path string, err error) {
+	for _, prefixes := range [][]string{{"ADJUTANT_NATIVE_", "ADJUTANT_XAI_", "XAI_"}, {"ADJUTANT_OPENAI_"}} {
+		first := func(suffix string) string {
+			for _, prefix := range prefixes {
+				if v := strings.TrimSpace(getenv(prefix + suffix)); v != "" {
+					return v
+				}
+			}
+			return ""
+		}
+		if path = first("API_KEY_FILE"); path != "" {
+			if key, err = ReadSecretFile(path); err != nil {
+				return "", "", keyError{fmt.Errorf("xai api key: %w", err)}
+			}
+			return key, path, nil
+		}
+		if key = first("API_KEY"); key != "" {
+			return key, "", nil
+		}
+	}
+	// A credential_ref may still supply the key; Finalize reports a missing one.
+	return "", "", nil
 }
 
 // resolveGoogleKey reads the Gemini API key for ADJUTANT_PROVIDER=google.

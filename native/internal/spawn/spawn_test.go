@@ -433,3 +433,31 @@ func TestToolEnvStarport(t *testing.T) {
 		t.Errorf("a started tool sees the sender %q and the metadata file %q", env["SHARKFIN_SENDER_USERNAME"], env[senderFile])
 	}
 }
+
+// The model's tools never see the xAI key or where it is, whether or not the
+// runner can switch to the tool user.
+func TestToolEnvHidesXAIKey(t *testing.T) {
+	names := []string{"XAI_API_KEY", "XAI_API_KEY_FILE", "ADJUTANT_XAI_API_KEY", "ADJUTANT_XAI_API_KEY_FILE"}
+	for _, k := range names {
+		t.Setenv(k, "xai-should-not-leak")
+	}
+	check := func(what string, env []string) {
+		t.Helper()
+		if s := strings.Join(env, "\n"); strings.Contains(s, "XAI_") || strings.Contains(s, "xai-should-not-leak") {
+			t.Errorf("%s: the environment holds an xAI key variable", what)
+		}
+	}
+	for _, split := range []bool{false, true} {
+		withPrivileged(t, split)
+		check("tool", Tool(context.Background(), t.TempDir(), nil, "env").Env)
+		check("tool with values", Tool(context.Background(), t.TempDir(), ToolEnv("EXTRA=1"), "env").Env)
+		check("runner helper", RunnerEnv())
+	}
+	withPrivileged(t, false)
+	env := runEnv(t, Tool(context.Background(), t.TempDir(), nil, "env"))
+	for _, k := range names {
+		if _, ok := env[k]; ok {
+			t.Errorf("a child sees %s", k)
+		}
+	}
+}

@@ -39,6 +39,7 @@ var keyVariables = []string{
 	"ADJUTANT_NATIVE_API_KEY", "ADJUTANT_NATIVE_API_KEY_FILE",
 	"ADJUTANT_OPENAI_API_KEY", "ADJUTANT_OPENAI_API_KEY_FILE", "ADJUTANT_GOOGLE_API_KEY_FILE",
 	"ADJUTANT_ANTHROPIC_API_KEY", "ADJUTANT_ANTHROPIC_API_KEY_FILE", "ADJUTANT_CREDENTIAL_REF",
+	"ADJUTANT_XAI_API_KEY", "ADJUTANT_XAI_API_KEY_FILE", "XAI_API_KEY", "XAI_API_KEY_FILE",
 }
 
 // runCheck implements --check: one tiny request with the configuration of a
@@ -180,6 +181,7 @@ func resolveCheckConfig(ctx context.Context, rawDispatch string) (config.Config,
 	}
 	if cfg.OpenAIModel == "" {
 		cfg.OpenAIModel = prov.Agent.Model
+		cfg.ApplyModelDefaults(cfg.OpenAIModel)
 	}
 	switch {
 	case noKey != nil:

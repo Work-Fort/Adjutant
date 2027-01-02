@@ -44,6 +44,7 @@ func New(cfg config.Config, newResponses func(llm.ResponsesOptions) (*llm.Respon
 	if cfg.Harness == config.HarnessResponsesLoop {
 		return newResponses(llm.ResponsesOptions{
 			BaseURL:     cfg.OpenAIBaseURL,
+			Provider:    cfg.Provider,
 			APIKey:      cfg.OpenAIAPIKey,
 			KeyFile:     cfg.OpenAIAPIKeyFile,
 			TLS:         cfg.OpenAITLS,

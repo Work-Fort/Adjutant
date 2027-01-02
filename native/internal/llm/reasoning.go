@@ -5,6 +5,8 @@ package llm
 import (
 	"encoding/json"
 	"maps"
+
+	"github.com/Work-Fort/Adjutant/native/internal/config"
 )
 
 const (
@@ -13,7 +15,7 @@ const (
 )
 
 // setReasoning leaves at most one reasoning control in req: the effort if there
-// is one, else the numeric budget, which native OpenAI endpoints never get. A
+// is one, else the numeric budget, which native OpenAI endpoints and xAI never get. A
 // control set through extra_body replaces both.
 func (c *Client) setReasoning(req *ChatRequest) {
 	_, extraEffort := c.extraBody[reasoningEffortKey]
@@ -22,7 +24,7 @@ func (c *Client) setReasoning(req *ChatRequest) {
 		req.ReasoningEffort, req.ReasoningBudgetTokens = "", 0
 		return
 	}
-	if c.nativeOpenAI || req.ReasoningEffort != "" {
+	if c.nativeOpenAI || c.provider == config.ProviderXAI || req.ReasoningEffort != "" {
 		req.ReasoningBudgetTokens = 0
 	}
 }

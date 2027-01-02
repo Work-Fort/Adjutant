@@ -185,7 +185,11 @@ func ListOpenAIWhole(ctx context.Context, httpClient *http.Client, baseURL, apiK
 		return nil, false, fmt.Errorf("read models response: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, false, fmt.Errorf("list models: HTTP %d: %s", resp.StatusCode, truncate(strings.TrimSpace(string(body)), 300))
+		text := strings.TrimSpace(string(body))
+		if apiKey != "" { // a provider can repeat it
+			text = strings.ReplaceAll(text, apiKey, "[secret]")
+		}
+		return nil, false, fmt.Errorf("list models: HTTP %d: %s", resp.StatusCode, truncate(text, 300))
 	}
 	var parsed struct {
 		Data []struct {
@@ -222,13 +226,13 @@ func ListOpenAIWhole(ctx context.Context, httpClient *http.Client, baseURL, apiK
 		if name == "" && d.Name != d.ID {
 			name = d.Name
 		}
-		out = append(out, Model{
+		out = append(out, capGrok5Window(Model{
 			ID:              strings.TrimPrefix(d.ID, "models/"),
 			DisplayName:     name,
 			ContextWindow:   d.tokens(),
 			DefaultSettings: d.settings(),
 			Features:        d.features(),
-		})
+		}))
 	}
 	// Ollama-style {"models":[{"name"|"model":...}]}, and the ChatGPT plan's
 	// {"models":[{"slug","display_name","visibility"}]}: a model with a
@@ -242,7 +246,7 @@ func ListOpenAIWhole(ctx context.Context, httpClient *http.Client, baseURL, apiK
 			percent = 0
 		}
 		id := firstSet(m.Slug, m.Model, m.Name)
-		out = append(out, Model{
+		out = append(out, capGrok5Window(Model{
 			ID:                            strings.TrimPrefix(id, "models/"),
 			DisplayName:                   firstSet(m.DisplayName, m.DisplayNameSnake),
 			ContextWindow:                 m.tokens(),
@@ -251,7 +255,7 @@ func ListOpenAIWhole(ctx context.Context, httpClient *http.Client, baseURL, apiK
 			EffectiveContextWindowPercent: int32(percent),
 			DefaultSettings:               m.settings(),
 			Features:                      m.features(),
-		})
+		}))
 	}
 	whole := !parsed.HasMore
 	for _, raw := range []json.RawMessage{parsed.NextPageToken, parsed.NextPageCamel, parsed.Next} {
