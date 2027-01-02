@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Work-Fort/Adjutant/native/internal/auth"
 	"github.com/Work-Fort/Adjutant/native/internal/catalog"
 	"github.com/Work-Fort/Adjutant/native/internal/config"
 )
@@ -137,5 +138,39 @@ func TestPushPlanModels(t *testing.T) {
 	}
 	if _, err := pushPlanModels(context.Background(), cfg, "one", "sk-key"); err == nil {
 		t.Error("an API key was used for a plan")
+	}
+}
+
+func TestPushAPIKeyModelsXAI(t *testing.T) {
+	var path, body string
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		path, body = r.Method+" "+r.URL.Path, string(b)
+	}))
+	defer srv.Close()
+	var seen []config.Config
+	orig := discoverModelsFn
+	discoverModelsFn = func(_ context.Context, cfg config.Config) ([]catalog.Model, bool, error) {
+		seen = append(seen, cfg)
+		return []catalog.Model{{ID: "grok-5"}}, true, nil
+	}
+	defer func() { discoverModelsFn = orig }()
+	cfg := config.Config{HiveURL: srv.URL, TLS: config.TLSConfig{CAFile: "/ca"}, OpenAIAPIKeyFile: "/other"}
+	for _, base := range []string{"", config.XAIBaseURL, config.XAIBaseURL + "/"} {
+		seen, path, body = nil, "", ""
+		if n, err := pushAPIKeyModels(context.Background(), cfg, "grok", auth.KindXAIAPI, base, "xai-key"); err != nil || n != 1 {
+			t.Fatalf("base %q: %d, %v", base, n, err)
+		}
+		if path != "PUT /v1/catalog/accounts/grok/models" || body != `{"models":[{"id":"grok-5"}],"complete":true}` {
+			t.Errorf("base %q: %s %s", base, path, body)
+		}
+		if got := seen[0]; got.Provider != config.ProviderXAI || strings.TrimRight(got.OpenAIBaseURL, "/") != config.XAIBaseURL ||
+			got.OpenAIAPIKey != "xai-key" || got.OpenAIAPIKeyFile != "" || got.OpenAITLS.CAFile != "/ca" {
+			t.Errorf("base %q: discovery with provider %q, base URL %q", base, got.Provider, got.OpenAIBaseURL)
+		}
+	}
+	seen = nil
+	if _, err := pushAPIKeyModels(context.Background(), cfg, "grok", auth.KindXAIAPI, "https://gw.example/v1", "xai-key"); err == nil || len(seen) != 0 {
+		t.Errorf("the key was used at another host: %v", err)
 	}
 }
