@@ -124,6 +124,21 @@ func (s *MTLSServer) LastSerial() int64 {
 // NewMTLSServer starts an MTLSServer for ca that is closed when the test ends.
 func NewMTLSServer(t *testing.T, ca *CA) *MTLSServer {
 	t.Helper()
+	s := &MTLSServer{}
+	s.URL = ca.Serve(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		s.serial = r.TLS.PeerCertificates[0].SerialNumber.Int64()
+		s.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, "{}")
+	}))
+	return s
+}
+
+// Serve starts a TLS 1.3 server for handler that requires a client certificate
+// signed by ca, and returns its URL. It is closed when the test ends.
+func (ca *CA) Serve(t *testing.T, handler http.Handler) string {
+	t.Helper()
 	key := newKey(t)
 	tmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(ca.serial.Add(1)),
@@ -138,14 +153,7 @@ func NewMTLSServer(t *testing.T, ca *CA) *MTLSServer {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &MTLSServer{}
-	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		s.mu.Lock()
-		s.serial = r.TLS.PeerCertificates[0].SerialNumber.Int64()
-		s.mu.Unlock()
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, "{}")
-	}))
+	srv := httptest.NewUnstartedServer(handler)
 	srv.Config.ErrorLog = log.New(io.Discard, "", 0)
 	srv.TLS = &tls.Config{
 		MinVersion:   tls.VersionTLS13,
@@ -155,8 +163,7 @@ func NewMTLSServer(t *testing.T, ca *CA) *MTLSServer {
 	}
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
-	s.URL = srv.URL
-	return s
+	return srv.URL
 }
 
 // CheckClientCertReload checks that build, given client certificate, key and

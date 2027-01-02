@@ -6,7 +6,7 @@
 // file, so a process that hosts several Forts can use it.
 //
 // A revision is a repository ID with a commit ID, both from ResolveRevision.
-// Listing and reading always send both. When Combine no longer has them, the
+// Listing, reading and searching always send both. When Combine no longer has them, the
 // call fails: nothing here resolves a name or ref again by itself.
 package combineread
 
@@ -34,6 +34,9 @@ const (
 	// DefaultMaxBytes and MaxBytes bound the window of one file read.
 	DefaultMaxBytes = 64 << 10
 	MaxBytes        = 256 << 10
+	// DefaultSearchLimit and MaxSearchLimit bound the matches of one page.
+	DefaultSearchLimit = 100
+	MaxSearchLimit     = 500
 
 	requestTimeout = 30 * time.Second
 	// maxResponseBytes fits a page of 500 entries with the longest paths.
@@ -136,7 +139,7 @@ func (c *Client) ListRevisionTree(ctx context.Context, req *combinev1.ListRevisi
 	if err := c.get(ctx, req.GetRepo(), req.GetCommitSha()+"/tree", q, resp); err != nil {
 		return nil, err
 	}
-	if err := checkPin(req, resp); err != nil {
+	if err := checkPin(req.GetRepoId(), req.GetCommitSha(), resp); err != nil {
 		return nil, err
 	}
 	return resp, nil
@@ -166,12 +169,76 @@ func (c *Client) ReadRevisionFile(ctx context.Context, req *combinev1.ReadRevisi
 	if err := c.get(ctx, req.GetRepo(), req.GetCommitSha()+"/file", q, resp); err != nil {
 		return nil, err
 	}
-	if err := checkPin(req, resp); err != nil {
+	if err := checkPin(req.GetRepoId(), req.GetCommitSha(), resp); err != nil {
 		return nil, err
 	}
 	n := len(resp.GetContent())
 	if resp.GetOffsetBytes() != req.GetOffsetBytes() || n > size || n == 0 && !resp.GetEof() {
 		return nil, errors.New("combine: the answer is not the window that was asked for")
+	}
+	return resp, nil
+}
+
+// SearchRevisionRequest asks for a page of the lines of a pinned revision that
+// have a text. Proto has no message for it, only its query parameters.
+type SearchRevisionRequest struct {
+	Repo      string `json:"repo"`
+	RepoID    string `json:"repo_id"`
+	CommitSHA string `json:"commit_sha"`
+	// Query is literal text within one line, never a pattern.
+	Query string `json:"query"`
+	// PathPrefix is what the paths of the files start with. It may be empty.
+	PathPrefix    string `json:"path_prefix"`
+	CaseSensitive bool   `json:"case_sensitive"`
+	// Limit 0 means DefaultSearchLimit; more than MaxSearchLimit means
+	// MaxSearchLimit.
+	Limit int `json:"limit"`
+	// PageToken is next_page_token of the previous page of the same search.
+	PageToken string `json:"page_token"`
+}
+
+// SearchRevision returns one page of the matches in a pinned revision. Only if
+// no page up to the last one is truncated was everything searched.
+func (c *Client) SearchRevision(ctx context.Context, req SearchRevisionRequest) (*combinev1.SearchRevisionResponse, error) {
+	q, err := pinQuery(req.RepoID, req.CommitSHA)
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case req.Query == "":
+		return nil, errors.New("query is required")
+	case !utf8.ValidString(req.Query) || strings.ContainsAny(req.Query, "\n\x00"):
+		return nil, errors.New("query must be valid UTF-8 text within one line")
+	case !utf8.ValidString(req.PathPrefix):
+		return nil, errors.New("path_prefix is not valid UTF-8")
+	case req.Limit < 0:
+		return nil, errors.New("limit must not be negative")
+	}
+	limit := req.Limit
+	if limit == 0 {
+		limit = DefaultSearchLimit
+	}
+	limit = min(limit, MaxSearchLimit)
+	q.Set("query", req.Query)
+	q.Set("limit", strconv.Itoa(limit))
+	if req.PathPrefix != "" {
+		q.Set("path_prefix", req.PathPrefix)
+	}
+	if req.CaseSensitive {
+		q.Set("case_sensitive", "true")
+	}
+	if req.PageToken != "" {
+		q.Set("page_token", req.PageToken)
+	}
+	resp := &combinev1.SearchRevisionResponse{}
+	if err := c.get(ctx, req.Repo, req.CommitSHA+"/search", q, resp); err != nil {
+		return nil, err
+	}
+	if err := checkPin(req.RepoID, req.CommitSHA, resp); err != nil {
+		return nil, err
+	}
+	if len(resp.GetMatches()) > limit {
+		return nil, errors.New("combine: the answer has more matches than were asked for")
 	}
 	return resp, nil
 }
@@ -184,16 +251,24 @@ type pinned interface {
 	GetPathBytes() []byte
 }
 
-// pinnedQuery starts the query of a call about a pinned revision. It has path
-// or path_bytes, never both keys.
-func pinnedQuery(req pinned) (url.Values, error) {
-	if req.GetRepoId() == "" {
+// pinQuery starts the query of a call about a pinned revision.
+func pinQuery(repoID, commit string) (url.Values, error) {
+	if repoID == "" {
 		return nil, errors.New("repo_id is required: take it from the resolved revision")
 	}
-	if !commitSHA.MatchString(req.GetCommitSha()) {
+	if !commitSHA.MatchString(commit) {
 		return nil, errors.New("commit_sha must be a full commit ID of 40 lowercase hex digits, not a ref")
 	}
-	q := url.Values{"repo_id": {req.GetRepoId()}}
+	return url.Values{"repo_id": {repoID}}, nil
+}
+
+// pinnedQuery is pinQuery for a call about a path. It has path or path_bytes,
+// never both keys.
+func pinnedQuery(req pinned) (url.Values, error) {
+	q, err := pinQuery(req.GetRepoId(), req.GetCommitSha())
+	if err != nil {
+		return nil, err
+	}
 	switch path, raw := req.GetPath(), req.GetPathBytes(); {
 	case path != "" && len(raw) > 0:
 		return nil, errors.New("give either path or path_bytes, not both")
@@ -208,8 +283,11 @@ func pinnedQuery(req pinned) (url.Values, error) {
 }
 
 // checkPin refuses an answer about another revision than the pinned one.
-func checkPin(req, resp pinned) error {
-	if resp.GetRepoId() != req.GetRepoId() || resp.GetCommitSha() != req.GetCommitSha() {
+func checkPin(repoID, commit string, resp interface {
+	GetRepoId() string
+	GetCommitSha() string
+}) error {
+	if resp.GetRepoId() != repoID || resp.GetCommitSha() != commit {
 		return errors.New("combine: the answer is for another revision than the pinned one")
 	}
 	return nil

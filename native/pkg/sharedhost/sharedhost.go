@@ -156,6 +156,8 @@ type (
 	CombineReader = combineread.Client
 	// CombineConfig is how one session reaches Combine.
 	CombineConfig = combineread.Config
+	// CombineSearchRequest is a search for CombineReader.SearchRevision.
+	CombineSearchRequest = combineread.SearchRevisionRequest
 	// CombineStatusError is a refusal by Combine.
 	CombineStatusError = combineread.StatusError
 )
@@ -163,8 +165,8 @@ type (
 // NewCombineReader returns a CombineReader for c.
 func NewCombineReader(c CombineConfig) (*CombineReader, error) { return combineread.New(c) }
 
-// RegisterCombineTools adds repo_resolve_revision, repo_list_tree and
-// repo_read_file to registry.
+// RegisterCombineTools adds repo_resolve_revision, repo_list_tree,
+// repo_read_file and repo_search to registry.
 func RegisterCombineTools(registry *ToolRegistry, reader *CombineReader) error {
 	return combineread.RegisterTools(registry, reader)
 }
