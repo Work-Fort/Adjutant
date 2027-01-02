@@ -86,8 +86,32 @@ func (c credential) renewed(used string) (string, bool) {
 	return key, true
 }
 
+// minRedactedKey keeps redactKey from replacing ordinary words.
+const minRedactedKey = 8
+
+// redactedError is an error whose text repeats the key it was sent with.
+type redactedError struct {
+	error
+	key string
+}
+
+func (e *redactedError) Error() string {
+	return strings.ReplaceAll(e.error.Error(), e.key, "[secret]")
+}
+
+func (e *redactedError) Unwrap() error { return e.error }
+
+// redactKey hides key in the text of err: a provider can repeat it in an error.
+func redactKey(err error, key string) error {
+	if err == nil || len(key) < minRedactedKey || !strings.Contains(err.Error(), key) {
+		return err
+	}
+	return &redactedError{err, key}
+}
+
 // withCredential runs send with the current key and, if the provider refuses it
 // while the key file has meanwhile got another key, once more with that key.
+// The error never holds the key.
 func withCredential[T any](c credential, send func(key string) (T, error)) (T, error) {
 	key, err := c.get()
 	if err != nil {
@@ -95,9 +119,11 @@ func withCredential[T any](c credential, send func(key string) (T, error)) (T, e
 		return zero, err
 	}
 	out, err := send(key)
+	err = redactKey(err, key)
 	if errors.Is(err, ErrUnauthorized) {
 		if fresh, ok := c.renewed(key); ok {
-			return send(fresh)
+			out, err = send(fresh)
+			return out, redactKey(err, fresh)
 		}
 	}
 	return out, err

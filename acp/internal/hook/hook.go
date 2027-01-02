@@ -47,6 +47,8 @@ var secretEnvKeys = map[string]struct{}{
 	"ADJUTANT_OPENAI_API_KEY":    {},
 	"ADJUTANT_ANTHROPIC_API_KEY": {},
 	"OPENAI_API_KEY":             {},
+	"ADJUTANT_XAI_API_KEY":       {},
+	"XAI_API_KEY":                {},
 	"HIVE_TOKEN":                 {},
 	"STARPORT_TOKEN":             {},
 	"CLAUDE_CODE_OAUTH_TOKEN":    {},

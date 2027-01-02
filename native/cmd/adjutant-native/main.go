@@ -424,6 +424,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		log.Printf("adjutant-native: %v", err)
 		return configCode(err)
 	}
+	cfg.ApplyModelDefaults(model)
 
 	// Initial provisioning preceded profile resolution, including dispatch.
 	if cfg.HiveURL != "" {

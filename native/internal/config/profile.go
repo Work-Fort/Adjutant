@@ -133,6 +133,9 @@ func (c *Config) ApplyProfile(p *Profile) error {
 			return err
 		}
 	}
+	if c.Provider == ProviderXAI && strings.TrimSpace(p.BaseURL) != "" {
+		return fmt.Errorf("%w: provider %s only uses %s and refuses a base_url (use openai-compatible for another endpoint)", ErrProfile, ProviderXAI, XAIBaseURL)
+	}
 	harness, err := ParseHarness(p.Harness, c.Provider)
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrProfile, err)
@@ -309,7 +312,7 @@ func (c *Config) useChatGPTCredentialRef(ref string) error {
 // the auth keeper (an account whose keeper holds the key entered in the UI).
 func keeperAPIKeyProvider(provider string) bool {
 	switch provider {
-	case ProviderAnthropic, ProviderGoogle, ProviderOpenAICompatible:
+	case ProviderAnthropic, ProviderGoogle, ProviderOpenAICompatible, ProviderXAI:
 		return true
 	}
 	return false

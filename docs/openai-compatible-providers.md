@@ -7,6 +7,8 @@ streaming, `tools`). This page collects per-provider settings for hosted endpoin
 OpenAI itself (`api.openai.com`) uses the Responses API by default instead: see
 [`responses-loop`](../native/README.md#openai-responses-api-harnessresponses-loop). Set `ADJUTANT_HARNESS` to choose.
 
+xAI (Grok) has its own provider, `xai`: see [Provider `xai`](../native/README.md#provider-xai).
+
 A ChatGPT plan (no API key) uses its own provider, `openai-chatgpt`: see
 [Provider `openai-chatgpt`](../native/README.md#provider-openai-chatgpt). It always uses `https://api.openai.com/v1`
 and `responses-loop`, refuses a `base_url`, `extra_body`, `temperature`, `top_p`, `max_output_tokens` and
@@ -44,7 +46,7 @@ requests alike); the runner's in-memory history is not changed. Invalid values (
 ## Reasoning effort and budget
 
 `reasoning_budget_tokens` is not part of OpenAI's API. The runner sends it only to endpoints other than OpenAI and Azure
-OpenAI, and only when no effort is set. To control reasoning on OpenAI, or on any endpoint that takes the standard
+OpenAI (and not for provider `xai`), and only when no effort is set. To control reasoning on OpenAI, or on any endpoint that takes the standard
 `reasoning_effort`, set the effort:
 
 ```sh

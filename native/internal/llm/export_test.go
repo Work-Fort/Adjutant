@@ -38,3 +38,6 @@ func NativeItems(raw ...string) any {
 	}
 	return items
 }
+
+// IncludesReasoning reports whether c asks for encrypted reasoning by default.
+func IncludesReasoning(c *ResponsesClient) bool { return c.includeReasoning }

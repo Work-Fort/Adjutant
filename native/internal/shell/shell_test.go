@@ -23,3 +23,16 @@ func TestCommandPassesDeviceEnv(t *testing.T) {
 		t.Fatalf("bash env %q, want %q", got, want)
 	}
 }
+
+func TestCommandHidesXAIKey(t *testing.T) {
+	for _, k := range []string{"XAI_API_KEY", "XAI_API_KEY_FILE", "ADJUTANT_XAI_API_KEY", "ADJUTANT_XAI_API_KEY_FILE"} {
+		t.Setenv(k, "xai-should-not-leak")
+	}
+	out, err := Command(context.Background(), t.TempDir(), []string{"EXTRA=1"}, "env").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := string(out); !strings.Contains(s, "EXTRA=1") || strings.Contains(s, "XAI_") || strings.Contains(s, "xai-should-not-leak") {
+		t.Error("the bash tool sees an xAI key variable, or not its own")
+	}
+}

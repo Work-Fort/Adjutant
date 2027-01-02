@@ -45,7 +45,10 @@ var planUnsupportedKeys = []string{
 // ResponsesOptions configure a ResponsesClient.
 type ResponsesOptions struct {
 	BaseURL string // without /responses
-	APIKey  string // bearer credential, "" = none
+	// Provider is a config.Provider* name. For config.ProviderXAI, and for
+	// xAI's own hosts, requests ask for encrypted reasoning by default.
+	Provider string
+	APIKey   string // bearer credential, "" = none
 	// KeyFile, if set, holds the bearer credential instead of APIKey. It is
 	// read again before every request, so a key that is replaced on disk (such
 	// as the access token the ChatGPT keeper renews every hour) takes effect
@@ -69,6 +72,9 @@ type ResponsesOptions struct {
 type ResponsesClient struct {
 	opts       ResponsesOptions
 	httpClient *http.Client
+	// includeReasoning asks for encrypted reasoning unless extra_body has an
+	// include of its own.
+	includeReasoning bool
 	// vsock marks a vsock:// client: no extra_body and no raw output-item
 	// replay go over the isolated transport.
 	vsock bool
@@ -91,7 +97,8 @@ func NewResponsesClient(o ResponsesOptions) (*ResponsesClient, error) {
 		o.ExtraBody = nil
 	}
 	o.BaseURL = endpoint
-	return &ResponsesClient{opts: o, httpClient: httpClient, vsock: vsock}, nil
+	return &ResponsesClient{opts: o, httpClient: httpClient, vsock: vsock,
+		includeReasoning: !vsock && (o.Provider == config.ProviderXAI || config.IsXAI(endpoint))}, nil
 }
 
 // responseItems are the output items of one response, in order (Message.Native).
@@ -203,6 +210,10 @@ func (c *ResponsesClient) requestBody(req ChatRequest) (map[string]any, error) {
 	}
 	if c.opts.TopP != nil {
 		body["top_p"] = *c.opts.TopP
+	}
+	if c.includeReasoning {
+		// Nothing is stored, so the reasoning is lost unless it comes back here.
+		body["include"] = []string{"reasoning.encrypted_content"}
 	}
 	if err := c.addExtraBody(body, req.ReasoningEffort); err != nil {
 		return nil, err
@@ -568,6 +579,8 @@ func readResponseStream(r io.Reader, limited bool, onMetadata func([]byte)) (Cha
 			apiErr := ev.Error
 			if apiErr == nil {
 				apiErr = &apiError{Code: ev.Code, Message: ev.Message, ResetsAt: ev.ResetsAt, ResetsInSeconds: ev.ResetsInSeconds}
+			} else if apiErr.Code == nil {
+				apiErr.Code = ev.Code
 			}
 			return ChatResponse{}, classifyAPIError(0, apiErr, 0)
 		}
