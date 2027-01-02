@@ -4,6 +4,7 @@ package combineread
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -20,18 +21,18 @@ import (
 
 const (
 	pathText      = "Path from the top of the repository, with / between names. A backslash is an ordinary character."
-	pathBytesText = "Instead of path: the exact path as base64, as given by repo_list_tree for a name that is not valid UTF-8"
+	pathBytesText = "Instead of path: the exact path as base64, as given by repo_list_tree or repo_search for a name that is not valid UTF-8"
 )
 
-// RegisterTools adds repo_resolve_revision, repo_list_tree and repo_read_file
-// to registry. They read with the credentials of client.
+// RegisterTools adds repo_resolve_revision, repo_list_tree, repo_read_file and
+// repo_search to registry. They read with the credentials of client.
 func RegisterTools(registry *loop.ToolRegistry, client *Client) error {
 	if client == nil {
 		return errors.New("register repository tools: no client")
 	}
 	return errors.Join(
 		registry.Register(tool("repo_resolve_revision",
-			"Resolve a branch, tag or commit of a repository to an immutable revision. Use the repo_id and commit_sha of the answer in repo_list_tree and repo_read_file.",
+			"Resolve a branch, tag or commit of a repository to an immutable revision. Use the repo_id and commit_sha of the answer in repo_search, repo_list_tree and repo_read_file.",
 			map[string]any{
 				"repo": property("string", "Repository name"),
 				"ref":  property("string", "Branch, tag or full commit ID; the default branch if left out"),
@@ -52,6 +53,16 @@ func RegisterTools(registry *loop.ToolRegistry, client *Client) error {
 				"offset_bytes": property("integer", "Byte to start at (default 0)"),
 				"max_bytes":    property("integer", "Bytes to read, at most 262144 (default 65536)"),
 			}), "repo", "repo_id", "commit_sha"), client.readTool),
+		registry.Register(tool("repo_search",
+			"Find the lines that contain a text in the files of a resolved revision. Binary files are not searched. When the answer has next_page_token, pass it as page_token with the same query, path_prefix and case_sensitive for the next page. "+
+				"truncated means that the search stopped at a limit or left out a large file, so matches can be missing: no matches then does not mean that there are none. A match has path_bytes only if its path is not exact as text.",
+			pinnedProperties(map[string]any{
+				"query":          property("string", "Literal text within one line, at most 256 bytes. Never a pattern."),
+				"path_prefix":    property("string", "Only files whose path from the top of the repository starts with this, such as docs/ for that directory"),
+				"case_sensitive": property("boolean", "Whether upper and lower case differ (default false)"),
+				"limit":          property("integer", fmt.Sprintf("Matches per page, at most %d (default %d)", MaxSearchLimit, DefaultSearchLimit)),
+				"page_token":     property("string", "next_page_token of the previous page"),
+			}), "repo", "repo_id", "commit_sha", "query"), client.searchTool),
 	)
 }
 
@@ -128,6 +139,33 @@ func (c *Client) readTool(ctx context.Context, arguments string) llm.Message {
 	return llm.Message{Content: renderFile(resp)}
 }
 
+func (c *Client) searchTool(ctx context.Context, arguments string) llm.Message {
+	var req SearchRevisionRequest
+	d := json.NewDecoder(strings.NewReader(arguments))
+	// A search without a filter that was asked for would mislead.
+	d.DisallowUnknownFields()
+	if err := d.Decode(&req); err != nil {
+		return badArguments("repo_search", err)
+	}
+	resp, err := c.SearchRevision(ctx, req)
+	if err != nil {
+		return failedPinned(err)
+	}
+	for _, match := range resp.GetMatches() {
+		match.PathBytes = unlessExact(match.GetPath(), match.GetPathBytes())
+	}
+	m := encoded(resp)
+	if resp.GetTruncated() {
+		m.Content += "\nThis is a partial search: matches can be missing, also if none are listed."
+		if resp.GetNextPageToken() != "" {
+			m.Content += " Continue with page_token."
+		} else {
+			m.Content += " A narrower path_prefix may cover more; read large files with repo_read_file."
+		}
+	}
+	return m
+}
+
 // renderFile is a header of "key: value" lines and, for a text file, an empty
 // line and the text. Offsets count the bytes of the file.
 func renderFile(f *combinev1.ReadRevisionFileResponse) string {
@@ -185,7 +223,13 @@ func failed(err error) llm.Message {
 func failedPinned(err error) llm.Message {
 	m := failed(err)
 	var status *StatusError
-	if errors.As(err, &status) && status.Status == http.StatusNotFound && status.Code != "path_not_found" {
+	if !errors.As(err, &status) {
+		return m
+	}
+	switch {
+	case status.Status == http.StatusForbidden:
+		m.Content += "\nYou may not read this repository (any more)."
+	case status.Status == http.StatusNotFound && status.Code != "path_not_found":
 		m.Content += "\nThis repo_id and commit_sha can't be read (any more). The repository name may now belong to another repository, so a newly resolved revision may have other content."
 	}
 	return m

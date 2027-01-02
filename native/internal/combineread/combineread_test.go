@@ -495,7 +495,7 @@ func TestCombineReadWorksInSharedHostWithoutLocalTools(t *testing.T) {
 		t.Fatalf("%q, %v", text, err)
 	}
 
-	if want := []string{"save_handoff", "record_summary", "repo_resolve_revision", "repo_list_tree", "repo_read_file"}; !slices.Equal(advertised, want) {
+	if want := []string{"save_handoff", "record_summary", "repo_resolve_revision", "repo_list_tree", "repo_read_file", "repo_search"}; !slices.Equal(advertised, want) {
 		t.Fatalf("advertised %v", advertised)
 	}
 	for i, want := range []string{testSHA, `"path":"README.md"`, "\n\nfrom combine", `error: unknown tool "bash"`, `error: unknown tool "view_image"`} {
@@ -511,5 +511,121 @@ func TestCombineReadWorksInSharedHostWithoutLocalTools(t *testing.T) {
 	}
 	if strings.Contains(strings.Join(results, "\n"), "local canary") {
 		t.Error("a local file was read")
+	}
+}
+
+func TestCombineSearch(t *testing.T) {
+	ctx := context.Background()
+	page := &combinev1.SearchRevisionResponse{RepoId: testID, CommitSha: testSHA}
+	status, code := 200, ""
+	var seen []*http.Request
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = append(seen, r)
+		if status != 200 {
+			refuse(w, status, code)
+			return
+		}
+		answer(w, 200, page)
+	}))
+	defer srv.Close()
+	c := newClient(t, Config{URL: srv.URL, Token: func(context.Context) (string, error) { return "tok", nil }})
+	search := func(extra map[string]any) string {
+		t.Helper()
+		seen = nil
+		args := map[string]any{"repo": testRepo, "repo_id": testID, "commit_sha": testSHA, "query": "x"}
+		for k, v := range extra {
+			args[k] = v
+		}
+		return c.searchTool(ctx, arguments(t, args)).Content
+	}
+
+	// Nothing is sent for what can't be pinned or searched, nor if an argument
+	// would be ignored.
+	for _, bad := range []map[string]any{
+		{"repo_id": ""}, {"commit_sha": ""}, {"commit_sha": "main"}, {"commit_sha": testSHA[:12]}, {"repo": "team/../app"},
+		{"query": ""}, {"query": "a\nb"}, {"query": "a\x00"}, {"limit": -1}, {"path": "docs"}, {"ref": "main"},
+	} {
+		if got := search(bad); !strings.HasPrefix(got, "error: ") || len(seen) != 0 {
+			t.Errorf("%v: %q after %d requests", bad, got, len(seen))
+		}
+	}
+
+	// The query has exactly what was asked for, and a bounded limit.
+	pin := "repo_id=" + testID
+	for _, tc := range []struct {
+		args map[string]any
+		want string
+	}{
+		{nil, "limit=100&query=x&" + pin},
+		{map[string]any{"limit": 1 << 20, "case_sensitive": false}, "limit=500&query=x&" + pin},
+		{map[string]any{"query": "a+b &c", "path_prefix": "d e/", "case_sensitive": true, "limit": 7, "page_token": "t=+"},
+			"case_sensitive=true&limit=7&page_token=t%3D%2B&path_prefix=d+e%2F&query=a%2Bb+%26c&" + pin},
+	} {
+		got := search(tc.args)
+		if strings.HasPrefix(got, "error") || len(seen) != 1 || seen[0].URL.RawQuery != tc.want ||
+			seen[0].URL.Path != "/api/v1/repos/"+testRepo+"/revisions/"+testSHA+"/search" || seen[0].Header.Get("Authorization") != "Bearer tok" {
+			t.Errorf("%v: %q, sent %v", tc.args, got, seen)
+		}
+	}
+
+	// path_bytes only where the text isn't exact.
+	page.Matches = []*combinev1.RevisionSearchMatch{
+		{Path: "a.go", PathBytes: []byte("a.go"), LineNumber: 3, Line: "x := 1"},
+		{Path: "caf\uFFFD.txt", PathBytes: []byte(latin1), LineNumber: 1, Line: "x"},
+	}
+	var got combinev1.SearchRevisionResponse
+	if err := wire.Unmarshal([]byte(search(nil)), &got); err != nil {
+		t.Fatal(err)
+	}
+	want := proto.Clone(page).(*combinev1.SearchRevisionResponse)
+	want.Matches[0].PathBytes = nil
+	if !proto.Equal(&got, want) {
+		t.Errorf("got %v, want %v", &got, want)
+	}
+	if got := search(map[string]any{"limit": 1}); !strings.HasPrefix(got, "error: ") {
+		t.Errorf("more matches than asked for: %q", got)
+	}
+
+	// A partial search never looks like one without matches.
+	const partial = "partial search"
+	page.Matches = nil
+	if got := search(nil); strings.Contains(got, "truncated") || strings.Contains(got, partial) {
+		t.Errorf("no matches: %q", got)
+	}
+	page.NextPageToken = "next"
+	if got := search(nil); strings.Contains(got, partial) || !strings.Contains(got, `"next_page_token":"next"`) {
+		t.Errorf("just more pages: %q", got)
+	}
+	page.Truncated = true
+	if got := search(nil); !strings.Contains(got, `"truncated":true`) || !strings.Contains(got, partial) || !strings.Contains(got, "Continue with page_token") {
+		t.Errorf("a partial page: %q", got)
+	}
+	page.NextPageToken = ""
+	if got := search(nil); !strings.Contains(got, `"truncated":true`) || !strings.Contains(got, partial) || strings.Contains(got, "page_token") {
+		t.Errorf("a partial last page: %q", got)
+	}
+
+	// An answer about another revision is refused.
+	for _, other := range []*combinev1.SearchRevisionResponse{{RepoId: "repo_2", CommitSha: testSHA}, {RepoId: testID, CommitSha: testBlob}, {}} {
+		page = other
+		if got := search(nil); !strings.Contains(got, "another revision") {
+			t.Errorf("%v: %q", other, got)
+		}
+	}
+
+	// A refusal is final: nothing is resolved or sent again.
+	for _, tc := range []struct {
+		status     int
+		code, want string
+	}{
+		{403, "forbidden", "may not read this repository"},
+		{404, "not_found", "can't be read (any more)"},
+		{404, "revision_not_found", "can't be read (any more)"},
+		{307, "", "error: combine: 307"},
+	} {
+		status, code = tc.status, tc.code
+		if got := search(nil); !strings.HasPrefix(got, "error: combine: "+strconv.Itoa(tc.status)) || !strings.Contains(got, tc.want) || len(seen) != 1 {
+			t.Errorf("%d %s: %q after %d requests", tc.status, tc.code, got, len(seen))
+		}
 	}
 }

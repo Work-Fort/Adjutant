@@ -4,7 +4,7 @@ go 1.27
 
 require (
 	filippo.io/age v1.4.0
-	github.com/Work-Fort/Proto v0.203.0
+	github.com/Work-Fort/Proto v0.221.1-0.20270102090443-946a32625d23
 	github.com/anthropics/anthropic-sdk-go v1.84.0
 	github.com/coder/websocket v1.8.17
 	golang.org/x/sys v0.51.0
