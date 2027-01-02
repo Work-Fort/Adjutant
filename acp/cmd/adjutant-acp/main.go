@@ -1156,6 +1156,7 @@ func run() (exitCode int) {
 					defer state.End()
 					models.TurnStarted()
 					err := client.PromptWithIdle(turnCtx, sessionID, text, idle)
+					turnUsage.Store(client.TakePromptUsage())
 					modelTurnEnded(models, client, err)
 					return err
 				})
@@ -1307,6 +1308,7 @@ func run() (exitCode int) {
 			live.Progress()
 			models.TurnStarted()
 			text, err = client.PromptForText(turnCtx, sessionID, prompt, cfg.IdleTurnTimeout)
+			turnUsage.Store(client.TakePromptUsage())
 			modelTurnEnded(models, client, err)
 			live.Progress()
 			state.End()
@@ -1791,6 +1793,7 @@ func run() (exitCode int) {
 					defer func() { sent = nil }()
 					return activeClient.PromptWithSent(ctx, activeSessionID, text, cfg.IdleTurnTimeout, sent)
 				})
+				turnUsage.Store(activeClient.TakePromptUsage()) // of all prompts of the turn
 				modelTurnEnded(models, activeClient, err)
 				live.Progress()
 				state.End()

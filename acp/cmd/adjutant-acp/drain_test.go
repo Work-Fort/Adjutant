@@ -56,7 +56,8 @@ done
 // with $FAKE_DIR/fail every prompt fails, with the error in it if there is one
 // (so does session/new with $FAKE_DIR/broken). Files dropped as $FAKE_DIR/*.emit are
 // printed at any time; a cancel ends the self-started turn in
-// $FAKE_DIR/self-turn, if any. $FAKE_DIR/replies logs answers to the agent.
+// $FAKE_DIR/self-turn, if any. $FAKE_DIR/result-extra is added to the result of
+// a prompt. $FAKE_DIR/replies logs answers to the agent.
 const fakeDaemonACP = `#!/usr/bin/env bash
 failed='{"code":1,"message":"failed"}'
 (while :; do
@@ -95,7 +96,7 @@ while IFS= read -r line; do
       esac
       (while [ -e "$FAKE_DIR/hold" ]; do sleep 0.02; done
        stop=end_turn; [ ! -e "$FAKE_DIR/stop-reason" ] || stop=$(cat "$FAKE_DIR/stop-reason")
-       printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"%s"}}\n' "$id" "$stop") & ;;
+       printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"%s"%s}}\n' "$id" "$stop" "$(cat "$FAKE_DIR/result-extra" 2>/dev/null)") & ;;
   esac
 done
 `

@@ -19,6 +19,7 @@ import (
 	adjutantv1 "github.com/Work-Fort/Proto/gen/go/workfort/adjutant/v1"
 	"github.com/Work-Fort/Proto/wire"
 
+	"github.com/Work-Fort/Adjutant/acp/internal/acpclient"
 	"github.com/Work-Fort/Adjutant/acp/internal/config"
 	"github.com/Work-Fort/Adjutant/acp/internal/drain"
 	"github.com/Work-Fort/Adjutant/acp/internal/webhook"
@@ -54,7 +55,13 @@ func withWebhooks(t *testing.T, events ...string) *webhookSink {
 		Labels: webhook.DefaultLabels("agent-x", "/home/agent/src/adjutant", "wi_1", "ins_1",
 			webhook.FlowAttribution{WorkerRunID: "run_1", TeamID: "team_1", ProjectID: "proj_1"}),
 	})
-	t.Cleanup(func() { webhooks = nil; turnSession.Store(nil); webhookAgent.Store(nil); webhookAgentID.Store(nil) })
+	t.Cleanup(func() {
+		webhooks = nil
+		turnSession.Store(nil)
+		turnUsage.Store(nil)
+		webhookAgent.Store(nil)
+		webhookAgentID.Store(nil)
+	})
 	return s
 }
 
@@ -181,4 +188,143 @@ func TestAgentStateChangedCarriesTaskCountOnly(t *testing.T) {
 	if got := strings.Join(counts, ","); got != want {
 		t.Errorf("got %s, want %s", got, want)
 	}
+}
+
+// TestTurnFinishedTokens checks the token counts of turn.finished, which only
+// grok turns have.
+func TestTurnFinishedTokens(t *testing.T) {
+	n := func(v int) *int { return &v }
+	usage := func() *acpclient.PromptUsage {
+		return &acpclient.PromptUsage{Input: n(1000), Output: n(200), Total: n(1200), CachedRead: n(600), CachedWrite: n(0), Reasoning: n(50)}
+	}
+	grok := config.Config{ACPMode: config.HarnessGrok, Provider: config.ProviderGrok, AllotProvider: "grok"}
+	grokKey := config.Config{ACPMode: config.HarnessGrok, Provider: config.ProviderGrok, XAIAPIKey: "xai-key"}
+	claude := config.Config{ACPMode: "claude-agent-acp", Provider: "anthropic"}
+	for _, tc := range []struct {
+		name     string
+		cfg      config.Config
+		usage    *acpclient.PromptUsage
+		status   string
+		provider string
+		tokens   bool
+	}{
+		{"grok subscription", grok, usage(), "ok", "xai", true},
+		{"grok API key", grokKey, usage(), "ok", "xai", true},
+		{"cancelled", grok, usage(), "cancelled", "xai", true},
+		{"grok without usage", grok, nil, "ok", "xai", false},
+		{"claude", claude, usage(), "ok", "anthropic", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sink := withWebhooks(t, webhook.EventTurnFinished)
+			turnUsage.Store(tc.usage)
+			emitTurnFinished(tc.cfg, "a", time.Second, tc.status, nil)
+			emitTurnFinished(tc.cfg, "a", time.Second, "ok", nil) // for example a self-started turn
+			webhooks.Close(context.Background())
+			bodies := sink.list()
+			if len(bodies) != 2 {
+				t.Fatalf("%d webhooks", len(bodies))
+			}
+			var first, second adjutantv1.TurnFinished
+			for i, ev := range []*adjutantv1.TurnFinished{&first, &second} {
+				if _, _, err := wire.UnmarshalStandardWebhook(bodies[i], ev); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if first.GetProvider() != tc.provider {
+				t.Errorf("provider %q, want %q", first.GetProvider(), tc.provider)
+			}
+			if second.GetTokens() != nil {
+				t.Errorf("the next turn has the tokens again: %v", second.GetTokens())
+			}
+			tok := first.GetTokens()
+			if !tc.tokens {
+				if tok != nil {
+					t.Errorf("tokens %v", tok)
+				}
+				return
+			}
+			if tok.GetInputTokens() != 1000 || tok.GetOutputTokens() != 200 || tok.GetTotalTokens() != 1200 ||
+				tok.GetCachedInputTokens() != 600 || tok.GetReasoningTokens() != 50 {
+				t.Errorf("tokens %v", tok)
+			}
+		})
+	}
+}
+
+// grokResultExtra is what grok 1.0.122 adds to a session/prompt result, shortened.
+const grokResultExtra = `,"_meta":{"modelId":"grok-5","usage":{"inputTokens":1000,"outputTokens":200,"totalTokens":1200,"cachedReadTokens":600,"cacheCreationTokens":0,"reasoningTokens":50}}`
+
+// turnSink is a webhook sink for a whole runner.
+func turnSink(t *testing.T) (*webhookSink, string) {
+	t.Helper()
+	sink := &webhookSink{}
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		sink.mu.Lock()
+		defer sink.mu.Unlock()
+		sink.bodies = append(sink.bodies, body)
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() {
+		webhooks = nil
+		turnSession.Store(nil)
+		turnUsage.Store(nil)
+		webhookAgent.Store(nil)
+		webhookAgentID.Store(nil)
+	})
+	return sink, srv.URL
+}
+
+// requireGrokTurns checks that sink got n turns, each with the usage of one prompt.
+func requireGrokTurns(t *testing.T, sink *webhookSink, n int) {
+	t.Helper()
+	bodies := sink.list()
+	if len(bodies) != n {
+		t.Fatalf("%d turn.finished events, want %d", len(bodies), n)
+	}
+	for _, b := range bodies {
+		var ev adjutantv1.TurnFinished
+		if _, _, err := wire.UnmarshalStandardWebhook(b, &ev); err != nil {
+			t.Fatal(err)
+		}
+		if ev.GetHarness() != "grok" || ev.GetProvider() != "xai" || ev.GetStatus() != "ok" ||
+			ev.GetTokens().GetTotalTokens() != 1200 || ev.GetTokens().GetCachedInputTokens() != 600 {
+			t.Errorf("event %v", &ev)
+		}
+	}
+}
+
+func grokWebhookEnv(url string) map[string]string {
+	return map[string]string{
+		"ADJUTANT_ACP_MODE":       "grok",
+		"XAI_API_KEY":             "xai-test",
+		"ADJUTANT_WEBHOOK_URLS":   url,
+		"ADJUTANT_WEBHOOK_EVENTS": webhook.EventTurnFinished,
+	}
+}
+
+// The message and handoff turns of a persistent agent report their usage.
+func TestGrokUsageOfAgentTurns(t *testing.T) {
+	sink, url := turnSink(t)
+	h, _, _ := handoffDaemon(t, grokWebhookEnv(url))
+	if err := os.WriteFile(filepath.Join(h.root, "result-extra"), []byte(grokResultExtra), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.start()
+	h.work()
+	h.drained() // after the handoff turn
+	h.sigterm(10 * time.Second)
+	requireGrokTurns(t, sink, 2)
+}
+
+func TestGrokUsageOfWorkerTurns(t *testing.T) {
+	sink, url := turnSink(t)
+	env := grokWebhookEnv(url)
+	env["FAKE_ACP_RESULT_EXTRA"] = grokResultExtra
+	h := newWorkerHarness(t, "ok", env)
+	code, prompts, logs := runWorkerE2E(t, h)
+	if code != 0 || len(prompts) == 0 {
+		t.Fatalf("exit %d, %d prompts:\n%s", code, len(prompts), logs)
+	}
+	requireGrokTurns(t, sink, len(prompts))
 }
