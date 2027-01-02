@@ -23,7 +23,7 @@ create the tool workspace, drop privileges or reap UID 1000), unless all of thes
   (no script sets it, and `job:test canary` never uses sudo);
 - no credential-like variable is set (`ADJUTANT_*`, `HIVE_*`, `FLOW_*`,
   `SHARKFIN_*`, `CLAUDE_*`, `ANTHROPIC_*`, `OPENAI_*`, `CODEX_*`, `GEMINI_*`,
-  `GOOGLE_*`, `AGY_*`, `COPILOT_*`, `NEXUS_CLIENT_*`, `GIT_SSL_*`, `COMBINE_*`,
+  `GOOGLE_*`, `AGY_*`, `COPILOT_*`, `GROK_*`, `XAI_*`, `NEXUS_CLIENT_*`, `GIT_SSL_*`, `COMBINE_*`,
   `STARPORT_*`, `GH_TOKEN`, `GITHUB_TOKEN`). Only names are printed, never values;
 - `/run/nexus/secrets/flow-trace-capability` is absent or holds a canary marker;
 - UID 1000 has no processes.

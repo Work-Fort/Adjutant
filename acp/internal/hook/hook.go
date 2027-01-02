@@ -53,6 +53,11 @@ var secretEnvKeys = map[string]struct{}{
 	"GH_TOKEN":                   {},
 	"GITHUB_TOKEN":               {},
 	"COPILOT_GITHUB_TOKEN":       {},
+	"XAI_API_KEY":                {},
+	"GROK_CODE_XAI_API_KEY":      {},
+	"GROK_DEPLOYMENT_KEY":        {},
+	"GROK_EXTRA_AUTH_KEY":        {},
+	"GROK_AUTH":                  {},
 }
 
 // managedEnvKeys are owned by Env: inherited copies are dropped so stale
@@ -68,6 +73,7 @@ var managedEnvKeys = map[string]struct{}{
 	"ADJUTANT_WORKSPACE":              {},
 	"CLAUDE_CONFIG_DIR":               {},
 	"COPILOT_HOME":                    {},
+	"GROK_HOME":                       {},
 	"ADJUTANT_GEMINI_DIR":             {},
 	"ADJUTANT_ACCOUNT":                {},
 	"ADJUTANT_MODEL":                  {},
@@ -121,6 +127,7 @@ type Meta struct {
 	ClaudeConfigDir string
 	GeminiDir       string
 	CopilotHome     string
+	GrokHome        string
 	// Account, Provider and Model are the effective profile's (a worker's
 	// dispatch profile, else Hive's or the env config's).
 	Account  string
@@ -165,6 +172,7 @@ func Env(meta Meta) []string {
 	add("CLAUDE_CONFIG_DIR", meta.ClaudeConfigDir)
 	add("ADJUTANT_GEMINI_DIR", meta.GeminiDir)
 	add("COPILOT_HOME", meta.CopilotHome)
+	add("GROK_HOME", meta.GrokHome)
 	add("ADJUTANT_ACCOUNT", meta.Account)
 	add("ADJUTANT_PROVIDER", meta.Provider)
 	add("ADJUTANT_MODEL", meta.Model)

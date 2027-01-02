@@ -10,6 +10,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/Work-Fort/Adjutant/acp/internal/auth"
 )
 
 // Kind names a provider's login program.
@@ -19,6 +21,7 @@ const (
 	KindClaude      Kind = "claude-acp"
 	KindAntigravity Kind = "agy-acp"
 	KindCopilot     Kind = "github-copilot"
+	KindGrok        Kind = "grok-acp"
 )
 
 // spec describes how to run one provider's own login program. A new kind
@@ -31,6 +34,8 @@ type spec struct {
 	// codeRE, when set, finds the one-time code that the user types on the
 	// link's page (group 1). Link then waits for both.
 	codeRE *regexp.Regexp
+	// env is added to the program's environment.
+	env []string
 	// prepare, when set, writes files into the private home before the
 	// program starts.
 	prepare    func(home string) error
@@ -80,7 +85,26 @@ var kinds = map[Kind]spec{
 		extract:    extractCopilotToken,
 		check:      func(content []byte, _ time.Time) bool { return ValidGitHubToken(strings.TrimSpace(string(content))) },
 	},
+	// The Grok Build CLI's device login: it shows a link that already has the
+	// code in it, and two lines later the code to compare with the page. It
+	// ends by itself.
+	KindGrok: {
+		args:        []string{"login", "--device-auth"},
+		hosts:       []string{"x.ai"},
+		needsAnswer: false,
+		codeRE:      regexp.MustCompile(`(?i)\bcode\b[^\n:]*:\s+([A-Z0-9]{4}-[A-Z0-9]{4})\b`),
+		env:         GrokEnv,
+		resultPath:  GrokAuthPath,
+		check:       auth.ValidGrokSignIn,
+	},
 }
+
+// GrokEnv keeps the Grok Build CLI from replacing itself and from sending
+// usage data.
+var GrokEnv = []string{"GROK_DISABLE_AUTOUPDATER=1", "GROK_TELEMETRY_ENABLED=0"}
+
+// GrokAuthPath is where the Grok Build CLI keeps its sign-in in home.
+func GrokAuthPath(home string) string { return filepath.Join(home, ".grok", "auth.json") }
 
 func copilotHome(home string) string { return filepath.Join(home, ".copilot") }
 

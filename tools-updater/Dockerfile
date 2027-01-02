@@ -4,8 +4,8 @@
 #
 # Proprietary-free Fedora 45 minimal + Node 22 image containing modular updater
 # scripts that install and update external agent CLIs (Claude Code, agy,
-# claude-agent-acp, voidable and sharkfin; opt-in hive, flow, combine, starport,
-# scope-browser, nexus, allot and allot-push) into a shared runtime volume ($ADJUTANT_TOOLS_DIR, default
+# claude-agent-acp, voidable and sharkfin; opt-in copilot, grok, hive, flow,
+# combine, starport, scope-browser, nexus, allot and allot-push) into a shared runtime volume ($ADJUTANT_TOOLS_DIR, default
 # /opt/workfort/tools) with world-readable/executable permissions (umask 0022,
 # 0755/0644) for NFSv4.2 root_squash exports and zero baked proprietary binaries.
 

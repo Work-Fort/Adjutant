@@ -75,7 +75,7 @@ mise run check:bundled-tools   # check that all images bundle the same Sharkfin,
 mise run check:image -- adjutant-acp:local   # print the bundled versions and test the state folders of a built image
 mise run check:kata-fixture adjutant-kata-fixture:local adjutant-native:local   # check the Kata fixture image
 mise run check:sharedhost-image -- adjutant-sharedhost:local   # check that the shared host image has no shell and needs no disk
-mise run check:no-vendor-tools -- adjutant-acp:local   # fail if any layer of a built image contains Claude Code, agy or Copilot
+mise run check:no-vendor-tools -- adjutant-acp:local   # fail if any layer of a built image contains Claude Code, agy, Copilot or Grok
 mise run tools-updater:test    # run tools-updater offline tests
 mise run tools-updater:build   # build adjutant-tools-updater:local
 mise run job:test -- native    # run one suite the way a Nexus test job does (see Test jobs)

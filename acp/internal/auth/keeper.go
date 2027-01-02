@@ -28,9 +28,9 @@ const (
 
 var defaultClaudeRefreshArgs = []string{"-p", "--no-session-persistence", "--output-format", "text", "Reply OK"}
 
-// RefreshFunc invokes an unmodified external CLI against claudeConfigDir so the
-// CLI refreshes and persists its private credential file on disk.
-type RefreshFunc func(ctx context.Context, claudeBin string, args []string, claudeConfigDir string) error
+// RefreshFunc invokes an unmodified external CLI against configDir, the folder
+// of the private credential file, so the CLI refreshes and persists that file.
+type RefreshFunc func(ctx context.Context, bin string, args []string, configDir string) error
 
 // KeeperConfig configures the single-writer auth-keeper refresh and publish loop.
 type KeeperConfig struct {
@@ -39,14 +39,51 @@ type KeeperConfig struct {
 	RefreshTimeout time.Duration
 	OutputMode     os.FileMode
 
-	ClaudePrivatePath string
-	ClaudeOutputPath  string
-	ClaudeBin         string
-	ClaudeRefreshArgs []string
+	// Format is the provider's credential file; nil means Claude's.
+	Format *Format
+	// PrivatePath is the CLI's own file, with the refresh token. OutputPath
+	// gets the copy for workers, without it.
+	PrivatePath string
+	OutputPath  string
+	// Bin and RefreshArgs are passed to RefreshFunc. Only Claude has defaults
+	// for them and for RefreshFunc.
+	Bin         string
+	RefreshArgs []string
 
 	RefreshFunc RefreshFunc
 	Now         func() time.Time
 	Logf        func(format string, args ...any)
+}
+
+// Format describes the credential file of one provider's CLI.
+type Format struct {
+	name      string // for the log
+	loginHint func(dir string) string
+	parse     func(raw []byte) (credentials, error)
+}
+
+// credentials is what a Keeper needs to know of a credential file.
+type credentials struct {
+	access, refresh bool // the file has such a token
+	expiresAt       time.Time
+	worker          map[string]any // the file without what only the keeper may have
+}
+
+var claudeFormat = &Format{
+	name:      "Claude",
+	loginHint: func(dir string) string { return fmt.Sprintf("CLAUDE_CONFIG_DIR=%s claude /login", dir) },
+	parse: func(raw []byte) (credentials, error) {
+		root, oauth, exp, err := parseClaudeCredentials(raw)
+		if err != nil {
+			return credentials{}, err
+		}
+		return credentials{
+			access:    stringField(oauth, "accessToken") != "",
+			refresh:   stringField(oauth, "refreshToken") != "",
+			expiresAt: exp,
+			worker:    StripClaudeCredentials(root),
+		}, nil
+	},
 }
 
 type providerState struct {
@@ -75,10 +112,10 @@ func (s *providerState) recordFailure(now time.Time) time.Duration {
 	return s.backoff
 }
 
-// Keeper monitors private Claude credentials (including refreshToken), triggers
-// unmodified claude CLI refreshes ahead of expiry so rotated refresh tokens
-// persist in private storage, and publishes refreshToken-stripped worker copies
-// atomically for worker VMs.
+// Keeper monitors a provider CLI's private credentials (including the refresh
+// token), triggers refreshes by the unmodified CLI ahead of expiry so rotated
+// refresh tokens persist in private storage, and publishes worker copies
+// without the refresh token atomically for worker VMs.
 type Keeper struct {
 	cfg   KeeperConfig
 	state providerState
@@ -86,14 +123,21 @@ type Keeper struct {
 
 // NewKeeper validates cfg, applies defaults, and returns a ready Keeper.
 func NewKeeper(cfg KeeperConfig) (*Keeper, error) {
-	if strings.TrimSpace(cfg.ClaudePrivatePath) == "" {
-		return nil, errors.New("claude private credentials path is required")
+	if cfg.Format == nil {
+		cfg.Format = claudeFormat
 	}
-	if strings.TrimSpace(cfg.ClaudeOutputPath) == "" {
+	name := strings.ToLower(cfg.Format.name)
+	if strings.TrimSpace(cfg.PrivatePath) == "" {
+		return nil, fmt.Errorf("%s private credentials path is required", name)
+	}
+	if strings.TrimSpace(cfg.OutputPath) == "" {
+		if cfg.Format != claudeFormat {
+			return nil, fmt.Errorf("%s output path is required", name)
+		}
 		return nil, errors.New("claude output path is required (set ADJUTANT_AUTH_KEEPER_CLAUDE_OUT or ADJUTANT_CLAUDE_CREDENTIALS_FILE)")
 	}
-	if filepath.Clean(cfg.ClaudeOutputPath) == filepath.Clean(cfg.ClaudePrivatePath) {
-		return nil, fmt.Errorf("claude output path %q must differ from private path %q", cfg.ClaudeOutputPath, cfg.ClaudePrivatePath)
+	if filepath.Clean(cfg.OutputPath) == filepath.Clean(cfg.PrivatePath) {
+		return nil, fmt.Errorf("%s output path %q must differ from private path %q", name, cfg.OutputPath, cfg.PrivatePath)
 	}
 
 	if cfg.Interval <= 0 {
@@ -108,14 +152,20 @@ func NewKeeper(cfg KeeperConfig) (*Keeper, error) {
 	if cfg.OutputMode == 0 {
 		cfg.OutputMode = 0o600
 	}
-	if strings.TrimSpace(cfg.ClaudeBin) == "" {
-		cfg.ClaudeBin = "claude"
-	}
-	if len(cfg.ClaudeRefreshArgs) == 0 {
-		cfg.ClaudeRefreshArgs = append([]string(nil), defaultClaudeRefreshArgs...)
-	}
-	if cfg.RefreshFunc == nil {
-		cfg.RefreshFunc = runClaudeCLI
+	if cfg.Format != claudeFormat {
+		if cfg.RefreshFunc == nil {
+			return nil, fmt.Errorf("%s refresh is required", name)
+		}
+	} else {
+		if strings.TrimSpace(cfg.Bin) == "" {
+			cfg.Bin = "claude"
+		}
+		if len(cfg.RefreshArgs) == 0 {
+			cfg.RefreshArgs = append([]string(nil), defaultClaudeRefreshArgs...)
+		}
+		if cfg.RefreshFunc == nil {
+			cfg.RefreshFunc = runClaudeCLI
+		}
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
@@ -144,13 +194,14 @@ func (k *Keeper) Run(ctx context.Context) error {
 	}
 }
 
-// Step performs one keeper reconciliation cycle on the private Claude credential file.
+// Step performs one keeper reconciliation cycle on the private credential file.
 func (k *Keeper) Step(ctx context.Context) {
-	claudeDir := filepath.Dir(k.cfg.ClaudePrivatePath)
+	dir, format := filepath.Dir(k.cfg.PrivatePath), k.cfg.Format
+	cli := strings.ToLower(format.name)
 	raw, changedOnDisk, ready := k.readPrivateFile(
-		k.cfg.ClaudePrivatePath,
+		k.cfg.PrivatePath,
 		&k.state,
-		fmt.Sprintf("CLAUDE_CONFIG_DIR=%s claude /login", claudeDir),
+		format.loginHint(dir),
 	)
 	if !ready {
 		return
@@ -159,40 +210,42 @@ func (k *Keeper) Step(ctx context.Context) {
 		k.state.resetRetry()
 	}
 
-	root, oauthMap, expiresAt, err := parseClaudeCredentials(raw)
+	creds, err := format.parse(raw)
 	if err != nil {
-		k.cfg.Logf("adjutant-acp: auth-keeper parse %s failed: %v", k.cfg.ClaudePrivatePath, err)
+		if changedOnDisk { // once per content, not on every step
+			k.cfg.Logf("adjutant-acp: auth-keeper parse %s failed: %v", k.cfg.PrivatePath, err)
+		}
 		return
 	}
 
-	refreshToken := stringField(oauthMap, "refreshToken")
 	now := k.cfg.Now().UTC()
 
-	if (expiresAt.IsZero() || now.Add(k.cfg.RefreshLead).After(expiresAt)) && refreshToken != "" {
+	if (creds.expiresAt.IsZero() || now.Add(k.cfg.RefreshLead).After(creds.expiresAt)) && creds.refresh {
 		if k.state.nextRefreshRetry.IsZero() || !now.Before(k.state.nextRefreshRetry) {
 			refreshCtx, cancel := context.WithTimeout(ctx, k.cfg.RefreshTimeout)
-			refErr := k.cfg.RefreshFunc(refreshCtx, k.cfg.ClaudeBin, k.cfg.ClaudeRefreshArgs, claudeDir)
+			refErr := k.cfg.RefreshFunc(refreshCtx, k.cfg.Bin, k.cfg.RefreshArgs, dir)
 			cancel()
 
 			if refErr != nil {
 				wait := k.state.recordFailure(now)
-				k.cfg.Logf("adjutant-acp: auth-keeper claude CLI refresh failed (retrying in %s): %v", wait, refErr)
+				k.cfg.Logf("adjutant-acp: auth-keeper %s CLI refresh failed (retrying in %s): %v", cli, wait, refErr)
 			} else {
-				reloaded, reloadErr := os.ReadFile(k.cfg.ClaudePrivatePath)
+				reloaded, reloadErr := os.ReadFile(k.cfg.PrivatePath)
 				if reloadErr != nil || len(bytes.TrimSpace(reloaded)) == 0 {
 					wait := k.state.recordFailure(now)
-					k.cfg.Logf("adjutant-acp: auth-keeper failed to re-read %s after CLI refresh (retrying in %s): %v", k.cfg.ClaudePrivatePath, wait, reloadErr)
+					k.cfg.Logf("adjutant-acp: auth-keeper failed to re-read %s after CLI refresh (retrying in %s): %v", k.cfg.PrivatePath, wait, reloadErr)
 				} else {
 					k.state.lastPrivateHash = sha256.Sum256(reloaded)
 					k.state.hasPrivateHash = true
-					if newRoot, newOAuth, newExp, parseErr := parseClaudeCredentials(reloaded); parseErr == nil {
-						root, oauthMap, expiresAt = newRoot, newOAuth, newExp
+					if reparsed, parseErr := format.parse(reloaded); parseErr == nil {
+						creds = reparsed
+						expiresAt := creds.expiresAt
 						switch {
 						case !expiresAt.IsZero() && expiresAt.After(now.Add(k.cfg.RefreshLead)):
 							k.state.resetRetry()
-							k.cfg.Logf("adjutant-acp: auth-keeper refreshed Claude credentials via unmodified claude CLI (expires %s)", expiresAt.Format(time.RFC3339))
+							k.cfg.Logf("adjutant-acp: auth-keeper refreshed %s credentials via unmodified %s CLI (expires %s)", format.name, cli, expiresAt.Format(time.RFC3339))
 						case expiresAt.After(now):
-							// claude succeeded with a still-valid access token without refreshing yet; throttle until near expiry.
+							// The CLI succeeded with a still-valid access token without refreshing yet; throttle until near expiry.
 							target := expiresAt.Add(2 * time.Second)
 							if maxWait := now.Add(maxNoopRefreshSpacing); target.After(maxWait) {
 								target = maxWait
@@ -204,34 +257,33 @@ func (k *Keeper) Step(ctx context.Context) {
 							k.state.nextRefreshRetry = target
 						default:
 							wait := k.state.recordFailure(now)
-							k.cfg.Logf("adjutant-acp: auth-keeper claude CLI exited 0 but credentials remain expired (retrying in %s)", wait)
+							k.cfg.Logf("adjutant-acp: auth-keeper %s CLI exited 0 but credentials remain expired (retrying in %s)", cli, wait)
 						}
 					} else {
 						wait := k.state.recordFailure(now)
-						k.cfg.Logf("adjutant-acp: auth-keeper failed to parse reloaded %s (retrying in %s): %v", k.cfg.ClaudePrivatePath, wait, parseErr)
+						k.cfg.Logf("adjutant-acp: auth-keeper failed to parse reloaded %s (retrying in %s): %v", k.cfg.PrivatePath, wait, parseErr)
 					}
 				}
 			}
 		}
 	}
 
-	if stringField(oauthMap, "accessToken") == "" {
+	if !creds.access {
 		return
 	}
 
-	stripped := StripClaudeCredentials(root)
-	workerBytes, err := encodeJSONMap(stripped)
+	workerBytes, err := encodeJSONMap(creds.worker)
 	if err != nil {
 		k.cfg.Logf("adjutant-acp: auth-keeper encode worker copy failed: %v", err)
 		return
 	}
-	published, err := writeIfChanged(k.cfg.ClaudeOutputPath, workerBytes, k.cfg.OutputMode)
+	published, err := writeIfChanged(k.cfg.OutputPath, workerBytes, k.cfg.OutputMode)
 	if err != nil {
-		k.cfg.Logf("adjutant-acp: auth-keeper publish %s failed: %v", k.cfg.ClaudeOutputPath, err)
+		k.cfg.Logf("adjutant-acp: auth-keeper publish %s failed: %v", k.cfg.OutputPath, err)
 		return
 	}
 	if published {
-		k.cfg.Logf("adjutant-acp: auth-keeper published stripped Claude worker credentials to %s", k.cfg.ClaudeOutputPath)
+		k.cfg.Logf("adjutant-acp: auth-keeper published stripped %s worker credentials to %s", format.name, k.cfg.OutputPath)
 	}
 }
 

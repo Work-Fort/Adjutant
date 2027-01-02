@@ -47,13 +47,17 @@ func TestProviderFoldersThroughHelper(t *testing.T) {
 	if err := ensureAgyHooks(filepath.Join(dir, "gemini"), "/bin/runner"); err != nil {
 		t.Fatal(err)
 	}
-	if *calls != 3 {
-		t.Fatalf("%d helper calls, want 3", *calls)
+	if err := ensureGrokHooks(filepath.Join(dir, "grok"), "/bin/runner"); err != nil {
+		t.Fatal(err)
+	}
+	if *calls != 4 {
+		t.Fatalf("%d helper calls, want 4", *calls)
 	}
 	for path, want := range map[string]string{
 		"claude/settings.json":             `"model": "opus"`,
 		"copilot/hooks/" + copilotHookFile: "/bin/runner --guard-bash",
 		"gemini/config/hooks.json":         "/bin/runner --guard-bash",
+		"grok/hooks/" + grokHookFile:       "/bin/runner --guard-bash",
 	} {
 		data, err := os.ReadFile(filepath.Join(dir, path))
 		if err != nil || !strings.Contains(string(data), want) {
@@ -152,6 +156,7 @@ func TestKeepProviderDirs(t *testing.T) {
 		t.Setenv("ADJUTANT_CLAUDE_CONFIG_DIR", c.own)
 		t.Setenv("ADJUTANT_GEMINI_DIR", "")
 		t.Setenv("ADJUTANT_COPILOT_CONFIG_DIR", "")
+		t.Setenv("ADJUTANT_GROK_CONFIG_DIR", "")
 		if got := keepProviderDirs(c.old); got != c.want {
 			t.Errorf("%s: %s, want %s", c.old, got, c.want)
 		}
@@ -164,8 +169,8 @@ func TestKeepProviderDirs(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if cfg.GeminiDir != c.want+"/gemini" || cfg.CopilotConfigDir != c.want+"/copilot" || cfg.ClaudeConfigDir != c.claude {
-			t.Errorf("%s: %s %s %s", c.old, cfg.GeminiDir, cfg.CopilotConfigDir, cfg.ClaudeConfigDir)
+		if cfg.GeminiDir != c.want+"/gemini" || cfg.CopilotConfigDir != c.want+"/copilot" || cfg.GrokConfigDir != c.want+"/grok" || cfg.ClaudeConfigDir != c.claude {
+			t.Errorf("%s: %s %s %s %s", c.old, cfg.GeminiDir, cfg.CopilotConfigDir, cfg.GrokConfigDir, cfg.ClaudeConfigDir)
 		}
 	}
 }

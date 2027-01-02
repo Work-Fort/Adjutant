@@ -154,8 +154,19 @@ type Config struct {
 	CopilotGitHubToken string
 	// CopilotAvailableTools and CopilotExcludedTools are passed to the Copilot
 	// CLI as --available-tools and --excluded-tools ("" = not passed).
-	CopilotAvailableTools    string
-	CopilotExcludedTools     string
+	CopilotAvailableTools string
+	CopilotExcludedTools  string
+	// GrokConfigDir is the Grok Build CLI's GROK_HOME.
+	GrokConfigDir string
+	// GrokAuthFile is the shared auth.json that is copied to GrokAuthPath, like
+	// GeminiTokenFile for agy.
+	GrokAuthFile string
+	// XAIAPIKey is XAI_API_KEY in grok mode without a profile and without a
+	// GrokAuthFile: a subscription sign-in never gets an API key beside it.
+	XAIAPIKey string
+	// grokExec is GROK_EXECUTABLE, grokPath the grok in PATH.
+	grokExec, grokPath string
+
 	AuthSentinel             string
 	AuthPollInterval         time.Duration
 	AuthKeeper               bool
@@ -394,6 +405,11 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 	if copilotTokenFile == "" { // like ANTHROPIC_API_KEY_FILE, the file wins
 		copilotToken = strings.TrimSpace(getenv("COPILOT_GITHUB_TOKEN"))
 	}
+	grokAuthFile := strings.TrimSpace(getenv("ADJUTANT_GROK_AUTH_FILE"))
+	xaiAPIKey := ""
+	if acpMode == HarnessGrok && grokAuthFile == "" {
+		xaiAPIKey = strings.TrimSpace(getenv("XAI_API_KEY"))
+	}
 
 	authKeeperClaudeOut := strings.TrimSpace(getenv("ADJUTANT_AUTH_KEEPER_CLAUDE_OUT"))
 	if authKeeperClaudeOut == "" {
@@ -431,6 +447,11 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		CopilotGitHubToken:       copilotToken,
 		CopilotAvailableTools:    strings.TrimSpace(getenv("ADJUTANT_COPILOT_AVAILABLE_TOOLS")),
 		CopilotExcludedTools:     strings.TrimSpace(getenv("ADJUTANT_COPILOT_EXCLUDED_TOOLS")),
+		GrokConfigDir:            envString(getenv, "ADJUTANT_GROK_CONFIG_DIR", filepath.Join(stateDir, "grok")),
+		GrokAuthFile:             grokAuthFile,
+		XAIAPIKey:                xaiAPIKey,
+		grokExec:                 strings.TrimSpace(getenv("GROK_EXECUTABLE")),
+		grokPath:                 findInPath(getenv("PATH"), HarnessGrok),
 		AuthPollInterval:         envDuration(getenv, "ADJUTANT_AUTH_POLL_INTERVAL", 5*time.Second),
 		AuthKeeper:               authKeeper,
 		AuthKeeperInterval:       envDuration(getenv, "ADJUTANT_AUTH_KEEPER_INTERVAL", 15*time.Second),
@@ -564,7 +585,11 @@ func (c *Config) resolveAgent() {
 		case c.ACPMode == HarnessCopilot:
 			name = "copilot"
 		}
-		c.ACPBin = resolveToolsBinary(c.ToolsDir, name, "/usr/local/bin/"+name)
+		if c.ACPMode == HarnessGrok {
+			c.ACPBin = c.GrokProgram()
+		} else {
+			c.ACPBin = resolveToolsBinary(c.ToolsDir, name, "/usr/local/bin/"+name)
+		}
 		if pinDir != "" {
 			// The connector staged with this Claude Code version, if any.
 			if connector := filepath.Join(pinDir, HarnessClaude); isFile(connector) {
@@ -586,6 +611,8 @@ func (c *Config) resolveAgent() {
 			}
 		case HarnessCopilot:
 			c.ACPArgs = c.copilotArgs(c.CopilotAvailableTools, true)
+		case HarnessGrok:
+			c.ACPArgs = grokArgs()
 		}
 	}
 
@@ -606,6 +633,11 @@ func (c *Config) resolveAgent() {
 			c.AuthSentinel = c.CopilotGitHubTokenFile
 		case c.ACPMode == HarnessCopilot:
 			c.AuthSentinel = filepath.Join(c.CopilotConfigDir, "config.json")
+		case c.ACPMode == HarnessGrok && c.XAIAPIKey != "":
+		case c.ACPMode == HarnessGrok && c.GrokAuthFile != "":
+			c.AuthSentinel = c.GrokAuthFile
+		case c.ACPMode == HarnessGrok:
+			c.AuthSentinel = c.GrokAuthPath()
 		}
 	}
 }
@@ -803,6 +835,8 @@ func DefaultExpectedRuntimes(mode string) []string {
 		return []string{"acp", "claude", "claude-agent-acp"}
 	case mode == HarnessCopilot:
 		return []string{"acp", "copilot"}
+	case mode == HarnessGrok:
+		return []string{"acp", "grok"}
 	default:
 		return []string{"acp"}
 	}
@@ -820,10 +854,12 @@ func expectedRuntimes(explicit, mode string) []string {
 // and could be an endpoint.
 func agentProvider(explicit, mode string) string {
 	switch p := strings.ToLower(strings.TrimSpace(explicit)); p {
-	case "anthropic", "google", "openai-compatible", "github-copilot":
+	case "anthropic", "google", "openai-compatible", "github-copilot", ProviderGrok:
 		return p
 	case "openai":
 		return "openai-compatible"
+	case "grok":
+		return ProviderGrok
 	case "":
 		switch {
 		case isClaudeACPMode(mode):
@@ -832,6 +868,8 @@ func agentProvider(explicit, mode string) string {
 			return "google"
 		case mode == HarnessCopilot:
 			return "github-copilot"
+		case mode == HarnessGrok:
+			return ProviderGrok
 		}
 	}
 	return ""

@@ -27,14 +27,14 @@ var ErrOutputTooLong = errors.New("the program printed too much")
 // program (HOME and the XDG folders inside home, no session bus), and returns
 // what it printed on standard output. Standard error is discarded: it may
 // hold sign-in data. The error never holds program output. The program and
-// its children are stopped when ctx ends.
-func Run(ctx context.Context, program string, args []string, home string) ([]byte, error) {
+// its children are stopped when ctx ends. env is added to the environment.
+func Run(ctx context.Context, program string, args []string, home string, env ...string) ([]byte, error) {
 	for _, d := range []string{"run", "tmp", ".config", ".cache", ".local/share", ".local/state"} {
 		if err := os.MkdirAll(filepath.Join(home, d), 0o700); err != nil {
 			return nil, fmt.Errorf("the home cannot be prepared")
 		}
 	}
-	cmd := spawn.Tool(ctx, program, args, spawn.Options{Dir: home, Environ: buildEnv(home, os.Environ())})
+	cmd := spawn.Tool(ctx, program, args, spawn.Options{Dir: home, Environ: append(buildEnv(home, os.Environ()), env...)})
 	cmd.Cancel = func() error {
 		if cmd.Process == nil {
 			return nil

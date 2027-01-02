@@ -509,6 +509,9 @@ func TestAgentProvider(t *testing.T) {
 		{"openai", "generic", "openai-compatible"},
 		{"github-copilot", "claude", "github-copilot"},
 		{"", "copilot", "github-copilot"},
+		{"", "grok", "xai"},
+		{"xai", "claude", "xai"},
+		{"grok", "grok", "xai"},
 		{"https://llm.example.invalid", "claude", ""},
 	} {
 		if got := agentProvider(tc.explicit, tc.mode); got != tc.want {

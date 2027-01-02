@@ -113,7 +113,8 @@ func (e *CallError) Error() string {
 }
 
 // UnmarshalJSON also reads data.errorKind, and data.details, where agents put
-// the cause of an "Internal error". Data of any other shape is ignored.
+// the cause of an "Internal error". The Grok Build CLI puts it in data.message,
+// or sends a string as data. Data of any other shape is ignored.
 func (e *rpcError) UnmarshalJSON(raw []byte) error {
 	var v struct {
 		Code    int             `json:"code"`
@@ -126,9 +127,17 @@ func (e *rpcError) UnmarshalJSON(raw []byte) error {
 	e.Code, e.Message = v.Code, v.Message
 	var data struct {
 		Details string `json:"details"`
+		Message string `json:"message"`
 	}
-	if json.Unmarshal(v.Data, &data) == nil && data.Details != "" {
+	var text string
+	switch {
+	case json.Unmarshal(v.Data, &text) == nil && text != "":
+		e.Message += ": " + text
+	case json.Unmarshal(v.Data, &data) != nil:
+	case data.Details != "":
 		e.Message += ": " + data.Details
+	case data.Message != "":
+		e.Message += ": " + data.Message
 	}
 	var kind struct {
 		ErrorKind string `json:"errorKind"`

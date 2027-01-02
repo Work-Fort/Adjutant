@@ -113,7 +113,7 @@ func Start(ctx context.Context, o Options) (*Session, error) {
 	if err != nil {
 		return fail()
 	}
-	cmd := spawn.Tool(context.Background(), prog, sp.args, spawn.Options{Dir: home, Environ: buildEnv(home, os.Environ())})
+	cmd := spawn.Tool(context.Background(), prog, sp.args, spawn.Options{Dir: home, Environ: append(buildEnv(home, os.Environ()), sp.env...)})
 	cmd.Stdout, cmd.Stderr = wr, wr
 	in, err := cmd.StdinPipe()
 	if err != nil {

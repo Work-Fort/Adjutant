@@ -22,13 +22,13 @@ func TestNewKeeperValidation(t *testing.T) {
 	tmp := t.TempDir()
 	same := filepath.Join(tmp, "creds.json")
 	if _, err := NewKeeper(KeeperConfig{
-		ClaudePrivatePath: same,
+		PrivatePath: same,
 	}); err == nil {
 		t.Fatal("expected error when output path is empty")
 	}
 	if _, err := NewKeeper(KeeperConfig{
-		ClaudePrivatePath: same,
-		ClaudeOutputPath:  same,
+		PrivatePath: same,
+		OutputPath:  same,
 	}); err == nil {
 		t.Fatal("expected error when claude output equals private path")
 	}
@@ -67,11 +67,11 @@ func TestKeeperClaudePublishAndCLIProactiveRefresh(t *testing.T) {
 	var logs []string
 
 	k, err := NewKeeper(KeeperConfig{
-		RefreshLead:       5 * time.Minute,
-		OutputMode:        0o600,
-		ClaudePrivatePath: privatePath,
-		ClaudeOutputPath:  outputPath,
-		ClaudeBin:         "/opt/workfort/tools/bin/claude",
+		RefreshLead: 5 * time.Minute,
+		OutputMode:  0o600,
+		PrivatePath: privatePath,
+		OutputPath:  outputPath,
+		Bin:         "/opt/workfort/tools/bin/claude",
 		RefreshFunc: func(_ context.Context, claudeBin string, _ []string, claudeConfigDir string) error {
 			refreshCalls.Add(1)
 			gotBin = claudeBin
@@ -170,9 +170,9 @@ func TestKeeperClaudeNoopThrottleAndErrorBackoffReset(t *testing.T) {
 	var calls atomic.Int32
 
 	k, err := NewKeeper(KeeperConfig{
-		RefreshLead:       5 * time.Minute,
-		ClaudePrivatePath: privatePath,
-		ClaudeOutputPath:  outputPath,
+		RefreshLead: 5 * time.Minute,
+		PrivatePath: privatePath,
+		OutputPath:  outputPath,
 		RefreshFunc: func(_ context.Context, _ string, _ []string, _ string) error {
 			calls.Add(1)
 			switch mode.Load() {

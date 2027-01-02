@@ -27,11 +27,12 @@ const (
 	KindClaude      = string(login.KindClaude)
 	KindAntigravity = string(login.KindAntigravity)
 	KindCopilot     = string(login.KindCopilot)
+	KindGrok        = string(login.KindGrok)
 )
 
 // ServedKinds lists the kinds of account that the keeper serves, for a
 // manifest that tells which sign-ins a stack offers.
-func ServedKinds() []string { return []string{KindClaude, KindAntigravity, KindCopilot} }
+func ServedKinds() []string { return []string{KindClaude, KindAntigravity, KindCopilot, KindGrok} }
 
 func servedKind(kind string) bool { return slices.Contains(ServedKinds(), kind) }
 
@@ -56,6 +57,7 @@ const (
 	claudeCreds  = ".credentials.json"
 	agyToken     = "antigravity-oauth-token"
 	copilotToken = "github-token" // the file the runner reads (config.copilotCredential)
+	grokAuth     = "auth.json"    // likewise (config.GrokAuthName)
 )
 
 var refPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
@@ -68,12 +70,13 @@ type Config struct {
 	ShareDir string // <share>/<credential_ref>/ receives the sign-ins
 	StateDir string // private; the keeper uses <StateDir>/signin
 
-	// ClaudeBin and AgyBin are explicit paths to the unmodified programs.
+	// The Bin fields are explicit paths to the unmodified programs.
 	// When empty, the program is looked up each time it is needed (a
 	// sign-in or a renewal): <ToolsDir>/bin/<name>, then PATH.
 	ClaudeBin  string
 	AgyBin     string
 	CopilotBin string
+	GrokBin    string
 	ToolsDir   string
 	// ClaudeRefreshArgs and RefreshFunc are those of auth.KeeperConfig.
 	ClaudeRefreshArgs []string
@@ -232,6 +235,9 @@ func (k *Keeper) tempDir() string     { return filepath.Join(k.dir, "tmp") }
 func (k *Keeper) acctDir(name string) string {
 	return filepath.Join(k.accountsDir(), name)
 }
+
+// grokHome is the HOME of the program that renews a Grok account.
+func (k *Keeper) grokHome(name string) string  { return filepath.Join(k.acctDir(name), "grok") }
 func (k *Keeper) claudeDir(name string) string { return filepath.Join(k.acctDir(name), "claude") }
 
 func (k *Keeper) logf(format string, args ...any) {
@@ -608,8 +614,8 @@ func (k *Keeper) retireLocked(a *acct) {
 	}()
 }
 
-// startRenewLocked starts the upkeep of an account's share folder: Claude is
-// renewed; Antigravity isn't renewed by the keeper (each agent's copy renews
+// startRenewLocked starts the upkeep of an account's share folder: Claude and
+// Grok are renewed; Antigravity isn't renewed by the keeper (each agent's copy renews
 // itself), only published again when its file is missing.
 func (k *Keeper) startRenewLocked(a *acct) {
 	if k.root == nil {
@@ -628,21 +634,28 @@ func (k *Keeper) renewLoop(ctx context.Context, a *acct) {
 	private := k.privateFile(a)
 	shared := filepath.Join(k.cfg.ShareDir, a.ref, k.publishedName(a))
 	var kp *auth.Keeper
-	if a.kind == KindClaude {
+	switch a.kind {
+	case KindGrok:
+		var err error
+		if kp, err = k.grokKeeper(a, private, shared); err != nil {
+			k.logf("account %s: cannot renew: %v", a.name, err)
+			return
+		}
+	case KindClaude:
 		var err error
 		refresh := k.cfg.RefreshFunc
 		if refresh == nil {
 			refresh = auth.DefaultRefresh
 		}
 		kp, err = auth.NewKeeper(auth.KeeperConfig{
-			Interval:          k.cfg.RenewInterval,
-			RefreshLead:       k.cfg.RefreshLead,
-			RefreshTimeout:    k.cfg.RefreshTimeout,
-			OutputMode:        k.cfg.OutputMode,
-			ClaudePrivatePath: private,
-			ClaudeOutputPath:  shared,
-			ClaudeBin:         "claude",
-			ClaudeRefreshArgs: k.cfg.ClaudeRefreshArgs,
+			Interval:       k.cfg.RenewInterval,
+			RefreshLead:    k.cfg.RefreshLead,
+			RefreshTimeout: k.cfg.RefreshTimeout,
+			OutputMode:     k.cfg.OutputMode,
+			PrivatePath:    private,
+			OutputPath:     shared,
+			Bin:            "claude",
+			RefreshArgs:    k.cfg.ClaudeRefreshArgs,
 			// The program's output may hold secrets: it never reaches a log.
 			RefreshFunc: func(ctx context.Context, bin string, args []string, dir string) error {
 				// Looked up at each renewal, so a program added later is found.
@@ -685,8 +698,7 @@ func (k *Keeper) renewLoop(ctx context.Context, a *acct) {
 		if kp != nil {
 			kp.Step(ctx)
 			if data, err := os.ReadFile(private); err == nil {
-				exp, ok := auth.ClaudeExpiry(data)
-				bad := ok && !exp.After(k.cfg.Now())
+				bad := k.expired(a, data)
 				k.mu.Lock()
 				a.renewBad = bad
 				k.mu.Unlock()
@@ -764,6 +776,9 @@ func (k *Keeper) privateFile(a *acct) string {
 	if a.kind == KindClaude {
 		return filepath.Join(k.claudeDir(a.name), claudeCreds)
 	}
+	if a.kind == KindGrok {
+		return login.GrokAuthPath(k.grokHome(a.name))
+	}
 	return filepath.Join(k.acctDir(a.name), k.publishedName(a))
 }
 
@@ -773,6 +788,8 @@ func (k *Keeper) publishedName(a *acct) string {
 		return claudeCreds
 	case KindCopilot:
 		return copilotToken
+	case KindGrok:
+		return grokAuth
 	}
 	return agyToken
 }
@@ -790,7 +807,13 @@ func (k *Keeper) store(a *acct, content []byte) error {
 		return errors.New("the sign-in cannot be saved") // the account changed meanwhile
 	}
 	published := content
-	if a.kind == KindClaude {
+	switch a.kind {
+	case KindGrok:
+		var err error
+		if published, err = auth.StripGrokCredentials(content); err != nil {
+			return errors.New("the sign-in is not usable")
+		}
+	case KindClaude:
 		var root map[string]any
 		if json.Unmarshal(content, &root) != nil || root == nil {
 			return errors.New("the sign-in is not usable")
@@ -832,21 +855,33 @@ func (k *Keeper) store(a *acct, content []byte) error {
 }
 
 // connectedNow tells whether the account has a working sign-in: the private
-// one (a Claude one only while its access token has not expired without being
-// renewed), or else what Hive's list says about one that the keeper didn't
+// one (a Claude or Grok one only while its access token has not expired
+// without being renewed), or else what Hive's list says about one that the keeper didn't
 // write. The caller must not hold k.mu unless it is the Locked variant.
 func (k *Keeper) connectedNow(a *acct) bool {
 	if data, err := os.ReadFile(k.privateFile(a)); err == nil && len(bytes.TrimSpace(data)) > 0 {
-		if a.kind == KindClaude {
-			if exp, ok := auth.ClaudeExpiry(data); ok && !exp.After(k.cfg.Now()) {
-				return false
-			}
-		}
-		return true
+		return !k.expired(a, data)
 	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	return a.listedConnected
+}
+
+// expired tells whether the access token in a kept sign-in has expired. It is
+// false for a kind whose sign-in has no known expiry. The Grok Build CLI empties
+// its file when xAI refuses to renew the sign-in, which counts as expired.
+func (k *Keeper) expired(a *acct, data []byte) bool {
+	var exp time.Time
+	var ok bool
+	switch a.kind {
+	case KindClaude:
+		exp, ok = auth.ClaudeExpiry(data)
+	case KindGrok:
+		if exp, ok = auth.GrokExpiry(data); !ok {
+			return true
+		}
+	}
+	return ok && !exp.After(k.cfg.Now())
 }
 
 func (k *Keeper) marker(name string) string { return filepath.Join(k.acctDir(name), markerFile) }
@@ -955,7 +990,7 @@ func (k *Keeper) flushReports(ctx context.Context) {
 	}
 }
 
-// syncRenewReports tells Hive when a kept Claude sign-in can no longer be
+// syncRenewReports tells Hive when a kept Claude or Grok sign-in can no longer be
 // renewed, and when it works again: once per change, never during a sign-in
 // or while another report waits. After a start of the keeper, what Hive lists
 // is what it was told before, so an old "failed" does not stay for ever.
@@ -994,4 +1029,9 @@ func (k *Keeper) agyProgram() (string, error) {
 // copilotProgram finds the GitHub Copilot CLI now.
 func (k *Keeper) copilotProgram() (string, error) {
 	return login.Find(k.cfg.CopilotBin, k.cfg.ToolsDir, "copilot")
+}
+
+// grokProgram finds the Grok Build CLI now.
+func (k *Keeper) grokProgram() (string, error) {
+	return login.Find(k.cfg.GrokBin, k.cfg.ToolsDir, "grok")
 }

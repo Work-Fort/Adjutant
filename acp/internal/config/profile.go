@@ -33,7 +33,12 @@ const (
 	HarnessAgy    = "agy"
 	// HarnessCopilot is the GitHub Copilot CLI (`copilot --acp`).
 	HarnessCopilot = "copilot"
+	// HarnessGrok is xAI's Grok Build CLI (`grok agent stdio`).
+	HarnessGrok = "grok"
 )
+
+// ProviderGrok is the provider of HarnessGrok.
+const ProviderGrok = "xai"
 
 // Profile is the resolved effective profile from Hive provisioning.
 type Profile struct {
@@ -236,6 +241,7 @@ func (c *Config) ApplyProfile(p *Profile) error {
 	ref := strings.TrimSpace(p.CredentialRef)
 	c.AnthropicAPIKey, c.ClaudeCredentialsFile, c.GeminiTokenFile = "", "", ""
 	c.CopilotGitHubTokenFile, c.CopilotGitHubToken, c.copilotRef = "", "", ""
+	c.GrokAuthFile, c.XAIAPIKey = "", ""
 	switch harness {
 	case HarnessClaude:
 		if ref == "" {
@@ -257,6 +263,12 @@ func (c *Config) ApplyProfile(p *Profile) error {
 			}
 			c.copilotRef = ref
 			if c.CopilotGitHubTokenFile, _, _, err = c.copilotCredential(); err != nil {
+				return err
+			}
+		}
+	case HarnessGrok:
+		if ref != "" {
+			if c.GrokAuthFile, err = c.sharedCredential(ref, GrokAuthName); err != nil {
 				return err
 			}
 		}
@@ -296,7 +308,7 @@ func (c *Config) ApplyProfile(p *Profile) error {
 // A binary with any other name is a custom one and is kept.
 func otherHarnessBinary(bin, harness string) bool {
 	switch name := filepath.Base(bin); name {
-	case HarnessClaude, HarnessAgy, HarnessCopilot:
+	case HarnessClaude, HarnessAgy, HarnessCopilot, HarnessGrok:
 		return name != harness
 	}
 	return false
@@ -304,7 +316,7 @@ func otherHarnessBinary(bin, harness string) bool {
 
 func profileHarness(p *Profile, envMode string) (string, error) {
 	switch h := strings.ToLower(strings.TrimSpace(p.Harness)); h {
-	case HarnessClaude, HarnessAgy, HarnessCopilot:
+	case HarnessClaude, HarnessAgy, HarnessCopilot, HarnessGrok:
 		return h, nil
 	case "":
 		switch {
@@ -314,10 +326,12 @@ func profileHarness(p *Profile, envMode string) (string, error) {
 			return HarnessAgy, nil
 		case p.Provider == "github-copilot", p.Provider == "" && envMode == HarnessCopilot:
 			return HarnessCopilot, nil
+		case isGrokProvider(p.Provider), p.Provider == "" && envMode == HarnessGrok:
+			return HarnessGrok, nil
 		}
 		return "", fmt.Errorf("%w: it names no harness", ErrProfile)
 	default:
-		return "", fmt.Errorf("%w: unknown harness %q (valid: %s, %s, %s)", ErrProfile, p.Harness, HarnessClaude, HarnessAgy, HarnessCopilot)
+		return "", fmt.Errorf("%w: unknown harness %q (valid: %s, %s, %s, %s)", ErrProfile, p.Harness, HarnessClaude, HarnessAgy, HarnessCopilot, HarnessGrok)
 	}
 }
 
@@ -377,6 +391,8 @@ func (c Config) AccountEnv() []string {
 		return []string{"GEMINI_API_KEY", "GOOGLE_API_KEY", "AGY_CLI_TOKEN", "AGY_ADC_AUTH", "AGY_LLM_GATEWAY_API_KEY"}
 	case c.ACPMode == HarnessCopilot:
 		return []string{"COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"}
+	case c.ACPMode == HarnessGrok:
+		return GrokAccountEnv()
 	default:
 		return []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"}
 	}

@@ -135,7 +135,8 @@ func sameAccount(a, b config.Config) bool {
 	return a.Account == b.Account && a.Provider == b.Provider &&
 		a.ClaudeCredentialsFile == b.ClaudeCredentialsFile && a.AnthropicAPIKey == b.AnthropicAPIKey &&
 		a.GeminiTokenFile == b.GeminiTokenFile &&
-		a.CopilotGitHubTokenFile == b.CopilotGitHubTokenFile && a.CopilotGitHubToken == b.CopilotGitHubToken
+		a.CopilotGitHubTokenFile == b.CopilotGitHubTokenFile && a.CopilotGitHubToken == b.CopilotGitHubToken &&
+		a.GrokAuthFile == b.GrokAuthFile && a.XAIAPIKey == b.XAIAPIKey
 }
 
 // claudeCodeVersionChanged reports whether next runs another Claude Code

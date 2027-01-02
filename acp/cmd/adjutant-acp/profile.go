@@ -111,7 +111,7 @@ func profileConfig(base config.Config, profile *config.Profile, creds *auth.Sync
 		creds.Forget(cfg.AgyTokenPath())
 		// Even a legacy marker or a refreshed token is suspect for login,
 		// though neither alone is sufficient evidence for deletion.
-		login, err := agyLoginOp.Do(copyRequest{Dst: cfg.AgyTokenPath(), Marker: agyMarker, EnvShared: base.GeminiTokenFile, ShareDir: base.AuthShareDir})
+		login, err := ownLoginOp.Do(copyRequest{Dst: cfg.AgyTokenPath(), Marker: agyMarker, EnvShared: base.GeminiTokenFile, ShareDir: base.AuthShareDir})
 		if err != nil {
 			return cfg, fmt.Errorf("%w: agy's login cannot be checked: %w", drain.ErrNoSignIn, err)
 		}
@@ -120,6 +120,19 @@ func profileConfig(base config.Config, profile *config.Profile, creds *auth.Sync
 		}
 		if !login.Present {
 			return cfg, fmt.Errorf("%w: the profile has no credential_ref and agy has no login of its own in %s (run: %s acp --login --gemini-dir %s)", drain.ErrNoSignIn, cfg.GeminiDir, cfg.ACPBin, cfg.GeminiDir)
+		}
+	}
+	if cfg.ACPMode == config.HarnessGrok && cfg.GrokAuthFile == "" {
+		creds.Forget(cfg.GrokAuthPath())
+		login, err := ownLoginOp.Do(copyRequest{Dst: cfg.GrokAuthPath(), Marker: grokMarker, EnvShared: base.GrokAuthFile, ShareDir: base.AuthShareDir})
+		if err != nil {
+			return cfg, fmt.Errorf("%w: grok's login cannot be checked: %w", drain.ErrNoSignIn, err)
+		}
+		if login.Shared {
+			return cfg, fmt.Errorf("%w: the profile has no credential_ref and grok has no login of its own; replace the shared sign-in with a personal login and clear %s", drain.ErrNoSignIn, grokMarker)
+		}
+		if !login.Present {
+			return cfg, fmt.Errorf("%w: the profile has no credential_ref and grok has no login of its own in %s (run: GROK_HOME=%s %s login --device-auth)", drain.ErrNoSignIn, cfg.GrokConfigDir, cfg.GrokConfigDir, cfg.ACPBin)
 		}
 	}
 	_, err := syncWorkerCredentials(cfg, creds)
@@ -158,6 +171,7 @@ func checkClaudeSettingsAccount(cfg config.Config) error {
 const (
 	agyMarker    = ".adjutant-shared-token"
 	claudeMarker = ".adjutant-shared-credentials"
+	grokMarker   = ".adjutant-shared-auth"
 )
 
 type copyEvidence int
@@ -171,17 +185,17 @@ const (
 // copyRequest names a local copy of a shared sign-in and where it can be from.
 type copyRequest struct{ Dst, Marker, EnvShared, ShareDir string }
 
-type agyLogin struct {
+type ownLogin struct {
 	Shared  bool // perhaps a copy of a shared token
 	Present bool
 }
 
 // The copies are the tool user's, and so are their sources: see toolfs.
 var (
-	agyLoginOp = toolfs.NewOp("login.agy", func(r copyRequest) (agyLogin, error) {
+	ownLoginOp = toolfs.NewOp("login.own", func(r copyRequest) (ownLogin, error) {
 		_, markerErr := os.Lstat(filepath.Join(filepath.Dir(r.Dst), r.Marker))
 		info, err := os.Stat(r.Dst)
-		return agyLogin{
+		return ownLogin{
 			Shared:  !errors.Is(markerErr, os.ErrNotExist) || inspectCopy(r.Dst, r.Marker, r.EnvShared, r.ShareDir) != noEvidence,
 			Present: err == nil && info.Size() > 0,
 		}, nil
@@ -271,6 +285,9 @@ func dropInactiveCopies(cfg, base config.Config) {
 	if cfg.Harness() != config.HarnessClaude {
 		drop(filepath.Join(cfg.ClaudeConfigDir, ".credentials.json"), claudeMarker, base.ClaudeCredentialsFile)
 	}
+	if cfg.Harness() != config.HarnessGrok {
+		drop(cfg.GrokAuthPath(), grokMarker, base.GrokAuthFile)
+	}
 }
 
 // waitForEnvAgent checks the env-configured agent and waits for its login, a
@@ -294,6 +311,12 @@ func waitForEnvAgent(ctx context.Context, cfg config.Config, ctl *drain.Controll
 				log.Printf("adjutant-acp: pending-auth — waiting for the shared GitHub token for Copilot at %s", cfg.AuthSentinel)
 			} else {
 				log.Printf("adjutant-acp: pending-auth — waiting for %s (run: COPILOT_HOME=%s %s login, or set ADJUTANT_COPILOT_GITHUB_TOKEN_FILE)", cfg.AuthSentinel, cfg.CopilotConfigDir, cfg.ACPBin)
+			}
+		} else if cfg.ACPMode == config.HarnessGrok {
+			if cfg.GrokAuthFile != "" {
+				log.Printf("adjutant-acp: pending-auth — waiting for the shared Grok sign-in at %s", cfg.AuthSentinel)
+			} else {
+				log.Printf("adjutant-acp: pending-auth — waiting for %s (run: GROK_HOME=%s %s login --device-auth, or set ADJUTANT_GROK_AUTH_FILE)", cfg.AuthSentinel, cfg.GrokConfigDir, cfg.ACPBin)
 			}
 		} else if cfg.GeminiTokenFile != "" {
 			log.Printf("adjutant-acp: pending-auth — waiting for shared Antigravity credentials at %s", cfg.AuthSentinel)

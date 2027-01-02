@@ -15,10 +15,10 @@ const redactedValue = "[REDACTED]"
 type configPrint Config
 
 // redacted returns a copy of c whose secrets (Anthropic API key, Copilot
-// GitHub token, Hive token, webhook signing key) are replaced, so the copy is
+// GitHub token, xAI API key, Hive token, webhook signing key) are replaced, so the copy is
 // safe to print. File paths stay visible; they are not secrets.
 func (c Config) redacted() configPrint {
-	for _, s := range []*string{&c.AnthropicAPIKey, &c.CopilotGitHubToken, &c.HiveToken} {
+	for _, s := range []*string{&c.AnthropicAPIKey, &c.CopilotGitHubToken, &c.XAIAPIKey, &c.HiveToken} {
 		if *s != "" {
 			*s = redactedValue
 		}

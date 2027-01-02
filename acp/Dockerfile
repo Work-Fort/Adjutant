@@ -139,7 +139,7 @@ RUN set -eu; \
 # shadow-utils, so the passwd/group entries are appended idempotently instead
 # of via useradd/groupadd.
 #
-# /state/claude, /state/gemini and /state/copilot exist so that Docker gives a
+# /state/claude, /state/gemini, /state/copilot and /state/grok exist so that Docker gives a
 # new named volume mounted there to this user; without the folder, the volume
 # belongs to root.
 RUN set -eu; \
@@ -159,11 +159,11 @@ RUN set -eu; \
       ! awk -F: '$3 == 1000 { found = 1 } END { exit !found }' /etc/passwd || { echo "UID 1000 already taken" >&2; exit 1; }; \
       echo 'agent:x:1000:1000:Adjutant agent:/home/agent:/bin/bash' >> /etc/passwd; \
     fi; \
-    mkdir -p /etc/adjutant /var/lib/adjutant /home/agent /state/claude /state/gemini /state/copilot /workspace /opt/workfort/tools/bin; \
-    chown 1000:1000 /home/agent /state /state/claude /state/gemini /state/copilot /workspace /opt/workfort/tools /opt/workfort/tools/bin; \
+    mkdir -p /etc/adjutant /var/lib/adjutant /home/agent /state/claude /state/gemini /state/copilot /state/grok /workspace /opt/workfort/tools/bin; \
+    chown 1000:1000 /home/agent /state /state/claude /state/gemini /state/copilot /state/grok /workspace /opt/workfort/tools /opt/workfort/tools/bin; \
     chmod 0755 /home/agent /state /workspace /etc/adjutant; \
     chown 999:999 /var/lib/adjutant; \
-    chmod 0700 /state/claude /state/gemini /state/copilot /var/lib/adjutant
+    chmod 0700 /state/claude /state/gemini /state/copilot /state/grok /var/lib/adjutant
 COPY bootstrap.md /etc/adjutant/bootstrap.md
 RUN chmod 0644 /etc/adjutant/bootstrap.md
 

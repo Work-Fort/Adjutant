@@ -310,7 +310,10 @@ func TestCallErrorKind(t *testing.T) {
 		`{"errorKind":"rate_limit","details":"later"}`: {Message: "Internal error: later", Kind: "rate_limit"},
 		`{"errorKind":"unknown","details":{"a":1}}`:    {Message: "Internal error", Kind: "unknown"},
 		`{"details":"later","errorKind":7}`:            {Message: "Internal error: later"},
-		`"text"`:                                       {Message: "Internal error"},
+		`{"message":"later","http_status":401}`:        {Message: "Internal error: later"},
+		`{"details":"later","message":"other"}`:        {Message: "Internal error: later"},
+		`"text"`:                                       {Message: "Internal error: text"},
+		`[1]`:                                          {Message: "Internal error"},
 	} {
 		var e rpcError
 		if err := json.Unmarshal([]byte(`{"code":-32603,"message":"Internal error","data":`+data+`}`), &e); err != nil {
