@@ -168,6 +168,7 @@ func runFlowWorker(ctx context.Context, cfg config.Config, itemID, prompt, model
 		Save: func(ctx context.Context, timeout time.Duration) wrapup.Result {
 			return saveWork(ctx, wrapup.Options{Stop: true, Timeout: timeout, Dir: cfg.Workspace, ItemID: itemID, Branch: itemBranch, Secret: record.Secret, Name: author.Name, Email: author.Email})
 		},
+		Receipt: receiptWriter(cfg.CheckpointReceiptFile, itemID, record.Filter, logf),
 		Note: func(line string) {
 			logf("%s", record.Filter(line))
 			record.Note(line)

@@ -114,7 +114,7 @@ func (w *workerToolVM) save(ctx context.Context, opts wrapup.Options) wrapup.Res
 	res := wrapup.Result{Clean: err == nil && p.Clean, Pushed: p.Pushed, Branch: branch}
 	switch {
 	case p.Pushed:
-		res.Commit = fmt.Sprintf("%.12s", p.Commit)
+		res.Commit, res.FullCommit = fmt.Sprintf("%.12s", p.Commit), p.Commit
 	case err != nil && ctx.Err() != nil:
 		res.Reason = fmt.Sprintf("it took longer than %s", opts.Timeout)
 	case err != nil:

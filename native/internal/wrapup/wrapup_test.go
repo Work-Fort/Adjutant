@@ -144,6 +144,15 @@ func TestSaveCleanTree(t *testing.T) {
 	}
 }
 
+// Commits in a repository without a remote are nowhere else.
+func TestSaveWithoutRemoteIsNotClean(t *testing.T) {
+	work, _ := clone(t)
+	gitT(t, work, "remote", "remove", "origin")
+	if res := save(work, noSecret); res.Clean || res.Pushed || res.Reason != "no remote to push to" {
+		t.Fatalf("%+v", res)
+	}
+}
+
 func TestSaveSecretIsNotPushed(t *testing.T) {
 	work, bare := clone(t)
 	write(t, work, "config.env", "API_KEY=abcdef123456\n")

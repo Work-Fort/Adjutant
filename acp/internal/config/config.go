@@ -288,10 +288,13 @@ type Config struct {
 	// StopSaveTimeout limits the runner's save of the work left in the
 	// workspace when a worker is stopped (SIGTERM/SIGINT) before its hand-in
 	// (ADJUTANT_STOP_SAVE_TIMEOUT, default 45s); 0 turns that save off.
-	StopSaveTimeout   time.Duration
-	WorkerRecord      bool // print a record of the agent's work (default true)
-	FlowRetryAttempts int
-	FlowRetryInterval time.Duration
+	StopSaveTimeout time.Duration
+	// CheckpointReceiptFile is where the result of that save is written as JSON
+	// (ADJUTANT_CHECKPOINT_RECEIPT_FILE); empty: nowhere.
+	CheckpointReceiptFile string
+	WorkerRecord          bool // print a record of the agent's work (default true)
+	FlowRetryAttempts     int
+	FlowRetryInterval     time.Duration
 
 	// TLS is ADJUTANT_TLS_{CA,CERT,KEY}, the runner-wide CA bundle and mTLS
 	// client certificate (used by the webhook emitter).
@@ -497,20 +500,21 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		PromptDoneArgs:    strings.Fields(strings.TrimSpace(getenv("ADJUTANT_PROMPT_DONE_ARGS"))),
 		PromptDoneTimeout: envDuration(getenv, "ADJUTANT_PROMPT_DONE_TIMEOUT", hook.DefaultTimeout),
 
-		FlowWorkItemID:      strings.TrimSpace(getenv("FLOW_WORK_ITEM_ID")),
-		FlowInstanceID:      strings.TrimSpace(getenv("FLOW_INSTANCE_ID")),
-		FlowBin:             envString(getenv, "ADJUTANT_FLOW_BIN", "flow"),
-		WorkerTimeout:       workerTimeout(getenv),
-		WorkerTaskWait:      envDuration(getenv, "ADJUTANT_WORKER_TASK_WAIT", 10*time.Minute),
-		WorkerAuthRetryWait: max(0, envDuration(getenv, "ADJUTANT_WORKER_AUTH_RETRY_WAIT", 30*time.Second)),
-		WorkerWrapup:        max(0, envDuration(getenv, "ADJUTANT_WORKER_WRAPUP", 5*time.Minute)),
-		TurnBudget:          max(0, envDuration(getenv, "ADJUTANT_TURN_BUDGET", 0)),
-		TurnWrapup:          max(0, envDuration(getenv, "ADJUTANT_TURN_WRAPUP", 3*time.Minute)),
-		SleepAfter:          max(0, envDuration(getenv, "ADJUTANT_SLEEP_AFTER", 0)),
-		StopSaveTimeout:     max(0, envDuration(getenv, "ADJUTANT_STOP_SAVE_TIMEOUT", 45*time.Second)),
-		WorkerRecord:        workrecord.Enabled(getenv(workrecord.EnvName)),
-		FlowRetryAttempts:   envInt(getenv, "ADJUTANT_FLOW_RETRY_ATTEMPTS", 5),
-		FlowRetryInterval:   envDuration(getenv, "ADJUTANT_FLOW_RETRY_INTERVAL", 2*time.Second),
+		FlowWorkItemID:        strings.TrimSpace(getenv("FLOW_WORK_ITEM_ID")),
+		FlowInstanceID:        strings.TrimSpace(getenv("FLOW_INSTANCE_ID")),
+		FlowBin:               envString(getenv, "ADJUTANT_FLOW_BIN", "flow"),
+		WorkerTimeout:         workerTimeout(getenv),
+		WorkerTaskWait:        envDuration(getenv, "ADJUTANT_WORKER_TASK_WAIT", 10*time.Minute),
+		WorkerAuthRetryWait:   max(0, envDuration(getenv, "ADJUTANT_WORKER_AUTH_RETRY_WAIT", 30*time.Second)),
+		WorkerWrapup:          max(0, envDuration(getenv, "ADJUTANT_WORKER_WRAPUP", 5*time.Minute)),
+		TurnBudget:            max(0, envDuration(getenv, "ADJUTANT_TURN_BUDGET", 0)),
+		TurnWrapup:            max(0, envDuration(getenv, "ADJUTANT_TURN_WRAPUP", 3*time.Minute)),
+		SleepAfter:            max(0, envDuration(getenv, "ADJUTANT_SLEEP_AFTER", 0)),
+		StopSaveTimeout:       max(0, envDuration(getenv, "ADJUTANT_STOP_SAVE_TIMEOUT", 45*time.Second)),
+		CheckpointReceiptFile: envString(getenv, "ADJUTANT_CHECKPOINT_RECEIPT_FILE", ""),
+		WorkerRecord:          workrecord.Enabled(getenv(workrecord.EnvName)),
+		FlowRetryAttempts:     envInt(getenv, "ADJUTANT_FLOW_RETRY_ATTEMPTS", 5),
+		FlowRetryInterval:     envDuration(getenv, "ADJUTANT_FLOW_RETRY_INTERVAL", 2*time.Second),
 	}
 	cfg.envTurnBudget = cfg.TurnBudget
 	cfg.envSleepAfter = cfg.SleepAfter

@@ -460,7 +460,10 @@ type Config struct {
 	// workspace when a worker is stopped (SIGTERM/SIGINT) before its hand-in
 	// (ADJUTANT_STOP_SAVE_TIMEOUT, default 45s); 0 turns that save off.
 	StopSaveTimeout time.Duration
-	WorkerRecord    bool // print a record of the agent's work (default true)
+	// CheckpointReceiptFile is where the result of that save is written as JSON
+	// (ADJUTANT_CHECKPOINT_RECEIPT_FILE); empty: nowhere.
+	CheckpointReceiptFile string
+	WorkerRecord          bool // print a record of the agent's work (default true)
 
 	// Schedules (`adjutant cron`): how many may exist (<= 0 disables them),
 	// shortest time between two firings of one, and prompt size.
@@ -742,19 +745,20 @@ func parse(lookup func(string) (string, bool)) (Config, error) {
 		BgMaxTimeout:  envPositiveDuration(getenv, "ADJUTANT_BG_MAX_TIMEOUT", 2*time.Hour),
 		BgLogMaxBytes: envInt(getenv, "ADJUTANT_BG_LOG_MAX_BYTES", 10<<20),
 
-		FlowInstanceID:      strings.TrimSpace(getenv("FLOW_INSTANCE_ID")),
-		FlowBin:             envString(getenv, "ADJUTANT_FLOW_BIN", "flow"),
-		FlowRetryAttempts:   envInt(getenv, "ADJUTANT_FLOW_RETRY_ATTEMPTS", 5),
-		FlowRetryInterval:   envDuration(getenv, "ADJUTANT_FLOW_RETRY_INTERVAL", 2*time.Second),
-		WorkerTimeout:       workerTimeout(getenv),
-		WorkerTaskWait:      envDuration(getenv, "ADJUTANT_WORKER_TASK_WAIT", 10*time.Minute),
-		WorkerAuthRetryWait: max(0, envDuration(getenv, "ADJUTANT_WORKER_AUTH_RETRY_WAIT", 30*time.Second)),
-		WorkerWrapup:        max(0, envDuration(getenv, "ADJUTANT_WORKER_WRAPUP", 5*time.Minute)),
-		TurnBudget:          max(0, envDuration(getenv, "ADJUTANT_TURN_BUDGET", 0)),
-		TurnWrapup:          max(0, envDuration(getenv, "ADJUTANT_TURN_WRAPUP", 3*time.Minute)),
-		SleepAfter:          max(0, envDuration(getenv, "ADJUTANT_SLEEP_AFTER", 0)),
-		StopSaveTimeout:     max(0, envDuration(getenv, "ADJUTANT_STOP_SAVE_TIMEOUT", 45*time.Second)),
-		WorkerRecord:        workrecord.Enabled(getenv(workrecord.EnvName)),
+		FlowInstanceID:        strings.TrimSpace(getenv("FLOW_INSTANCE_ID")),
+		FlowBin:               envString(getenv, "ADJUTANT_FLOW_BIN", "flow"),
+		FlowRetryAttempts:     envInt(getenv, "ADJUTANT_FLOW_RETRY_ATTEMPTS", 5),
+		FlowRetryInterval:     envDuration(getenv, "ADJUTANT_FLOW_RETRY_INTERVAL", 2*time.Second),
+		WorkerTimeout:         workerTimeout(getenv),
+		WorkerTaskWait:        envDuration(getenv, "ADJUTANT_WORKER_TASK_WAIT", 10*time.Minute),
+		WorkerAuthRetryWait:   max(0, envDuration(getenv, "ADJUTANT_WORKER_AUTH_RETRY_WAIT", 30*time.Second)),
+		WorkerWrapup:          max(0, envDuration(getenv, "ADJUTANT_WORKER_WRAPUP", 5*time.Minute)),
+		TurnBudget:            max(0, envDuration(getenv, "ADJUTANT_TURN_BUDGET", 0)),
+		TurnWrapup:            max(0, envDuration(getenv, "ADJUTANT_TURN_WRAPUP", 3*time.Minute)),
+		SleepAfter:            max(0, envDuration(getenv, "ADJUTANT_SLEEP_AFTER", 0)),
+		StopSaveTimeout:       max(0, envDuration(getenv, "ADJUTANT_STOP_SAVE_TIMEOUT", 45*time.Second)),
+		CheckpointReceiptFile: envString(getenv, "ADJUTANT_CHECKPOINT_RECEIPT_FILE", ""),
+		WorkerRecord:          workrecord.Enabled(getenv(workrecord.EnvName)),
 
 		CronMaxSchedules:   envInt(getenv, "ADJUTANT_CRON_MAX_SCHEDULES", 10),
 		CronMinInterval:    envPositiveDuration(getenv, "ADJUTANT_CRON_MIN_INTERVAL", 5*time.Minute),

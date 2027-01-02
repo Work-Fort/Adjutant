@@ -288,6 +288,7 @@ func newWorkerHarness(t *testing.T, mode string, extraEnv map[string]string) wor
 		"ADJUTANT_IDLE_TURN_TIMEOUT":       "10s",
 		"ADJUTANT_WORKER_TIMEOUT":          "30s",
 		"ADJUTANT_WORKER_WRAPUP":           "0",
+		"ADJUTANT_CHECKPOINT_RECEIPT_FILE": "",
 		"ADJUTANT_GIT_REPO":                "",
 		"ADJUTANT_GIT_BRANCH":              "",
 		"ANTHROPIC_API_KEY":                "sk-ant-api-test",

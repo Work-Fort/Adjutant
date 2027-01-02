@@ -200,8 +200,10 @@ type Result struct {
 	Clean  bool // nothing to save
 	Pushed bool
 	Branch string // pushed to
-	Commit string // pushed, or, if Pushed is false, only committed in the workspace
-	Reason string // why nothing was pushed
+	Commit string // short; pushed, or, if Pushed is false, only committed in the workspace
+	// FullCommit is the whole SHA of Commit.
+	FullCommit string
+	Reason     string // why nothing was pushed
 }
 
 // NothingToSave is the record line of a save that found nothing to save.
@@ -285,9 +287,9 @@ func Save(ctx context.Context, opts Options) Result {
 	commit := "" // once committed, a partial result names it
 	fail := func(format string, args ...any) Result {
 		if ctx.Err() != nil {
-			return Result{Commit: shortCommit(commit), Reason: fmt.Sprintf("git took longer than %s", opts.Timeout)}
+			return Result{Commit: shortCommit(commit), FullCommit: commit, Reason: fmt.Sprintf("git took longer than %s", opts.Timeout)}
 		}
-		return Result{Commit: shortCommit(commit), Reason: fmt.Sprintf(format, args...)}
+		return Result{Commit: shortCommit(commit), FullCommit: commit, Reason: fmt.Sprintf(format, args...)}
 	}
 
 	if _, err := g.run("rev-parse", "--show-toplevel"); err != nil {
@@ -309,7 +311,10 @@ func Save(ctx context.Context, opts Options) Result {
 		}
 		unpushed = strings.TrimSpace(n) != "0"
 	}
-	if !dirty && (!unpushed || !hasHead) {
+	if !dirty && hasHead && remote == "" {
+		return fail("no remote to push to") // the commits are only here
+	}
+	if !dirty && !unpushed {
 		return Result{Clean: true}
 	}
 	if !itemName.MatchString(opts.ItemID) {
@@ -379,7 +384,7 @@ func Save(ctx context.Context, opts Options) Result {
 	if _, err := g.run("push", "--porcelain", remote, "HEAD:refs/heads/"+branch); err != nil {
 		return fail("git push to %s %s failed: %v", remote, branch, err)
 	}
-	return Result{Pushed: true, Branch: branch, Commit: shortCommit(commit)}
+	return Result{Pushed: true, Branch: branch, Commit: shortCommit(commit), FullCommit: commit}
 }
 
 func shortCommit(s string) string {
