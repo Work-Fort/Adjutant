@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Check that the shared host image has no shell and needs no disk"
+set -euo pipefail
+
+image="${1:?usage: sharedhost-image <image>}"
+
+container="$(docker create "$image")"
+dir="$(mktemp -d)"
+trap 'docker rm -f "$container" >/dev/null; rm -rf "$dir"' EXIT
+
+# Every file that can be executed, and every link. Docker itself adds empty
+# files (such as .dockerenv) and etc/mtab.
+programs="$(docker export "$container" | tar -tv | awk '(/^-..x/ && $3 > 0) || /^[lh]/ { print $6 }' | grep -v '^etc/mtab$' || true)"
+if [ "$programs" != "adjutant-sharedhost" ]; then
+  printf 'programs other than adjutant-sharedhost in %s:\n%s\n' "$image" "$programs" >&2
+  exit 1
+fi
+
+cat >"$dir/config.json" <<'JSON'
+{"agents": [{
+  "fort_id": "fort", "agent_id": "agent", "system_prompt": "You are a test.",
+  "settings": {"ADJUTANT_NATIVE_BASE_URL": "http://127.0.0.1:9/v1", "ADJUTANT_NATIVE_MODEL": "none"},
+  "sharkfin": {"url": "http://127.0.0.1:9"}
+}]}
+JSON
+chmod 0755 "$dir"
+chmod 0644 "$dir/config.json"
+run=(docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges --network none -v "$dir:/config:ro")
+"${run[@]}" "$image" -config /config/config.json -check
+
+# It stays up, and stops cleanly when it is told to.
+name="adjutant-sharedhost-check-$$"
+"${run[@]}" -d --name "$name" "$image" -config /config/config.json >/dev/null
+sleep 3
+if ! docker stop -t 30 "$name" >/dev/null; then
+  echo "$image did not stay up" >&2
+  exit 1
+fi
+echo "$image: no shell, runs with a read-only root file system"

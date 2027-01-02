@@ -376,9 +376,50 @@ With `HIVE_URL` set, the runner follows the pause state of its agent in Hive (th
 - **Hive is away:** the runner keeps the last state and tries again after 1 to 45 seconds. A paused agent stays paused, also over a restart (`hive-pause.json` in the state directory). With a Hive that has no pauses (`404`) the runner works as before.
 - **Safety:** the requests use the runner's Hive token and TLS settings, and redirects are refused.
 
-**Shared host.** `internal/sharedhost` takes the gate of each session from `Options.Gate`. While it is closed no session wakes, starts a turn or falls asleep, and events are stored. An after-turn pause lets the running turn finish and commit its events. An emergency stop cancels it and drops its events: as in the standalone runner, the turn is not resumed or retried. Events that arrived during the pause go into a new turn after the resume. Hive counts revisions per Fort, so agents of different Forts need gates of their own unless one source pauses them all.
+**Shared host.** `pkg/sharedhost` takes the gate of each session from `Options.Gate`. While it is closed no session wakes, starts a turn or falls asleep, and events are stored. An after-turn pause lets the running turn finish and commit its events. An emergency stop cancels it and drops its events: as in the standalone runner, the turn is not resumed or retried. Events that arrived during the pause go into a new turn after the resume. Hive counts revisions per Fort, so agents of different Forts need gates of their own unless one source pauses them all.
 
-**No local disk in Cloud mode.** A stateless shared host must write nothing to the host's disk. `FilePendingStore`, `FileHandoffStore`, `FileCursorStore` and `hold.NewStore` are for local, self-hosted use only. In Cloud mode inject other `PendingStore`, `HandoffStore` and `CursorStore` implementations, and create each `hold.Gate` without a `Store`. `MemPendingStore`, `MemHandoffStore` and `MemCursorStore` keep everything in memory, so a restart loses it: durable Cloud state needs stores backed by a database or by Hive. `TestCloudModeZeroHostDisk` and `TestSharedHostPackagesWriteNoDisk` guard this.
+**No local disk in Cloud mode.** A stateless shared host must write nothing to the host's disk. `FilePendingStore`, `FileHandoffStore`, `FileCursorStore` and `hold.NewStore` (`NewFileGateStore` in `pkg/sharedhost`) are for local, self-hosted use only. In Cloud mode inject other `PendingStore`, `HandoffStore` and `CursorStore` implementations, and create each `hold.Gate` without a `Store`. `MemPendingStore`, `MemHandoffStore` and `MemCursorStore` keep everything in memory, so a restart loses it: durable Cloud state needs stores backed by a database or by Hive. `TestCloudModeZeroHostDisk` and `TestSharedHostPackagesWriteNoDisk` guard this.
+
+## Shared host (`adjutant-sharedhost`)
+
+`adjutant-sharedhost` runs many agents, also of different Forts, in one process without a shell. An agent is in memory only while it has work: a Sharkfin message wakes it, and after `sleep_after` without one it writes a handoff note and is evicted. It has no `bash`, `view_image` or other local file tool, and no setting adds one. Its tools are the ones that its configuration grants: `combine` gives `repo_resolve_revision`, `repo_list_tree` and `repo_read_file`, and `compute` gives `run_compute`. There is no tool that posts to Sharkfin yet, and the text of a reply is not posted either.
+
+```sh
+adjutant-sharedhost -config /etc/adjutant/sharedhost.json          # state in memory, nothing is written to disk
+adjutant-sharedhost -config … -state-dir /var/lib/adjutant-shared  # state survives a restart
+adjutant-sharedhost -config … -check                               # check the configuration and exit
+```
+
+`ADJUTANT_SHAREDHOST_CONFIG` and `ADJUTANT_SHAREDHOST_STATE_DIR` are the defaults of the two flags.
+
+```json
+{
+  "settings": {"ADJUTANT_PROVIDER": "anthropic", "ADJUTANT_NATIVE_API_KEY_FILE": "/run/secrets/model-key"},
+  "paused": {"fort-b": "after_turn"},
+  "agents": [
+    {
+      "fort_id": "fort-a",
+      "agent_id": "agent-1",
+      "system_prompt_file": "/etc/adjutant/agent-1.md",
+      "settings": {"ADJUTANT_NATIVE_MODEL": "claude-opus-5-6"},
+      "sleep_after": "10m",
+      "sharkfin": {"url": "https://sharkfin.example", "token_file": "/run/secrets/agent-1"},
+      "combine": {"url": "https://combine.example", "token_file": "/run/secrets/agent-1"},
+      "compute": {"url": "https://nexus.example", "token_file": "/run/secrets/agent-1"}
+    }
+  ]
+}
+```
+
+- **Settings** are the model and limit variables of `adjutant-native` above. Those of the agent come first, then those for all agents, then the environment.
+- **Services** take `url`, `token_file` (read again for every request or connection) and `cert_file`, `key_file` and `ca_file`. With `"hosted": true`, `compute.url` is a submission endpoint rather than the base URL of a Nexus.
+- **`SIGHUP`** reads the file again; a file with an error is refused, and the old one stays in force. Agents that did not change are not disturbed. Prompts and tools change before the next tool call or turn, `settings` and `sleep_after` at the next wake. An agent whose `combine` was taken away or changed loses its conversation and handoff note, which may hold what it read. An agent that was removed stops: nothing more is sent for it.
+- **`paused`** pauses all agents of a Fort: `after_turn` lets a running turn finish, `immediate` cancels it and drops its messages. Hive's pauses are not followed.
+- **When it stops**, messages without a completed turn stay pending, but only in a state directory. An agent that is awake loses its conversation: it writes no handoff note then.
+
+`mise run native:build-sharedhost` builds an image that has only this binary and the CA certificates. It runs with `--read-only` and no capabilities. Releases do not publish it.
+
+**As a Go package.** [`pkg/sharedhost`](pkg/sharedhost) is the same runtime for other programs, with their own stores, authorization and tools. In `Authorization.Tools` a refresher can give a running session other tools; call `Host.InvalidateAuthorization` to have that happen at the next tool call.
 
 ## Sleep when idle
 

@@ -245,3 +245,17 @@ jobs:
           bash .mise/tasks/native/build-kata-fixture
           bash .mise/tasks/check/kata-fixture "$KATA_FIXTURE_IMAGE" "$NATIVE_IMAGE"
           bash .mise/tasks/check/no-vendor-tools "$KATA_FIXTURE_IMAGE"
+
+  # Not released: a build of the daemon without a shell, and a check that it
+  # runs with a read-only root file system.
+  sharedhost-image:
+    name: Shared host image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build image
+        run: bash .mise/tasks/native/build-sharedhost
+
+      - name: Check that it has no shell and needs no disk
+        run: bash .mise/tasks/check/sharedhost-image adjutant-sharedhost:local

@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: Apache-2.0
+
+# adjutant-sharedhost: many agents in one process, in an image without a shell
+# or any other program (README.md, "Shared host"). Releases do not publish it.
+
+FROM --platform=$BUILDPLATFORM golang:1.27-trixie AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+ARG TARGETOS
+ARG TARGETARCH
+ARG ADJUTANT_VERSION=dev
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
+    go build -trimpath -ldflags="-s -w -X main.version=${ADJUTANT_VERSION}" -o /out/adjutant-sharedhost ./cmd/adjutant-sharedhost
+
+FROM scratch
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=build /out/adjutant-sharedhost /adjutant-sharedhost
+USER 65532:65532
+ENTRYPOINT ["/adjutant-sharedhost"]
