@@ -67,12 +67,14 @@ Each variant has its own mise task under `.mise/tasks/<variant>/`:
 ```sh
 mise run native:test           # run native unit tests
 mise run native:build          # build adjutant-native:local
+mise run native:build-sharedhost     # build adjutant-sharedhost:local (many agents, no shell, see native/README.md)
 mise run native:build-kata-fixture   # build adjutant-kata-fixture:local (test-only, see native/README.md)
 mise run acp:test              # run acp unit tests
 mise run acp:build             # build adjutant-acp:local
 mise run check:bundled-tools   # check that all images bundle the same Sharkfin, Hive, Combine, Flow, Starport, bx and scope-browser
 mise run check:image -- adjutant-acp:local   # print the bundled versions and test the state folders of a built image
 mise run check:kata-fixture adjutant-kata-fixture:local adjutant-native:local   # check the Kata fixture image
+mise run check:sharedhost-image -- adjutant-sharedhost:local   # check that the shared host image has no shell and needs no disk
 mise run check:no-vendor-tools -- adjutant-acp:local   # fail if any layer of a built image contains Claude Code, agy or Copilot
 mise run tools-updater:test    # run tools-updater offline tests
 mise run tools-updater:build   # build adjutant-tools-updater:local

@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Build the shared host image without a shell (adjutant-sharedhost:local)"
+set -euo pipefail
+
+cd "$(dirname "$0")/../../.."
+
+version="${ADJUTANT_VERSION:-$(git describe --tags --always --dirty 2>/dev/null || echo dev)}"
+DOCKER_BUILDKIT=1 docker build --build-arg "ADJUTANT_VERSION=${version}" \
+  -f native/Dockerfile.sharedhost -t adjutant-sharedhost:local native/
+echo "Built adjutant-sharedhost:local"

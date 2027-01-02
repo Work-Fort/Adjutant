@@ -113,12 +113,15 @@ func isFileStoreMethod(fn *ast.FuncDecl) bool {
 // File stores do, and nothing in these packages uses them by itself. See
 // TestCloudModeZeroHostDisk in sharkfinwatch for the same at run time.
 func TestSharedHostPackagesWriteNoDisk(t *testing.T) {
-	for _, pkg := range []string{"sharedhost", "combineread", "computesubmit", "sharkfinwatch"} {
+	for _, pkg := range []string{"sharedhost", "combineread", "computesubmit", "sharkfinwatch", "../pkg/sharedhost"} {
 		files, err := filepath.Glob(filepath.Join("..", pkg, "*.go"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		files = slices.DeleteFunc(files, func(name string) bool { return strings.HasSuffix(name, "_test.go") })
+		files = slices.DeleteFunc(files, func(name string) bool {
+			// local.go of the public package exports the disk stores, for local use.
+			return strings.HasSuffix(name, "_test.go") || name == filepath.Join("..", "..", "pkg", "sharedhost", "local.go")
+		})
 		if len(files) == 0 {
 			t.Errorf("no Go files of %s: was it moved?", pkg)
 		}

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -84,6 +85,18 @@ func (g *ToolRegistry) add(tool llm.Tool, run boundHandler) {
 
 func (g *ToolRegistry) clone() *ToolRegistry {
 	return &ToolRegistry{tools: slices.Clone(g.tools), handlers: maps.Clone(g.handlers)}
+}
+
+// setTools replaces the tools of the runner with a copy of g, unless g is nil.
+func (r *Runner) setTools(g *ToolRegistry) {
+	if g == nil {
+		return
+	}
+	// The measured prompt size counts the advertised tools.
+	if !reflect.DeepEqual(r.registry.tools, g.tools) {
+		r.resetPromptUsage()
+	}
+	r.registry = g.clone()
 }
 
 func (r *Runner) bash(ctx context.Context, arguments string) llm.Message {

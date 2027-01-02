@@ -20,8 +20,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/Work-Fort/Adjutant/native/internal/anthropic"
 	"github.com/Work-Fort/Adjutant/native/internal/check"
+	"github.com/Work-Fort/Adjutant/native/internal/completer"
 	"github.com/Work-Fort/Adjutant/native/internal/config"
 	"github.com/Work-Fort/Adjutant/native/internal/cron"
 	"github.com/Work-Fort/Adjutant/native/internal/device"
@@ -1337,57 +1337,9 @@ func applyConfig(base config.Config, profile *config.Profile) (config.Config, er
 	return cfg, nil
 }
 
-// newCompleter builds the inference client for cfg.Harness: the Chat
-// Completions client (openai-loop), the Responses API client (responses-loop)
-// or the Anthropic Messages API client (anthropic-loop).
+// newCompleter builds the inference client for cfg.Harness.
 func newCompleter(cfg config.Config) (loop.Completer, error) {
-	if cfg.Harness == config.HarnessAnthropicLoop {
-		return anthropic.NewClient(anthropic.Options{
-			BaseURL:          cfg.OpenAIBaseURL,
-			APIKey:           cfg.OpenAIAPIKey,
-			AuthScheme:       cfg.AnthropicAuthScheme,
-			KeyFile:          cfg.OpenAIAPIKeyFile,
-			TLS:              cfg.OpenAITLS,
-			MaxTokens:        cfg.AnthropicMaxTokens,
-			Thinking:         cfg.AnthropicThinking,
-			Effort:           cfg.AnthropicEffort,
-			PromptCache:      cfg.AnthropicPromptCache,
-			ServerCompaction: cfg.AnthropicServerCompaction,
-			MaxRetries:       cfg.LLMMaxRetries,
-			Temperature:      cfg.Temperature,
-			TopP:             cfg.TopP,
-			ExtraBody:        cfg.ExtraBody,
-		})
-	}
-	retry := llm.DefaultRetryPolicy()
-	retry.MaxRetries = cfg.LLMMaxRetries
-	if cfg.LLMRetryMaxDelay > 0 {
-		retry.MaxDelay = cfg.LLMRetryMaxDelay
-	}
-	if cfg.Harness == config.HarnessResponsesLoop {
-		return newResponsesClient(llm.ResponsesOptions{
-			BaseURL:     cfg.OpenAIBaseURL,
-			APIKey:      cfg.OpenAIAPIKey,
-			KeyFile:     cfg.OpenAIAPIKeyFile,
-			TLS:         cfg.OpenAITLS,
-			Retry:       retry,
-			PlanUsage:   cfg.PlanUsage,
-			Temperature: cfg.Temperature,
-			TopP:        cfg.TopP,
-			ExtraBody:   cfg.ExtraBody,
-		})
-	}
-	c, err := llm.NewClient(cfg.OpenAIBaseURL, cfg.OpenAIAPIKey, cfg.OpenAITLS)
-	if err != nil {
-		return nil, err
-	}
-	c.SetKeyFile(cfg.OpenAIAPIKeyFile)
-	c.SetProvider(cfg.Provider)
-	c.SetEchoReasoningContent(cfg.EchoReasoningContent)
-	c.SetExtraBody(cfg.ExtraBody)
-	c.SetSampling(cfg.Temperature, cfg.TopP)
-	c.SetRetryPolicy(retry)
-	return c, nil
+	return completer.New(cfg, newResponsesClient)
 }
 
 // handoffSummaryTimeout bounds the fallback summary after a handoff turn that
