@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Work-Fort/Adjutant/acp/internal/acpclient"
 	"github.com/Work-Fort/Adjutant/acp/internal/config"
 	"github.com/Work-Fort/Adjutant/acp/internal/drain"
 	"github.com/Work-Fort/Adjutant/acp/internal/hook"
@@ -41,6 +42,10 @@ var asleep atomic.Bool
 
 // turnSession is the session reported in turn.finished events.
 var turnSession atomic.Pointer[sessionInfo]
+
+// turnUsage is the usage of the prompted turn that just ended, for its
+// turn.finished event, which takes it. Self-started turns have none.
+var turnUsage atomic.Pointer[acpclient.PromptUsage]
 
 type sessionInfo struct {
 	id, model, harnessVersion string
@@ -152,6 +157,7 @@ func onStateChange(ch drain.Change) {
 
 // emitTurnFinished sends turn.finished for a turn that just ended.
 func emitTurnFinished(cfg config.Config, agentName string, dur time.Duration, status string, turnErr error) {
+	usage := turnUsage.Swap(nil) // also when not sent: it is not the next turn's
 	if !webhooks.Wants(webhook.EventTurnFinished) {
 		return
 	}
@@ -167,6 +173,7 @@ func emitTurnFinished(cfg config.Config, agentName string, dur time.Duration, st
 		Status:          status,
 		Started:         finished.Add(-dur),
 		Finished:        finished,
+		Tokens:          turnTokens(cfg, usage),
 		AdjutantVersion: adjutantVersion(),
 	}
 	if s := turnSession.Load(); s != nil {
@@ -179,6 +186,22 @@ func emitTurnFinished(cfg config.Config, agentName string, dur time.Duration, st
 		t.Error = turnErrorDetail(cfg, status, turnErr)
 	}
 	webhooks.TurnFinished(t)
+}
+
+// turnTokens returns the token counts reported in turn.finished, nil for none.
+// Only those of grok: claude-agent-acp also reports usage with its prompt
+// results, but Claude usage is counted from its transcripts.
+func turnTokens(cfg config.Config, u *acpclient.PromptUsage) *webhook.Tokens {
+	if u == nil || cfg.Harness() != config.HarnessGrok {
+		return nil
+	}
+	return &webhook.Tokens{
+		Input:       u.Input,
+		Output:      u.Output,
+		Total:       u.Total,
+		CachedInput: u.CachedRead,
+		Reasoning:   u.Reasoning,
+	}
 }
 
 func turnErrorDetail(cfg config.Config, status string, err error) string {

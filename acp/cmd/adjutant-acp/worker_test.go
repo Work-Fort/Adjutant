@@ -39,7 +39,7 @@ refused='{"code":-32000,"message":"auth expired, key sk-ant-api-LEAK"}'
 limited='{"code":-32003,"message":"quota exceeded, key sk-ant-api-LEAK"}'
 late='{"code":-32000,"message":"late"}'
 update() { printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess_w","update":%s}}\n' "$1"; }
-end_turn() { printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"; }
+end_turn() { printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"%s}}\n' "$id" "${FAKE_ACP_RESULT_EXTRA:-}"; }
 hand_in() { echo "${FAKE_HAND_IN_STEP:-stp_df_local_review}" > "$FAKE_STEP_FILE"; }
 # sf_send has the fake sharkfin watch print the messages in file $1, and waits
 # until it has.
@@ -254,6 +254,7 @@ func newWorkerHarness(t *testing.T, mode string, extraEnv map[string]string) wor
 	env := map[string]string{
 		"FAKE_ACP_MODE":                    mode,
 		"FAKE_ACP_ERROR":                   "",
+		"FAKE_ACP_RESULT_EXTRA":            "",
 		"FAKE_ACP_REFUSED_STARTS":          "",
 		"FAKE_ACP_LIMITED_FROM":            "",
 		"FAKE_ACP_MODELS":                  "",

@@ -69,6 +69,7 @@ type Client struct {
 	loadSession   bool         // from initialize: the agent has session/load
 	resumeSession bool         // from initialize: the agent has session/resume
 	stopReason    string       // of the last successful PromptWithSent
+	promptUsage   *PromptUsage // since the last TakePromptUsage
 
 	stateMu       sync.Mutex
 	onModelChange func()
@@ -690,6 +691,10 @@ func (c *Client) callSent(ctx context.Context, method string, params any, sessio
 		cancelTurn = func() { _ = c.CancelSession(sessionID) }
 	}
 	end := c.await(ctx, idleTimeout, call.activity, call.done, cancelTurn)
+	if call.prompt && end.finished {
+		// Also of a cancelled prompt: its tokens were used.
+		c.promptUsage = c.promptUsage.plus(parsePromptUsage(call.response.Result))
+	}
 	switch rpcErr := call.responseError(end); {
 	case end.idle && rpcErr != nil:
 		return nil, fmt.Errorf("%w: %s", ErrIdleTimeout, rpcErr.Message)
