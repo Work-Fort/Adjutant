@@ -189,3 +189,50 @@ func TestSharedHostBurstStartFailsClosed(t *testing.T) {
 	s.auth = Authorization{}
 	s.burst(t, nil, "auth", "model", "tool", "model")
 }
+
+// A refresh can replace the tools in the middle of a turn: a call that the
+// model made before finds the new ones, and the conversation goes on.
+func TestSharedHostAuthorizationReplacesTools(t *testing.T) {
+	s := newAuthScript(t, 2)
+	next := registryWith(t, "other", func(context.Context, string) llm.Message { return llm.Message{Content: "other ran"} })
+	s.onTool = func(int) {
+		s.auth = Authorization{Tools: next}
+		s.r.InvalidateAuthorization()
+	}
+	s.burst(t, nil, "auth", "model", "tool", "auth", "model")
+	if err := next.Register(typedTool("late"), func(context.Context, string) llm.Message { return llm.Message{} }); err != nil {
+		t.Fatal(err)
+	}
+	reqs := *s.reqs
+	if got, want := toolNames(reqs[0].Tools), []string{"save_handoff", "record_summary", "act"}; !slices.Equal(got, want) {
+		t.Errorf("first advertised %v, want %v", got, want)
+	}
+	if got, want := toolNames(reqs[1].Tools), []string{"save_handoff", "record_summary", "other"}; !slices.Equal(got, want) {
+		t.Errorf("then advertised %v, want %v", got, want)
+	}
+	results := reqs[1].Messages[3:]
+	if results[0].Content != revokedCanary || results[1].Content != `error: unknown tool "act"` {
+		t.Errorf("results %+v", results)
+	}
+	if got := s.r.runToolCall(t.Context(), toolCall("x", "late", nil)).Content; got != `error: unknown tool "late"` {
+		t.Errorf("the session shares the registry of the refresher: %q", got)
+	}
+
+	// The same tools again cost no token measurement, and nil keeps them.
+	s.r.lastPromptTokens = 123
+	s.auth = Authorization{Tools: s.r.registry}
+	for range 2 {
+		if _, err := s.r.RefreshAuthorization(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		s.auth = Authorization{}
+	}
+	if s.r.lastPromptTokens != 123 || len(s.r.registry.tools) != 3 {
+		t.Errorf("measured %d tokens, %d tools", s.r.lastPromptTokens, len(s.r.registry.tools))
+	}
+	// A failed refresh changes nothing.
+	s.auth, s.err = Authorization{Tools: NewToolRegistry()}, errors.New("Hive is away")
+	if _, err := s.r.RefreshAuthorization(t.Context()); err == nil || len(s.r.registry.tools) != 3 {
+		t.Errorf("err %v, %d tools", err, len(s.r.registry.tools))
+	}
+}

@@ -194,6 +194,12 @@ type Authorization struct {
 	// history may then hold revoked material and is never replayed or
 	// summarized again.
 	Revoked bool
+	// Tools, if not nil, replaces the tools of the runner, which copies it: a
+	// tool that is not in it is no longer advertised and cannot run, not even
+	// for a call that the model made before. nil keeps the current tools. A
+	// lost tool alone keeps the history; set Revoked if its earlier results
+	// must go, too.
+	Tools *ToolRegistry
 }
 
 // AuthorizationRefresher refreshes the agent's authorization. An error means
@@ -276,7 +282,8 @@ func (r *Runner) InvalidateAuthorization() {
 }
 
 // RefreshAuthorization runs the AuthorizationRefresher (if any) and applies
-// its result: an updated system prompt replaces history[0]; a revocation
+// its result: Tools replaces the tools; an updated system prompt replaces
+// history[0]; a revocation
 // discards the whole history but the system prompt and an active trailing
 // user message, without any model call. It returns whether a revocation
 // discarded the history. On error the history is unchanged and the caller
@@ -300,10 +307,12 @@ func (r *Runner) RefreshAuthorization(ctx context.Context) (revoked bool, err er
 		if !prompt {
 			return false, errors.New("authorization refresh: revocation without a fresh system prompt")
 		}
+		r.setTools(auth.Tools)
 		r.discardHistory(auth.SystemPrompt)
 		r.authFreshUntil, r.authUnused = freshUntil, true
 		return true, nil
 	}
+	r.setTools(auth.Tools)
 	r.authFreshUntil, r.authUnused = freshUntil, true
 	if prompt && r.history[0].Content != auth.SystemPrompt {
 		// Copy first: earlier requests may still share the old backing array.
