@@ -49,6 +49,7 @@ const (
 	KindAnthropicAPI = "anthropic-api"
 	KindGoogleAPI    = "google-api"
 	KindOpenAICompat = "openai-compatible"
+	KindXAIAPI       = "xai-api"
 )
 
 // servedKind reports whether the keeper serves accounts of kind.
@@ -59,7 +60,11 @@ func servedKind(kind string) bool {
 // isAPIKind reports whether accounts of kind hold an API key, not a ChatGPT
 // sign-in.
 func isAPIKind(kind string) bool {
-	return kind == KindAnthropicAPI || kind == KindGoogleAPI || kind == KindOpenAICompat
+	switch kind {
+	case KindAnthropicAPI, KindGoogleAPI, KindOpenAICompat, KindXAIAPI:
+		return true
+	}
+	return false
 }
 
 // normKind gives the kind of saved state; "" is ChatGPT.

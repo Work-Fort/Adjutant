@@ -21,7 +21,7 @@ import (
 var neverExpires = time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)
 
 // keyRefusedError: the provider refused the API key (HTTP 401 or 403, or 400
-// from Google).
+// from Google or xAI).
 type keyRefusedError struct{ status int }
 
 func (e *keyRefusedError) Error() string {
@@ -72,6 +72,8 @@ func defaultAPIBase(kind string) string {
 		return config.AnthropicBaseURL
 	case KindGoogleAPI:
 		return config.GoogleOpenAIBaseURL
+	case KindXAIAPI:
+		return config.XAIBaseURL
 	}
 	return ""
 }
@@ -87,6 +89,10 @@ func modelsURL(kind, baseURL string) (string, error) {
 	}
 	if err := config.ValidateBaseURL(base); err != nil {
 		return "", err
+	}
+	// As in the runner (provider xai), the key never goes to another host.
+	if kind == KindXAIAPI && base != config.XAIBaseURL {
+		return "", fmt.Errorf("accounts of kind %s only use %s", kind, config.XAIBaseURL)
 	}
 	if kind == KindAnthropicAPI {
 		return base + "/v1/models?limit=1", nil
@@ -121,8 +127,19 @@ func googleInvalidArgument(body []byte) bool {
 	return json.Unmarshal(body, &list) == nil && len(list) > 0 && list[0].Error.Status == "INVALID_ARGUMENT"
 }
 
+// xaiWrongKey reports whether body is xAI's answer to a wrong key, which has
+// HTTP 400, not 401 (seen live on 2027-01-02). Its code, invalid-argument, is
+// not specific to the key, so the text decides.
+func xaiWrongKey(body []byte) bool {
+	var answer struct {
+		Error string `json:"error"`
+	}
+	return json.Unmarshal(body, &answer) == nil &&
+		strings.Contains(strings.ToLower(answer.Error), "incorrect api key")
+}
+
 // httpKeyCheck reads the provider's model list with the key. 401 and 403, and
-// Google's 400 for a wrong key, refuse the key. Nothing of the answer or the key is in its errors.
+// the 400 of Google and xAI for a wrong key, refuse the key. Nothing of the answer or the key is in its errors.
 func httpKeyCheck(client *http.Client) func(ctx context.Context, kind, baseURL, key string) error {
 	c := *client
 	c.CheckRedirect = sameOrigin
@@ -154,7 +171,8 @@ func httpKeyCheck(client *http.Client) func(ctx context.Context, kind, baseURL, 
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 		switch {
 		case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden,
-			kind == KindGoogleAPI && resp.StatusCode == http.StatusBadRequest && googleInvalidArgument(body):
+			kind == KindGoogleAPI && resp.StatusCode == http.StatusBadRequest && googleInvalidArgument(body),
+			kind == KindXAIAPI && resp.StatusCode == http.StatusBadRequest && xaiWrongKey(body):
 			return &keyRefusedError{resp.StatusCode}
 		case resp.StatusCode < 200 || resp.StatusCode >= 300:
 			return fmt.Errorf("model list request: HTTP %d", resp.StatusCode)

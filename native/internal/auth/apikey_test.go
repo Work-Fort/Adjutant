@@ -8,16 +8,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/Work-Fort/Adjutant/native/internal/config"
 	"github.com/Work-Fort/Adjutant/native/internal/hive"
 )
 
@@ -106,7 +110,7 @@ func (h *harness) noSecretsLogged(secrets ...string) {
 }
 
 func TestAPIKeyIsStoredPublishedAndReported(t *testing.T) {
-	for _, kind := range []string{KindAnthropicAPI, KindGoogleAPI, KindOpenAICompat} {
+	for _, kind := range []string{KindAnthropicAPI, KindGoogleAPI, KindOpenAICompat, KindXAIAPI} {
 		t.Run(kind, func(t *testing.T) {
 			h := newHarness(t)
 			c := &checkLog{}
@@ -450,6 +454,49 @@ func TestHTTPKeyCheckGoogleWrongKey(t *testing.T) {
 	}
 }
 
+// roundTrip is an http.RoundTripper made of a function.
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestHTTPKeyCheckXAI(t *testing.T) {
+	const wrongKey = `{"code":"invalid-argument","error":"Incorrect API key provided. You can obtain an API key from https://console.x.ai."}`
+	for _, tc := range []struct {
+		name, base, body string
+		status           int
+		asked, ok        bool
+		refused          bool
+	}{
+		{name: "accepted", status: 200, body: `{"data":[]}`, asked: true, ok: true},
+		{name: "own address", base: config.XAIBaseURL + "/", status: 200, asked: true, ok: true},
+		{name: "wrong key", status: 400, body: wrongKey, asked: true, refused: true},
+		{name: "blocked key", status: 403, asked: true, refused: true},
+		{name: "another 400", status: 400, body: `{"code":"invalid-argument","error":"bad request"}`, asked: true},
+		{name: "another 400, not JSON", status: 400, body: "bad request", asked: true},
+		{name: "server error", status: 500, body: wrongKey, asked: true},
+		{name: "another host", base: "https://gw.example/v1", status: 200},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var asked []string
+			client := &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+				asked = append(asked, r.URL.String()+"|"+r.Header.Get("Authorization"))
+				return &http.Response{StatusCode: tc.status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(tc.body)), Request: r}, nil
+			})}
+			err := httpKeyCheck(client)(context.Background(), KindXAIAPI, tc.base, keyOne)
+			var re *keyRefusedError
+			if (err == nil) != tc.ok || errors.As(err, &re) != tc.refused {
+				t.Errorf("err = %v, want ok: %v, refused: %v", err, tc.ok, tc.refused)
+			}
+			if err != nil && strings.Contains(err.Error(), keyOne) {
+				t.Error("the key is in the error")
+			}
+			if tc.asked != (len(asked) == 1) || (tc.asked && asked[0] != "https://api.x.ai/v1/models|Bearer "+keyOne) {
+				t.Errorf("requests %q", asked)
+			}
+		})
+	}
+}
+
 func TestHTTPKeyCheckDoesNotFollowRedirectsToAnotherHost(t *testing.T) {
 	var hits atomic.Int32
 	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -737,13 +784,125 @@ func TestMultiFoldersOfOtherPrograms(t *testing.T) {
 	}
 }
 
-func TestAssignFoldersServesTheThreeAPIKinds(t *testing.T) {
+func TestAssignFoldersServesAllAPIKinds(t *testing.T) {
 	next, skipped := assignFolders(map[string]string{}, []hive.SignInAccount{
 		apiAccount("a", KindAnthropicAPI, "a", ""), apiAccount("b", KindGoogleAPI, "b", ""),
 		apiAccount("c", KindOpenAICompat, "c", ""), chatGPT("d", "d"),
 		{Account: "e", Kind: "github-copilot", CredentialRef: "e"},
+		apiAccount("f", KindXAIAPI, "f", ""),
 	})
-	if len(next) != 4 || next["e"] != "" || !strings.Contains(skipped["e"], "does not serve kind") {
+	if len(next) != 5 || next["f"] != "f" || next["e"] != "" || !strings.Contains(skipped["e"], "does not serve kind") {
 		t.Errorf("next %v skipped %v", next, skipped)
 	}
+}
+
+// An xai-api account beside a ChatGPT one and one of another API kind: its key
+// is saved, published and deleted in its own folder only, never as an access
+// token, and never logged.
+func TestMultiServesXAIKey(t *testing.T) {
+	h := newMultiHarness(t)
+	c := &checkLog{}
+	var pushed []apiPush
+	var pm sync.Mutex
+	plan, claude := chatGPT("plan", "plan"), apiAccount("claude", KindAnthropicAPI, "claude", "")
+	h.answer(nil, plan, claude, apiAccount("grok", KindXAIAPI, "grok", ""))
+	h.startAPI(c, &pushed, &pm)
+	h.signIn("plan", "plan", "c1")
+	h.deliverAPIKey("claude", keyOne)
+	h.untilKey("claude", keyOne)
+	h.deliverAPIKey("grok", keyTwo)
+	h.untilKey("grok", keyTwo)
+	h.until("a model push", func() bool {
+		pm.Lock()
+		defer pm.Unlock()
+		return slices.Contains(pushed, apiPush{"grok", KindXAIAPI, "", keyTwo})
+	})
+	c.mu.Lock()
+	if !slices.Contains(c.calls, KindXAIAPI+"||"+keyTwo) {
+		t.Errorf("checks %v", c.calls)
+	}
+	c.mu.Unlock()
+	if data, err := os.ReadFile(h.signInFile("grok")); err != nil || !strings.Contains(string(data), keyTwo) {
+		t.Errorf("the private copy does not hold the key (%v)", err)
+	}
+	// keyFiles are the files of the share that hold the xAI key.
+	keyFiles := func() (found []string) {
+		err := filepath.WalkDir(h.share, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			data, err := os.ReadFile(path)
+			if strings.Contains(string(data), keyTwo) {
+				rel, _ := filepath.Rel(h.share, path)
+				found = append(found, rel)
+			}
+			return err
+		})
+		if err != nil {
+			t.Error(err)
+		}
+		return found
+	}
+	if got := keyFiles(); !slices.Equal(got, []string{filepath.Join("grok", "api-key")}) {
+		t.Errorf("the key is in %v", got)
+	}
+
+	// The account is deleted: its key goes, the others stay.
+	h.answer(nil, plan, claude)
+	h.until("the key is gone", func() bool { return !exists(filepath.Join(h.share, "grok", "api-key")) })
+	h.rounds()
+	if got := keyFiles(); len(got) != 0 {
+		t.Errorf("the deleted key is in %v", got)
+	}
+	if h.apiKey("claude") != keyOne || !exists(filepath.Join(h.share, "plan", "access-token")) {
+		t.Error("another account lost its credential")
+	}
+	h.advance(2 * time.Hour)
+	h.until("the private copy is deleted", func() bool { return !exists(h.signInFile("grok")) })
+	h.stop()
+	for _, text := range []string{h.log(), fmt.Sprint(h.hive("grok").states)} {
+		if strings.Contains(text, keyTwo) {
+			t.Error("the key is in the log or a report")
+		}
+	}
+}
+
+func TestMultiXAIKeyIsNotCarriedToOrFromAnotherKind(t *testing.T) {
+	h := newMultiHarness(t)
+	c := &checkLog{}
+	var pushed []apiPush
+	var pm sync.Mutex
+	noToken := func() {
+		t.Helper()
+		if exists(filepath.Join(h.share, "shared", "access-token")) {
+			t.Error("there is an access-token file")
+		}
+	}
+	h.answer(nil, apiAccount("acct", KindOpenAICompat, "shared", "https://gw.example/v1"))
+	h.startAPI(c, &pushed, &pm)
+	h.until("a request", func() bool { return h.hive("acct").current() != nil })
+	first := h.hive("acct").current().RequestID
+	h.deliverAPIKey("acct", keyOne)
+	h.untilKey("shared", keyOne)
+	// The next request of the old kind is dropped with the change of kind.
+	var old string
+	h.until("the next request", func() bool {
+		if r := h.hive("acct").current(); r != nil && r.RequestID != first {
+			old = r.RequestID
+		}
+		return old != ""
+	})
+	h.answer(nil, apiAccount("acct", KindXAIAPI, "shared", ""))
+	h.until("the key of the other kind is gone", func() bool { return h.apiKey("shared") == "" })
+	h.rounds()
+	if h.apiKey("shared") != "" {
+		t.Error("the key of another provider is published for xai-api")
+	}
+	h.deliverAPIKeyAfter("acct", keyTwo, old)
+	h.untilKey("shared", keyTwo)
+	noToken()
+	h.answer(nil, chatGPT("acct", "shared"))
+	h.until("the xAI key is gone", func() bool { return h.apiKey("shared") == "" })
+	h.rounds()
+	noToken()
 }

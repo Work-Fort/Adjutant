@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/Work-Fort/Adjutant/native/internal/auth"
@@ -158,6 +159,12 @@ func pushAPIKeyModels(ctx context.Context, cfg config.Config, account, kind, bas
 		cfg.Provider, cfg.Harness, cfg.OpenAIBaseURL = config.ProviderGoogle, config.HarnessOpenAILoop, config.GoogleOpenAIBaseURL
 	case auth.KindOpenAICompat:
 		cfg.Provider, cfg.Harness, cfg.OpenAIBaseURL = config.ProviderOpenAICompatible, config.HarnessOpenAILoop, ""
+	case auth.KindXAIAPI:
+		// As in the runner, the key never goes to another host.
+		if baseURL != "" && strings.TrimRight(baseURL, "/") != config.XAIBaseURL {
+			return 0, fmt.Errorf("accounts of kind %s only use %s", kind, config.XAIBaseURL)
+		}
+		cfg.Provider, cfg.Harness, cfg.OpenAIBaseURL = config.ProviderXAI, config.HarnessResponsesLoop, config.XAIBaseURL
 	default:
 		return 0, fmt.Errorf("account kind %q has no model list", kind)
 	}
