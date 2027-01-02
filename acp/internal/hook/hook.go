@@ -55,7 +55,6 @@ var secretEnvKeys = map[string]struct{}{
 	"GH_TOKEN":                   {},
 	"GITHUB_TOKEN":               {},
 	"COPILOT_GITHUB_TOKEN":       {},
-	"XAI_API_KEY":                {},
 	"GROK_CODE_XAI_API_KEY":      {},
 	"GROK_DEPLOYMENT_KEY":        {},
 	"GROK_EXTRA_AUTH_KEY":        {},
