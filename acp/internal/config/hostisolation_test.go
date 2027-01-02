@@ -154,10 +154,10 @@ func TestDefaultPathsNeverPointAtHost(t *testing.T) {
 }
 
 func TestConfigPrintRedactsSecrets(t *testing.T) {
-	const apiKey, ghToken, hiveToken, hookKey = "sk-ant-secret-api-key", "ghp-secret-token", "hive-secret-token", "hook-secret-key"
-	cfg := Config{AnthropicAPIKey: apiKey, CopilotGitHubToken: ghToken, HiveToken: hiveToken, Model: "visible-model"}
+	const apiKey, ghToken, xaiKey, hiveToken, hookKey = "sk-ant-secret-api-key", "ghp-secret-token", "xai-secret-key", "hive-secret-token", "hook-secret-key"
+	cfg := Config{AnthropicAPIKey: apiKey, CopilotGitHubToken: ghToken, XAIAPIKey: xaiKey, HiveToken: hiveToken, Model: "visible-model"}
 	cfg.Webhook.Key = []byte(hookKey)
-	secrets := []string{apiKey, ghToken, hiveToken, hookKey, fmt.Sprint([]byte(hookKey))}
+	secrets := []string{apiKey, ghToken, xaiKey, hiveToken, hookKey, fmt.Sprint([]byte(hookKey))}
 	for _, verb := range []string{"%v", "%+v", "%#v", "%s"} {
 		for _, v := range []any{cfg, &cfg} {
 			out := fmt.Sprintf(verb, v)

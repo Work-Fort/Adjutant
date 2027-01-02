@@ -423,6 +423,35 @@ printf '{"copilot_tokens":{"https://github.com:u":"ghu_tok123"},"other":"x"}' > 
 	empty(t, parent)
 }
 
+// The text is that of grok 1.0.122 without a terminal.
+func TestGrokDeviceLinkAndCode(t *testing.T) {
+	signIn := `{"https://auth.x.ai::client":{"key":"at","auth_mode":"oidc","refresh_token":"rt","expires_at":"2099-01-01T00:00:00Z"}}`
+	prog := script(t, `[ "$*" = "login --device-auth" ] && [ "$GROK_DISABLE_AUTOUPDATER" = 1 ] && [ -z "$XAI_API_KEY$GROK_HOME" ] || exit 3
+printf 'To sign in, open this URL:\n\n  https://accounts.x.ai/oauth2/device?user_code=WCYM-AC3B\n\nConfirm this code in your browser:\n\n  WCYM-AC3B\n\nWaiting...\n'
+mkdir -p "$HOME/.grok"
+printf '%s' '`+signIn+`' > "$HOME/.grok/auth.json"
+`)
+	t.Setenv("XAI_API_KEY", "xai-ambient")
+	t.Setenv("GROK_HOME", "/other")
+	s, parent := start(t, context.Background(), KindGrok, prog)
+	link, err := s.Link(context.Background())
+	if err != nil || link != "https://accounts.x.ai/oauth2/device?user_code=WCYM-AC3B" {
+		t.Fatalf("link %q, %v", link, err)
+	}
+	if s.UserCode() != "WCYM-AC3B" || s.NeedsAnswer() {
+		t.Fatalf("code %q, needs answer %v", s.UserCode(), s.NeedsAnswer())
+	}
+	got, err := s.Result(context.Background())
+	if err != nil || string(got) != signIn {
+		t.Fatalf("result: %v", err)
+	}
+	s.Close()
+	empty(t, parent)
+	if validLink("https://evilx.ai/device", kinds[KindGrok].hosts) || validLink("https://x.ai.example/device", kinds[KindGrok].hosts) {
+		t.Error("grok hosts")
+	}
+}
+
 func TestCopilotLinkWithoutCodeEndsEarly(t *testing.T) {
 	prog := script(t, `echo "visit https://github.com/login/device"`)
 	s, _ := start(t, context.Background(), KindCopilot, prog)

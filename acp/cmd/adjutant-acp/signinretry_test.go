@@ -17,6 +17,8 @@ var rotationCases = []signInCase{
 	{"claude profile", "claude-agent-acp", true, true},
 	{"agy shared", "agy", false, true},
 	{"copilot profile", "copilot", true, true},
+	{"grok shared", "grok", false, true},
+	{"grok profile", "grok", true, true},
 }
 
 // newRotationHarness returns a worker whose agent accepts only the sign-in
@@ -32,6 +34,7 @@ func newRotationHarness(t *testing.T, tc signInCase, wait, rotateTo string) work
 	env["FAKE_SIGN_IN_COPY"] = map[string]string{
 		"claude-agent-acp": filepath.Join(env["ADJUTANT_CLAUDE_CONFIG_DIR"], ".credentials.json"),
 		"agy":              filepath.Join(env["ADJUTANT_GEMINI_DIR"], "antigravity-cli", "antigravity-oauth-token"),
+		"grok":             filepath.Join(env["ADJUTANT_GROK_CONFIG_DIR"], "auth.json"),
 	}[tc.mode]
 	env["ADJUTANT_WORKER_AUTH_RETRY_WAIT"] = wait
 	h := newWorkerHarness(t, "rotate", env)

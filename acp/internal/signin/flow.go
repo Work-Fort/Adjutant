@@ -112,6 +112,8 @@ func (k *Keeper) program(a *acct) (string, error) {
 		return k.claudeProgram()
 	case KindCopilot:
 		return k.copilotProgram()
+	case KindGrok:
+		return k.grokProgram()
 	}
 	return k.agyProgram()
 }

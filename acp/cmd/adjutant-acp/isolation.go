@@ -34,7 +34,7 @@ var isolation privdrop.Result
 var selfExe string
 
 // toolStateDir is where the folders of the provider CLIs are after the drop
-// (/state/claude, /state/gemini, /state/copilot): the state directory of the
+// (/state/claude, /state/gemini, /state/copilot, /state/grok): the state directory of the
 // tool user. "" without a drop, when runner and tools share one.
 var toolStateDir string
 
@@ -56,6 +56,7 @@ var providerDirEnv = [][2]string{
 	{"ADJUTANT_CLAUDE_CONFIG_DIR", "claude"},
 	{"ADJUTANT_GEMINI_DIR", "gemini"},
 	{"ADJUTANT_COPILOT_CONFIG_DIR", "copilot"},
+	{"ADJUTANT_GROK_CONFIG_DIR", "grok"},
 }
 
 // keepProviderDirs pins the provider CLIs' folders to the tool user's state
@@ -86,7 +87,7 @@ func newRunnerFlags() (*flag.FlagSet, runnerFlags) {
 	fs := flag.NewFlagSet("adjutant-acp", flag.ContinueOnError)
 	return fs, runnerFlags{
 		authKeeper:   fs.Bool("auth-keeper", false, "run single-writer OAuth credential keeper instead of ACP worker"),
-		guardBash:    fs.Bool("guard-bash", false, "run the Bash guardrail hook (Claude Code PreToolUse, Copilot CLI preToolUse or agy PreToolUse) on stdin and exit"),
+		guardBash:    fs.Bool("guard-bash", false, "run the Bash guardrail hook (Claude Code PreToolUse, Copilot CLI preToolUse, agy PreToolUse or Grok Build PreToolUse) on stdin and exit"),
 		workItem:     fs.String("work-item", "", "run one-shot ephemeral worker for this Flow work item id (overrides FLOW_WORK_ITEM_ID)"),
 		flowInstance: fs.String("flow-instance", "", "Flow instance id for --work-item (overrides FLOW_INSTANCE_ID)"),
 		check:        fs.Bool(check.Command, false, "test the agent and its provider with one tiny prompt, print the result as JSON and exit"),

@@ -1934,6 +1934,9 @@ func prepareAgent(cfg config.Config) ([]string, error) {
 	if cfg.Harness() == config.HarnessCopilot {
 		return prepareCopilot(cfg)
 	}
+	if cfg.Harness() == config.HarnessGrok {
+		return prepareGrok(cfg)
+	}
 	if cfg.Harness() == config.HarnessAgy {
 		if err := ensureAgyHooks(cfg.GeminiDir, ""); err != nil {
 			// agy runs with --dangerously-skip-permissions, so this hook is
@@ -1987,10 +1990,42 @@ func prepareCopilot(cfg config.Config) ([]string, error) {
 	return []string{"COPILOT_HOME=" + cfg.CopilotConfigDir}, nil
 }
 
+// prepareGrok writes the guard hook of the Grok Build CLI and returns its
+// environment, without an API key (see agentSecretEnv).
+func prepareGrok(cfg config.Config) ([]string, error) {
+	if err := toolfs.MkdirAll(cfg.GrokConfigDir); err != nil {
+		return nil, fmt.Errorf("grok config dir error: %w", err)
+	}
+	if err := ensureGrokHooks(cfg.GrokConfigDir, ""); err != nil {
+		// The CLI runs shell commands without asking, so the hook is its only
+		// guard.
+		return nil, fmt.Errorf("grok guard hook: %w", err)
+	}
+	env := append(grokBaseEnv(cfg.GrokConfigDir),
+		// Hooks, MCP servers and plugins of the checked-out repo stay off.
+		"GROK_FOLDER_TRUST=1")
+	if cfg.GrokSubscription() {
+		env = append(env, grokNoAPIKey)
+	}
+	return env, nil
+}
+
+// grokNoAPIKey makes the Grok Build CLI refuse every API key, also one in its
+// own files: a subscription never falls back to paid API use.
+const grokNoAPIKey = "GROK_DISABLE_API_KEY_AUTH=1"
+
+// grokBaseEnv is the environment of every run of the Grok Build CLI.
+func grokBaseEnv(home string) []string {
+	return []string{"GROK_HOME=" + home, "GROK_DISABLE_AUTOUPDATER=1", "GROK_TELEMETRY_ENABLED=0"}
+}
+
 // agentSecretEnv returns the credentials that the agent gets in its
 // environment, read anew for each start so that a rotated token is used. They
 // are never in its arguments.
 func agentSecretEnv(cfg config.Config) ([]string, error) {
+	if cfg.Harness() == config.HarnessGrok && !cfg.GrokSubscription() {
+		return []string{"XAI_API_KEY=" + cfg.XAIAPIKey}, nil
+	}
 	if cfg.Harness() != config.HarnessCopilot {
 		return nil, nil
 	}
@@ -2852,6 +2887,8 @@ func promptDoneMeta(cfg config.Config, agent promptDoneAgent, dur time.Duration,
 		meta.GeminiDir = cfg.GeminiDir
 	case cfg.ACPMode == config.HarnessCopilot:
 		meta.CopilotHome = cfg.CopilotConfigDir
+	case cfg.ACPMode == config.HarnessGrok:
+		meta.GrokHome = cfg.GrokConfigDir
 	}
 	return meta
 }
@@ -2887,6 +2924,9 @@ func hasSharedCredentials(cfg config.Config) bool {
 	if (cfg.ACPMode == "claude" || cfg.ACPMode == "claude-agent-acp") && cfg.ClaudeCredentialsFile != "" && cfg.AnthropicAPIKey == "" {
 		return true
 	}
+	if cfg.ACPMode == config.HarnessGrok {
+		return cfg.GrokAuthFile != ""
+	}
 	return cfg.ACPMode == "agy" && cfg.GeminiTokenFile != ""
 }
 
@@ -2906,14 +2946,14 @@ func runAuthKeeper(ctx context.Context, cfg config.Config) int {
 	}
 
 	k, err := auth.NewKeeper(auth.KeeperConfig{
-		Interval:          cfg.AuthKeeperInterval,
-		RefreshLead:       cfg.AuthKeeperRefreshLead,
-		RefreshTimeout:    cfg.AuthKeeperRefreshTimeout,
-		OutputMode:        cfg.AuthKeeperOutputMode,
-		ClaudePrivatePath: claudePrivate,
-		ClaudeOutputPath:  cfg.AuthKeeperClaudeOut,
-		ClaudeBin:         claudeBin,
-		ClaudeRefreshArgs: cfg.AuthKeeperClaudeArgs,
+		Interval:       cfg.AuthKeeperInterval,
+		RefreshLead:    cfg.AuthKeeperRefreshLead,
+		RefreshTimeout: cfg.AuthKeeperRefreshTimeout,
+		OutputMode:     cfg.AuthKeeperOutputMode,
+		PrivatePath:    claudePrivate,
+		OutputPath:     cfg.AuthKeeperClaudeOut,
+		Bin:            claudeBin,
+		RefreshArgs:    cfg.AuthKeeperClaudeArgs,
 	})
 	if err != nil {
 		log.Printf("adjutant-acp: auth-keeper configuration error: %v", err)
@@ -2941,6 +2981,12 @@ func syncWorkerCredentials(cfg config.Config, tracker *auth.SyncTracker) (bool, 
 	syncCopy := func(src, dst, marker string) (bool, error) {
 		return tracker.SyncMarked(src, dst, 0o600, filepath.Join(filepath.Dir(dst), marker))
 	}
+	if cfg.Harness() == config.HarnessGrok && cfg.GrokAuthFile != "" {
+		tracker.Forget(claudeDst)
+		tracker.Forget(agyDst)
+		return syncCopy(cfg.GrokAuthFile, cfg.GrokAuthPath(), grokMarker)
+	}
+	tracker.Forget(cfg.GrokAuthPath())
 	if cfg.Harness() == config.HarnessClaude && cfg.ClaudeCredentialsFile != "" && cfg.AnthropicAPIKey == "" {
 		tracker.Forget(agyDst)
 		return syncCopy(cfg.ClaudeCredentialsFile, claudeDst, claudeMarker)

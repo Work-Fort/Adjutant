@@ -37,6 +37,8 @@ func credentialFile(cfg config.Config) string {
 		return ""
 	case cfg.ACPMode == config.HarnessAgy:
 		return cfg.GeminiTokenFile
+	case cfg.ACPMode == config.HarnessGrok:
+		return cfg.GrokAuthFile
 	}
 	return cfg.ClaudeCredentialsFile
 }

@@ -100,7 +100,7 @@ sleep 5
 
 func TestServedKindsListCopilot(t *testing.T) {
 	got := ServedKinds()
-	for _, k := range []string{"claude-acp", "agy-acp", "github-copilot"} {
+	for _, k := range []string{"claude-acp", "agy-acp", "github-copilot", "grok-acp"} {
 		if !slices.Contains(got, k) {
 			t.Fatalf("served kinds %v lack %s", got, k)
 		}

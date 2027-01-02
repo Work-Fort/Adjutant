@@ -12,6 +12,7 @@ SHARKFIN_SH="${SCRIPT_DIR}/tools/sharkfin.sh"
 
 CLAUDE_ACP_SH="${SCRIPT_DIR}/tools/claude-agent-acp.sh"
 COPILOT_SH="${SCRIPT_DIR}/tools/copilot.sh"
+GROK_SH="${SCRIPT_DIR}/tools/grok.sh"
 TMP_ROOT="${TMPDIR:-${HOME}/.cache/tmp}"
 mkdir -p "${TMP_ROOT}"
 WORK=$(mktemp -d "${TMP_ROOT}/adjutant-tools-updater-test.XXXXXX")
@@ -1190,6 +1191,79 @@ check_eq "$(result "${tools9p}" copilot)" "failed|1.0.4|the installed package ha
 check_eq "$("${tools9p}/bin/copilot")" "GitHub Copilot CLI 1.0.4"
 unset FAKE_NPM_LOG
 
+# --- 9e. grok.sh: pinned version and checksum, both architectures (offline) ---
+check_eq "$(result "${tools9v}" grok)" "skipped|null|not selected in TOOLS_ENABLED"
+reg9g="${WORK}/reg9g"
+tools9g="${WORK}/tools9g"
+# make_grok <npm arch> <version> [reported version]: a package like xAI's in
+# the fake registry; prints its SHA-256
+make_grok() {
+  local name="grok-linux-$1" dir="${WORK}/pkg9g/$1-$2"
+  mkdir -p "${dir}/package/bin" "${reg9g}/@xai-official/${name}/-"
+  printf '#!/usr/bin/env bash\necho "grok %s %s"\n' "${3:-$2}" "$1" > "${dir}/grok"
+  node -e 'const fs = require("node:fs"); fs.writeFileSync(process.argv[2], require("node:zlib").brotliCompressSync(fs.readFileSync(process.argv[1])))' \
+    "${dir}/grok" "${dir}/package/bin/grok.br"
+  tar -czf "${reg9g}/@xai-official/${name}/-/${name}-$2.tgz" -C "${dir}" package
+  sha256sum "${reg9g}/@xai-official/${name}/-/${name}-$2.tgz" | awk '{print $1}'
+}
+run9g() {
+  env ADJUTANT_TOOLS_DIR="${tools9g}" TOOLS_HANDLERS_DIR="${SCRIPT_DIR}/tools" \
+    UPDATE_INTERVAL=0 TOOLS_ENABLED=grok GROK_REGISTRY_URL="file://${reg9g}" "$@" "${ENTRYPOINT}" 2>/dev/null
+}
+# uname says which processor this is: each architecture gets its own package,
+# and the program for this one is started before it is installed
+mkdir -p "${WORK}/uname9g"
+# shellcheck disable=SC2016 # for the fake uname
+printf '#!/usr/bin/env bash\n[ "${1:-}" = -m ] && echo "${FAKE_MACHINE}" && exit\nexec /usr/bin/uname "$@"\n' > "${WORK}/uname9g/uname"
+chmod 0755 "${WORK}/uname9g/uname"
+for pair in x86_64:x64 aarch64:arm64; do
+  rm -rf "${tools9g}"
+  sha9g=$(make_grok "${pair#*:}" 1.2.3)
+  run9g PATH="${WORK}/uname9g:${PATH}" FAKE_MACHINE="${pair%%:*}" GROK_VERSION=1.2.3 GROK_SHA256="${sha9g}"
+  check_eq "$(result "${tools9g}" grok)" "installed|1.2.3|null"
+  check_eq "$("${tools9g}/bin/grok")" "grok 1.2.3 ${pair#*:}"
+  check_eq "$(readlink "${tools9g}/bin/grok")" "../grok/current/grok"
+  check_eq "$(readlink "${tools9g}/grok/current")" "versions/1.2.3"
+  check_eq "$(stat -c '%a' "$(readlink -f "${tools9g}/bin/grok")")" "755"
+done
+run9g_arm() { run9g PATH="${WORK}/uname9g:${PATH}" FAKE_MACHINE=aarch64 "$@"; }
+# The installed version is not downloaded again
+mv "${reg9g}" "${reg9g}.away"
+run9g_arm GROK_VERSION=1.2.3 GROK_SHA256="${sha9g}"
+mv "${reg9g}.away" "${reg9g}"
+# The built-in pins are refused for other content, for both architectures
+pin9g=$(sed -n 's/^PINNED_VERSION=//p' "${GROK_SH}")
+for a in x64:amd64 arm64:arm64; do
+  make_grok "${a%%:*}" "${pin9g}" > /dev/null
+  expect_fail "grok ${a#*:} checksum mismatch" run9g_arm GROK_ARCH="${a#*:}"
+  check_eq "$(result "${tools9g}" grok)" "failed|1.2.3|the download does not match its checksum"
+done
+check_eq "$(grep -cE '^PINNED_SHA256_(AMD64|ARM64)=[0-9a-f]{64}$' "${GROK_SH}")" "2"
+# No version without its checksum, and nothing that is not an exact version
+expect_fail "grok version without checksum" run9g_arm GROK_VERSION=1.2.4
+for v9g in latest ../1.2.3 1.2; do
+  expect_fail "grok version ${v9g}" run9g_arm GROK_VERSION="${v9g}" GROK_SHA256="${sha9g}"
+  check_eq "$(result "${tools9g}" grok)" "failed|1.2.3|the version number is not valid"
+done
+expect_fail "grok on another processor" run9g GROK_ARCH=riscv64
+# A program that does not report its version, or a failed swap, keeps the old one
+bad9g=$(make_grok arm64 1.2.5 0.0.1)
+expect_fail "grok with another version inside" run9g_arm GROK_VERSION=1.2.5 GROK_SHA256="${bad9g}"
+check_eq "$(result "${tools9g}" grok)" "failed|1.2.3|the package has no usable grok program"
+new9g=$(make_grok arm64 1.2.6)
+mkdir -p "${WORK}/mv9g"
+# shellcheck disable=SC2016 # for the fake mv
+printf '#!/usr/bin/env bash\ncase "$*" in */versions/1.2.6) exit 1 ;; esac\nexec /usr/bin/mv "$@"\n' > "${WORK}/mv9g/mv"
+chmod 0755 "${WORK}/mv9g/mv"
+expect_fail "grok failed promotion" run9g PATH="${WORK}/mv9g:${WORK}/uname9g:${PATH}" FAKE_MACHINE=aarch64 \
+  GROK_VERSION=1.2.6 GROK_SHA256="${new9g}"
+check_eq "$(result "${tools9g}" grok)" "failed|1.2.3|could not write the new version to the tools folder"
+check_eq "$("${tools9g}/bin/grok")" "grok 1.2.3 arm64"
+check_eq "$(find "${tools9g}/grok" -mindepth 1 -maxdepth 2 -printf '%P\n' | sort | tr '\n' ' ')" "current versions versions/1.2.3 "
+run9g_arm GROK_VERSION=1.2.6 GROK_SHA256="${new9g}" TOOLS_KEEP_VERSIONS=1
+check_eq "$(result "${tools9g}" grok)" "updated|1.2.6|null"
+check_eq "$(ls "${tools9g}/grok/versions")" "1.2.6"
+
 # --- 10. Company network: a proxy with a password and a private CA ---
 net="${WORK}/net"
 mkdir -p "${net}/www/tgz" "${net}/www/@agentclientprotocol" "${net}/pkg/package"
@@ -1351,10 +1425,11 @@ fake_image() {
   tar -cf "${dir}.tar" -C "${dir}/out" .
 }
 
-fake_image good usr/local/lib/adjutant-tools-updater/tools/claude-agent-acp.sh usr/lib64/python3.14/antigravity.py
+fake_image good usr/local/lib/adjutant-tools-updater/tools/grok.sh usr/lib64/python3.14/antigravity.py
 "${check_image}" "${WORK}/image_good.tar"
 for bad in usr/bin/claude opt/agy usr/lib/node_modules/@anthropic-ai/sdk/index.js \
-  home/agent/.local/share/claude/versions/2.1.0 usr/share/antigravity/app usr/bin/copilot tmp/agy.tar.gz; do
+  home/agent/.local/share/claude/versions/2.1.0 usr/share/antigravity/app usr/bin/copilot \
+  usr/bin/grok usr/lib/node_modules/@xai-official/grok/package.json tmp/agy.tar.gz; do
   # In the first layer: a later layer does not hide it
   fake_image bad "${bad}" usr/bin/ok
   expect_fail "image check with ${bad}" "${check_image}" "${WORK}/image_bad.tar"

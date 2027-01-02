@@ -94,6 +94,10 @@ var signInCases = []signInCase{
 	{"agy shared", "agy", false, true},
 	{"agy profile", "agy", true, true},
 	{"agy profile own", "agy", true, false},
+	{"grok own folder", "grok", false, false},
+	{"grok shared", "grok", false, true},
+	{"grok profile", "grok", true, true},
+	{"grok profile own", "grok", true, false},
 }
 
 // env returns the environment for the case and the path of the sign-in file,
@@ -105,6 +109,7 @@ func (c signInCase) env(t *testing.T) (env map[string]string, file string) {
 		"copilot":          "github-token",
 		"claude-agent-acp": filepath.Join(root, "claude", ".credentials.json"),
 		"agy":              filepath.Join(root, "gemini", "antigravity-cli", "antigravity-oauth-token"),
+		"grok":             filepath.Join(root, "grok", "auth.json"),
 	}[c.mode]
 	file = own
 	if c.shared {
@@ -119,6 +124,8 @@ func (c signInCase) env(t *testing.T) (env map[string]string, file string) {
 		"ADJUTANT_CLAUDE_CONFIG_DIR":   filepath.Join(root, "claude"),
 		"ADJUTANT_GEMINI_DIR":          filepath.Join(root, "gemini"),
 		"ADJUTANT_GEMINI_TOKEN_FILE":   "",
+		"ADJUTANT_GROK_CONFIG_DIR":     filepath.Join(root, "grok"),
+		"ADJUTANT_GROK_AUTH_FILE":      "",
 		"ADJUTANT_SECRETS_DIR":         filepath.Join(root, "secrets"),
 		"ADJUTANT_AUTH_SHARE_DIR":      filepath.Join(root, "share"),
 		"ADJUTANT_AUTH_POLL_INTERVAL":  "10ms",
@@ -144,6 +151,8 @@ func (c signInCase) env(t *testing.T) (env map[string]string, file string) {
 		env["HIVE_URL"] = srv.URL
 	case c.shared && c.mode == "agy":
 		env["ADJUTANT_GEMINI_TOKEN_FILE"] = file
+	case c.shared && c.mode == "grok":
+		env["ADJUTANT_GROK_AUTH_FILE"] = file
 	case c.shared:
 		env["ADJUTANT_CLAUDE_CREDENTIALS_FILE"] = file
 	}

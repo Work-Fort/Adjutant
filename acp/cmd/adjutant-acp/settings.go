@@ -23,7 +23,7 @@ import (
 )
 
 // preToolUsePayload is the input of a preToolUse hook: Claude Code's
-// (tool_name, tool_input) or the Copilot CLI's (toolName, toolArgs, where
+// (tool_name, tool_input), also sent by the Grok Build CLI, or the Copilot CLI's (toolName, toolArgs, where
 // toolArgs is an object or a JSON-encoded one).
 type preToolUsePayload struct {
 	ToolName  string `json:"tool_name"`
@@ -33,6 +33,10 @@ type preToolUsePayload struct {
 
 	CopilotToolName string          `json:"toolName"`
 	CopilotToolArgs json.RawMessage `json:"toolArgs"`
+
+	// The Grok Build CLI sends its tool call in tool_name and tool_input, and
+	// says here whether it cut the input.
+	GrokInputTruncated bool `json:"toolInputTruncated"`
 
 	// AgyToolCall is the input of agy's hook: the shell command is in
 	// toolCall.args.CommandLine. The name of the tool is not known for sure,
@@ -48,6 +52,10 @@ type preToolUsePayload struct {
 
 // copilotShellTools are the Copilot CLI tools that run a shell command.
 var copilotShellTools = []string{"bash", "shell", "powershell", "run_shell_command"}
+
+// grokShellTools are the Grok Build CLI tools that run a shell command, besides
+// "bash", which is handled like Claude Code's.
+var grokShellTools = []string{"run_terminal_command", "run_terminal_cmd", "monitor"}
 
 func runGuardBash(stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string) int {
 	raw, err := io.ReadAll(io.LimitReader(stdin, 1<<20))
@@ -66,8 +74,18 @@ func runGuardBash(stdin io.Reader, stdout, stderr io.Writer, getenv func(string)
 	}
 	copilot := payload.ToolName == "" && payload.CopilotToolName != ""
 	agy := payload.ToolName == "" && !copilot && payload.AgyToolCall != nil
+	grok := slices.Contains(grokShellTools, strings.ToLower(strings.TrimSpace(payload.ToolName)))
 	var command, reason string
 	switch {
+	case grok:
+		// The CLI goes ahead when a hook fails, so what cannot be checked is
+		// denied in words.
+		command = payload.ToolInput.Command
+		if payload.GrokInputTruncated {
+			reason = "Blocked by Adjutant bash guardrail: the command is too long to check; write it to a file first"
+		} else if strings.TrimSpace(command) == "" {
+			reason = "Blocked by Adjutant bash guardrail: cannot read the command of the shell tool"
+		}
 	case agy:
 		call := payload.AgyToolCall
 		for _, name := range []string{call.Name, call.ToolName} {
@@ -106,6 +124,9 @@ func runGuardBash(stdin io.Reader, stdout, stderr io.Writer, getenv func(string)
 	}
 	if reason == "" {
 		return 0
+	}
+	if grok {
+		return writeAgyDecision(stdout, reason) // the same form of a denial
 	}
 	var resp any
 	if copilot {
@@ -175,6 +196,9 @@ var (
 	})
 	copilotHooksOp = toolfs.NewOp("hooks.copilot", func(r hooksRequest) (bool, error) {
 		return true, writeCopilotHooks(r.Dir, r.SelfBin)
+	})
+	grokHooksOp = toolfs.NewOp("hooks.grok", func(r hooksRequest) (bool, error) {
+		return true, writeGrokHooks(r.Dir, r.SelfBin)
 	})
 	claudeSettingsOp = toolfs.NewOp("settings.claude", func(r claudeSettingsRequest) (bool, error) {
 		return true, writeClaudeSettings(r)
@@ -331,6 +355,46 @@ func writeCopilotHooks(copilotConfigDir, selfBin string) error {
 	}
 	encoded = append(encoded, '\n')
 	if readErr == nil && bytes.Equal(existingRaw, encoded) {
+		return nil
+	}
+	return auth.WriteFileAtomic(path, encoded, 0o600)
+}
+
+// grokHookFile is the file in GROK_HOME/hooks with the guard hook.
+const grokHookFile = "adjutant-guard.json"
+
+// ensureGrokHooks writes the Grok Build CLI's PreToolUse hook that runs
+// `<selfBin> --guard-bash`. The file is the runner's own: it is replaced as a
+// whole, and other files in the folder stay.
+func ensureGrokHooks(grokConfigDir, selfBin string) error {
+	_, err := grokHooksOp.Do(hooksRequest{Dir: grokConfigDir, SelfBin: selfBin})
+	return err
+}
+
+func writeGrokHooks(grokConfigDir, selfBin string) error {
+	if strings.TrimSpace(grokConfigDir) == "" {
+		return errors.New("no config folder")
+	}
+	dir := filepath.Join(grokConfigDir, "hooks")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	encoded, err := json.MarshalIndent(map[string]any{"hooks": map[string]any{
+		"PreToolUse": []any{map[string]any{
+			"matcher": "Bash|" + strings.Join(grokShellTools, "|"),
+			"hooks": []any{map[string]any{
+				"type":    "command",
+				"command": guardSelfBin(selfBin) + " --guard-bash",
+				"timeout": 20, // the runner can post the hand-in report (at most 10 s) first
+			}},
+		}},
+	}}, "", "  ")
+	if err != nil {
+		return err
+	}
+	encoded = append(encoded, '\n')
+	path := filepath.Join(dir, grokHookFile)
+	if existing, err := toolfs.ReadOwn(path); err == nil && bytes.Equal(existing, encoded) {
 		return nil
 	}
 	return auth.WriteFileAtomic(path, encoded, 0o600)

@@ -163,6 +163,29 @@ func TestRunPromptDonePassesStructuredEnv(t *testing.T) {
 	}
 }
 
+// A Grok runner passes its own GROK_HOME once, and no xAI credential.
+func TestRunPromptDoneGrokHomeIsManaged(t *testing.T) {
+	dir := t.TempDir()
+	dump := filepath.Join(dir, "env.txt")
+	hookPath := writeScript(t, dir, "hook", fmt.Sprintf("env > %q\n", dump))
+	t.Setenv("GROK_HOME", "/stale/grok")
+	for _, name := range []string{"XAI_API_KEY", "GROK_CODE_XAI_API_KEY", "GROK_DEPLOYMENT_KEY", "GROK_EXTRA_AUTH_KEY", "GROK_AUTH"} {
+		t.Setenv(name, "should-not-leak")
+	}
+	res := RunPromptDone(context.Background(), Config{Hook: hookPath, Timeout: 5 * time.Second, Workspace: dir},
+		Meta{ACPMode: "grok", GrokHome: "/state/grok"}, t.Logf)
+	if !res.Ran || res.Err != nil {
+		t.Fatalf("unexpected result: %+v", res)
+	}
+	got, err := os.ReadFile(dump)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(got), "GROK_HOME=") != 1 || !strings.Contains(string(got), "GROK_HOME=/state/grok\n") || strings.Contains(string(got), "should-not-leak") {
+		t.Errorf("hook environment: GROK_HOME or a credential is wrong")
+	}
+}
+
 // A Copilot runner passes its own COPILOT_HOME once; an inherited copy is dropped.
 func TestRunPromptDoneCopilotHomeIsManaged(t *testing.T) {
 	dir := t.TempDir()

@@ -46,7 +46,7 @@ func TestRootStartKeepsProviderFolders(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(state) })
 	share := filepath.Join(state, "share")
-	for _, d := range []string{state, share, filepath.Join(state, "claude"), filepath.Join(state, "gemini"), filepath.Join(state, "copilot")} {
+	for _, d := range []string{state, share, filepath.Join(state, "claude"), filepath.Join(state, "gemini"), filepath.Join(state, "copilot"), filepath.Join(state, "grok")} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -205,6 +205,9 @@ func rootStartChild(t *testing.T) {
 	if err := ensureCopilotHooks(cfg.CopilotConfigDir, ""); err != nil {
 		t.Fatal(err)
 	}
+	if err := ensureGrokHooks(cfg.GrokConfigDir, ""); err != nil {
+		t.Fatal(err)
+	}
 	if err := ensureAgyHooks(cfg.GeminiDir, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -212,7 +215,7 @@ func rootStartChild(t *testing.T) {
 		out, err := spawn.Tool(t.Context(), "/bin/sh", []string{"-c", script}, spawn.Options{Dir: "/", Env: env}).CombinedOutput()
 		return strings.TrimSpace(string(out)), err
 	}
-	for _, f := range []string{"claude/settings.json", "claude/.credentials.json", "copilot/hooks/" + copilotHookFile, "gemini/config/hooks.json"} {
+	for _, f := range []string{"claude/settings.json", "claude/.credentials.json", "copilot/hooks/" + copilotHookFile, "gemini/config/hooks.json", "grok/hooks/" + grokHookFile} {
 		if got, err := tool(`stat -c "%u:%g %a" "$F" && test -s "$F" && test -r "$F"`, "F="+filepath.Join(state, f)); err != nil || got != "1000:1000 600" {
 			t.Errorf("%s for the tool user: %s, %v", f, got, err)
 		}

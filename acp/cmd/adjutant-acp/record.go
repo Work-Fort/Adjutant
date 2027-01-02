@@ -41,10 +41,11 @@ func newWorkRecord(cfg config.Config) *workrecord.Recorder {
 // environment it finds by itself.
 func addRecordSecrets(record *workrecord.Recorder, cfg config.Config) {
 	record.AddSecrets(
-		[]string{cfg.AnthropicAPIKey, cfg.CopilotGitHubToken, cfg.HiveToken},
+		[]string{cfg.AnthropicAPIKey, cfg.CopilotGitHubToken, cfg.XAIAPIKey, cfg.HiveToken},
 		[]string{
 			cfg.ClaudeCredentialsFile, filepath.Join(cfg.ClaudeConfigDir, ".credentials.json"),
 			cfg.CopilotGitHubTokenFile,
+			cfg.GrokAuthFile, cfg.GrokAuthPath(),
 			cfg.GeminiTokenFile, cfg.AgyTokenPath(), cfg.AuthSentinel,
 			cfg.GitTokenFile, cfg.GitSSHKeyFile, cfg.HiveTLS.KeyFile,
 		})

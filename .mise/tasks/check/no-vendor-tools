@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-#MISE description="Fail if any layer of a built image contains vendor programs (Claude Code, agy, Copilot)"
+#MISE description="Fail if any layer of a built image contains vendor programs (Claude Code, agy, Copilot, Grok)"
 #USAGE arg "<image>" help="image to check, e.g. adjutant-acp:local, or a .tar file written by docker save"
 set -euo pipefail
 export LC_ALL=C
@@ -12,7 +12,7 @@ export LC_ALL=C
 # A file is refused when any part of its path has one of these names as a whole
 # word. That covers install folders (claude/versions/2.1.0), npm packages
 # (@anthropic-ai/...) and archives (agy.tar.gz). Empty folders are fine.
-vendor='(^|[^a-z0-9])(claude|anthropic|agy|antigravity|copilot)([^a-z0-9]|$)'
+vendor='(^|[^a-z0-9])(claude|anthropic|agy|antigravity|copilot|grok)([^a-z0-9]|$)'
 # Our own update scripts, and Python's "import antigravity" joke module.
 allowed='^(usr/local/lib/adjutant-tools-updater/tools/[a-z0-9-]+\.sh|usr/lib(64)?/python3\.[0-9]+/(__pycache__/)?antigravity(\.cpython-[0-9]+(\.opt-[12])?)?\.pyc?)$'
 

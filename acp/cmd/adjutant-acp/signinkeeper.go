@@ -39,7 +39,7 @@ func runSignInKeeper(ctx context.Context, cfg config.Config) int {
 	}
 	k, err := signin.New(signin.Config{
 		API: api, ShareDir: cfg.AuthKeeperShareDir, StateDir: cfg.StateDir,
-		ClaudeBin: cfg.ClaudeExplicit(), ToolsDir: cfg.ToolsDir, ClaudeRefreshArgs: cfg.AuthKeeperClaudeArgs,
+		ClaudeBin: cfg.ClaudeExplicit(), GrokBin: cfg.GrokExplicit(), ToolsDir: cfg.ToolsDir, ClaudeRefreshArgs: cfg.AuthKeeperClaudeArgs,
 		RefreshLead: cfg.AuthKeeperRefreshLead, RefreshTimeout: cfg.AuthKeeperRefreshTimeout,
 		OutputMode: cfg.AuthKeeperOutputMode, PollInterval: cfg.AuthKeeperPoll, RenewInterval: cfg.AuthKeeperInterval,
 		Logf: log.Printf,
@@ -61,11 +61,12 @@ func runSignInKeeper(ctx context.Context, cfg config.Config) int {
 }
 
 // startSignInModelReports reports the models of the listed claude-acp,
-// github-copilot and agy-acp accounts: each one when it first appears, and
+// github-copilot, grok-acp and agy-acp accounts: each one when it first appears, and
 // then every modelsKeeperInterval. The Claude question needs no sign-in (see
 // askConnectorModels), so it never touches an account's private home. A
 // Copilot account is reported once its sign-in is on the share, and again
-// right after each new sign-in (see askCopilotModels). An Antigravity account
+// right after each new sign-in (see askCopilotModels). So is a Grok account
+// (see askGrokModels), also after each renewal. An Antigravity account
 // is reported once the keeper keeps a sign-in of it, and again right after
 // each new sign-in: `agy models` runs in the account's private home, under
 // the account's lock (see signin.Keeper.AgyModels).
@@ -79,6 +80,7 @@ func startSignInModelReports(ctx context.Context, cfg config.Config, k *signin.K
 	}
 	r.keeper = true
 	r.copilotToken = func(account string) string { return k.PublishedFiles(signin.KindCopilot)[account] }
+	r.grokAuth = func(account string) string { return k.PublishedFiles(signin.KindGrok)[account] }
 	r.agyModels = k.AgyModels
 	ctx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
@@ -86,15 +88,17 @@ func startSignInModelReports(ctx context.Context, cfg config.Config, k *signin.K
 	go func() {
 		defer wg.Done()
 		next := map[string]time.Time{}
-		signedIn := map[string]time.Time{} // of each Copilot and Antigravity account reported for
+		signedIn := map[string]time.Time{} // of each Copilot, Grok and Antigravity account reported for
 		t := time.NewTicker(signInModelsCheck)
 		defer t.Stop()
 		for {
 			now := time.Now()
 			accounts := slices.Sorted(maps.Keys(k.Accounts(signin.KindClaude)))
-			for a, file := range k.PublishedFiles(signin.KindCopilot) {
+			published := k.PublishedFiles(signin.KindCopilot)
+			maps.Copy(published, k.PublishedFiles(signin.KindGrok))
+			for a, file := range published {
 				// Without a sign-in there is nothing to ask: the account is
-				// left out until its token is on the share.
+				// left out until it is on the share.
 				info, err := os.Stat(file)
 				if err != nil || !info.Mode().IsRegular() {
 					continue

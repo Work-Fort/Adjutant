@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Adjutant/acp/internal/acpclient"
+	"github.com/Work-Fort/Adjutant/acp/internal/auth"
 	"github.com/Work-Fort/Adjutant/acp/internal/check"
 	"github.com/Work-Fort/Adjutant/acp/internal/config"
 	"github.com/Work-Fort/Adjutant/acp/internal/hive"
@@ -36,6 +37,8 @@ const (
 	// models are those that the Copilot CLI offers in a session signed in
 	// with the account's GitHub token.
 	modelsCopilotKind = "github-copilot"
+	// modelsGrokKind is the kind of the Grok accounts, asked like Copilot ones.
+	modelsGrokKind = "grok-acp"
 	// modelsAPIKind is the kind of the accounts whose models are also asked for.
 	modelsAPIKind = "anthropic-api"
 	// modelsKeeperInterval is the time between the rounds of --auth-keeper.
@@ -67,6 +70,11 @@ type modelReporter struct {
 	// askCopilot starts the Copilot CLI signed in with token, reads the
 	// models of a new session and stops it.
 	askCopilot func(ctx context.Context, token string) (acpclient.ProviderModels, error)
+	// grokAuth returns the shared auth.json of a grok-acp account ("" if
+	// unknown), and askGrok starts the Grok Build CLI signed in with it. Nil:
+	// no Grok account is reported.
+	grokAuth func(account string) string
+	askGrok  func(ctx context.Context, signIn []byte) (acpclient.ProviderModels, error)
 	// agyModels runs `agy models` for an Antigravity account in its private
 	// home and returns the output. Nil: no Antigravity account is reported.
 	agyModels func(ctx context.Context, account string) ([]byte, error)
@@ -82,7 +90,7 @@ type modelReporter struct {
 func (r modelReporter) round(ctx context.Context, account string, push, asJSON bool, stdout io.Writer) error {
 	var existing []hive.CatalogModel
 	var candidates []string
-	copilot, agy := false, false
+	copilot, grok, agy := false, false, false
 	if r.hive != nil && account != "" {
 		got, err := r.hive.AccountModels(ctx, account)
 		if err != nil {
@@ -99,16 +107,18 @@ func (r modelReporter) round(ctx context.Context, account string, push, asJSON b
 		case modelsAccountKind:
 		case modelsCopilotKind:
 			copilot = true
+		case modelsGrokKind:
+			grok = true
 		case modelsAgyKind:
 			agy = true
 		default:
-			return fmt.Errorf("account %s is of kind %q: only %s, %s and %s accounts are reported", account, kind, modelsAccountKind, modelsCopilotKind, modelsAgyKind)
+			return fmt.Errorf("account %s is of kind %q: only %s, %s, %s and %s accounts are reported", account, kind, modelsAccountKind, modelsCopilotKind, modelsGrokKind, modelsAgyKind)
 		}
 		existing = got.Models
 		for _, m := range existing {
 			candidates = append(candidates, m.ID)
 		}
-		if !r.keeper && !copilot && !agy {
+		if !r.keeper && !copilot && !grok && !agy {
 			candidates = append(candidates, r.apiModels(ctx)...)
 		}
 	}
@@ -118,6 +128,10 @@ func (r modelReporter) round(ctx context.Context, account string, push, asJSON b
 	var err error
 	if agy {
 		if known, err = r.askAgy(ctx, account); err != nil {
+			return err
+		}
+	} else if grok {
+		if known, err = r.grokModels(ctx, account); err != nil {
 			return err
 		}
 	} else if copilot {
@@ -139,7 +153,7 @@ func (r modelReporter) round(ctx context.Context, account string, push, asJSON b
 	if len(list) == 0 {
 		return errors.New("the connector knows no model")
 	}
-	if r.sizes != nil && !copilot && !agy { // the sizes are those of Claude models
+	if r.sizes != nil && !copilot && !grok && !agy { // the sizes are those of Claude models
 		withSizes(list, r.readSizes(ctx, modelIDs(list)))
 	}
 	if asJSON {
@@ -183,6 +197,34 @@ func (r modelReporter) copilotSignIn(account string) (string, error) {
 		return "", fmt.Errorf("the Copilot sign-in of account %s is not a GitHub token", account)
 	}
 	return token, nil
+}
+
+// grokModels lists the models of a grok-acp account with its shared sign-in,
+// which has no refresh token. The sign-in never appears in an error.
+func (r modelReporter) grokModels(ctx context.Context, account string) (acpclient.ProviderModels, error) {
+	if r.grokAuth == nil || r.askGrok == nil {
+		return acpclient.ProviderModels{}, fmt.Errorf("account %s is a %s account: its models are reported by the sign-in keeper", account, modelsGrokKind)
+	}
+	path := r.grokAuth(account)
+	if path == "" {
+		return acpclient.ProviderModels{}, fmt.Errorf("account %s has no Grok sign-in yet", account)
+	}
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return acpclient.ProviderModels{}, fmt.Errorf("account %s has no Grok sign-in yet", account)
+	}
+	if err != nil {
+		return acpclient.ProviderModels{}, fmt.Errorf("the Grok sign-in of account %s could not be read: %w", account, err)
+	}
+	signIn, err := auth.StripGrokCredentials(raw)
+	if err != nil {
+		return acpclient.ProviderModels{}, fmt.Errorf("the Grok sign-in of account %s is not usable: %w", account, err)
+	}
+	known, err := r.askGrok(ctx, signIn)
+	if err != nil {
+		return acpclient.ProviderModels{}, fmt.Errorf("asking the Grok Build CLI: %w", err)
+	}
+	return known, nil
 }
 
 // askAgy lists the models of an Antigravity account with its own sign-in.
@@ -346,6 +388,8 @@ var newModelReporter = func(cfg config.Config) (modelReporter, error) {
 		return askConnectorModels(ctx, cfg, candidates)
 	}, askCopilot: func(ctx context.Context, token string) (acpclient.ProviderModels, error) {
 		return askCopilotModels(ctx, cfg, token)
+	}, askGrok: func(ctx context.Context, signIn []byte) (acpclient.ProviderModels, error) {
+		return askGrokModels(ctx, cfg, signIn)
 	}, sizes: claudeModelSizes(cfg)}
 	if cfg.HiveURL != "" {
 		c, err := hive.NewCatalogClient(cfg.HiveURL, cfg.HiveToken, cfg.HiveTLS)
@@ -430,6 +474,39 @@ func askCopilotModels(ctx context.Context, cfg config.Config, token string) (acp
 	return acpclient.ProviderModels{KnownModels: c.SessionModels()}, nil
 }
 
+// askGrokModels starts the Grok Build CLI's ACP server in a new home that only
+// has signIn, opens a session and returns the models that the session offers.
+// It stops the CLI again, also after an error or a timeout.
+func askGrokModels(ctx context.Context, cfg config.Config, signIn []byte) (acpclient.ProviderModels, error) {
+	dir, err := os.MkdirTemp("", "adjutant-grok-models-*")
+	if err != nil {
+		return acpclient.ProviderModels{}, err
+	}
+	defer os.RemoveAll(dir)
+	home, work := filepath.Join(dir, "grok-home"), filepath.Join(dir, "work")
+	for _, d := range []string{home, work} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			return acpclient.ProviderModels{}, err
+		}
+	}
+	if err := os.WriteFile(filepath.Join(home, config.GrokAuthName), signIn, 0o600); err != nil {
+		return acpclient.ProviderModels{}, err
+	}
+	bin, args := cfg.GrokConnector()
+	c, err := acpclient.StartForCheck(bin, args, work, append(grokBaseEnv(home), grokNoAPIKey), config.GrokAccountEnv()...)
+	if err != nil {
+		return acpclient.ProviderModels{}, err
+	}
+	defer c.CloseGroup(checkMaxCloseTime)
+	if err := c.Initialize(ctx, nil); err != nil {
+		return acpclient.ProviderModels{}, err
+	}
+	if _, err := c.NewSession(ctx, work); err != nil {
+		return acpclient.ProviderModels{}, err
+	}
+	return acpclient.ProviderModels{KnownModels: c.SessionModels()}, nil
+}
+
 // modelRounds makes rounds for accounts, once or every interval, until ctx
 // ends. A failed round is logged and, with an interval, followed by the next.
 // It returns the number of failed rounds of the last pass.
@@ -470,7 +547,7 @@ func runModels(args []string, stdout io.Writer) int {
 	fs := flag.NewFlagSet("adjutant-acp models", flag.ContinueOnError)
 	push := fs.Bool("push", false, "Report the models to Hive (PUT /v1/catalog/accounts/{account}/models with complete: true; requires HIVE_URL)")
 	var accounts accountFlags
-	fs.Var(&accounts, "account", "Hive account (kind claude-acp) to read and report (repeatable); github-copilot and agy-acp accounts are reported by the sign-in keeper")
+	fs.Var(&accounts, "account", "Hive account (kind claude-acp) to read and report (repeatable); github-copilot, grok-acp and agy-acp accounts are reported by the sign-in keeper")
 	asJSON := fs.Bool("json", false, "Print models as JSON instead of one ID per line")
 	interval := fs.Duration("interval", 0, "Repeat every interval until SIGTERM (0 = run once; minimum 1m)")
 	timeout := fs.Duration("timeout", 60*time.Second, "Timeout for each round")

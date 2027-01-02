@@ -2,7 +2,7 @@
 
 # adjutant-tools-updater
 
-`ghcr.io/work-fort/adjutant-tools-updater` (built on `registry.fedoraproject.org/fedora-minimal:45` + Node.js 22) installs and updates external agent CLIs (`claude`, `agy`, `claude-agent-acp`, `voidable` and `sharkfin`; opt-in `copilot`, `hive`, `flow`, `combine`, `starport`, `scope-browser`, `nexus`, `allot` and `allot-push`) into a shared volume (`ADJUTANT_TOOLS_DIR`, default `/opt/workfort/tools`) so the public Adjutant runtime images (`adjutant-acp`, `adjutant-native`) stay 100% free of proprietary binaries.
+`ghcr.io/work-fort/adjutant-tools-updater` (built on `registry.fedoraproject.org/fedora-minimal:45` + Node.js 22) installs and updates external agent CLIs (`claude`, `agy`, `claude-agent-acp`, `voidable` and `sharkfin`; opt-in `copilot`, `grok`, `hive`, `flow`, `combine`, `starport`, `scope-browser`, `nexus`, `allot` and `allot-push`) into a shared volume (`ADJUTANT_TOOLS_DIR`, default `/opt/workfort/tools`) so the public Adjutant runtime images (`adjutant-acp`, `adjutant-native`) stay 100% free of proprietary binaries.
 
 ## Layout & Atomic Updates
 
@@ -14,6 +14,7 @@
 │   ├── claude-agent-acp -> ../claude-agent-acp/current/node_modules/.bin/claude-agent-acp
 │   ├── agy              -> ../agy/current/agy
 │   ├── copilot          -> ../copilot/current/node_modules/.bin/copilot   (opt-in)
+│   ├── grok             -> ../grok/current/grok           (opt-in)
 │   ├── voidable         -> ../voidable/current/voidable
 │   ├── sharkfin         -> ../sharkfin/current/sharkfin
 │   ├── hive             -> ../hive/current/hive           (opt-in)
@@ -36,6 +37,9 @@
 ├── copilot/                                             (opt-in)
 │   ├── current -> versions/<ver>
 │   └── versions/<ver>/node_modules/...
+├── grok/                                                (opt-in)
+│   ├── current -> versions/<ver>
+│   └── versions/<ver>/grok
 ├── agy/
 │   ├── current -> versions/<ver>
 │   └── versions/
@@ -102,6 +106,10 @@
 | `COPILOT_PKG` | `@github/copilot` | npm package installed by `copilot.sh` (opt-in, see [`copilot`](#copilot-opt-in)) |
 | `COPILOT_VERSION` | `latest` | npm version or dist-tag of the Copilot CLI passed to `npm install` |
 | `COPILOT_INSTALL_CMD` | — | Replaces `npm install`: a command that installs into `node_modules` of `$COPILOT_STAGE_DIR` |
+| `GROK_VERSION` | pinned in `grok.sh` | Exact version of the Grok Build CLI (opt-in, see [`grok`](#grok-opt-in)). Any version but the pinned one needs `GROK_SHA256` |
+| `GROK_SHA256` | pinned in `grok.sh` | SHA-256 of the npm package for this processor |
+| `GROK_ARCH` | from `uname -m` | `amd64` or `arm64`; a program for another processor is checked but not started |
+| `GROK_REGISTRY_URL` | `https://registry.npmjs.org` | npm registry to download from |
 | `AGY_DOWNLOAD_URL` | `""` | Optional tarball (`.tar.gz`/`.tgz`/`.tar.xz`) or raw binary URL |
 | `AGY_DOWNLOAD_SHA256` | `""` | Optional expected SHA-256 hex digest for `AGY_DOWNLOAD_URL` |
 | `AGY_SOURCE_BIN` | `/host-tools/agy` | Read-only seed path (e.g., host `/usr/bin/agy`), used when `AGY_DOWNLOAD_URL` is not set |
@@ -265,6 +273,12 @@ The `nexus` tarball also contains the `nexus-*` host helpers and `nexus.service`
 
 `tools/copilot.sh` installs the GitHub Copilot CLI straight from the vendor's npm package (`@github/copilot`) into `copilot/versions/<ver>/node_modules` and points `copilot/current` and `bin/copilot` at it, in the same way as `claude-agent-acp`. Adjutant images never contain the CLI. It is **not** in the default `TOOLS_ENABLED`; opt in by listing it, for example `TOOLS_ENABLED=claude,agy,claude-agent-acp,voidable,sharkfin,copilot` (pin with `COPILOT_VERSION=<ver>`). `adjutant-acp` runs it with `ADJUTANT_ACP_MODE=copilot`; see `acp/README.md`.
 
+### `grok` (opt-in)
+
+`tools/grok.sh` installs xAI's Grok Build CLI from the vendor's npm package for the processor (`linux/amd64` or `linux/arm64`) into `grok/versions/<ver>/grok`, and points `grok/current` and `bin/grok` at it. Adjutant images never contain the CLI. It is **not** in the default `TOOLS_ENABLED`; opt in by listing it, for example `TOOLS_ENABLED=claude,agy,claude-agent-acp,voidable,sharkfin,grok`.
+
+The handler pins one version and the SHA-256 of each package. There is no `latest`: another `GROK_VERSION` needs its `GROK_SHA256`. The links move only after the checksum matches and, on the same processor, the program starts and reports that version. After any failure the installed version stays. `adjutant-acp` runs it with `ADJUTANT_ACP_MODE=grok` and its own updates turned off; see `acp/README.md`.
+
 ### `allot-push` (opt-in)
 
 `tools/allot-push.sh` installs the Qt-free `allot-push` binary from `KazW/allot` Slice 5 (`docs/fleet-rollup.md`), which pushes per-turn usage readings to `allot hub`. `KazW/allot` publishes `allot-push-linux-<arch>.xz` with `SHA256SUMS` on its GitHub releases (since `v0.28.1`); the handler installs the latest (or `ALLOT_PUSH_VERSION`-pinned) release for `linux/amd64` or `linux/arm64` through the same shared installer as `allot`, verifies the download against `SHA256SUMS`, and skips the download when that version is already installed. `ALLOT_PUSH_DOWNLOAD_URL` (`.xz`, tarball or raw binary) overrides the release lookup and requires `ALLOT_PUSH_DOWNLOAD_SHA256`.
@@ -341,7 +355,7 @@ By default every version stays in `<tool>/versions/`. With `TOOLS_KEEP_VERSIONS=
 4. for `claude-agent-acp`, every version paired with a staged Claude Code version (`versions/<ver>/claude-agent-acp`);
 5. then the most recently installed others (by the modification time of their folder, not by version number).
 
-This applies to every tool with the `<tool>/current -> versions/<ver>` layout (`agy`, `claude-agent-acp`, `copilot`, `voidable`, `sharkfin`, `hive`, `flow`, `combine`, `starport`, `scope-browser`, `nexus`, `allot`, `allot-push`), and to Claude Code's `<TOOLS_DIR>/versions/` once `bin/claude` points into it (current: the version of `bin/claude`). The updater does not know which versions Hive profiles pin: keep `n` large enough for them, or a pinned agent falls back to the default after its version is pruned. A self-updating `claude` (in `<TOOLS_DIR>/claude`) manages its own versions and is never pruned; nor is a tool whose `current` link is missing or does not point into `versions/`. Entries starting with `.` are left alone. Pruning happens under the [lock](#one-run-per-folder); a version that cannot be deleted only causes a warning in the log. A program already running from a deleted version keeps the files it has open, but can fail when it loads more (such as `claude-agent-acp`'s Node.js modules), and `TOOLS_KEEP_VERSIONS=1` leaves nothing to roll back to; prefer `2` or more. A value that is not a whole number stops the updater with exit code `2` before anything runs.
+This applies to every tool with the `<tool>/current -> versions/<ver>` layout (`agy`, `claude-agent-acp`, `copilot`, `grok`, `voidable`, `sharkfin`, `hive`, `flow`, `combine`, `starport`, `scope-browser`, `nexus`, `allot`, `allot-push`), and to Claude Code's `<TOOLS_DIR>/versions/` once `bin/claude` points into it (current: the version of `bin/claude`). The updater does not know which versions Hive profiles pin: keep `n` large enough for them, or a pinned agent falls back to the default after its version is pruned. A self-updating `claude` (in `<TOOLS_DIR>/claude`) manages its own versions and is never pruned; nor is a tool whose `current` link is missing or does not point into `versions/`. Entries starting with `.` are left alone. Pruning happens under the [lock](#one-run-per-folder); a version that cannot be deleted only causes a warning in the log. A program already running from a deleted version keeps the files it has open, but can fail when it loads more (such as `claude-agent-acp`'s Node.js modules), and `TOOLS_KEEP_VERSIONS=1` leaves nothing to roll back to; prefer `2` or more. A value that is not a whole number stops the updater with exit code `2` before anything runs.
 
 ## Usage
 

@@ -17,9 +17,10 @@ func TestApplyProfilePinnedBinary(t *testing.T) {
 	toolsBin := func(name string) string { return filepath.Join(tools, "bin", name) }
 	custom := filepath.Join(t.TempDir(), "my-agent")
 	for _, f := range []string{
-		toolsBin("agy"), toolsBin("claude-agent-acp"), toolsBin("claude"), toolsBin("copilot"), custom,
+		toolsBin("agy"), toolsBin("claude-agent-acp"), toolsBin("claude"), toolsBin("copilot"), toolsBin("grok"), custom,
 		filepath.Join(share, "ref", "antigravity-oauth-token"),
 		filepath.Join(share, "ref", ".credentials.json"),
+		filepath.Join(share, "ref", "auth.json"),
 		filepath.Join(secrets, "ref"),
 	} {
 		if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
@@ -41,6 +42,12 @@ func TestApplyProfilePinnedBinary(t *testing.T) {
 		{"claude pin, claude mode, claude", "claude-agent-acp", toolsBin("claude-agent-acp"), "claude-agent-acp", toolsBin("claude-agent-acp"), true},
 		{"agy pin, claude mode, claude", "claude", toolsBin("agy"), "claude-agent-acp", toolsBin("claude-agent-acp"), false},
 		{"agy pin, mode unset, agy", "", toolsBin("agy"), "agy", toolsBin("agy"), true},
+		{"claude pin, mode unset, grok", "", toolsBin("claude-agent-acp"), "grok", toolsBin("grok"), false},
+		{"agy pin, claude mode, grok", "claude", toolsBin("agy"), "grok", toolsBin("grok"), false},
+		{"grok pin, grok mode, grok", "grok", toolsBin("grok"), "grok", toolsBin("grok"), true},
+		{"grok pin, mode unset, agy", "", toolsBin("grok"), "agy", toolsBin("agy"), false},
+		{"grok pin, grok mode, claude", "grok", toolsBin("grok"), "claude-agent-acp", toolsBin("claude-agent-acp"), false},
+		{"grok pin, grok mode, copilot", "grok", toolsBin("grok"), "copilot", toolsBin("copilot"), false},
 		{"custom binary, mode unset, agy", "", custom, "agy", custom, true},
 		{"custom binary, claude mode, agy", "claude", custom, "agy", toolsBin("agy"), false},
 	} {

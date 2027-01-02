@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Adjutant/acp/internal/acpclient"
+	"github.com/Work-Fort/Adjutant/acp/internal/auth"
 	"github.com/Work-Fort/Adjutant/acp/internal/config"
 )
 
@@ -48,7 +49,7 @@ import (
 // Production spawn code is unchanged.
 //
 // This is what a fake provider observes, not what a real provider CLI does:
-// claude, agy and copilot are not run (that needs live accounts), so a change
+// claude, agy, copilot and grok are not run (that needs live accounts), so a change
 // in a real CLI does not fail this test. It documents a known limitation:
 // when a mitigation lands, change the expected row here and in the design doc
 // together.
@@ -79,6 +80,9 @@ func TestACPProviderCredentialExposure(t *testing.T) {
 		apiKey        = "DUMMY-sk-ant-api03-not-a-real-key"
 		agyToken      = "DUMMY-ya29-not-a-real-antigravity-token"
 		copilotToken  = "DUMMY-gho_not-a-real-copilot-token"
+		grokAccess    = "DUMMY-not-a-real-grok-access-token"
+		grokRefresh   = "DUMMY-not-a-real-grok-refresh-token"
+		xaiKey        = "DUMMY-xai-not-a-real-key"
 	)
 	const ambient = credExposureAmbient
 	type exposure struct{ inheritedEnv, parentEnviron, file bool }
@@ -134,6 +138,32 @@ func TestACPProviderCredentialExposure(t *testing.T) {
 			file: func(cfg config.Config) string { return filepath.Join(cfg.CopilotConfigDir, "config.json") },
 			want: exposure{inheritedEnv: true, parentEnviron: true},
 		},
+		{
+			// As the auth-keeper publishes it: without the refresh token.
+			name:   "grok-oauth",
+			secret: grokAccess,
+			cfg: func(root string) config.Config {
+				published, err := auth.StripGrokCredentials([]byte(grokSignIn(grokAccess, grokRefresh, time.Hour)))
+				if err != nil || bytes.Contains(published, []byte(grokRefresh)) {
+					t.Fatalf("published sign-in: %v", err)
+				}
+				src := filepath.Join(root, "shared", "auth.json")
+				writeDummy(t, src, string(published))
+				return config.Config{ACPMode: config.HarnessGrok, GrokConfigDir: filepath.Join(root, "grok"), GrokAuthFile: src}
+			},
+			file: func(cfg config.Config) string { return cfg.GrokAuthPath() },
+			want: exposure{file: true},
+		},
+		{
+			// Only without a profile and without a shared sign-in.
+			name:   "grok-api-key",
+			secret: xaiKey,
+			cfg: func(root string) config.Config {
+				return config.Config{ACPMode: config.HarnessGrok, GrokConfigDir: filepath.Join(root, "grok"), XAIAPIKey: xaiKey}
+			},
+			file: func(cfg config.Config) string { return cfg.GrokAuthPath() },
+			want: exposure{inheritedEnv: true, parentEnviron: true},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -180,7 +210,7 @@ func TestACPProviderCredentialExposure(t *testing.T) {
 			if res["parent_sentinel"] {
 				t.Errorf("the provider CLI's environment holds the parent sentinel: the helper is not isolated")
 			}
-			assertNoRawBytes(t, out, claudeAccess, claudeRefresh, apiKey, agyToken, copilotToken, ambient, credExposureParentSentinel)
+			assertNoRawBytes(t, out, claudeAccess, claudeRefresh, apiKey, agyToken, copilotToken, grokAccess, grokRefresh, xaiKey, ambient, credExposureParentSentinel)
 			t.Logf("%s: inherited env %v, /proc/$PPID/environ %v, credential file %v", tc.name, got.inheritedEnv, got.parentEnviron, got.file)
 			if got != tc.want {
 				t.Errorf("exposure of %s = %+v, want %+v (update docs/2026-12-30-acp-provider-credential-exposure.md with the expectation)", tc.name, got, tc.want)
