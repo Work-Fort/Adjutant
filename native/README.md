@@ -378,6 +378,8 @@ With `HIVE_URL` set, the runner follows the pause state of its agent in Hive (th
 
 **Shared host.** `internal/sharedhost` takes the gate of each session from `Options.Gate`. While it is closed no session wakes, starts a turn or falls asleep, and events are stored. An after-turn pause lets the running turn finish and commit its events. An emergency stop cancels it and drops its events: as in the standalone runner, the turn is not resumed or retried. Events that arrived during the pause go into a new turn after the resume. Hive counts revisions per Fort, so agents of different Forts need gates of their own unless one source pauses them all.
 
+**No local disk in Cloud mode.** A stateless shared host must write nothing to the host's disk. `FilePendingStore`, `FileHandoffStore`, `FileCursorStore` and `hold.NewStore` are for local, self-hosted use only. In Cloud mode inject other `PendingStore`, `HandoffStore` and `CursorStore` implementations, and create each `hold.Gate` without a `Store`. `MemPendingStore`, `MemHandoffStore` and `MemCursorStore` keep everything in memory, so a restart loses it: durable Cloud state needs stores backed by a database or by Hive. `TestCloudModeZeroHostDisk` and `TestSharedHostPackagesWriteNoDisk` guard this.
+
 ## Sleep when idle
 
 `ADJUTANT_SLEEP_AFTER`, or `settings.sleep_after` of the Hive profile (a duration such as `"30m"`, or a number of minutes; `0` turns it off; it wins over the variable, and a value that cannot be read is logged and ignored, never a profile error), lets a persistent runner go to sleep by itself when it has nothing to do. Off by default. One-shot workers never sleep.

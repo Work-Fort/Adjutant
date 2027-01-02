@@ -40,6 +40,11 @@ var ErrCorrupt = errors.New("hold: state file is corrupt")
 type Store struct{ path string }
 
 // NewStore returns a Store at path. An empty path keeps nothing.
+//
+// It is strictly for local, self-hosted runners on a single host and MUST NOT
+// be used in Cloud (stateless shared host) mode, where nothing may be written
+// to the host's disk. A Gate without a Store (nil) works in memory only: feed
+// it Hive's pause state with SetHivePause.
 func NewStore(path string) *Store {
 	if path == "" {
 		return nil

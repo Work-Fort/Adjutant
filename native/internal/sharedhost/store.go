@@ -160,6 +160,10 @@ func removeKeyFile(path string) error {
 
 // FilePendingStore is a PendingStore with one file per session, each replaced
 // atomically. Only one store may use a directory at a time.
+//
+// It is strictly for local, self-hosted use on a single host and MUST NOT be
+// used in Cloud (stateless shared host) mode, where nothing may be written to
+// the host's disk: inject another PendingStore there.
 type FilePendingStore struct {
 	dir   string
 	locks keyLocks
@@ -265,6 +269,10 @@ func (s *FilePendingStore) Keys(context.Context) ([]SessionKey, error) {
 // FileHandoffStore is a HandoffStore with one file per session, each replaced
 // atomically. Only one store may use a directory at a time, and not the one of
 // a FilePendingStore.
+//
+// It is strictly for local, self-hosted use on a single host and MUST NOT be
+// used in Cloud (stateless shared host) mode, where nothing may be written to
+// the host's disk: inject another HandoffStore there.
 type FileHandoffStore struct {
 	dir   string
 	locks keyLocks
@@ -313,6 +321,10 @@ func (s *FileHandoffStore) Delete(_ context.Context, key SessionKey) error {
 // FileCursorStore is a CursorStore with one file per session, each replaced
 // atomically. Only one store may use a directory at a time, and not the one of
 // another kind of store.
+//
+// It is strictly for local, self-hosted use on a single host and MUST NOT be
+// used in Cloud (stateless shared host) mode, where nothing may be written to
+// the host's disk: inject another CursorStore there.
 type FileCursorStore struct {
 	dir   string
 	locks keyLocks
