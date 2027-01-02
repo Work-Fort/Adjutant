@@ -73,6 +73,7 @@ Minimal, container-native Go runtime (`CGO_ENABLED=0`) built on `registry.fedora
 | `ADJUTANT_MAX_TURNS` | no | `50` | Maximum model/tool iterations per burst, independent of the worker timeout; `0`: unlimited. See [Time limit](#time-limit-warning-last-turn-and-saved-work) |
 | `ADJUTANT_WORKER_WRAPUP` | no | `5m` | Last turn after the worker timeout or burst limit, after which the runner pushes what is left to `wip/<item>`; `0` turns both off (the warning at 80 % stays). See [Time limit](#time-limit-warning-last-turn-and-saved-work) |
 | `ADJUTANT_STOP_SAVE_TIMEOUT` | no | `45s` | When a worker is stopped (SIGTERM/SIGINT) before its hand-in, the runner pushes what is left to `wip/<item>` within this limit, without another turn; `0` turns it off. See [Stopped before the hand-in](#stopped-before-the-hand-in) |
+| `ADJUTANT_CHECKPOINT_RECEIPT_FILE` | no | — | File to which the runner writes the result of that save as JSON, for whoever stopped the worker. See [Checkpoint receipt](#checkpoint-receipt) |
 | `ADJUTANT_WORKER_RECORD` | no | on | `0` turns off the [record of the work](#record-of-the-work) that a Flow worker prints to its log |
 | `ADJUTANT_FLOW_BIN` | no | `flow` | Flow CLI used to read the work item (inherits `FLOW_*` mTLS/token env) |
 | `ADJUTANT_FLOW_RETRY_ATTEMPTS` / `ADJUTANT_FLOW_RETRY_INTERVAL` | no | `5` / `2s` | Bounded retry for reading the work item. Without `--prompt-file`, the first read retries only transport errors and `408`, `429` and `5xx` responses |
@@ -860,6 +861,20 @@ When an operator stops or restarts a worker, Flow sends SIGTERM and kills the VM
 The record gets the same line as at the time limit: `wip pushed: branch wip/<item>, commit <sha>`, `wip not pushed: <reason>`, or `wip: nothing to save, everything was on the remote`; a save cut off at the limit names a commit it already made: `wip not pushed: git took longer than 45s (committed in the workspace as <sha>)`. No hand-in report is sent, and nothing claims a hand-in: the exit code (`0`) and the last log line (`stopped by a shutdown signal`) are as before. Nothing is saved if the item was already handed in, on a template without git, or if nothing is unpushed; then the record is printed at once, as before. Persistent agents are not affected.
 
 With [`FLOW_WORKER_OUTPUT=none`](#other-flow-templates), the two texts say to deliver the work the way the work item says, and step 3 is left out.
+
+#### Checkpoint receipt
+
+With `ADJUTANT_CHECKPOINT_RECEIPT_FILE=<path>`, the runner writes the result of this save to that file (replaced atomically, mode `0600`) once the save has ended:
+
+```json
+{"status":"pushed","work_item_id":"wi_1","branch":"wip/wi_1","commit_sha":"<40 characters>","saved_at":"2027-01-02T09:00:00Z"}
+```
+
+- `pushed`: `git push` succeeded, and `commit_sha` is the commit it pushed to `branch`.
+- `clean`: there was nothing unpushed, and nothing was pushed to `branch`.
+- `failed`: the work is not on the remote, and `reason` says why (push refused, secret filter, time limit). There is no `commit_sha`, also if the work was committed in the workspace.
+
+No receipt is written, and an older one is left as it is, if the runner does not save: the item was already handed in, the template has no git, `ADJUTANT_STOP_SAVE_TIMEOUT=0`, or the worker had not started on the item. No receipt therefore does not mean that the work is safe; check `saved_at` if the file can outlive a worker. The save at the time limit writes none.
 
 ### Hand-in report on the item
 

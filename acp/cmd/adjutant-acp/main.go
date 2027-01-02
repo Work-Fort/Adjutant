@@ -2291,6 +2291,7 @@ func runWorker(ctx context.Context, cfg config.Config, agentName string, s worke
 	saver.Logf = func(format string, args ...any) {
 		log.Printf("adjutant-acp: worker: "+format, args...)
 	}
+	saver.Receipt = receiptWriter(cfg.CheckpointReceiptFile, itemID, record.Filter, saver.Logf)
 	shutdown := func() int {
 		saver.Run()
 		return exit(0, "stopped by a shutdown signal (normal after a hand-in); work item %s", itemID)
